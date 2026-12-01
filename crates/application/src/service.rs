@@ -4270,6 +4270,18 @@ fn build_canonical_command_registry() -> BTreeMap<String, CommandDescriptor> {
             default_timeout_ms: 10000,
         },
         CommandDescriptor {
+            name: "network.unauthorize_guest".into(),
+            title: "Unauthorize UniFi Guest Wi-Fi Client".into(),
+            description: "Revokes a guest client's UniFi Hotspot authorization so they must re-authenticate through the Guest Portal.".into(),
+            required_scope: PermissionScope::Control,
+            required_capability: Some(CapabilityKind::NetworkConnectivity),
+            input_schema: json!({"type": "object", "required": ["mac"], "properties": {"mac": {"type": "string"}}}),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 10000,
+        },
+        CommandDescriptor {
             name: "integration.sync".into(),
             title: "Reconcile Integration".into(),
             description: "Trigger immediate discovery and state reconciliation for an integration instance.".into(),

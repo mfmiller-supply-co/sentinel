@@ -677,6 +677,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 "network.set_wlan_enabled".into(),
                 "network.set_wlan_passphrase".into(),
                 "network.authorize_guest".into(),
+                "network.unauthorize_guest".into(),
             ],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
@@ -1013,6 +1014,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         "network.set_wlan_enabled",
                         "network.set_wlan_passphrase",
                         "network.authorize_guest",
+                        "network.unauthorize_guest",
                     ])
                 } else {
                     Capability::new(CapabilityKind::NetworkConnectivity)
@@ -1280,6 +1282,38 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         "authorized": true,
                         "mac": mac,
                         "minutes": minutes,
+                    }),
+                })
+            }
+            "network.unauthorize_guest" => {
+                let raw_mac = input
+                    .get("mac")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let mac = normalize_mac_addr(raw_mac).ok_or_else(|| {
+                    IntegrationError::InvalidConfig(
+                        "valid client MAC address (aa:bb:cc:dd:ee:ff) is required".into(),
+                    )
+                })?;
+                let _ = self
+                    .mutate_json_cached(
+                        instance_id,
+                        &cfg,
+                        reqwest::Method::POST,
+                        &format!("/proxy/network/api/s/{site}/cmd/stamgr"),
+                        &json!({
+                            "cmd": "unauthorize-guest",
+                            "mac": mac,
+                        }),
+                    )
+                    .await?;
+                Ok(ProviderCommandResult {
+                    confirmed: true,
+                    state_patch: None,
+                    output: json!({
+                        "unauthorized": true,
+                        "mac": mac,
                     }),
                 })
             }

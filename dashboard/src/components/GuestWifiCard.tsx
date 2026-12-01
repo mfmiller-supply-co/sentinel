@@ -475,6 +475,26 @@ export function GuestWifiPassModal({
         },
     });
 
+    const unauthMut = useMutation({
+        mutationFn: async ({ mac, name }: { mac: string; name: string }) => {
+            if (!gateway) throw new Error("No UniFi gateway connected");
+            await api.executeCommand({
+                command_name: "network.unauthorize_guest",
+                resource_id: gateway.id,
+                input: { mac },
+            });
+            return name;
+        },
+        onSuccess: (name) => {
+            toast.ok(`Unauthorized ${name} — they will see the Guest Portal on reconnect`);
+            void refetch();
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not unauthorize guest");
+        },
+    });
+
     const qrValue = activeWlan
         ? buildWifiQrPayload({
               ssid: activeWlan.name,
@@ -742,11 +762,29 @@ export function GuestWifiPassModal({
                                                     .join(" · ")}
                                             </div>
                                         </div>
-                                        {typeof c.signal_dbm === "number" && (
-                                            <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
-                                                {c.signal_dbm} dBm
-                                            </span>
-                                        )}
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            {typeof c.signal_dbm === "number" && (
+                                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                                    {c.signal_dbm} dBm
+                                                </span>
+                                            )}
+                                            {activeWlan.is_guest && c.mac && (
+                                                <button
+                                                    type="button"
+                                                    disabled={unauthMut.isPending}
+                                                    onClick={() =>
+                                                        unauthMut.mutate({
+                                                            mac: c.mac as string,
+                                                            name: c.name,
+                                                        })
+                                                    }
+                                                    className="inline-flex h-6 cursor-pointer items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--status-warn)] hover:text-[var(--status-warn)] disabled:opacity-50"
+                                                    title="Revoke Hotspot authorization so this guest re-opens the Guest Portal"
+                                                >
+                                                    Unauthorize
+                                                </button>
+                                            )}
+                                        </div>
                                     </div>
                                 ))}
                             </div>
