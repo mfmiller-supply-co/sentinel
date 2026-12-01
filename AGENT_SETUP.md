@@ -1,12 +1,44 @@
 # AGENT_SETUP.md — AI Agent Installation & Configuration Playbook
 
-> **Audience**: AI coding / ops agents (Claude Code, Antigravity, Cursor, Codex, Gemini CLI, etc.) handed this repository by a user who wants Sentinel installed and configured on their machine or home server.
+> **Audience**: AI coding / ops agents (Claude Code, Antigravity, Cursor, Codex, Gemini CLI, etc.) handed this repository by a user who wants Sentinel installed, configured, or connected from their laptop.
 
-Follow these steps in order. Do not guess ports, skip health checks, or commit secrets/config files to git.
+First determine which scenario applies (or ask in one sentence if unclear):
+- **Scenario A — Install & Run the Sentinel Server** (on this machine, or onto a remote Linux server over SSH): start at **Step 1**.
+- **Scenario B — Connect This Laptop / Agent to an Already-Running Remote Sentinel Server** (Sentinel lives on another box like a NAS, Raspberry Pi, Proxmox host, or Docker server): jump straight to **Remote Agent Connection (No Server Box Access Needed)** below!
 
 ---
 
-## Step 1: Detect Host Environment & Check Ports
+## Remote Agent Connection (When Sentinel Runs on Another Box)
+
+If the user already has Sentinel running at `<SENTINEL_URL>` (e.g. `http://192.168.1.20:8443` or `https://sentinel.my-tailnet.ts.net`), you do **not** need SSH or access to the server machine:
+
+1. Ask the user to mint a scoped token in Sentinel's web UI (**AI & API → Mint Scoped Token**, e.g. `observe,control`) and provide the URL + token.
+2. Choose the best transport for this machine:
+   - **Option 1 — Lightweight Remote CLI + Agent Skill (macOS / Linux, ~3 MB, no sudo)**:
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | \
+       bash -s -- --url "<SENTINEL_URL>" --token "<TOKEN>"
+     ```
+     This installs `sentinel-cli`, installs `SKILL.md` into `~/.agents/skills/sentinel` (plus Claude/Cursor if present), saves credentials to `~/.config/sentinel/cli.toml` (`0600`), and verifies connectivity.
+   - **Option 2 — Remote Streamable HTTP MCP (Zero Local Binary)**:
+     Add this to the user's MCP config (Claude Code, Cursor, Antigravity, Windsurf):
+     ```json
+     {
+       "mcpServers": {
+         "sentinel": {
+           "url": "<SENTINEL_URL>/mcp",
+           "headers": { "Authorization": "Bearer <TOKEN>" }
+         }
+       }
+     }
+     ```
+   - **Option 3 — Zero-Install HTTP REST**:
+     Read `<SENTINEL_URL>/skill.md` (served directly by Sentinel) and call `<SENTINEL_URL>/api/v1/...` with `Authorization: Bearer <TOKEN>`.
+3. Verify with `sentinel-cli status` and `sentinel-cli resources list` (or `curl -fsS -H "Authorization: Bearer <TOKEN>" "<SENTINEL_URL>/api/v1/resources"`).
+
+---
+
+## Step 1: Detect Host Environment & Check Ports (Server Setup)
 
 Run a quick read-only inspection first:
 
