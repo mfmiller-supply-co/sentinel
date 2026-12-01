@@ -310,23 +310,27 @@ function InPlayerIntercomBar({ cameraId, cameraName }: { cameraId: string; camer
 function CameraFullscreenPlayer({
     cam,
     cameraResource,
+    allCameras = [],
     initialMode = "live",
     initialLens = "main",
     initialTimestampMs = null,
     initialEventId = null,
     hasPackageCamera = false,
     supportsMessages = false,
+    onSelectCamera,
     onOpenMessages,
     onClose,
 }: {
     cam: { id: string; name: string };
     cameraResource?: Resource;
+    allCameras?: Resource[];
     initialMode?: "live" | "timeline";
     initialLens?: CameraLens;
     initialTimestampMs?: number | null;
     initialEventId?: string | null;
     hasPackageCamera?: boolean;
     supportsMessages?: boolean;
+    onSelectCamera?: (nextCam: Resource, currentMode: "live" | "timeline") => void;
     onOpenMessages?: (tab: "screen" | "voice") => void;
     onClose: () => void;
 }) {
@@ -459,13 +463,19 @@ function CameraFullscreenPlayer({
         retry: false,
     });
 
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [onClose]);
+    const camIndex = useMemo(() => allCameras.findIndex((c) => c.id === cam.id), [allCameras, cam.id]);
+    const stepCamera = useCallback(
+        (delta: -1 | 1) => {
+            if (!onSelectCamera || allCameras.length < 2 || camIndex < 0) return;
+            const nextIdx = (camIndex + delta + allCameras.length) % allCameras.length;
+            const next = allCameras[nextIdx];
+            if (next) {
+                hapticTap();
+                onSelectCamera(next, mode);
+            }
+        },
+        [allCameras, camIndex, mode, onSelectCamera],
+    );
 
     const handlePiP = useCallback(() => {
         if (!liveVideoEl) return;
@@ -621,28 +631,89 @@ function CameraFullscreenPlayer({
         ? `/api/v1/resources/${encodeURIComponent(cam.id)}/clip?start=${effectiveClip.start}&end=${effectiveClip.end}`
         : null;
 
-    const jumpDetection = (delta: -1 | 1) => {
-        if (filteredTimelineEvents.length === 0) return;
-        const curIdx = effectiveClip?.eventId
-            ? filteredTimelineEvents.findIndex((e) => e.id === effectiveClip.eventId)
-            : -1;
-        // filteredTimelineEvents is newest-first: -1 moves older (+1 index), +1 moves newer (-1 index)
-        const nextIdx =
-            curIdx === -1 ? 0 : Math.max(0, Math.min(filteredTimelineEvents.length - 1, curIdx - delta));
-        const ev = filteredTimelineEvents[nextIdx];
-        if (!ev) return;
-        const app = eventAppearance(ev);
-        playAroundTimestamp(ev.start_ms, `${app.label} • ${formatClock(ev.start_ms)}`, ev.id, ev.end_ms);
-    };
+    const jumpDetection = useCallback(
+        (delta: -1 | 1) => {
+            if (filteredTimelineEvents.length === 0) return;
+            const curIdx = effectiveClip?.eventId
+                ? filteredTimelineEvents.findIndex((e) => e.id === effectiveClip.eventId)
+                : -1;
+            // filteredTimelineEvents is newest-first: -1 moves older (+1 index), +1 moves newer (-1 index)
+            const nextIdx =
+                curIdx === -1 ? 0 : Math.max(0, Math.min(filteredTimelineEvents.length - 1, curIdx - delta));
+            const ev = filteredTimelineEvents[nextIdx];
+            if (!ev) return;
+            const app = eventAppearance(ev);
+            playAroundTimestamp(ev.start_ms, `${app.label} • ${formatClock(ev.start_ms)}`, ev.id, ev.end_ms);
+        },
+        [effectiveClip, filteredTimelineEvents, playAroundTimestamp],
+    );
 
-    const seekClipBy = (deltaSeconds: number) => {
-        const v = clipVideoRef.current;
-        if (v && Number.isFinite(v.duration) && v.duration > 0) {
-            v.currentTime = Math.max(0, Math.min(v.duration - 0.1, v.currentTime + deltaSeconds));
-        } else {
-            playAroundTimestamp(scrubTs + deltaSeconds * 1_000);
-        }
-    };
+    const seekClipBy = useCallback(
+        (deltaSeconds: number) => {
+            const v = clipVideoRef.current;
+            if (v && Number.isFinite(v.duration) && v.duration > 0) {
+                v.currentTime = Math.max(0, Math.min(v.duration - 0.1, v.currentTime + deltaSeconds));
+            } else {
+                playAroundTimestamp(scrubTs + deltaSeconds * 1_000);
+            }
+        },
+        [playAroundTimestamp, scrubTs],
+    );
+
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (
+                target &&
+                (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+            ) {
+                if (e.key === "Escape") onClose();
+                return;
+            }
+            if (e.key === "Escape") {
+                onClose();
+            } else if (e.key === "m" || e.key === "M") {
+                setMuted((m) => {
+                    const next = !m;
+                    setDefaultMuted(next);
+                    return next;
+                });
+            } else if (e.key === "l" || e.key === "L") {
+                setMode((prev) => {
+                    if (prev === "live") {
+                        setAnchorNow(Date.now());
+                        return "timeline";
+                    }
+                    setStreamReady(false);
+                    return "live";
+                });
+            } else if (mode === "timeline" && e.key === " ") {
+                e.preventDefault();
+                const v = clipVideoRef.current;
+                if (v) {
+                    if (v.paused) {
+                        void v.play().catch(() => undefined);
+                    } else {
+                        v.pause();
+                    }
+                }
+            } else if (mode === "timeline" && e.key === "ArrowLeft") {
+                e.preventDefault();
+                seekClipBy(-10);
+            } else if (mode === "timeline" && e.key === "ArrowRight") {
+                e.preventDefault();
+                seekClipBy(10);
+            } else if (mode === "timeline" && e.key === "[") {
+                e.preventDefault();
+                jumpDetection(-1);
+            } else if (mode === "timeline" && e.key === "]") {
+                e.preventDefault();
+                jumpDetection(1);
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [jumpDetection, mode, onClose, seekClipBy, setDefaultMuted]);
 
     const handleShareClip = async () => {
         if (!clipUrl || savingClip) return;
@@ -735,8 +806,32 @@ function CameraFullscreenPlayer({
                                 <X className="h-4.5 w-4.5" />
                             </button>
                             <div className="min-w-0 flex-1">
-                                <div className="truncate text-[15px] font-semibold leading-tight text-[var(--text-primary)]">
-                                    {cam.name}
+                                <div className="flex items-center gap-1.5">
+                                    <span className="truncate text-[15px] font-semibold leading-tight text-[var(--text-primary)]">
+                                        {cam.name}
+                                    </span>
+                                    {allCameras.length > 1 && onSelectCamera && (
+                                        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] p-0.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => stepCamera(-1)}
+                                                aria-label="Previous camera"
+                                                title="Previous camera"
+                                                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-90"
+                                            >
+                                                <ChevronLeft className="h-3.5 w-3.5" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => stepCamera(1)}
+                                                aria-label="Next camera"
+                                                title="Next camera"
+                                                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-90"
+                                            >
+                                                <ChevronRight className="h-3.5 w-3.5" />
+                                            </button>
+                                        </div>
+                                    )}
                                 </div>
                                 <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11.5px] text-[var(--text-muted)]">
                                     {mode === "live" ? (
@@ -1431,8 +1526,19 @@ function CameraFullscreenPlayer({
                             }}
                             onPointerMove={(e) => handleScrubMove(e.clientX)}
                             onPointerUp={(e) => handleScrubEnd(e.clientX)}
+                            onPointerCancel={(e) => handleScrubEnd(e.clientX)}
                             className="relative flex h-12 cursor-ew-resize touch-none items-center rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)] px-2"
                         >
+                            {isScrubbing && (
+                                <div
+                                    style={{
+                                        left: `${Math.min(86, Math.max(14, scrubRatio * 100))}%`,
+                                    }}
+                                    className="sentinel-glass-bar pointer-events-none absolute -top-9 -translate-x-1/2 rounded-full px-2.5 py-1 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)] shadow-md"
+                                >
+                                    {formatClock(scrubTs)}
+                                </div>
+                            )}
                             <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                                 {timelineEvents.map((ev) => {
                                     const leftPct =
@@ -2581,12 +2687,25 @@ export function SecurityPage() {
                     key={`${expandedCam.id}-${expandedCam.mode}-${expandedCam.initialTimestampMs ?? "live"}-${expandedCam.initialEventId ?? ""}`}
                     cam={{ id: expandedCam.id, name: expandedCam.name }}
                     cameraResource={camById.get(expandedCam.id)}
+                    allCameras={cameras}
                     initialMode={expandedCam.mode}
                     initialLens={expandedCam.lens}
                     initialTimestampMs={expandedCam.initialTimestampMs ?? null}
                     initialEventId={expandedCam.initialEventId ?? null}
                     hasPackageCamera={expandedCam.hasPackageCamera}
                     supportsMessages={expandedCam.supportsMessages}
+                    onSelectCamera={(nextCam, currentMode) =>
+                        setExpandedCam({
+                            id: nextCam.id,
+                            name: nextCam.name,
+                            mode: currentMode,
+                            lens: "main",
+                            initialTimestampMs: null,
+                            initialEventId: null,
+                            hasPackageCamera: resourceHasPackageCamera(nextCam),
+                            supportsMessages: canUseDoorbellMessages && resourceSupportsMessages(nextCam),
+                        })
+                    }
                     onOpenMessages={(tab) => {
                         const target = expandedCam.id;
                         setExpandedCam(null);
@@ -2599,7 +2718,7 @@ export function SecurityPage() {
             {syncOpen && cameras.length > 1 && (
                 <MultiCamSyncModal
                     cameras={cameras}
-                    onOpenCameraAt={(cam, tsMs) => {
+                    onOpenCameraAt={(cam, tsMs, eventId) => {
                         setSyncOpen(false);
                         const hasPkg = resourceHasPackageCamera(cam);
                         const canMsg = canUseDoorbellMessages && resourceSupportsMessages(cam);
@@ -2609,6 +2728,7 @@ export function SecurityPage() {
                             mode: "timeline",
                             lens: "main",
                             initialTimestampMs: tsMs,
+                            initialEventId: eventId ?? null,
                             hasPackageCamera: hasPkg,
                             supportsMessages: canMsg,
                         });
