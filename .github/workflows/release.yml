@@ -81,7 +81,7 @@ jobs:
         include:
           - os: macos
             arch: aarch64
-            runner: macos-14
+            runner: macos-15
             ext: tar.gz
           - os: macos
             arch: x86_64
