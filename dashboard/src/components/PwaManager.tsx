@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Bell,
+    BellOff,
     CheckCircle2,
     Database,
     Download,
@@ -246,12 +247,98 @@ export function PwaBanners() {
     );
 }
 
+const CAMERA_ALERT_RULES_KEY = "camera_alert_rules";
+
+interface CameraAlertRules {
+    person: boolean;
+    package: boolean;
+    vehicle: boolean;
+    animal: boolean;
+    motion: boolean;
+    audio: boolean;
+    cooldown_secs: number;
+    muted_camera_ids: string[];
+}
+
+const DEFAULT_CAMERA_ALERT_RULES: CameraAlertRules = {
+    person: true,
+    package: true,
+    vehicle: false,
+    animal: false,
+    motion: false,
+    audio: false,
+    cooldown_secs: 90,
+    muted_camera_ids: [],
+};
+
+function parseCameraAlertRules(raw: Record<string, unknown> | undefined): CameraAlertRules {
+    if (!raw || typeof raw !== "object") return DEFAULT_CAMERA_ALERT_RULES;
+    const muted = Array.isArray(raw.muted_camera_ids)
+        ? raw.muted_camera_ids.filter((v): v is string => typeof v === "string")
+        : [];
+    const cd =
+        typeof raw.cooldown_secs === "number" && Number.isFinite(raw.cooldown_secs)
+            ? raw.cooldown_secs
+            : DEFAULT_CAMERA_ALERT_RULES.cooldown_secs;
+    return {
+        person: typeof raw.person === "boolean" ? raw.person : DEFAULT_CAMERA_ALERT_RULES.person,
+        package: typeof raw.package === "boolean" ? raw.package : DEFAULT_CAMERA_ALERT_RULES.package,
+        vehicle: typeof raw.vehicle === "boolean" ? raw.vehicle : DEFAULT_CAMERA_ALERT_RULES.vehicle,
+        animal: typeof raw.animal === "boolean" ? raw.animal : DEFAULT_CAMERA_ALERT_RULES.animal,
+        motion: typeof raw.motion === "boolean" ? raw.motion : DEFAULT_CAMERA_ALERT_RULES.motion,
+        audio: typeof raw.audio === "boolean" ? raw.audio : DEFAULT_CAMERA_ALERT_RULES.audio,
+        cooldown_secs: cd,
+        muted_camera_ids: muted,
+    };
+}
+
 export function PushAlertsPanel({ onStatusNote }: { onStatusNote?: (note: string) => void } = {}) {
     const qc = useQueryClient();
     const pwa = usePwa();
     const [pushBusy, setPushBusy] = useState(false);
     const [testingPush, setTestingPush] = useState(false);
     const [inlineNote, setInlineNote] = useState<string | null>(null);
+
+    const rulesQuery = useQuery({
+        queryKey: ["preference", CAMERA_ALERT_RULES_KEY],
+        queryFn: () => api.getPreference(CAMERA_ALERT_RULES_KEY),
+        staleTime: 30_000,
+    });
+    const resourcesQuery = useQuery({
+        queryKey: ["resources"],
+        queryFn: api.listResources,
+        staleTime: 60_000,
+    });
+
+    const rules = useMemo(() => parseCameraAlertRules(rulesQuery.data), [rulesQuery.data]);
+    const cameras = useMemo(
+        () => (resourcesQuery.data ?? []).filter((r) => r.kind === "camera" || r.kind === "doorbell"),
+        [resourcesQuery.data],
+    );
+
+    const saveRulesMut = useMutation({
+        mutationFn: (next: CameraAlertRules) => api.putPreference(CAMERA_ALERT_RULES_KEY, next),
+        onSuccess: (_res, next) => {
+            qc.setQueryData(["preference", CAMERA_ALERT_RULES_KEY], next);
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not save alert rules");
+        },
+    });
+
+    const updateRules = (patch: Partial<CameraAlertRules>) => {
+        hapticTap();
+        const next: CameraAlertRules = { ...rules, ...patch };
+        saveRulesMut.mutate(next);
+    };
+
+    const toggleMutedCamera = (camId: string) => {
+        const exists = rules.muted_camera_ids.includes(camId);
+        const muted_camera_ids = exists
+            ? rules.muted_camera_ids.filter((id) => id !== camId)
+            : [...rules.muted_camera_ids, camId];
+        updateRules({ muted_camera_ids });
+    };
 
     const reportNote = (msg: string) => {
         if (onStatusNote) {
@@ -368,10 +455,11 @@ export function PushAlertsPanel({ onStatusNote }: { onStatusNote?: (note: string
             <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)]/60 pt-2.5">
                 <div className="min-w-0 pl-12">
                     <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                        Person &amp; Package Detections
+                        Camera Detection Alerts
                     </div>
                     <div className="text-[12px] text-[var(--text-muted)]">
-                        Push alert when UniFi Protect spots a person or package delivery.
+                        Defaults to Person &amp; Package with smart cooldown so routine motion won&apos;t spam
+                        you.
                     </div>
                 </div>
                 <IosSwitch
@@ -379,9 +467,111 @@ export function PushAlertsPanel({ onStatusNote }: { onStatusNote?: (note: string
                     checked={pwa.detectionAlertsEnabled && alertsGranted}
                     disabled={pushBusy}
                     onChange={(next) => void handleToggleDetectionAlerts(next)}
-                    ariaLabel="Enable person and package detection push alerts"
+                    ariaLabel="Enable camera detection push alerts"
                 />
             </div>
+
+            {pwa.detectionAlertsEnabled && alertsGranted && (
+                <div className="space-y-3 border-t border-[var(--border-subtle)]/50 pt-3 pl-12">
+                    <div className="space-y-1.5">
+                        <div className="text-[11.5px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                            Alert On
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                            {(
+                                [
+                                    { key: "person", label: "Person" },
+                                    { key: "package", label: "Package" },
+                                    { key: "vehicle", label: "Vehicle" },
+                                    { key: "animal", label: "Animal" },
+                                    { key: "motion", label: "Motion" },
+                                    { key: "audio", label: "Audio" },
+                                ] as const
+                            ).map((item) => {
+                                const active = rules[item.key];
+                                return (
+                                    <button
+                                        key={item.key}
+                                        type="button"
+                                        disabled={saveRulesMut.isPending}
+                                        onClick={() => updateRules({ [item.key]: !active })}
+                                        className={`cursor-pointer rounded-full border px-3 py-1 text-[12px] font-semibold transition active:scale-95 ${
+                                            active
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {item.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                        <div className="text-[11.5px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                            Per-Camera Cooldown
+                        </div>
+                        <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
+                            {(
+                                [
+                                    { secs: 30, label: "30s" },
+                                    { secs: 90, label: "90s" },
+                                    { secs: 180, label: "3m" },
+                                    { secs: 300, label: "5m" },
+                                ] as const
+                            ).map((opt) => (
+                                <button
+                                    key={opt.secs}
+                                    type="button"
+                                    disabled={saveRulesMut.isPending}
+                                    onClick={() => updateRules({ cooldown_secs: opt.secs })}
+                                    className={`cursor-pointer rounded-full px-2.5 py-1 font-mono font-semibold transition ${
+                                        rules.cooldown_secs === opt.secs
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {cameras.length > 0 && (
+                        <div className="space-y-1.5">
+                            <div className="text-[11.5px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                                Active Cameras
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                                {cameras.map((cam) => {
+                                    const muted = rules.muted_camera_ids.includes(cam.id);
+                                    return (
+                                        <button
+                                            key={cam.id}
+                                            type="button"
+                                            disabled={saveRulesMut.isPending}
+                                            onClick={() => toggleMutedCamera(cam.id)}
+                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition active:scale-95 ${
+                                                muted
+                                                    ? "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-muted)] line-through opacity-70 hover:opacity-100"
+                                                    : "border-[var(--border-strong)]/70 bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent)]/60"
+                                            }`}
+                                        >
+                                            {muted ? (
+                                                <BellOff className="h-3 w-3 text-[var(--text-muted)]" />
+                                            ) : (
+                                                <Bell className="h-3 w-3 text-[var(--accent)]" />
+                                            )}
+                                            <span>{cam.name}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {(pwa.doorbellAlertsEnabled || pwa.detectionAlertsEnabled) && alertsGranted && (
                 <div className="flex flex-wrap items-center gap-2 pt-1 pl-12">

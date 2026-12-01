@@ -87,6 +87,8 @@ pub struct ProtectCamera {
     #[serde(default)]
     pub is_motion_detected: bool,
     #[serde(default)]
+    pub last_motion: Option<i64>,
+    #[serde(default)]
     pub last_ring: Option<i64>,
     #[serde(default)]
     pub is_mic_enabled: bool,

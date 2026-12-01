@@ -390,6 +390,7 @@ function CameraFullscreenPlayer({
     const [clipSpeed, setClipSpeed] = useState<1 | 2 | 4 | 8>(1);
     const [savingClip, setSavingClip] = useState(false);
     const [clipAutoRetried, setClipAutoRetried] = useState(false);
+    const [preferMatchedEvent, setPreferMatchedEvent] = useState(false);
     const clipRetryTimerRef = useRef<number | null>(null);
     const [timelineFilter, setTimelineFilter] = useState<
         "all" | "person" | "package" | "vehicle" | "animal" | "ring"
@@ -580,7 +581,7 @@ function CameraFullscreenPlayer({
         });
     }, [timelineEvents, timelineFilter]);
 
-    // Automatically select latest recorded event on initial Timeline load if user hasn't picked one yet
+    // Automatically select latest (or closest notification-matched) recorded event on Timeline load
     const latestEvent = filteredTimelineEvents[0] ?? timelineEvents[0] ?? null;
     const effectiveClip = useMemo(() => {
         if (activeClip) {
@@ -599,20 +600,39 @@ function CameraFullscreenPlayer({
             }
             return activeClip;
         }
-        if (mode === "timeline" && !isScrubbing && latestEvent) {
-            const app = eventAppearance(latestEvent);
-            const start = Math.max(windowStart, latestEvent.start_ms - 3_000);
-            const rawEnd =
-                latestEvent.end_ms && latestEvent.end_ms > latestEvent.start_ms
-                    ? latestEvent.end_ms + 3_000
-                    : latestEvent.start_ms + 25_000;
-            const end = Math.min(windowEnd, Math.min(start + 45_000, Math.max(start + 12_000, rawEnd)));
-            return {
-                start: Math.floor(start),
-                end: Math.floor(end),
-                label: `${app.label} • ${formatClock(latestEvent.start_ms)}`,
-                eventId: latestEvent.id,
-            };
+        if (mode === "timeline" && !isScrubbing) {
+            let targetEv = latestEvent;
+            if (preferMatchedEvent && initialTimestampMs && timelineEvents.length > 0) {
+                const byId = initialEventId
+                    ? timelineEvents.find((ev) => ev.id === initialEventId)
+                    : undefined;
+                let nearest: CameraTimelineEvent | undefined;
+                let bestDist = 180_000;
+                for (const ev of timelineEvents) {
+                    const dist = Math.abs(ev.start_ms - initialTimestampMs);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        nearest = ev;
+                    }
+                }
+                targetEv = byId ?? nearest ?? latestEvent;
+            }
+            if (targetEv) {
+                const app = eventAppearance(targetEv);
+                const start = Math.max(windowStart, targetEv.start_ms - 3_000);
+                const rawEnd =
+                    targetEv.end_ms && targetEv.end_ms > targetEv.start_ms
+                        ? targetEv.end_ms + 3_000
+                        : targetEv.start_ms + 25_000;
+                const safeEnd = Math.max(windowEnd, targetEv.start_ms + 12_000);
+                const end = Math.min(safeEnd, Math.min(start + 45_000, Math.max(start + 12_000, rawEnd)));
+                return {
+                    start: Math.floor(start),
+                    end: Math.floor(end),
+                    label: `${app.label} • ${formatClock(targetEv.start_ms)}`,
+                    eventId: targetEv.id,
+                };
+            }
         }
         return null;
     }, [
@@ -622,6 +642,7 @@ function CameraFullscreenPlayer({
         isScrubbing,
         latestEvent,
         mode,
+        preferMatchedEvent,
         timelineEvents,
         windowEnd,
         windowStart,
@@ -897,7 +918,7 @@ function CameraFullscreenPlayer({
                                     setStreamReady(false);
                                     setMode("live");
                                 }}
-                                className={`flex min-h-[32px] cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
+                                className={`flex min-h-[30px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11.5px] font-semibold transition-colors sm:px-2.5 sm:text-[12px] ${
                                     mode === "live"
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -912,7 +933,7 @@ function CameraFullscreenPlayer({
                                     setAnchorNow(Date.now());
                                     setMode("timeline");
                                 }}
-                                className={`flex min-h-[32px] cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
+                                className={`flex min-h-[30px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11.5px] font-semibold transition-colors sm:px-2.5 sm:text-[12px] ${
                                     mode === "timeline"
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -925,7 +946,7 @@ function CameraFullscreenPlayer({
                     </div>
 
                     {/* Row 2 on mobile/tablet, right-aligned cluster on desktop */}
-                    <div className="no-scrollbar flex items-center justify-between gap-2 overflow-x-auto lg:justify-end">
+                    <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto lg:justify-end">
                         <div className="flex items-center gap-1.5">
                             {mode === "live" && transport === "h264" && (
                                 <button
@@ -939,7 +960,7 @@ function CameraFullscreenPlayer({
                                     }
                                     aria-label={muted ? "Unmute camera audio" : "Mute camera audio"}
                                     title={muted ? "Unmute live audio" : "Mute live audio"}
-                                    className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
+                                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:px-3 sm:text-[12px] ${
                                         muted
                                             ? "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                             : "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
@@ -962,7 +983,7 @@ function CameraFullscreenPlayer({
                                         toggleQuality();
                                     }}
                                     title="Toggle stream quality"
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-3 font-mono text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:px-3 sm:text-[11.5px]"
                                 >
                                     {quality === "hd" ? "HD" : "FAST"}
                                 </button>
@@ -973,7 +994,7 @@ function CameraFullscreenPlayer({
                                     type="button"
                                     onClick={() => onOpenMessages("screen")}
                                     aria-label={`Message or speak on ${cam.name}`}
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95"
+                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px]"
                                 >
                                     <MessageSquare className="h-3.5 w-3.5 text-[var(--accent)]" />
                                     <span>Message</span>
@@ -987,10 +1008,10 @@ function CameraFullscreenPlayer({
                                     onClick={() => void handleShareClip()}
                                     aria-label={`Save or share ${cam.name} video clip`}
                                     title="Save / Share MP4 Clip"
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 disabled:opacity-50"
+                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px]"
                                 >
                                     <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span>{savingClip ? "Exporting…" : "Save Clip"}</span>
+                                    <span>{savingClip ? "Saving…" : "Save"}</span>
                                 </button>
                             )}
 
@@ -999,10 +1020,10 @@ function CameraFullscreenPlayer({
                                 onClick={() => void handleShareSnapshot()}
                                 aria-label={`Share or save ${cam.name} snapshot`}
                                 title="Share or save snapshot"
-                                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 lg:w-9 lg:justify-center lg:px-0"
+                                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px] lg:w-9 lg:justify-center lg:px-0"
                             >
                                 <Share2 className="h-3.5 w-3.5" />
-                                <span className="lg:hidden">Snapshot</span>
+                                <span className="lg:hidden">Photo</span>
                             </button>
 
                             {cameraResource && (
@@ -1011,7 +1032,7 @@ function CameraFullscreenPlayer({
                                     onClick={() => setControlsOpen((o) => !o)}
                                     aria-label={`Hardware settings for ${cam.name}`}
                                     title="Camera controls (IR, HDR, Privacy, Snooze)"
-                                    className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 lg:w-9 lg:justify-center lg:px-0 ${
+                                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px] lg:w-9 lg:justify-center lg:px-0 ${
                                         controlsOpen
                                             ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                             : "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -1191,37 +1212,42 @@ function CameraFullscreenPlayer({
                             alt={`${cam.name} frame at ${formatClock(previewTs)}`}
                             className="h-full w-full object-contain"
                         />
-                        <div className="sentinel-glass-bar pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-full px-4 py-1.5 font-mono text-[14px] font-semibold text-[var(--text-primary)]">
+                        <div className="sentinel-glass-bar pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-3.5 py-1 font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
                             {formatClock(scrubTs)}
                         </div>
-                        {clipError && (
-                            <div className="sentinel-glass-bar absolute bottom-16 left-1/2 -translate-x-1/2 rounded-full px-4 py-1.5 text-[12.5px] font-medium text-[var(--status-warn)]">
-                                {clipError}
-                            </div>
-                        )}
                         {!isScrubbing && (
-                            <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2">
-                                <button
-                                    type="button"
-                                    onClick={() => playAroundTimestamp(scrubTs)}
-                                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full bg-[var(--accent)] px-5 text-[14px] font-semibold text-[var(--accent-fg)] shadow-lg transition hover:bg-[var(--accent-hover)] active:scale-95"
-                                >
-                                    <Play className="h-4 w-4 fill-current" />
-                                    {clipError ? "Retry Clip" : "Play Here"}
-                                </button>
+                            <div className="absolute inset-x-3 bottom-3 flex flex-col items-center gap-2">
                                 {clipError && (
+                                    <div className="sentinel-glass-bar max-w-md rounded-2xl px-3.5 py-1.5 text-center text-[12px] font-medium text-[var(--status-warn)]">
+                                        {clipError}
+                                    </div>
+                                )}
+                                <div className="flex items-center justify-center gap-2">
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setClipError(null);
-                                            setMode("live");
+                                            setPreferMatchedEvent(false);
+                                            playAroundTimestamp(scrubTs);
                                         }}
-                                        className="sentinel-glass-bar inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold text-[var(--text-primary)] shadow-lg transition hover:brightness-110 active:scale-95"
+                                        className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--accent)] px-4 text-[13px] font-semibold text-[var(--accent-fg)] shadow-lg transition hover:bg-[var(--accent-hover)] active:scale-95"
                                     >
-                                        <Radio className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                                        Watch Live
+                                        <Play className="h-3.5 w-3.5 fill-current" />
+                                        <span>{clipError ? "Retry Clip" : "Play Here"}</span>
                                     </button>
-                                )}
+                                    {clipError && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setClipError(null);
+                                                setMode("live");
+                                            }}
+                                            className="sentinel-glass-bar inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-[13px] font-semibold text-[var(--text-primary)] shadow-lg transition hover:brightness-110 active:scale-95"
+                                        >
+                                            <Radio className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                            <span>Watch Live</span>
+                                        </button>
+                                    )}
+                                </div>
                             </div>
                         )}
                     </div>
@@ -1262,9 +1288,21 @@ function CameraFullscreenPlayer({
                                 }
                             }}
                             onError={() => {
+                                // First, if opened from a notification timestamp that didn't align with Protect's
+                                // motion-only recording start (e.g. slight clock skew), auto-snap to the nearest
+                                // recorded Protect event in the timeline instead of showing an error.
+                                if (initialTimestampMs && !preferMatchedEvent) {
+                                    setAnchorNow(Date.now());
+                                    setPreferMatchedEvent(true);
+                                    setActiveClip(null);
+                                    setClipError(null);
+                                    setClipReady(false);
+                                    void refetchTimeline();
+                                    return;
+                                }
                                 const isVeryRecent =
-                                    Boolean(activeClip) && Date.now() - (activeClip?.end ?? 0) < 25_000;
-                                if (isVeryRecent && !clipAutoRetried && activeClip) {
+                                    Boolean(effectiveClip) && Date.now() - (effectiveClip?.end ?? 0) < 30_000;
+                                if (isVeryRecent && !clipAutoRetried && effectiveClip) {
                                     setClipAutoRetried(true);
                                     setClipError("Finalizing recent recording… retrying in 2s");
                                     if (clipRetryTimerRef.current !== null) {
@@ -1275,22 +1313,21 @@ function CameraFullscreenPlayer({
                                         setAnchorNow(freshNow);
                                         setClipError(null);
                                         setClipReady(false);
-                                        setActiveClip((prev) => {
-                                            if (!prev) return prev;
-                                            const nextEnd = Math.floor(
-                                                Math.min(freshNow - 1_000, prev.start + 35_000),
-                                            );
-                                            return {
-                                                ...prev,
-                                                end: Math.max(prev.start + 6_000, nextEnd),
-                                            };
+                                        setActiveClip({
+                                            ...effectiveClip,
+                                            end: Math.max(
+                                                effectiveClip.start + 6_000,
+                                                Math.floor(
+                                                    Math.min(freshNow - 1_000, effectiveClip.start + 35_000),
+                                                ),
+                                            ),
                                         });
                                         void refetchTimeline();
                                     }, 2_200);
                                     return;
                                 }
                                 setClipError(
-                                    "No recording at this exact timestamp — tap a highlighted event below or watch live.",
+                                    "Clip unavailable at this second — pick an event below or watch live.",
                                 );
                             }}
                             className={`absolute inset-0 z-10 h-full w-full bg-[var(--bg-terminal)] object-contain transition-opacity duration-300 ease-out ${

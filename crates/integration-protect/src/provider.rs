@@ -729,6 +729,7 @@ impl IntegrationProvider for UniFiProtectProvider {
                                         "motion": cam.is_motion_detected,
                                         "camera": cam.name,
                                         "resource_name": cam.name,
+                                        "start_ms": cam.last_motion,
                                     }),
                                 };
                                 if tx.send(ev).await.is_err() {
@@ -758,9 +759,9 @@ impl IntegrationProvider for UniFiProtectProvider {
                         smart_poll_tick = smart_poll_tick.wrapping_add(1);
                         if !seeded_smart || smart_poll_tick.is_multiple_of(2) {
                             let now_ms = chrono::Utc::now().timestamp_millis();
-                            let lookback_ms = if seeded_smart { 25_000 } else { 60_000 };
+                            let lookback_ms = if seeded_smart { 30_000 } else { 60_000 };
                             if let Ok(recent) = client
-                                .list_recent_smart_events(now_ms - lookback_ms, now_ms + 5_000)
+                                .list_recent_smart_events(now_ms - lookback_ms, now_ms + 120_000)
                                 .await
                             {
                                 if seen_smart_events.len() > 2_000 {

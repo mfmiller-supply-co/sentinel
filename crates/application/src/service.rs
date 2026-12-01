@@ -815,25 +815,122 @@ impl AppService {
             return;
         }
 
+        // Load household camera alert rules from user_preferences ("camera_alert_rules").
+        // Calm, signal-first defaults: Person + Package ON; noisy Vehicle / Animal / Audio / generic Motion OFF;
+        // 90s per-camera cooldown so a single driveway arrival never spams 5 consecutive alerts.
+        let rules_val = self
+            .store
+            .get_preference("camera_alert_rules")
+            .await
+            .ok()
+            .flatten();
+        let rule_bool = |key: &str, default: bool| -> bool {
+            rules_val
+                .as_ref()
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_bool)
+                .unwrap_or(default)
+        };
+        let allow_person = rule_bool("person", true);
+        let allow_package = rule_bool("package", true);
+        let allow_vehicle = rule_bool("vehicle", false);
+        let allow_animal = rule_bool("animal", false);
+        let allow_audio = rule_bool("audio", false);
+        let allow_motion = rule_bool("motion", false);
+        let cooldown_secs = rules_val
+            .as_ref()
+            .and_then(|v| v.get("cooldown_secs"))
+            .and_then(Value::as_u64)
+            .unwrap_or(90)
+            .clamp(15, 600);
+
+        // Respect per-camera mute list (doorbell rings always punch through mute unless snoozed)
+        if !is_ring
+            && let Some(rid) = event.resource_id
+            && let Some(muted_arr) = rules_val
+                .as_ref()
+                .and_then(|v| v.get("muted_camera_ids"))
+                .and_then(Value::as_array)
+        {
+            let rid_str = rid.to_string();
+            if muted_arr
+                .iter()
+                .any(|v| v.as_str() == Some(rid_str.as_str()))
+            {
+                return;
+            }
+        }
+
+        // Extract smart detection types early so disabled categories don't consume cooldown slots
+        let smart_types: Vec<String> = event
+            .payload
+            .get("smart_detect_types")
+            .or_else(|| event.payload.pointer("/raw/smart_detect_types"))
+            .or_else(|| event.payload.get("smartDetectTypes"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let primary_smart = event
+            .payload
+            .get("smart_type")
+            .or_else(|| event.payload.pointer("/raw/smart_type"))
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .or_else(|| smart_types.first().cloned());
+
+        if !is_ring {
+            if is_motion_start {
+                if !allow_motion {
+                    return;
+                }
+            } else if is_smart {
+                let effective_types: Vec<&str> = if smart_types.is_empty() {
+                    primary_smart.as_deref().into_iter().collect()
+                } else {
+                    smart_types.iter().map(String::as_str).collect()
+                };
+                let category_allowed = effective_types.iter().any(|t| match *t {
+                    "alrmsmoke" | "smoke" | "alrmcmonx" | "co" => true,
+                    "person" | "face" => allow_person,
+                    "package" => allow_package,
+                    "vehicle" | "licenseplate" | "license_plate" => allow_vehicle,
+                    "animal" => allow_animal,
+                    t if t.starts_with("alrm") || t == "speak" || t == "bark" => allow_audio,
+                    "motion" => allow_motion,
+                    _ => allow_motion,
+                });
+                if !category_allowed {
+                    return;
+                }
+            }
+        }
+
         // Dedupe/cooldown per camera:
         // - Doorbell rings ALWAYS fire immediately.
-        // - Smart detections (person/package/vehicle/animal/face/plate) have a short 12s cooldown.
-        // - Generic motion.detected has a 60s cooldown and is suppressed if a smart detection fired recently.
+        // - Smart detections & motion share the configurable per-camera cooldown (default 90s),
+        //   and generic motion is always suppressed if a smart detection fired recently.
         if !is_ring && let Some(rid) = event.resource_id {
             let map = CAMERA_PUSH_COOLDOWN.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
             let mut guard = map
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let now = Instant::now();
+            let cd = Duration::from_secs(cooldown_secs);
             if let Some(&(last_at, was_smart)) = guard.get(&rid) {
                 let elapsed = now.saturating_duration_since(last_at);
                 if is_motion_start {
-                    if (was_smart && elapsed < Duration::from_secs(30))
-                        || elapsed < Duration::from_secs(60)
+                    if elapsed < cd.max(Duration::from_secs(90))
+                        || (was_smart && elapsed < Duration::from_secs(120))
                     {
                         return;
                     }
-                } else if is_smart && was_smart && elapsed < Duration::from_secs(12) {
+                } else if is_smart && elapsed < cd {
                     return;
                 }
             }
@@ -899,28 +996,6 @@ impl AppService {
             None => None,
         };
 
-        let smart_types: Vec<String> = event
-            .payload
-            .get("smart_detect_types")
-            .or_else(|| event.payload.pointer("/raw/smart_detect_types"))
-            .or_else(|| event.payload.get("smartDetectTypes"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_ascii_lowercase)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let primary_smart = event
-            .payload
-            .get("smart_type")
-            .or_else(|| event.payload.pointer("/raw/smart_type"))
-            .and_then(Value::as_str)
-            .map(str::to_ascii_lowercase)
-            .or_else(|| smart_types.first().cloned());
-
         let format_smart_label = |raw: &str| -> String {
             match raw {
                 "package" => "Package".to_string(),
@@ -932,7 +1007,11 @@ impl AppService {
                 "alrmsmoke" | "smoke" => "Smoke Alarm".to_string(),
                 "alrmcmonx" | "co" => "CO Alarm".to_string(),
                 "alrmbabycry" => "Baby Crying".to_string(),
-                "alrmbark" => "Dog Barking".to_string(),
+                "alrmbark" | "bark" => "Dog Barking".to_string(),
+                "alrmspeak" | "speak" => "Speech".to_string(),
+                "alrmcarhorn" => "Car Horn".to_string(),
+                "alrmsiren" => "Siren".to_string(),
+                "alrmglassbreak" => "Glass Break".to_string(),
                 "motion" => "Motion".to_string(),
                 other => {
                     let mut chars = other.chars();
