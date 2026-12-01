@@ -8,7 +8,6 @@ import {
     ChevronRight,
     Cpu,
     Download,
-    Palette,
     Pencil,
     Plug,
     Plus,
@@ -36,7 +35,6 @@ import {
     useSearchEngines,
     type SearchEngineShortcut,
 } from "../search/searchEngines";
-import { useTheme } from "../theme/useTheme";
 
 function formatUptime(totalSeconds: number): string {
     if (!Number.isFinite(totalSeconds) || totalSeconds < 60) {
@@ -53,15 +51,15 @@ function formatUptime(totalSeconds: number): string {
 export function SystemPage() {
     const queryClient = useQueryClient();
     const navigate = useNavigate();
-    const { activeTheme, allThemes, selectTheme } = useTheme();
     const { config: searchConfig, engines: searchEngines, save: saveSearchConfig } = useSearchEngines();
     const { data: diag } = useQuery({
         queryKey: ["system-diagnostics"],
         queryFn: api.systemDiagnostics,
     });
-    const [activeTab, setActiveTab] = useState<"people" | "guest" | "appearance" | "backups" | "advanced">(
-        "people",
-    );
+    const [activeTab, setActiveTab] = useState<
+        "household" | "notifications" | "guest" | "backups" | "system"
+    >("household");
+    const [rolesOpen, setRolesOpen] = useState(false);
     const [serverDetailsOpen, setServerDetailsOpen] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
     const [importOpen, setImportOpen] = useState(false);
@@ -197,19 +195,6 @@ export function SystemPage() {
         setNotice("Exported secret-free Sentinel workspace & launcher configuration bundle.");
     };
 
-    const quickThemes = allThemes.filter((t) =>
-        [
-            "gruvbox-dark-medium",
-            "gruvbox-light-medium",
-            "catppuccin-mocha",
-            "tokyo-night",
-            "nord",
-            "dracula",
-            "rose-pine",
-            "high-contrast-dark",
-        ].includes(t.id),
-    );
-
     return (
         <div className="mx-auto max-w-5xl space-y-5 pb-8">
             {/* Clean Native Settings Header + Segmented Tabs */}
@@ -227,11 +212,11 @@ export function SystemPage() {
                 <div className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
                     {(
                         [
-                            { id: "people", label: "People" },
+                            { id: "household", label: "Household" },
+                            { id: "notifications", label: "Alerts & App" },
                             { id: "guest", label: "Guest Portal" },
-                            { id: "appearance", label: "Themes" },
-                            { id: "backups", label: "Backups" },
-                            { id: "advanced", label: "Advanced" },
+                            { id: "backups", label: "Backups & NAS" },
+                            { id: "system", label: "System" },
                         ] as const
                     ).map((tab) => (
                         <button
@@ -256,44 +241,42 @@ export function SystemPage() {
                 </div>
             )}
 
-            {activeTab === "people" && (
+            {activeTab === "household" && (
                 <div className="space-y-5">
                     <HouseholdUsersCard />
-                    <RolesManagerCard />
                     <HouseholdPresenceCard />
-                    <PwaAppCard />
+                    <section className="sentinel-surface-card overflow-hidden rounded-2xl">
+                        <button
+                            type="button"
+                            onClick={() => setRolesOpen((o) => !o)}
+                            className="flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left sm:px-5"
+                        >
+                            <div>
+                                <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                                    Roles &amp; Access Permissions
+                                </div>
+                                <div className="text-xs text-[var(--text-muted)]">
+                                    Customize what Admins, Members, and Guests can see or control
+                                </div>
+                            </div>
+                            <ChevronDown
+                                className={`h-4.5 w-4.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                                    rolesOpen ? "rotate-180" : ""
+                                }`}
+                            />
+                        </button>
+                        {rolesOpen && (
+                            <div className="border-t border-[var(--border-subtle)] p-4 sm:p-5">
+                                <RolesManagerCard />
+                            </div>
+                        )}
+                    </section>
                 </div>
             )}
 
-            {activeTab === "guest" && <GuestPortalAdminCard />}
+            {activeTab === "notifications" && <PwaAppCard />}
 
-            {activeTab === "appearance" && (
-                <Section
-                    title="Appearance & Themes"
-                    subtitle={`Active: ${activeTheme.name} (${activeTheme.mode})`}
-                    actions={
-                        <Link
-                            to="/themes"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline"
-                        >
-                            <Palette className="h-3.5 w-3.5" /> All Themes ({allThemes.length}) →
-                        </Link>
-                    }
-                >
-                    <div className="flex flex-wrap gap-2">
-                        {quickThemes.map((t) => (
-                            <Button
-                                key={t.id}
-                                size="sm"
-                                variant={activeTheme.id === t.id ? "primary" : "secondary"}
-                                onClick={() => selectTheme(t.id)}
-                            >
-                                {t.name}
-                            </Button>
-                        ))}
-                    </div>
-                </Section>
-            )}
+            {activeTab === "guest" && <GuestPortalAdminCard />}
 
             {activeTab === "backups" && (
                 <div className="space-y-5">
@@ -332,7 +315,7 @@ export function SystemPage() {
                 </div>
             )}
 
-            {activeTab === "advanced" && (
+            {activeTab === "system" && (
                 <div className="space-y-5">
                     <MetricStrip
                         items={[

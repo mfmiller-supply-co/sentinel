@@ -367,7 +367,6 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                     <span>House</span>
                     <span className="text-[var(--text-muted)]">/ {system.name}</span>
                 </Link>
-                <span className="truncate font-mono text-[12px] text-[var(--text-muted)]">{asset.id}</span>
             </div>
 
             {/* Hero Header */}
@@ -382,11 +381,19 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                     </p>
                 </div>
 
-                {/* Separate Factual Status Pills */}
+                {/* Calm, Relevant Status Pills */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge tone={eqMeta.tone}>{eqMeta.label}</Badge>
-                    <Badge tone={idMeta.tone}>ID: {idMeta.label}</Badge>
-                    <Badge tone={connMeta.tone}>Telemetry: {connMeta.label}</Badge>
+                    {asset.equipment_status !== "needs_verification" ? (
+                        <Badge tone={eqMeta.tone}>{eqMeta.label}</Badge>
+                    ) : (
+                        <Badge tone="neutral">Needs label/serial</Badge>
+                    )}
+                    {asset.identification_status !== "unknown" && (
+                        <Badge tone={idMeta.tone}>{idMeta.label}</Badge>
+                    )}
+                    {asset.connectivity_status !== "not_connected" && (
+                        <Badge tone={connMeta.tone}>{connMeta.label}</Badge>
+                    )}
                 </div>
 
                 {/* Clean 3-button iOS Quick Action Bar on mobile, compact row on desktop */}

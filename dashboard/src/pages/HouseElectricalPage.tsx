@@ -45,7 +45,7 @@ function buildCircuitColumns(onEdit: (c: HouseCircuit) => void) {
             ),
         }),
         columnHelper.accessor("label_verbatim", {
-            header: "Directory Label (Verbatim)",
+            header: "Circuit",
             cell: (info) => (
                 <div>
                     <div className="font-medium text-[var(--text-primary)]">{info.getValue()}</div>
@@ -58,28 +58,23 @@ function buildCircuitColumns(onEdit: (c: HouseCircuit) => void) {
             ),
         }),
         columnHelper.accessor("amperes", {
-            header: "Breaker Rating",
+            header: "Amps",
             cell: (info) => {
                 const amps = info.getValue();
                 return (
-                    <div className="font-mono">
-                        {amps ? `${amps} A` : <span className="text-[var(--text-muted)]">Unknown</span>}
-                        <div className="text-[10px] text-[var(--text-muted)]">Overcurrent rating</div>
-                    </div>
+                    <span className="font-mono font-medium">
+                        {amps ? `${amps} A` : <span className="text-[var(--text-muted)]">—</span>}
+                    </span>
                 );
             },
         }),
         columnHelper.accessor("verification_status", {
-            header: "Verification",
+            header: "Status",
             cell: (info) => {
-                const meta = verificationStatusMeta(info.getValue());
-                return <Badge tone={meta.tone}>{meta.label}</Badge>;
+                const val = info.getValue();
+                const meta = verificationStatusMeta(val);
+                return <Badge tone={meta.tone}>{val === "verified" ? "Verified" : "Untraced"}</Badge>;
             },
-        }),
-        columnHelper.display({
-            id: "measured",
-            header: "Measured Current",
-            cell: () => <span className="text-[11px] text-[var(--text-muted)]">Not connected</span>,
         }),
         columnHelper.display({
             id: "actions",
@@ -290,7 +285,7 @@ export function HouseElectricalPage() {
                     className="flex min-h-[50px] items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3 py-2 text-[13px] text-[var(--text-muted)] sm:min-h-[46px] sm:text-xs"
                 >
                     <span className="font-mono text-[12px] sm:text-[11px]">{slot.position}</span>
-                    <span className="truncate italic">Covered / unverified opening</span>
+                    <span className="truncate italic">Empty / Unused</span>
                 </div>
             );
         }
@@ -336,8 +331,8 @@ export function HouseElectricalPage() {
         <div className="space-y-4 sm:space-y-5">
             <div className="hidden sm:block">
                 <PageHeader
-                    title="Electrical Panel & Circuit Directory"
-                    description="Breaker schedules preserving verbatim panel labels, two-pole geometry, overcurrent ratings, and directory verification status."
+                    title="Breaker Panel"
+                    description="Circuit directory, amperage ratings, and offline-ready breaker map."
                 />
             </div>
 

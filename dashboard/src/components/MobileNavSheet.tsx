@@ -408,7 +408,7 @@ export function MobileNavSheet({
                                         onClick={() => setShowAdvanced((v) => !v)}
                                         className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-xl px-2 text-[12.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                     >
-                                        <span>More &amp; Advanced</span>
+                                        <span>Tools &amp; Admin</span>
                                         {showAdvanced ? (
                                             <ChevronDown className="h-4 w-4" />
                                         ) : (
@@ -416,24 +416,57 @@ export function MobileNavSheet({
                                         )}
                                     </button>
                                     {showAdvanced && (
-                                        <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                                            {secondaryItems.map((item) => {
-                                                const Icon = item.icon;
-                                                const active = isPathActive(item.path);
+                                        <div className="mt-2 space-y-3">
+                                            {[
+                                                {
+                                                    label: "System",
+                                                    ids: [
+                                                        "integrations",
+                                                        "activity",
+                                                        "ai-api",
+                                                        "trust",
+                                                        "runtime",
+                                                        "resources",
+                                                    ],
+                                                },
+                                                {
+                                                    label: "Personal",
+                                                    ids: ["apps", "reader", "lab"],
+                                                },
+                                            ].map((grp) => {
+                                                const grpItems = secondaryItems.filter((i) =>
+                                                    grp.ids.includes(i.id),
+                                                );
+                                                if (grpItems.length === 0) return null;
                                                 return (
-                                                    <Link
-                                                        key={item.id}
-                                                        to={item.path}
-                                                        onClick={closeSheet}
-                                                        className={`flex min-h-[40px] items-center gap-2 rounded-xl px-3 text-[13px] transition-colors ${
-                                                            active
-                                                                ? "sentinel-nav-pill-active font-semibold"
-                                                                : "bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                                                        }`}
-                                                    >
-                                                        <Icon className="h-4 w-4 shrink-0" />
-                                                        <span className="truncate">{item.label}</span>
-                                                    </Link>
+                                                    <div key={grp.label} className="space-y-1.5">
+                                                        <div className="px-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                                            {grp.label}
+                                                        </div>
+                                                        <div className="grid grid-cols-2 gap-1.5">
+                                                            {grpItems.map((item) => {
+                                                                const Icon = item.icon;
+                                                                const active = isPathActive(item.path);
+                                                                return (
+                                                                    <Link
+                                                                        key={item.id}
+                                                                        to={item.path}
+                                                                        onClick={closeSheet}
+                                                                        className={`flex min-h-[40px] items-center gap-2 rounded-xl px-3 text-[13px] transition-colors ${
+                                                                            active
+                                                                                ? "sentinel-nav-pill-active font-semibold"
+                                                                                : "bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                                                        }`}
+                                                                    >
+                                                                        <Icon className="h-4 w-4 shrink-0" />
+                                                                        <span className="truncate">
+                                                                            {item.label}
+                                                                        </span>
+                                                                    </Link>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    </div>
                                                 );
                                             })}
                                         </div>

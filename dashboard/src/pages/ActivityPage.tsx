@@ -263,14 +263,14 @@ export function ActivityPage() {
     });
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5">
+        <div className="mx-auto max-w-5xl space-y-5 pb-8">
             <PageHeader
-                title="Activity & Per-User Audit Log"
-                description="Real-time record of everything each household member and automation does across lights, thermostats, security, and settings."
+                title="Activity Log"
+                description="Recent actions, alerts, and automations across your home."
                 actions={
                     <Link to="/system">
                         <Button size="sm" variant="secondary">
-                            <Users className="h-3.5 w-3.5" /> Manage Users ({users.length})
+                            <Users className="h-3.5 w-3.5" /> Household ({users.length})
                         </Button>
                     </Link>
                 }
@@ -288,7 +288,7 @@ export function ActivityPage() {
                     }`}
                 >
                     <Activity className="h-3.5 w-3.5" />
-                    All Actors ({audit.length})
+                    Everyone ({audit.length})
                 </button>
                 {actorChips.map(([label, count]) => (
                     <button
@@ -322,10 +322,10 @@ export function ActivityPage() {
                         </div>
                         {(
                             [
-                                { id: "user_activity", label: `User Activity (${filteredAudit.length})` },
+                                { id: "user_activity", label: `Activity (${filteredAudit.length})` },
                                 { id: "commands", label: `Commands (${filteredCommands.length})` },
-                                { id: "events", label: `Live Events (${events.length})` },
-                                { id: "audit", label: "Raw Audit" },
+                                { id: "events", label: `Events (${events.length})` },
+                                { id: "audit", label: "Raw Log" },
                             ] as const
                         ).map((t) => (
                             <button

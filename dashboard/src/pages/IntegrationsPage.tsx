@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     CheckCircle2,
@@ -6,6 +6,7 @@ import {
     Lightbulb,
     Network,
     PlugZap,
+    Plus,
     Radar,
     RefreshCw,
     RotateCcw,
@@ -16,7 +17,8 @@ import {
     Wifi,
 } from "lucide-react";
 import { api, sentinelQueries, type DiscoveredNetworkDevice } from "../api/client";
-import { Badge, Button, EmptyState, PageHeader, Section, healthTone } from "../components/ui";
+import { Badge, Button, EmptyState, ModalDialog, PageHeader, Section, healthTone } from "../components/ui";
+import { toast } from "../store/toastStore";
 
 const DEFAULT_NAMES: Record<string, string> = {
     ecobee: "Ecobee Smart Thermostat Premium",
@@ -49,7 +51,6 @@ function categoryIcon(cat: string) {
 
 export function IntegrationsPage() {
     const qc = useQueryClient();
-    const formRef = useRef<HTMLDivElement | null>(null);
 
     const { data: descriptors = [] } = useQuery({
         queryKey: ["integration-descriptors"],
@@ -82,6 +83,8 @@ export function IntegrationsPage() {
     const [lgRegion, setLgRegion] = useState("aic");
     const [formError, setFormError] = useState<string | null>(null);
     const [formSuccess, setFormSuccess] = useState<string | null>(null);
+    const [addOpen, setAddOpen] = useState(false);
+    const [showAlreadyAdded, setShowAlreadyAdded] = useState(false);
     const [matrixOpen, setMatrixOpen] = useState(false);
 
     const invalidateAll = () => {
@@ -103,7 +106,9 @@ export function IntegrationsPage() {
         mutationFn: api.createIntegration,
         onSuccess: (inst) => {
             setFormError(null);
-            setFormSuccess(`Connected "${inst.name}" and synced devices.`);
+            setFormSuccess(null);
+            setAddOpen(false);
+            toast.ok(`Connected "${inst.name}" and synced devices.`);
             setApiKey("");
             setPassword("");
             invalidateAll();
@@ -118,7 +123,9 @@ export function IntegrationsPage() {
         mutationFn: api.pairHapIntegration,
         onSuccess: (inst) => {
             setFormError(null);
-            setFormSuccess(`Paired "${inst.name}" locally via HomeKit HAP-IP!`);
+            setFormSuccess(null);
+            setAddOpen(false);
+            toast.ok(`Paired "${inst.name}" locally via HomeKit.`);
             setHapCode("");
             invalidateAll();
         },
@@ -132,7 +139,9 @@ export function IntegrationsPage() {
         mutationFn: api.pairHueIntegration,
         onSuccess: (inst) => {
             setFormError(null);
-            setFormSuccess(`Paired "${inst.name}" via local Hue Bridge API v2!`);
+            setFormSuccess(null);
+            setAddOpen(false);
+            toast.ok(`Paired "${inst.name}" via local Hue Bridge.`);
             invalidateAll();
         },
         onError: (err) => {
@@ -149,7 +158,9 @@ export function IntegrationsPage() {
             }),
         onSuccess: (inst) => {
             setFormError(null);
-            setFormSuccess(`Connected "${inst.name}" using your UniFi Protect credentials!`);
+            setFormSuccess(null);
+            setAddOpen(false);
+            toast.ok(`Connected "${inst.name}" using UniFi Protect credentials.`);
             invalidateAll();
         },
         onError: (err) => {
@@ -206,7 +217,7 @@ export function IntegrationsPage() {
                 dev.protocol === "shelly_rpc" || dev.protocol === "kasa_local" ? dev.protocol : "kasa_local",
             );
         }
-        formRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        setAddOpen(true);
     };
 
     const hasProtectInstance = instances.some((i) => i.provider_key === "unifi_protect");
@@ -307,24 +318,150 @@ export function IntegrationsPage() {
         });
     };
 
-    const unconfiguredCount = discovered.filter((d) => !d.already_configured).length;
+    const unconfiguredDiscovered = discovered.filter((d) => !d.already_configured);
+    const configuredDiscoveredCount = discovered.length - unconfiguredDiscovered.length;
+    const visibleDiscovered = showAlreadyAdded ? discovered : unconfiguredDiscovered;
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5 pb-8">
+        <div className="mx-auto max-w-5xl space-y-5 pb-8">
             <PageHeader
                 title="Integrations"
                 description="Connected smart home hubs and automatic local network discovery."
+                actions={
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                            setFormError(null);
+                            setFormSuccess(null);
+                            setAddOpen(true);
+                        }}
+                    >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add Integration
+                    </Button>
+                }
             />
 
-            {/* ── Live LAN Auto-Discovery Radar ── */}
+            {/* ── 1. Connected Hubs First ── */}
+            <Section
+                title={`Connected Hubs (${instances.length})`}
+                subtitle="Active local & cloud bridges syncing devices into Sentinel"
+            >
+                {instances.length === 0 ? (
+                    <EmptyState
+                        title="No integrations connected yet"
+                        description="Click Add Integration or set up a discovered device below."
+                        action={
+                            <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
+                                <Plus className="h-3.5 w-3.5" />
+                                Add Integration
+                            </Button>
+                        }
+                    />
+                ) : (
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                        {instances.map((inst) => (
+                            <div key={inst.id} className="py-3 first:pt-0 last:pb-0">
+                                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                    <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                                                {inst.name}
+                                            </span>
+                                            <Badge tone={healthTone(inst.status)}>{inst.status}</Badge>
+                                        </div>
+                                        <div className="mt-0.5 text-xs text-[var(--text-muted)]">
+                                            {(() => {
+                                                const cfg = inst.config_redacted as
+                                                    | Record<string, unknown>
+                                                    | undefined;
+                                                const hostVal =
+                                                    typeof cfg?.host === "string"
+                                                        ? cfg.host
+                                                        : typeof cfg?.bridge_ip === "string"
+                                                          ? cfg.bridge_ip
+                                                          : null;
+                                                return hostVal ? (
+                                                    <span className="mr-2 font-mono">{hostVal} ·</span>
+                                                ) : null;
+                                            })()}
+                                            Synced{" "}
+                                            {inst.last_sync_at
+                                                ? new Date(inst.last_sync_at).toLocaleString()
+                                                : "never"}
+                                            {inst.reconnect_attempts > 0
+                                                ? ` · ${inst.reconnect_attempts} retries`
+                                                : ""}
+                                        </div>
+                                        {inst.last_error && (
+                                            <div className="mt-1 text-xs text-[var(--status-err)]">
+                                                {inst.last_error}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            onClick={() => syncMut.mutate(inst.id)}
+                                            disabled={syncMut.isPending}
+                                        >
+                                            <RefreshCw className="h-3.5 w-3.5" /> Sync
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            onClick={() => restartMut.mutate(inst.id)}
+                                            title="Restart worker"
+                                        >
+                                            <RotateCcw className="h-3.5 w-3.5" />
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            onClick={() =>
+                                                toggleMut.mutate({
+                                                    id: inst.id,
+                                                    enabled: !inst.enabled,
+                                                })
+                                            }
+                                        >
+                                            {inst.enabled ? "Pause" : "Enable"}
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            aria-label={`Delete ${inst.name}`}
+                                            onClick={() => deleteMut.mutate(inst.id)}
+                                            className="text-[var(--text-muted)] hover:text-[var(--status-err)]"
+                                        >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                        </Button>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </Section>
+
+            {/* ── 2. New Devices Found on Local Network ── */}
             <Section
                 title="Discovered on Your Network"
-                subtitle="Automatically finds local HomeKit, Hue, UniFi, Shelly, and Kasa devices"
+                subtitle="Automatically finds local HomeKit, Hue, UniFi, Shelly, and Kasa hubs"
                 actions={
-                    <div className="flex items-center gap-2">
-                        {unconfiguredCount > 0 && <Badge tone="info">{unconfiguredCount} ready to add</Badge>}
+                    <div className="flex flex-wrap items-center gap-2">
+                        {configuredDiscoveredCount > 0 && (
+                            <Button size="sm" variant="ghost" onClick={() => setShowAlreadyAdded((v) => !v)}>
+                                {showAlreadyAdded
+                                    ? "Hide added"
+                                    : `Show added (${configuredDiscoveredCount})`}
+                            </Button>
+                        )}
                         <Button
                             size="sm"
+                            variant="secondary"
                             onClick={() => scanMut.mutate()}
                             disabled={scanMut.isPending || isFetchingDiscovered}
                         >
@@ -333,26 +470,25 @@ export function IntegrationsPage() {
                                     scanMut.isPending || isFetchingDiscovered ? "animate-spin" : ""
                                 }`}
                             />
-                            {scanMut.isPending ? "Scanning LAN…" : "Scan Network"}
+                            {scanMut.isPending ? "Scanning…" : "Scan Network"}
                         </Button>
                     </div>
                 }
             >
-                {discovered.length === 0 ? (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-4 py-3 text-xs text-[var(--text-secondary)]">
-                        <span>
-                            No new LAN devices reported yet. Click <strong>Scan Network</strong> to probe mDNS
-                            & Kasa UDP, or select any provider below to add manually.
-                        </span>
+                {visibleDiscovered.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 px-4 py-4 text-center text-xs text-[var(--text-muted)]">
+                        {configuredDiscoveredCount > 0
+                            ? "All discovered devices on your network are already connected."
+                            : "No new devices detected yet. Tap Scan Network or Add Integration above."}
                     </div>
                 ) : (
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {discovered.map((dev) => {
+                        {visibleDiscovered.map((dev) => {
                             const Icon = categoryIcon(dev.category);
                             return (
                                 <div
                                     key={dev.id}
-                                    className={`flex flex-col justify-between gap-2.5 rounded-[var(--radius-sm)] border p-3.5 transition ${
+                                    className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition ${
                                         dev.already_configured
                                             ? "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 opacity-80"
                                             : "border-[var(--accent)]/35 bg-[var(--bg-subtle)]/55 hover:border-[var(--accent)]"
@@ -381,7 +517,7 @@ export function IntegrationsPage() {
                                                     </span>
                                                 </Badge>
                                             ) : dev.paired_in_homekit === false ? (
-                                                <Badge tone="ok">Ready to Pair</Badge>
+                                                <Badge tone="ok">Ready</Badge>
                                             ) : dev.paired_in_homekit === true ? (
                                                 <Badge tone="warn">In Apple Home</Badge>
                                             ) : (
@@ -393,14 +529,8 @@ export function IntegrationsPage() {
                                                 {[dev.manufacturer, dev.model].filter(Boolean).join(" · ")}
                                             </div>
                                         )}
-                                        <p className="text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                                            {dev.setup_hint}
-                                        </p>
                                     </div>
-                                    <div className="flex items-center justify-between gap-2 pt-1">
-                                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                            {dev.provider_key}
-                                        </span>
+                                    <div className="flex items-center justify-end pt-1">
                                         <Button
                                             size="sm"
                                             variant={dev.already_configured ? "secondary" : "primary"}
@@ -416,521 +546,423 @@ export function IntegrationsPage() {
                 )}
             </Section>
 
-            <div className="grid gap-5 lg:grid-cols-3">
-                <Section title="Configured Instances" className="lg:col-span-2">
-                    {instances.length === 0 ? (
-                        <EmptyState
-                            title="No integrations configured"
-                            description="Pair a discovered device above or configure a provider on the right."
-                        />
-                    ) : (
-                        <div className="divide-y divide-[var(--border-subtle)]">
-                            {instances.map((inst) => (
-                                <div key={inst.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div>
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-                                                    {inst.name}
-                                                </span>
-                                                <Badge tone={healthTone(inst.status)}>{inst.status}</Badge>
-                                                <Badge>{inst.provider_key}</Badge>
-                                            </div>
-                                            <div className="mt-0.5 text-xs text-[var(--text-muted)]">
-                                                {(() => {
-                                                    const cfg = inst.config_redacted as
-                                                        | Record<string, unknown>
-                                                        | undefined;
-                                                    const hostVal =
-                                                        typeof cfg?.host === "string"
-                                                            ? cfg.host
-                                                            : typeof cfg?.bridge_ip === "string"
-                                                              ? cfg.bridge_ip
-                                                              : null;
-                                                    return hostVal ? (
-                                                        <span className="mr-2 font-mono">{hostVal} ·</span>
-                                                    ) : null;
-                                                })()}
-                                                Last sync:{" "}
-                                                {inst.last_sync_at
-                                                    ? new Date(inst.last_sync_at).toLocaleString()
-                                                    : "never"}
-                                                {inst.reconnect_attempts > 0
-                                                    ? ` · ${inst.reconnect_attempts} retries`
-                                                    : ""}
-                                            </div>
-                                            {inst.last_error && (
-                                                <div className="mt-1 text-xs text-[var(--status-err)]">
-                                                    {inst.last_error}
-                                                </div>
-                                            )}
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                            <Button
-                                                size="sm"
-                                                onClick={() => syncMut.mutate(inst.id)}
-                                                disabled={syncMut.isPending}
-                                            >
-                                                <RefreshCw className="h-3.5 w-3.5" /> Sync
-                                            </Button>
-                                            <Button
-                                                size="sm"
-                                                onClick={() => restartMut.mutate(inst.id)}
-                                                title="Restart this integration worker without restarting Sentinel"
-                                            >
-                                                <RotateCcw className="h-3.5 w-3.5" /> Restart
-                                            </Button>
-                                            <Button
-                                                size="sm"
-                                                onClick={() =>
-                                                    toggleMut.mutate({
-                                                        id: inst.id,
-                                                        enabled: !inst.enabled,
-                                                    })
-                                                }
-                                            >
-                                                {inst.enabled ? "Disable" : "Enable"}
-                                            </Button>
-                                            <Button
-                                                size="sm"
-                                                variant="ghost"
-                                                aria-label={`Delete ${inst.name}`}
-                                                onClick={() => deleteMut.mutate(inst.id)}
-                                                className="text-[var(--text-muted)] hover:text-[var(--status-err)]"
-                                            >
-                                                <Trash2 className="h-3.5 w-3.5" />
-                                            </Button>
-                                        </div>
-                                    </div>
-                                </div>
+            {/* ── Add / Pair Integration Modal ── */}
+            <ModalDialog
+                open={addOpen}
+                size="md"
+                onOpenChange={setAddOpen}
+                title="Add Integration"
+                description="Credentials are encrypted at rest inside Sentinel's local vault."
+            >
+                <form onSubmit={handleSubmit} className="space-y-3">
+                    <div>
+                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">Provider</label>
+                        <select
+                            value={selectedProvider}
+                            onChange={(e) => selectProvider(e.target.value)}
+                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                        >
+                            {descriptors.map((d) => (
+                                <option key={d.provider_key} value={d.provider_key}>
+                                    {d.display_name}
+                                </option>
                             ))}
-                        </div>
-                    )}
-                </Section>
+                        </select>
+                    </div>
 
-                <div ref={formRef}>
-                    <Section title="Add & Pair Integration" subtitle="Credentials encrypted at rest">
-                        <form onSubmit={handleSubmit} className="space-y-3">
-                            <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    Provider
-                                </label>
-                                <select
-                                    value={selectedProvider}
-                                    onChange={(e) => selectProvider(e.target.value)}
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
-                                >
-                                    {descriptors.map((d) => (
-                                        <option key={d.provider_key} value={d.provider_key}>
-                                            {d.display_name}
-                                        </option>
-                                    ))}
-                                </select>
+                    <div>
+                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                            Instance Name
+                        </label>
+                        <input
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                        />
+                    </div>
+
+                    {/* ── Ecobee Smart Thermostat Premium (Local HAP-IP) ── */}
+                    {selectedProvider === "ecobee" && (
+                        <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
+                                100% Local HomeKit Pairing (Zero Cloud)
                             </div>
-
+                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                On your Ecobee Premium, open <strong>Menu → Settings → HomeKit</strong> (or
+                                Reset → Disconnect from HomeKit if already in Apple Home) to show its 8-digit
+                                pairing code.
+                            </p>
+                            <div className="grid grid-cols-3 gap-2">
+                                <div className="col-span-2">
+                                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                        Ecobee IP
+                                    </label>
+                                    <input
+                                        value={host}
+                                        onChange={(e) => setHost(e.target.value)}
+                                        placeholder="e.g. 192.168.1.25"
+                                        required
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                        HAP Port
+                                    </label>
+                                    <input
+                                        value={port}
+                                        onChange={(e) => setPort(e.target.value)}
+                                        placeholder="3689"
+                                        required
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
+                            </div>
                             <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    Instance Name
+                                <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                    8-Digit HomeKit Setup Code
                                 </label>
                                 <input
-                                    value={name}
-                                    onChange={(e) => setName(e.target.value)}
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                                    value={hapCode}
+                                    onChange={(e) => setHapCode(e.target.value)}
+                                    placeholder="123-45-678"
+                                    required
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tracking-widest"
                                 />
                             </div>
+                        </div>
+                    )}
 
-                            {/* ── Ecobee Smart Thermostat Premium (Local HAP-IP) ── */}
-                            {selectedProvider === "ecobee" && (
-                                <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
-                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                                        <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
-                                        100% Local HomeKit Pairing (Zero Cloud)
+                    {/* ── Philips Hue Bridge (1-Tap Link Button) ── */}
+                    {selectedProvider === "philips_hue" && (
+                        <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
+                                1-Tap Physical Bridge Pairing
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                Press the round physical <strong>Link button</strong> on top of your Hue
+                                Bridge, then tap <strong>Pair Hue Bridge</strong> within 30 seconds.
+                            </p>
+                            <div>
+                                <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                    Hue Bridge IP
+                                </label>
+                                <input
+                                    value={host}
+                                    onChange={(e) => setHost(e.target.value)}
+                                    placeholder="192.168.1.40"
+                                    required
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                />
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                    Existing Hue API Key (optional — leave blank to pair)
+                                </label>
+                                <input
+                                    type="password"
+                                    value={apiKey}
+                                    onChange={(e) => setApiKey(e.target.value)}
+                                    placeholder="Auto-generated via Link button"
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                />
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ── UniFi Protect & UniFi Network ── */}
+                    {(selectedProvider === "unifi_protect" || selectedProvider === "unifi_network") && (
+                        <>
+                            {selectedProvider === "unifi_network" && hasProtectInstance && (
+                                <div className="rounded-[var(--radius-sm)] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 p-3">
+                                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                        1-Click Connect from UniFi Protect
                                     </div>
-                                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                        On your Ecobee Premium, open{" "}
-                                        <strong>Menu → Settings → HomeKit</strong> (or Reset → Disconnect from
-                                        HomeKit if already in Apple Home) to show its 8-digit pairing code.
+                                    <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                                        Reuse your existing encrypted UniFi OS console credentials server-side
+                                        without re-typing your password.
                                     </p>
-                                    <div className="grid grid-cols-3 gap-2">
-                                        <div className="col-span-2">
-                                            <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                                Ecobee IP
-                                            </label>
-                                            <input
-                                                value={host}
-                                                onChange={(e) => setHost(e.target.value)}
-                                                placeholder="e.g. 192.168.1.25"
-                                                required
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                                HAP Port
-                                            </label>
-                                            <input
-                                                value={port}
-                                                onChange={(e) => setPort(e.target.value)}
-                                                placeholder="3689"
-                                                required
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                            8-Digit HomeKit Setup Code
-                                        </label>
-                                        <input
-                                            value={hapCode}
-                                            onChange={(e) => setHapCode(e.target.value)}
-                                            placeholder="123-45-678"
-                                            required
-                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tracking-widest"
-                                        />
-                                    </div>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="primary"
+                                        className="mt-2"
+                                        disabled={isSubmitting}
+                                        onClick={() => reuseProtectMut.mutate()}
+                                    >
+                                        {reuseProtectMut.isPending
+                                            ? "Connecting UniFi Network…"
+                                            : "Reuse UniFi Protect Credentials"}
+                                    </Button>
                                 </div>
                             )}
-
-                            {/* ── Philips Hue Bridge (1-Tap Link Button) ── */}
-                            {selectedProvider === "philips_hue" && (
-                                <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
-                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                                        <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
-                                        1-Tap Physical Bridge Pairing
-                                    </div>
-                                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                        Press the round physical <strong>Link button</strong> on top of your
-                                        Hue Bridge, then tap <strong>Pair Hue Bridge</strong> within 30
-                                        seconds.
-                                    </p>
-                                    <div>
-                                        <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                            Hue Bridge IP
-                                        </label>
-                                        <input
-                                            value={host}
-                                            onChange={(e) => setHost(e.target.value)}
-                                            placeholder="192.168.1.40"
-                                            required
-                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                            Existing Hue API Key (optional — leave blank to pair)
-                                        </label>
-                                        <input
-                                            type="password"
-                                            value={apiKey}
-                                            onChange={(e) => setApiKey(e.target.value)}
-                                            placeholder="Auto-generated via Link button"
-                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                        />
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* ── UniFi Protect & UniFi Network ── */}
-                            {(selectedProvider === "unifi_protect" ||
-                                selectedProvider === "unifi_network") && (
-                                <>
-                                    {selectedProvider === "unifi_network" && hasProtectInstance && (
-                                        <div className="rounded-[var(--radius-sm)] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 p-3">
-                                            <div className="text-xs font-semibold text-[var(--text-primary)]">
-                                                1-Click Connect from UniFi Protect
-                                            </div>
-                                            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                                                Reuse your existing encrypted UniFi OS console credentials
-                                                server-side without re-typing your password.
-                                            </p>
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="primary"
-                                                className="mt-2"
-                                                disabled={isSubmitting}
-                                                onClick={() => reuseProtectMut.mutate()}
-                                            >
-                                                {reuseProtectMut.isPending
-                                                    ? "Connecting UniFi Network…"
-                                                    : "Reuse UniFi Protect Credentials"}
-                                            </Button>
-                                        </div>
-                                    )}
-                                    <div>
-                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            UniFi OS Console Host / IP
-                                        </label>
-                                        <input
-                                            value={host}
-                                            onChange={(e) => setHost(e.target.value)}
-                                            placeholder="192.168.1.1"
-                                            required
-                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                        />
-                                    </div>
-                                    {selectedProvider === "unifi_network" && (
-                                        <div>
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Site Name
-                                            </label>
-                                            <input
-                                                value={site}
-                                                onChange={(e) => setSite(e.target.value)}
-                                                placeholder="default"
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                    )}
-                                    <div>
-                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            Authentication Method
-                                        </label>
-                                        <select
-                                            value={protectAuthMode}
-                                            onChange={(e) =>
-                                                setProtectAuthMode(
-                                                    e.target.value as "local_login" | "api_key",
-                                                )
-                                            }
-                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
-                                        >
-                                            <option value="local_login">
-                                                Local UniFi OS Username & Password (Recommended)
-                                            </option>
-                                            <option value="api_key">
-                                                Local Integration API Key (X-API-Key)
-                                            </option>
-                                        </select>
-                                    </div>
-                                    {protectAuthMode === "local_login" ? (
-                                        <>
-                                            <div>
-                                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                    Local Admin Username
-                                                </label>
-                                                <input
-                                                    value={username}
-                                                    onChange={(e) => setUsername(e.target.value)}
-                                                    placeholder="sentinel"
-                                                    required
-                                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                    Local Admin Password
-                                                </label>
-                                                <input
-                                                    type="password"
-                                                    value={password}
-                                                    onChange={(e) => setPassword(e.target.value)}
-                                                    required
-                                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                                />
-                                            </div>
-                                        </>
-                                    ) : (
-                                        <div>
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Local Integration API Key (X-API-Key)
-                                            </label>
-                                            <input
-                                                type="password"
-                                                value={apiKey}
-                                                onChange={(e) => setApiKey(e.target.value)}
-                                                required
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                    )}
-                                    <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                                        <input
-                                            type="checkbox"
-                                            checked={acceptInvalidCerts}
-                                            onChange={(e) => setAcceptInvalidCerts(e.target.checked)}
-                                        />
-                                        Accept self-signed local controller TLS certificate
+                            <div>
+                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                    UniFi OS Console Host / IP
+                                </label>
+                                <input
+                                    value={host}
+                                    onChange={(e) => setHost(e.target.value)}
+                                    placeholder="192.168.1.1"
+                                    required
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                />
+                            </div>
+                            {selectedProvider === "unifi_network" && (
+                                <div>
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Site Name
                                     </label>
-                                </>
+                                    <input
+                                        value={site}
+                                        onChange={(e) => setSite(e.target.value)}
+                                        placeholder="default"
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
                             )}
-
-                            {/* ── Smart Outlets (Kasa / Shelly) ── */}
-                            {selectedProvider === "smart_outlets" && (
+                            <div>
+                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                    Authentication Method
+                                </label>
+                                <select
+                                    value={protectAuthMode}
+                                    onChange={(e) =>
+                                        setProtectAuthMode(e.target.value as "local_login" | "api_key")
+                                    }
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                                >
+                                    <option value="local_login">
+                                        Local UniFi OS Username & Password (Recommended)
+                                    </option>
+                                    <option value="api_key">Local Integration API Key (X-API-Key)</option>
+                                </select>
+                            </div>
+                            {protectAuthMode === "local_login" ? (
                                 <>
                                     <div>
                                         <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            Local Protocol
-                                        </label>
-                                        <select
-                                            value={outletProtocol}
-                                            onChange={(e) => {
-                                                setOutletProtocol(e.target.value);
-                                                setPort(e.target.value === "kasa_local" ? "9999" : "80");
-                                            }}
-                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
-                                        >
-                                            <option value="kasa_local">TP-Link Kasa (Local TCP 9999)</option>
-                                            <option value="shelly_rpc">
-                                                Shelly Gen2 / Gen3 (Local HTTP RPC)
-                                            </option>
-                                            <option value="shelly_gen1">Shelly Gen1 (Local HTTP)</option>
-                                        </select>
-                                    </div>
-                                    <div className="grid grid-cols-3 gap-2">
-                                        <div className="col-span-2">
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Outlet IP Address
-                                            </label>
-                                            <input
-                                                value={host}
-                                                onChange={(e) => setHost(e.target.value)}
-                                                placeholder="192.168.1.75"
-                                                required
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Port
-                                            </label>
-                                            <input
-                                                value={port}
-                                                onChange={(e) => setPort(e.target.value)}
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                    </div>
-                                </>
-                            )}
-
-                            {/* ── Bosch Home Connect ── */}
-                            {selectedProvider === "bosch_home_connect" && (
-                                <>
-                                    <div>
-                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            OAuth2 Access Token
+                                            Local Admin Username
                                         </label>
                                         <input
-                                            type="password"
-                                            value={apiKey}
-                                            onChange={(e) => setApiKey(e.target.value)}
+                                            value={username}
+                                            onChange={(e) => setUsername(e.target.value)}
+                                            placeholder="sentinel"
                                             required
                                             className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                         />
                                     </div>
                                     <div>
                                         <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            Refresh Token (optional)
+                                            Local Admin Password
                                         </label>
                                         <input
                                             type="password"
-                                            value={boschRefreshToken}
-                                            onChange={(e) => setBoschRefreshToken(e.target.value)}
-                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                        />
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Client ID (opt)
-                                            </label>
-                                            <input
-                                                value={boschClientId}
-                                                onChange={(e) => setBoschClientId(e.target.value)}
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Client Secret (opt)
-                                            </label>
-                                            <input
-                                                type="password"
-                                                value={boschClientSecret}
-                                                onChange={(e) => setBoschClientSecret(e.target.value)}
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                    </div>
-                                </>
-                            )}
-
-                            {/* ── LG ThinQ Connect ── */}
-                            {selectedProvider === "lg_thinq" && (
-                                <>
-                                    <div>
-                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            LG ThinQ Personal Access Token (PAT)
-                                        </label>
-                                        <input
-                                            type="password"
-                                            value={apiKey}
-                                            onChange={(e) => setApiKey(e.target.value)}
-                                            placeholder="From connect-pat.lgthinq.com"
+                                            value={password}
+                                            onChange={(e) => setPassword(e.target.value)}
                                             required
                                             className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                         />
                                     </div>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Country
-                                            </label>
-                                            <input
-                                                value={lgCountry}
-                                                onChange={(e) => setLgCountry(e.target.value)}
-                                                placeholder="US"
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                                Region
-                                            </label>
-                                            <select
-                                                value={lgRegion}
-                                                onChange={(e) => setLgRegion(e.target.value)}
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
-                                            >
-                                                <option value="aic">Americas (aic)</option>
-                                                <option value="eic">Europe (eic)</option>
-                                                <option value="kic">Korea (kic)</option>
-                                            </select>
-                                        </div>
-                                    </div>
                                 </>
-                            )}
-
-                            {formError && (
-                                <div className="rounded bg-[var(--status-err-bg)] px-2.5 py-2 text-xs text-[var(--status-err)]">
-                                    {formError}
+                            ) : (
+                                <div>
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Local Integration API Key (X-API-Key)
+                                    </label>
+                                    <input
+                                        type="password"
+                                        value={apiKey}
+                                        onChange={(e) => setApiKey(e.target.value)}
+                                        required
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
                                 </div>
                             )}
-                            {formSuccess && (
-                                <div className="rounded bg-[var(--status-ok-bg)] px-2.5 py-2 text-xs text-[var(--status-ok)]">
-                                    {formSuccess}
-                                </div>
-                            )}
+                            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                <input
+                                    type="checkbox"
+                                    checked={acceptInvalidCerts}
+                                    onChange={(e) => setAcceptInvalidCerts(e.target.checked)}
+                                />
+                                Accept self-signed local controller TLS certificate
+                            </label>
+                        </>
+                    )}
 
-                            <Button type="submit" variant="primary" size="sm" disabled={isSubmitting}>
-                                {selectedProvider === "ecobee"
-                                    ? pairHapMut.isPending
-                                        ? "Pairing via HAP-IP…"
-                                        : "Pair Ecobee Locally"
-                                    : selectedProvider === "philips_hue" && !apiKey.trim()
-                                      ? pairHueMut.isPending
-                                          ? "Contacting Hue Bridge…"
-                                          : "Pair Hue Bridge"
-                                      : createMut.isPending
-                                        ? "Connecting…"
-                                        : "Configure Integration"}
-                            </Button>
-                        </form>
-                    </Section>
-                </div>
-            </div>
+                    {/* ── Smart Outlets (Kasa / Shelly) ── */}
+                    {selectedProvider === "smart_outlets" && (
+                        <>
+                            <div>
+                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                    Local Protocol
+                                </label>
+                                <select
+                                    value={outletProtocol}
+                                    onChange={(e) => {
+                                        setOutletProtocol(e.target.value);
+                                        setPort(e.target.value === "kasa_local" ? "9999" : "80");
+                                    }}
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                                >
+                                    <option value="kasa_local">TP-Link Kasa (Local TCP 9999)</option>
+                                    <option value="shelly_rpc">Shelly Gen2 / Gen3 (Local HTTP RPC)</option>
+                                    <option value="shelly_gen1">Shelly Gen1 (Local HTTP)</option>
+                                </select>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                                <div className="col-span-2">
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Outlet IP Address
+                                    </label>
+                                    <input
+                                        value={host}
+                                        onChange={(e) => setHost(e.target.value)}
+                                        placeholder="192.168.1.75"
+                                        required
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Port
+                                    </label>
+                                    <input
+                                        value={port}
+                                        onChange={(e) => setPort(e.target.value)}
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
+                            </div>
+                        </>
+                    )}
+
+                    {/* ── Bosch Home Connect ── */}
+                    {selectedProvider === "bosch_home_connect" && (
+                        <>
+                            <div>
+                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                    OAuth2 Access Token
+                                </label>
+                                <input
+                                    type="password"
+                                    value={apiKey}
+                                    onChange={(e) => setApiKey(e.target.value)}
+                                    required
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                />
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                    Refresh Token (optional)
+                                </label>
+                                <input
+                                    type="password"
+                                    value={boschRefreshToken}
+                                    onChange={(e) => setBoschRefreshToken(e.target.value)}
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Client ID (opt)
+                                    </label>
+                                    <input
+                                        value={boschClientId}
+                                        onChange={(e) => setBoschClientId(e.target.value)}
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Client Secret (opt)
+                                    </label>
+                                    <input
+                                        type="password"
+                                        value={boschClientSecret}
+                                        onChange={(e) => setBoschClientSecret(e.target.value)}
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
+                            </div>
+                        </>
+                    )}
+
+                    {/* ── LG ThinQ Connect ── */}
+                    {selectedProvider === "lg_thinq" && (
+                        <>
+                            <div>
+                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                    LG ThinQ Personal Access Token (PAT)
+                                </label>
+                                <input
+                                    type="password"
+                                    value={apiKey}
+                                    onChange={(e) => setApiKey(e.target.value)}
+                                    placeholder="From connect-pat.lgthinq.com"
+                                    required
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Country
+                                    </label>
+                                    <input
+                                        value={lgCountry}
+                                        onChange={(e) => setLgCountry(e.target.value)}
+                                        placeholder="US"
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                        Region
+                                    </label>
+                                    <select
+                                        value={lgRegion}
+                                        onChange={(e) => setLgRegion(e.target.value)}
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                                    >
+                                        <option value="aic">Americas (aic)</option>
+                                        <option value="eic">Europe (eic)</option>
+                                        <option value="kic">Korea (kic)</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </>
+                    )}
+
+                    {formError && (
+                        <div className="rounded bg-[var(--status-err-bg)] px-2.5 py-2 text-xs text-[var(--status-err)]">
+                            {formError}
+                        </div>
+                    )}
+                    {formSuccess && (
+                        <div className="rounded bg-[var(--status-ok-bg)] px-2.5 py-2 text-xs text-[var(--status-ok)]">
+                            {formSuccess}
+                        </div>
+                    )}
+
+                    <Button type="submit" variant="primary" size="sm" disabled={isSubmitting}>
+                        {selectedProvider === "ecobee"
+                            ? pairHapMut.isPending
+                                ? "Pairing via HAP-IP…"
+                                : "Pair Ecobee Locally"
+                            : selectedProvider === "philips_hue" && !apiKey.trim()
+                              ? pairHueMut.isPending
+                                  ? "Contacting Hue Bridge…"
+                                  : "Pair Hue Bridge"
+                              : createMut.isPending
+                                ? "Connecting…"
+                                : "Configure Integration"}
+                    </Button>
+                </form>
+            </ModalDialog>
 
             {/* Collapsible Supported Providers Reference */}
             <section className="sentinel-surface-card overflow-hidden rounded-2xl">

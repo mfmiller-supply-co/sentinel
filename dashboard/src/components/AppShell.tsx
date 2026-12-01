@@ -507,7 +507,7 @@ export function AppShell({
                                                     onClick={toggleSystemNav}
                                                     className="flex min-h-[34px] w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                                 >
-                                                    <span>More &amp; Advanced</span>
+                                                    <span>Tools &amp; Admin</span>
                                                     {systemNavExpanded || onSecondaryRoute ? (
                                                         <ChevronDown className="h-3.5 w-3.5" />
                                                     ) : (
@@ -516,25 +516,54 @@ export function AppShell({
                                                 </button>
 
                                                 {(systemNavExpanded || onSecondaryRoute) && (
-                                                    <div className="mt-1 space-y-0.5">
-                                                        {secondaryItems.map((item) => {
-                                                            const Icon = item.icon;
-                                                            const active = isItemActive(item);
+                                                    <div className="mt-1 space-y-2.5">
+                                                        {[
+                                                            {
+                                                                label: "System",
+                                                                ids: [
+                                                                    "integrations",
+                                                                    "activity",
+                                                                    "ai-api",
+                                                                    "trust",
+                                                                    "runtime",
+                                                                    "resources",
+                                                                ],
+                                                            },
+                                                            {
+                                                                label: "Personal",
+                                                                ids: ["apps", "reader", "lab"],
+                                                            },
+                                                        ].map((grp) => {
+                                                            const grpItems = secondaryItems.filter((i) =>
+                                                                grp.ids.includes(i.id),
+                                                            );
+                                                            if (grpItems.length === 0) return null;
                                                             return (
-                                                                <Link
-                                                                    key={item.id}
-                                                                    to={item.path}
-                                                                    className={`flex min-h-[34px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
-                                                                        active
-                                                                            ? "sentinel-nav-pill-active font-semibold"
-                                                                            : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                                                    }`}
-                                                                >
-                                                                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                                                                    <span className="truncate">
-                                                                        {item.label}
-                                                                    </span>
-                                                                </Link>
+                                                                <div key={grp.label} className="space-y-0.5">
+                                                                    <div className="px-2.5 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]/75">
+                                                                        {grp.label}
+                                                                    </div>
+                                                                    {grpItems.map((item) => {
+                                                                        const Icon = item.icon;
+                                                                        const active = isItemActive(item);
+                                                                        return (
+                                                                            <Link
+                                                                                key={item.id}
+                                                                                to={item.path}
+                                                                                className={`flex min-h-[34px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                                                                                    active
+                                                                                        ? "sentinel-nav-pill-active font-semibold"
+                                                                                        : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                                                }`}
+                                                                            >
+                                                                                <Icon className="h-3.5 w-3.5 shrink-0" />
+                                                                                <span className="truncate">
+                                                                                    {item.label}
+                                                                                </span>
+                                                                            </Link>
+                                                                        );
+                                                                    })}
+                                                                </div>
                                                             );
                                                         })}
                                                     </div>
