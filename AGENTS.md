@@ -1,5 +1,7 @@
 # AGENTS.md — Sentinel Household Control Plane
 
+> **Setting up or deploying Sentinel for a user?** Follow **[AGENT_SETUP.md](AGENT_SETUP.md)** — it contains the complete host-detection, port-configuration, Docker/systemd/macOS install, and verification playbook.
+
 Architectural invariants, engineering conventions, and verification commands for human and AI contributors.
 
 ## Product Positioning Invariant

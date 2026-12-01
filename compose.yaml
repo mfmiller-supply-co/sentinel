@@ -14,17 +14,17 @@ services:
     # Running on macOS / Windows Docker Desktop? Comment out `network_mode: host` and uncomment `ports:` below.
     network_mode: host
     # ports:
-    #   - "8443:8443"
-    #   - "51827:51827"
+    #   - "${SENTINEL_PORT:-8443}:${SENTINEL_PORT:-8443}"
+    #   - "${SENTINEL_HOMEKIT_PORT:-51827}:${SENTINEL_HOMEKIT_PORT:-51827}"
 
     environment:
-      SENTINEL_BIND: "0.0.0.0:8443"
+      SENTINEL_BIND_HOST: "${SENTINEL_BIND_HOST:-0.0.0.0}"
+      SENTINEL_PORT: "${SENTINEL_PORT:-8443}"
       SENTINEL_DATA_DIR: "/data"
-      SENTINEL_LOG_LEVEL: "info"
-      SENTINEL_HOMEKIT_ENABLED: "true"
-      SENTINEL_HOMEKIT_BRIDGE_NAME: "Sentinel Bridge"
-      SENTINEL_HOMEKIT_PORT: "51827"
-      # Set your local timezone (e.g. America/New_York, America/Chicago, America/Los_Angeles, Europe/London)
+      SENTINEL_LOG_LEVEL: "${SENTINEL_LOG_LEVEL:-info}"
+      SENTINEL_HOMEKIT_ENABLED: "${SENTINEL_HOMEKIT_ENABLED:-true}"
+      SENTINEL_HOMEKIT_BRIDGE_NAME: "${SENTINEL_HOMEKIT_BRIDGE_NAME:-Sentinel Bridge}"
+      SENTINEL_HOMEKIT_PORT: "${SENTINEL_HOMEKIT_PORT:-51827}"
       TZ: "${TZ:-UTC}"
       # Optional: mount a read-only folder of house equipment photos
       # SENTINEL_HOUSE_NAS_PHOTO_ROOT: "/nas-photos"

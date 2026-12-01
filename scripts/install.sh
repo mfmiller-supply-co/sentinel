@@ -7,13 +7,19 @@ set -euo pipefail
 #   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo bash
 #
 # Optional environment overrides:
+#   SENTINEL_PORT=9000             (defaults to 8443)
+#   SENTINEL_BIND_HOST=0.0.0.0     (defaults to 0.0.0.0)
+#   SENTINEL_BIND=0.0.0.0:9000     (optional full host:port override)
+#   SENTINEL_HOMEKIT_PORT=51827    (defaults to 51827)
 #   SENTINEL_VERSION=v0.1.0        (defaults to latest GitHub release)
-#   SENTINEL_BIND=0.0.0.0:8443     (defaults to 0.0.0.0:8443)
 #   SENTINEL_DATA_DIR=/var/lib/sentinel
 
 REPO="${SENTINEL_REPO:-thesandybridge/sentinel}"
 VERSION="${SENTINEL_VERSION:-latest}"
-BIND_ADDR="${SENTINEL_BIND:-0.0.0.0:8443}"
+BIND_HOST="${SENTINEL_BIND_HOST:-0.0.0.0}"
+PORT="${SENTINEL_PORT:-8443}"
+BIND_ADDR="${SENTINEL_BIND:-${BIND_HOST}:${PORT}}"
+HOMEKIT_PORT="${SENTINEL_HOMEKIT_PORT:-51827}"
 DATA_DIR="${SENTINEL_DATA_DIR:-/var/lib/sentinel}"
 CONFIG_DIR="/etc/sentinel"
 BIN_PATH="/usr/local/bin/sentinel"
@@ -99,6 +105,7 @@ if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
 
 [server]
 bind_addr = "${BIND_ADDR}"
+port = ${BIND_ADDR##*:}
 data_dir = "${DATA_DIR}"
 log_format = "human"
 log_level = "info"
@@ -118,7 +125,7 @@ max_concurrent_requests = 128
 [homekit]
 enabled = true
 bridge_name = "Sentinel Bridge"
-port = 51827
+port = ${HOMEKIT_PORT}
 mdns_enabled = true
 ffmpeg_path = "ffmpeg"
 

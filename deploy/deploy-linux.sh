@@ -75,5 +75,6 @@ $SUDO systemctl restart sentinel.service
 REMOTE_EOF
 
 echo "==> [4/4] Verifying Sentinel health on $TARGET..."
-ssh "$TARGET" 'systemctl is-active sentinel.service && curl -sf http://127.0.0.1:8443/api/v1/health; echo ""'
-echo "Sentinel deployed cleanly to $TARGET."
+PORT="${BIND_ADDR##*:}"
+ssh "$TARGET" "systemctl is-active sentinel.service && curl -sf http://127.0.0.1:${PORT}/api/v1/health; echo ''"
+echo "Sentinel deployed cleanly to $TARGET (port ${PORT})."

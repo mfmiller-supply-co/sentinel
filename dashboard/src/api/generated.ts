@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/impersonate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_auth_impersonate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -46,6 +62,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["post_auth_logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_auth_profile"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -212,6 +244,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/discovery/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_discovered_devices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/discovery/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["trigger_discovery_scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -334,6 +398,38 @@ export interface paths {
         get: operations["list_integration_descriptors"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/hap/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pair_hap_integration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/hue/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pair_hue_integration"];
         delete?: never;
         options?: never;
         head?: never;
@@ -484,6 +580,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_roles"];
+        put?: never;
+        post: operations["create_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/roles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_role"];
+        post?: never;
+        delete: operations["delete_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runtime/integrations/{id}/restart": {
         parameters: {
             query?: never;
@@ -628,6 +756,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_users"];
+        put?: never;
+        post: operations["create_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reset_user_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_user_profile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_user_role"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -682,14 +890,27 @@ export interface components {
             username: string;
         };
         AuthSessionInfo: {
+            allowed_sections: string[];
+            avatar_data_url?: string | null;
+            can_impersonate: boolean;
             csrf_token: string;
+            display_name?: string | null;
             /** Format: date-time */
             expires_at: string;
+            impersonating_role_id?: string | null;
+            impersonating_role_name?: string | null;
+            real_role_id: string;
+            real_role_name: string;
+            role_color: string;
+            role_id: string;
+            role_name: string;
             scopes: components["schemas"]["PermissionScope"][];
+            user_id: components["schemas"]["ActorId"];
             username: string;
         };
         AuthStatusResponse: {
             authenticated: boolean;
+            has_passkeys: boolean;
             session?: components["schemas"]["AuthSessionInfo"] | null;
             setup_required: boolean;
         };
@@ -712,9 +933,16 @@ export interface components {
             /** @enum {string} */
             type: "resource_state_equals";
         } | {
-            /** @description 24-hour UTC or local HH:MM window end. */
+            field: string;
+            op: components["schemas"]["CompareOp"];
+            resource_id: components["schemas"]["ResourceId"];
+            /** @enum {string} */
+            type: "resource_state_compare";
+            value: unknown;
+        } | {
+            /** @description 24-hour local HH:MM window end. */
             end_hhmm: string;
-            /** @description 24-hour UTC or local HH:MM window start. */
+            /** @description 24-hour local HH:MM window start. */
             start_hhmm: string;
             /** @enum {string} */
             type: "time_window";
@@ -796,7 +1024,7 @@ export interface components {
             supported_events: string[];
         };
         /** @enum {string} */
-        CapabilityKind: "switchable" | "dimmable" | "streamable" | "recordable" | "motion_sensing" | "occupancy_sensing" | "temperature_sensing" | "humidity_sensing" | "light_sensing" | "contact_sensing" | "doorbell" | "two_way_audio" | "energy_monitoring" | "restartable" | "health_reporting" | "network_connectivity" | "battery_monitoring" | "storage_monitoring" | "floodlight" | "chime";
+        CapabilityKind: "switchable" | "dimmable" | "color_control" | "color_temp_control" | "scene_activatable" | "climate_control" | "air_quality_sensing" | "appliance_control" | "streamable" | "recordable" | "motion_sensing" | "occupancy_sensing" | "temperature_sensing" | "humidity_sensing" | "light_sensing" | "contact_sensing" | "doorbell" | "two_way_audio" | "energy_monitoring" | "restartable" | "health_reporting" | "network_connectivity" | "battery_monitoring" | "storage_monitoring" | "floodlight" | "chime";
         CommandDescriptor: {
             /** Format: int64 */
             default_timeout_ms: number;
@@ -845,6 +1073,8 @@ export interface components {
         };
         /** @enum {string} */
         CommandStatus: "accepted" | "queued" | "executing" | "awaiting_confirmation" | "succeeded" | "confirmed" | "failed" | "cancelled" | "timed_out" | "confirmation_required";
+        /** @enum {string} */
+        CompareOp: "eq" | "neq" | "gt" | "gte" | "lt" | "lte";
         /**
          * Format: uuid
          * @description Correlation identifier linking requests, commands, and events.
@@ -874,6 +1104,11 @@ export interface components {
             name: string;
             scopes: components["schemas"]["PermissionScope"][];
         };
+        CreateUserRequest: {
+            password: string;
+            role_id?: string | null;
+            username: string;
+        };
         CreatedToken: {
             /** @description Returned only once at creation time. */
             plaintext_token: string;
@@ -885,6 +1120,38 @@ export interface components {
             integrity: string;
             journal_mode: string;
             path: string;
+        };
+        /**
+         * @description A real device or bridge automatically discovered on the local household network
+         *     via mDNS/DNS-SD (`_hap._tcp`, `_hue._tcp`, `_shelly._tcp`, etc.) or local UDP broadcast.
+         */
+        DiscoveredNetworkDevice: {
+            already_configured: boolean;
+            category: string;
+            display_name: string;
+            /** Format: date-time */
+            first_seen_at: string;
+            host: string;
+            id: string;
+            /** Format: date-time */
+            last_seen_at: string;
+            manufacturer?: string | null;
+            mdns_type?: string | null;
+            model?: string | null;
+            /**
+             * @description For HomeKit (`_hap._tcp`) accessories: `Some(true)` means paired to an existing controller
+             *     (`sf=0`); `Some(false)` means ready for direct HAP pairing (`sf=1`).
+             */
+            paired_in_homekit?: boolean | null;
+            /** Format: int32 */
+            port: number;
+            protocol: string;
+            provider_key: string;
+            setup_flow: string;
+            setup_hint: string;
+            txt_records?: {
+                [key: string]: string;
+            };
         };
         DomainEvent: {
             causation_id?: components["schemas"]["EventId"] | null;
@@ -973,6 +1240,9 @@ export interface components {
             setup_hash: string;
             setup_uri: string;
         };
+        ImpersonateRoleRequest: {
+            role_id?: string | null;
+        };
         /**
          * @description Self-describing metadata for an integration provider, including Sentinel's
          *     Apple Home positioning, network connectivity requirements, and vendor-app disclosures.
@@ -1054,6 +1324,18 @@ export interface components {
             purpose: string;
             target: string;
         };
+        PairHapIntegrationRequest: {
+            host: string;
+            name?: string | null;
+            /** Format: int32 */
+            port: number;
+            provider_key?: string | null;
+            setup_code: string;
+        };
+        PairHueIntegrationRequest: {
+            host: string;
+            name?: string | null;
+        };
         /** @enum {string} */
         PermissionScope: "observe" | "control" | "security" | "admin";
         Relationship: {
@@ -1112,7 +1394,22 @@ export interface components {
          */
         ResourceId: string;
         /** @enum {string} */
-        ResourceKind: "physical_device" | "camera" | "doorbell" | "sensor" | "floodlight" | "chime" | "switch" | "network_interface" | "virtual_machine" | "storage_volume" | "household_service" | "automation" | "logical_group" | "software_resource";
+        ResourceKind: "physical_device" | "camera" | "doorbell" | "sensor" | "floodlight" | "chime" | "switch" | "thermostat" | "light" | "light_group" | "appliance" | "outlet" | "network_device" | "network_interface" | "virtual_machine" | "storage_volume" | "household_service" | "automation" | "logical_group" | "software_resource";
+        RoleSummary: {
+            allowed_sections: string[];
+            color: string;
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            id: string;
+            is_system: boolean;
+            name: string;
+            scopes: components["schemas"]["PermissionScope"][];
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int64 */
+            user_count: number;
+        };
         RuntimeErrorEntry: {
             message: string;
             source: string;
@@ -1143,6 +1440,14 @@ export interface components {
             /** Format: int64 */
             uptime_seconds: number;
             version: string;
+        };
+        SaveRoleRequest: {
+            allowed_sections: string[];
+            color?: string;
+            description?: string;
+            id?: string | null;
+            name: string;
+            scopes: components["schemas"]["PermissionScope"][];
         };
         SecurityPosture: {
             active_tokens: number;
@@ -1239,6 +1544,34 @@ export interface components {
          * @enum {string}
          */
         TrustState: "discovered" | "identified" | "enrolled" | "authorized" | "restricted" | "quarantined" | "revoked";
+        UpdateUserPasswordRequest: {
+            password: string;
+        };
+        UpdateUserProfileRequest: {
+            /** @description `None` keeps existing avatar; `Some("")` removes it; `Some("data:image/...")` sets it. */
+            avatar_data_url?: string | null;
+            display_name?: string | null;
+            username?: string | null;
+        };
+        UpdateUserRoleRequest: {
+            role_id: string;
+        };
+        UserAccountSummary: {
+            /** Format: int64 */
+            active_sessions: number;
+            avatar_data_url?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            display_name?: string | null;
+            id: components["schemas"]["ActorId"];
+            is_current_user: boolean;
+            role_color: string;
+            role_id: string;
+            role_name: string;
+            /** Format: date-time */
+            updated_at: string;
+            username: string;
+        };
         /** @description Versioned bidirectional WebSocket protocol: Client -> Sentinel Runtime. */
         WsClientMessage: {
             /** Format: int64 */
@@ -1401,6 +1734,29 @@ export interface operations {
             };
         };
     };
+    post_auth_impersonate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImpersonateRoleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthSessionInfo"];
+                };
+            };
+        };
+    };
     post_auth_login: {
         parameters: {
             query?: never;
@@ -1438,6 +1794,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    put_auth_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserProfileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthSessionInfo"];
+                };
             };
         };
     };
@@ -1674,6 +2053,44 @@ export interface operations {
             };
         };
     };
+    list_discovered_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveredNetworkDevice"][];
+                };
+            };
+        };
+    };
+    trigger_discovery_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveredNetworkDevice"][];
+                };
+            };
+        };
+    };
     list_events: {
         parameters: {
             query?: never;
@@ -1845,6 +2262,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IntegrationDescriptor"][];
+                };
+            };
+        };
+    };
+    pair_hap_integration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairHapIntegrationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationInstance"];
+                };
+            };
+        };
+    };
+    pair_hue_integration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairHueIntegrationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationInstance"];
                 };
             };
         };
@@ -2058,6 +2521,92 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Resource"];
                 };
+            };
+        };
+    };
+    list_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleSummary"][];
+                };
+            };
+        };
+    };
+    create_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveRoleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleSummary"];
+                };
+            };
+        };
+    };
+    update_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveRoleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleSummary"];
+                };
+            };
+        };
+    };
+    delete_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -2275,6 +2824,140 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserAccountSummary"][];
+                };
+            };
+        };
+    };
+    create_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserAccountSummary"];
+                };
+            };
+        };
+    };
+    delete_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ActorId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reset_user_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ActorId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserPasswordRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_user_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ActorId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserProfileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserAccountSummary"];
+                };
+            };
+        };
+    };
+    update_user_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ActorId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRoleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserAccountSummary"];
+                };
             };
         };
     };

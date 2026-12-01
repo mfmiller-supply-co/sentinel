@@ -3,8 +3,10 @@
 [server]
 # Localhost by default for security; set to "0.0.0.0:8443" for authenticated LAN exposure.
 bind_addr = "127.0.0.1:8443"
+# Optional port override (or pass --port / SENTINEL_PORT=9000 to change just the port).
+# port = 8443
 data_dir = "/var/lib/sentinel"
-log_format = "json" # "human" or "json"
+log_format = "human" # "human" or "json"
 log_level = "info"
 
 [storage]
@@ -17,7 +19,7 @@ audit_retention_days = 180
 [security]
 # Master encryption key file (auto-generated with 0600 permissions if absent)
 master_key_file = "/var/lib/sentinel/master.key"
-session_ttl_hours = 24
+session_ttl_hours = 720
 max_concurrent_requests = 128
 
 [homekit]

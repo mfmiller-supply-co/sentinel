@@ -25,15 +25,46 @@ pub struct Cli {
 pub enum CliCommand {
     /// Run the Sentinel daemon (HTTP API, embedded dashboard, HomeKit bridge, runtime supervisor, MCP HTTP).
     Serve {
-        /// Override HTTP bind address (defaults to 127.0.0.1:8443).
+        /// Override full HTTP bind address (e.g. 0.0.0.0:8443 or 127.0.0.1:9000).
         #[arg(long, env = "SENTINEL_BIND")]
         bind: Option<String>,
+        /// Override just the HTTP/UI port while keeping the configured bind host (e.g. --port 9000).
+        #[arg(short = 'p', long, env = "SENTINEL_PORT")]
+        port: Option<u16>,
         /// Seed deterministic mock household spaces, infrastructure, and devices for local development.
         #[arg(long)]
         dev_seed: bool,
         /// Optional initial dev admin password (used only with --dev-seed when no admin exists).
         #[arg(long, default_value = "sentinel-dev")]
         dev_admin_password: String,
+    },
+    /// Generate a clean Sentinel TOML configuration file (great for scripted & AI-agent setups).
+    Init {
+        /// Output path for the generated config.toml (use '-' to print to stdout).
+        #[arg(short = 'o', long, default_value = "sentinel.toml")]
+        output: PathBuf,
+        /// Bind host IP (use 0.0.0.0 for LAN/Docker, or 127.0.0.1 for local-only / reverse proxy).
+        #[arg(long, env = "SENTINEL_BIND_HOST", default_value = "0.0.0.0")]
+        bind_host: String,
+        /// HTTP & dashboard port.
+        #[arg(short = 'p', long, env = "SENTINEL_PORT", default_value_t = 8443)]
+        port: u16,
+        /// HomeKit HAP-IP bridge port.
+        #[arg(long, env = "SENTINEL_HOMEKIT_PORT", default_value_t = 51827)]
+        homekit_port: u16,
+        /// HomeKit bridge display name shown in Apple Home.
+        #[arg(
+            long,
+            env = "SENTINEL_HOMEKIT_BRIDGE_NAME",
+            default_value = "Sentinel Bridge"
+        )]
+        homekit_bridge_name: String,
+        /// Disable the built-in Apple HomeKit bridge.
+        #[arg(long)]
+        disable_homekit: bool,
+        /// Overwrite existing config file if present.
+        #[arg(long)]
+        force: bool,
     },
     /// Run Sentinel's Model Context Protocol server.
     Mcp {

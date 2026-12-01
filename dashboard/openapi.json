@@ -30,6 +30,33 @@
         }
       }
     },
+    "/api/v1/auth/impersonate": {
+      "post": {
+        "tags": [],
+        "operationId": "post_auth_impersonate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImpersonateRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSessionInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [],
@@ -63,6 +90,33 @@
         "operationId": "post_auth_logout",
         "responses": {
           "200": {}
+        }
+      }
+    },
+    "/api/v1/auth/profile": {
+      "put": {
+        "tags": [],
+        "operationId": "put_auth_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSessionInfo"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -316,6 +370,46 @@
         }
       }
     },
+    "/api/v1/discovery/devices": {
+      "get": {
+        "tags": [],
+        "operationId": "list_discovered_devices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DiscoveredNetworkDevice"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/discovery/scan": {
+      "post": {
+        "tags": [],
+        "operationId": "trigger_discovery_scan",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DiscoveredNetworkDevice"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "tags": [],
@@ -487,6 +581,60 @@
                   "items": {
                     "$ref": "#/components/schemas/IntegrationDescriptor"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/hap/pair": {
+      "post": {
+        "tags": [],
+        "operationId": "pair_hap_integration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairHapIntegrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationInstance"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/hue/pair": {
+      "post": {
+        "tags": [],
+        "operationId": "pair_hue_integration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairHueIntegrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationInstance"
                 }
               }
             }
@@ -738,6 +886,105 @@
         }
       }
     },
+    "/api/v1/roles": {
+      "get": {
+        "tags": [],
+        "operationId": "list_roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RoleSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleSummary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/roles/{id}": {
+      "put": {
+        "tags": [],
+        "operationId": "update_role",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleSummary"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [],
+        "operationId": "delete_role",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {}
+        }
+      }
+    },
     "/api/v1/runtime/integrations/{id}/restart": {
       "post": {
         "tags": [],
@@ -953,6 +1200,173 @@
           "204": {}
         }
       }
+    },
+    "/api/v1/users": {
+      "get": {
+        "tags": [],
+        "operationId": "list_users",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserAccountSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserAccountSummary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "delete_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ActorId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/api/v1/users/{id}/password": {
+      "post": {
+        "tags": [],
+        "operationId": "reset_user_password",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ActorId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/api/v1/users/{id}/profile": {
+      "put": {
+        "tags": [],
+        "operationId": "update_user_profile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ActorId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserAccountSummary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{id}/role": {
+      "put": {
+        "tags": [],
+        "operationId": "update_user_role",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ActorId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserAccountSummary"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1122,24 +1536,83 @@
       "AuthSessionInfo": {
         "type": "object",
         "required": [
+          "user_id",
           "username",
           "csrf_token",
           "scopes",
-          "expires_at"
+          "expires_at",
+          "role_id",
+          "role_name",
+          "role_color",
+          "allowed_sections",
+          "real_role_id",
+          "real_role_name",
+          "can_impersonate"
         ],
         "properties": {
+          "allowed_sections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avatar_data_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "can_impersonate": {
+            "type": "boolean"
+          },
           "csrf_token": {
             "type": "string"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "impersonating_role_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "impersonating_role_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "real_role_id": {
+            "type": "string"
+          },
+          "real_role_name": {
+            "type": "string"
+          },
+          "role_color": {
+            "type": "string"
+          },
+          "role_id": {
+            "type": "string"
+          },
+          "role_name": {
+            "type": "string"
           },
           "scopes": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PermissionScope"
             }
+          },
+          "user_id": {
+            "$ref": "#/components/schemas/ActorId"
           },
           "username": {
             "type": "string"
@@ -1150,10 +1623,14 @@
         "type": "object",
         "required": [
           "setup_required",
-          "authenticated"
+          "authenticated",
+          "has_passkeys"
         ],
         "properties": {
           "authenticated": {
+            "type": "boolean"
+          },
+          "has_passkeys": {
             "type": "boolean"
           },
           "session": {
@@ -1253,6 +1730,34 @@
           {
             "type": "object",
             "required": [
+              "resource_id",
+              "field",
+              "op",
+              "value",
+              "type"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "op": {
+                "$ref": "#/components/schemas/CompareOp"
+              },
+              "resource_id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "resource_state_compare"
+                ]
+              },
+              "value": {}
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "start_hhmm",
               "end_hhmm",
               "type"
@@ -1260,11 +1765,11 @@
             "properties": {
               "end_hhmm": {
                 "type": "string",
-                "description": "24-hour UTC or local HH:MM window end."
+                "description": "24-hour local HH:MM window end."
               },
               "start_hhmm": {
                 "type": "string",
-                "description": "24-hour UTC or local HH:MM window start."
+                "description": "24-hour local HH:MM window start."
               },
               "type": {
                 "type": "string",
@@ -1580,6 +2085,12 @@
         "enum": [
           "switchable",
           "dimmable",
+          "color_control",
+          "color_temp_control",
+          "scene_activatable",
+          "climate_control",
+          "air_quality_sensing",
+          "appliance_control",
           "streamable",
           "recordable",
           "motion_sensing",
@@ -1788,6 +2299,17 @@
           "confirmation_required"
         ]
       },
+      "CompareOp": {
+        "type": "string",
+        "enum": [
+          "eq",
+          "neq",
+          "gt",
+          "gte",
+          "lt",
+          "lte"
+        ]
+      },
       "CorrelationId": {
         "type": "string",
         "format": "uuid",
@@ -1891,6 +2413,27 @@
           }
         }
       },
+      "CreateUserRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "role_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
       "CreatedToken": {
         "type": "object",
         "required": [
@@ -1929,6 +2472,100 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "DiscoveredNetworkDevice": {
+        "type": "object",
+        "description": "A real device or bridge automatically discovered on the local household network\nvia mDNS/DNS-SD (`_hap._tcp`, `_hue._tcp`, `_shelly._tcp`, etc.) or local UDP broadcast.",
+        "required": [
+          "id",
+          "provider_key",
+          "display_name",
+          "host",
+          "port",
+          "protocol",
+          "category",
+          "setup_flow",
+          "setup_hint",
+          "already_configured",
+          "first_seen_at",
+          "last_seen_at"
+        ],
+        "properties": {
+          "already_configured": {
+            "type": "boolean"
+          },
+          "category": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "manufacturer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mdns_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paired_in_homekit": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For HomeKit (`_hap._tcp`) accessories: `Some(true)` means paired to an existing controller\n(`sf=0`); `Some(false)` means ready for direct HAP pairing (`sf=1`)."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "provider_key": {
+            "type": "string"
+          },
+          "setup_flow": {
+            "type": "string"
+          },
+          "setup_hint": {
+            "type": "string"
+          },
+          "txt_records": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -2245,6 +2882,17 @@
           }
         }
       },
+      "ImpersonateRoleRequest": {
+        "type": "object",
+        "properties": {
+          "role_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "IntegrationDescriptor": {
         "type": "object",
         "description": "Self-describing metadata for an integration provider, including Sentinel's\nApple Home positioning, network connectivity requirements, and vendor-app disclosures.",
@@ -2518,6 +3166,56 @@
           }
         }
       },
+      "PairHapIntegrationRequest": {
+        "type": "object",
+        "required": [
+          "host",
+          "port",
+          "setup_code"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "provider_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "setup_code": {
+            "type": "string"
+          }
+        }
+      },
+      "PairHueIntegrationRequest": {
+        "type": "object",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "PermissionScope": {
         "type": "string",
         "enum": [
@@ -2719,6 +3417,12 @@
           "floodlight",
           "chime",
           "switch",
+          "thermostat",
+          "light",
+          "light_group",
+          "appliance",
+          "outlet",
+          "network_device",
           "network_interface",
           "virtual_machine",
           "storage_volume",
@@ -2727,6 +3431,62 @@
           "logical_group",
           "software_resource"
         ]
+      },
+      "RoleSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "color",
+          "scopes",
+          "allowed_sections",
+          "is_system",
+          "user_count",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "allowed_sections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "color": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_system": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionScope"
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "RuntimeErrorEntry": {
         "type": "object",
@@ -2839,6 +3599,43 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "SaveRoleRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "scopes",
+          "allowed_sections"
+        ],
+        "properties": {
+          "allowed_sections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "color": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionScope"
+            }
           }
         }
       },
@@ -3185,6 +3982,110 @@
           "quarantined",
           "revoked"
         ]
+      },
+      "UpdateUserPasswordRequest": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateUserProfileRequest": {
+        "type": "object",
+        "properties": {
+          "avatar_data_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`None` keeps existing avatar; `Some(\"\")` removes it; `Some(\"data:image/...\")` sets it."
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateUserRoleRequest": {
+        "type": "object",
+        "required": [
+          "role_id"
+        ],
+        "properties": {
+          "role_id": {
+            "type": "string"
+          }
+        }
+      },
+      "UserAccountSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "role_id",
+          "role_name",
+          "role_color",
+          "created_at",
+          "updated_at",
+          "active_sessions",
+          "is_current_user"
+        ],
+        "properties": {
+          "active_sessions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "avatar_data_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/ActorId"
+          },
+          "is_current_user": {
+            "type": "boolean"
+          },
+          "role_color": {
+            "type": "string"
+          },
+          "role_id": {
+            "type": "string"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
       },
       "WsClientMessage": {
         "oneOf": [

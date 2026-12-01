@@ -31,7 +31,8 @@ USER sentinel
 WORKDIR /data
 
 ENV SENTINEL_DATA_DIR=/data
-ENV SENTINEL_BIND=0.0.0.0:8443
+ENV SENTINEL_BIND_HOST=0.0.0.0
+ENV SENTINEL_PORT=8443
 ENV SENTINEL_LOG_FORMAT=human
 ENV SENTINEL_LOG_LEVEL=info
 
@@ -39,7 +40,7 @@ VOLUME ["/data"]
 EXPOSE 8443 51827
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8443/api/v1/ready || exit 1
+    CMD sh -c 'curl -fsS "http://127.0.0.1:${SENTINEL_PORT:-8443}/api/v1/ready" || exit 1'
 
 ENTRYPOINT ["/usr/local/bin/sentinel"]
 CMD ["serve"]

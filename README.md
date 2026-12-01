@@ -76,25 +76,38 @@ sentinel (single Rust binary, embedded React 19 + Tailwind v4 SPA)
 
 ## Quickstart (Self-Hosting in 2 Minutes)
 
-> Full walkthrough for Docker, Linux/Proxmox, macOS, Tailscale HTTPS, and iPhone PWA: **[docs/getting-started.md](docs/getting-started.md)**
+> Full walkthrough for Docker, Linux/Proxmox, macOS, custom ports, Tailscale HTTPS, and iPhone PWA: **[docs/getting-started.md](docs/getting-started.md)**
 
-### Option A: Docker Compose (Recommended)
+### Option A: Hand Off to Any AI Agent (Easiest!)
+
+Clone or point Claude Code, Antigravity, Cursor, Codex, or Gemini CLI at this repo and say:
+
+> *"Set up Sentinel from https://github.com/thesandybridge/sentinel on my machine following AGENT_SETUP.md — run it on port 9000 (or any free port) and verify it's healthy."*
+
+Agents automatically follow **[AGENT_SETUP.md](AGENT_SETUP.md)** to detect your OS, check port conflicts, configure `.env` or `sentinel.toml`, start Sentinel, and verify `/api/v1/ready`.
+
+### Option B: Docker Compose (Recommended)
 
 ```bash
 git clone https://github.com/thesandybridge/sentinel.git
 cd sentinel
-docker compose up -d --build
+
+# Optional: customize port (default 8443), timezone, or HomeKit bridge name
+cp .env.example .env
+
+docker compose up -d
 ```
 
-Open `http://<your-server-ip>:8443` — Sentinel walks you through creating your owner account, setting your household city/weather, scanning your LAN for devices, and picking a layout skin.
+Open `http://<your-server-ip>:<SENTINEL_PORT>` (default `8443`) — Sentinel walks you through creating your owner account, setting your household city/weather, scanning your LAN for devices, and picking a layout skin.
 
-### Option B: Linux Single Binary + systemd
+### Option C: Linux Single Binary + systemd
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo bash
+# Optional: pass SENTINEL_PORT=9000 to use a custom port
+SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo -E bash
 ```
 
-### Option C: Local Development (with Dev Seed)
+### Option D: Local Development (with Dev Seed)
 
 Prerequisites: Rust `1.88+`, Node.js `22+` & `pnpm`, plus `ffmpeg` for live camera streaming.
 
@@ -164,7 +177,8 @@ sentinel backup create --output ./backups/
 
 ## Documentation
 
-- **[Getting Started Guide](docs/getting-started.md)** — 2-minute setup for Docker Compose, Linux/Proxmox, macOS, Tailscale HTTPS & iOS PWA
+- **[AI Agent Setup Playbook](AGENT_SETUP.md)** — Turnkey instructions for handing this repo to an AI agent to install & configure
+- **[Getting Started Guide](docs/getting-started.md)** — 2-minute setup for Docker Compose, Linux/Proxmox, macOS, custom ports, Tailscale HTTPS & iOS PWA
 - **[Skins & Community Layouts](skins/README.md)** — Zero-code Winamp-style layout schema, CSS slots & community skin catalog
 - [AGENTS.md](AGENTS.md) — Architectural invariants, coding standards & verification workflow
 - [House Operations Registry](docs/house-registry.md) — Schema, NAS media boundary, lossless import & MCP tools

@@ -4,6 +4,16 @@ Sentinel is a private, single-binary household control plane that runs on your o
 
 ---
 
+## Fastest Option: Hand Off to an AI Agent
+
+If you use Claude Code, Antigravity, Cursor, Codex, or Gemini CLI, you can just paste:
+
+> *"Clone https://github.com/thesandybridge/sentinel and set it up on my machine following AGENT_SETUP.md. Use port 9000 (or another free port) and verify it's running."*
+
+See **[AGENT_SETUP.md](../AGENT_SETUP.md)** for the full agent playbook.
+
+---
+
 ## Option 1: Docker Compose (Recommended — 2 Minutes)
 
 Works on any Linux server, Raspberry Pi, Proxmox VM, or Synology NAS with Docker installed.
@@ -12,15 +22,18 @@ Works on any Linux server, Raspberry Pi, Proxmox VM, or Synology NAS with Docker
 git clone https://github.com/thesandybridge/sentinel.git
 cd sentinel
 
+# Optional: set a custom port (e.g. SENTINEL_PORT=9000) and timezone
+cp .env.example .env
+
 # Start Sentinel (uses host networking so LAN discovery & Apple HomeKit work out of the box)
-docker compose up -d --build
+docker compose up -d
 ```
 
-> **Note for macOS / Windows Docker Desktop users:** `network_mode: host` does not forward ports to the host on Docker Desktop. Open `compose.yaml`, comment out `network_mode: host`, and uncomment the `ports:` section (`8443:8443` and `51827:51827`).
+> **Note for macOS / Windows Docker Desktop users:** `network_mode: host` does not forward ports to the host on Docker Desktop. Open `compose.yaml`, comment out `network_mode: host`, and uncomment the `ports:` section (`"${SENTINEL_PORT:-8443}:${SENTINEL_PORT:-8443}"` and `"${SENTINEL_HOMEKIT_PORT:-51827}:${SENTINEL_HOMEKIT_PORT:-51827}"`).
 
 Once started, open:
 ```
-http://<your-server-ip>:8443
+http://<your-server-ip>:<SENTINEL_PORT>   # default 8443
 ```
 
 ---
@@ -30,7 +43,8 @@ http://<your-server-ip>:8443
 Ideal for Debian, Ubuntu, Arch, Raspberry Pi OS, or a lightweight Proxmox LXC container:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo bash
+# Default port 8443 (or set SENTINEL_PORT=9000 for a custom port)
+SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo -E bash
 ```
 
 Install `ffmpeg` so live camera streams and doorbell two-way audio work:
@@ -108,7 +122,9 @@ All core settings can be configured via environment variables (great for Docker 
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SENTINEL_BIND` / `SENTINEL_BIND_ADDR` | `127.0.0.1:8443` (`0.0.0.0:8443` in Docker) | HTTP/WebSocket bind address |
+| `SENTINEL_PORT` | `8443` | HTTP/WebSocket & UI port (also `--port` on `sentinel serve` / `sentinel init`, or `port` in `config.toml`) |
+| `SENTINEL_BIND_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Bind IP address (combined with `SENTINEL_PORT`) |
+| `SENTINEL_BIND` / `SENTINEL_BIND_ADDR` | `127.0.0.1:8443` | Full `host:port` override (overrides `SENTINEL_BIND_HOST`) |
 | `SENTINEL_DATA_DIR` | `./data` (`/data` in Docker) | Directory for SQLite DB, master key, backups, and drop-in `skins/` |
 | `SENTINEL_HOMEKIT_ENABLED` | `true` | Enable built-in Apple HomeKit HAP-IP bridge |
 | `SENTINEL_HOMEKIT_BRIDGE_NAME` | `Sentinel Bridge` | Name displayed in Apple Home |
