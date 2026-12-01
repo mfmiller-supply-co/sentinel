@@ -18,6 +18,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Ensure embedded dashboard directory exists for RustEmbed
+        run: mkdir -p dashboard/dist
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -45,6 +47,7 @@ jobs:
         run: pnpm install --frozen-lockfile || pnpm install
       - name: Verify OpenAPI contract freshness
         run: |
+          mkdir -p dashboard/dist
           cargo run -p sentinel-server -- openapi --output dashboard/openapi.json
           pnpm --dir dashboard run generate:api
           git diff --exit-code dashboard/src/api/generated.ts
