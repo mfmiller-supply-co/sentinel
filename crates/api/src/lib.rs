@@ -780,7 +780,9 @@ pub fn build_router(
         .layer(RequestBodyLimitLayer::new(160 * 1024 * 1024))
         .with_state(state.clone());
 
-    let mut router = Router::new().nest("/api/v1", api_v1.merge(house_uploads));
+    let mut router = Router::new()
+        .route("/skill.md", get(get_agent_skill_md))
+        .nest("/api/v1", api_v1.merge(house_uploads));
     if mcp_http_enabled {
         router = router.merge(
             sentinel_mcp::build_streamable_http_handler(state.app)
@@ -944,6 +946,18 @@ async fn get_ready(State(state): State<ApiState>) -> Result<Json<HealthResponse>
 
 async fn get_openapi() -> Json<utoipa::openapi::OpenApi> {
     Json(openapi_spec())
+}
+
+const EMBEDDED_AGENT_SKILL_MD: &str = include_str!("../../../skills/sentinel/SKILL.md");
+
+async fn get_agent_skill_md() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/markdown; charset=utf-8"),
+        )],
+        EMBEDDED_AGENT_SKILL_MD,
+    )
 }
 
 #[utoipa::path(get, path = "/api/v1/auth/status", responses((status = 200, body = AuthStatusResponse)))]

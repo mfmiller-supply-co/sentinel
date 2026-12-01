@@ -152,37 +152,37 @@ pnpm --dir dashboard run build
 
 ---
 
-## CLI, Agent Skill & MCP
+## Remote CLI, Agent Skill & MCP (Works From Any Machine!)
 
-Sentinel ships a full `clap`-powered CLI covering the entire Command & Operations API (with resource lookup by UUID **or** display name, structured JSON output, saved `~/.config/sentinel/cli.toml` profiles, and a `gh api`-style raw HTTP escape hatch) plus a built-in **Agent Skill** installer:
+Your AI agent does **not** need to run on the same box as Sentinel. Connect from a MacBook, Linux desktop, Windows PC, or cloud IDE in three ways:
+
+1. **Lightweight Standalone Remote CLI (`sentinel-cli`, ~3 MB, no sudo)** — macOS Apple Silicon/Intel, Linux `x86_64`/`aarch64`, and Windows `x86_64`:
+   ```bash
+   # One-line install + Agent Skill + remote server pairing on your laptop:
+   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | \
+     bash -s -- --url https://<your-sentinel> --token snt_tok_...
+
+   # Or install skill directly from GitHub via the standard Skills CLI:
+   npx skills add thesandybridge/sentinel
+   ```
+2. **Remote Streamable HTTP MCP (Zero Binary Needed)** — point Claude Code, Cursor, Antigravity, or Windsurf directly at `https://<your-sentinel>/mcp` with `Authorization: Bearer <snt_tok_...>`.
+3. **Self-Hosted Skill Endpoint (`/skill.md`)** — every Sentinel server serves its own `https://<your-sentinel>/skill.md` and provides 1-click copyable setup snippets under **AI & API** in the web UI.
 
 ```bash
-# Install the Sentinel Agent Skill for Claude Code, Codex, Cursor, Antigravity, etc.
-sentinel skill install
-# (Or directly from GitHub via Skills CLI: `npx skills add thesandybridge/sentinel`)
-
-# Save your Sentinel URL & scoped token once
-sentinel auth login --url http://192.168.1.20:8443 --token snt_tok_...
-
-# Control lights, climate, cameras, doorbells, appliances, network & skins
-sentinel lights on "Kitchen Island" --brightness 80
-sentinel climate set "Downstairs" --heat-f 70 --cool-f 74 --mode auto
-sentinel climate comfort "Downstairs" sleep
-sentinel cameras snapshot "Front Door" --out front.jpg
-sentinel cameras lcd "Front Door" --text "Leave packages at door" --duration-minutes 30
-sentinel cameras speak "Front Door" "Delivery welcome, thank you!" --volume 80
-sentinel house search "water heater"
-sentinel skins install https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json
+# Control lights, climate, cameras, doorbells, appliances, network & skins from anywhere
+sentinel-cli lights on "Kitchen Island" --brightness 80
+sentinel-cli climate set "Downstairs" --heat-f 70 --cool-f 74 --mode auto
+sentinel-cli climate comfort "Downstairs" sleep
+sentinel-cli cameras snapshot "Front Door" --out front.jpg
+sentinel-cli cameras lcd "Front Door" --text "Leave packages at door" --duration-minutes 30
+sentinel-cli cameras speak "Front Door" "Delivery welcome, thank you!" --volume 80
+sentinel-cli house search "water heater"
+sentinel-cli skins install https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json
 
 # Execute any canonical command or raw API endpoint
-sentinel commands list
-sentinel commands run light.set_brightness --resource "Porch" --input '{"brightness":60}'
-sentinel api GET /api/v1/security/posture
-
-# Generate a config file with custom port, validate, or run MCP stdio
-sentinel init --port 9000 --output sentinel.toml
-sentinel config validate --config sentinel.toml
-SENTINEL_AGENT_TOKEN=snt_tok_... sentinel mcp stdio
+sentinel-cli commands list
+sentinel-cli commands run light.set_brightness --resource "Porch" --input '{"brightness":60}'
+sentinel-cli api GET /api/v1/security/posture
 ```
 
 ---

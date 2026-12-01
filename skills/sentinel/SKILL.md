@@ -1,142 +1,159 @@
 ---
 name: sentinel
-description: Control and inspect a self-hosted Sentinel smart-home hub, lights, climate/thermostats, UniFi Protect cameras & doorbells, appliances, automations, network/Guest Wi-Fi, House Operations Registry, and Winamp-style skins using the `sentinel` CLI. Use whenever the user asks to check or control home devices, adjust lights or temperature, send doorbell LCD messages or TTS announcements, capture camera snapshots, query electrical panels/manuals, manage automations, install skins, or configure/operate a Sentinel server.
+description: Control and inspect a local or remote self-hosted Sentinel smart-home hub (lights, climate/thermostats, UniFi Protect cameras & doorbells, appliances, automations, network/Guest Wi-Fi, House Operations Registry, and Winamp-style skins) from ANY machine — even when the agent is running on a separate laptop, desktop, or cloud environment. Use whenever the user asks to check or control home devices, adjust lights or temperature, send doorbell LCD messages or TTS announcements, capture camera snapshots, query electrical panels/manuals, manage automations, install skins, or configure Sentinel.
 ---
 
-# Sentinel CLI Agent Skill
+# Sentinel Remote & Local Agent Skill
 
-Use the `sentinel` CLI to observe and operate the user's local-first Sentinel household control plane. All commands output structured JSON (`--compact` for single-line JSON).
+Sentinel runs on the user's home server, NAS, Raspberry Pi, or Docker host — **you do NOT need to be running on the same machine as Sentinel.**
 
-## 1. Check Connection & Authentication
+Choose whichever transport is available in your environment:
+1. **Remote CLI (`sentinel-cli` or `sentinel`)** — fastest, ergonomic, resolves devices by display name or UUID, saves auth in `~/.config/sentinel/cli.toml`.
+2. **Streamable HTTP MCP (`$SENTINEL_URL/mcp`)** — native remote MCP over HTTP/HTTPS with `Authorization: Bearer <TOKEN>` (zero local binary needed).
+3. **Zero-Install HTTP REST (`curl`)** — works from any remote laptop, container, or sandbox with zero installation.
 
-Before running remote commands, verify `sentinel` is installed and connected:
+---
 
-```bash
-sentinel status
-sentinel auth status
-```
+## 1. Check Connection & Install Remote CLI (If Needed)
 
-`sentinel` resolves connection settings in this order:
-1. `--url <URL>` / `--token <TOKEN>` CLI flags
-2. `SENTINEL_URL` and `SENTINEL_TOKEN` (or `SENTINEL_AGENT_TOKEN`) environment variables
-3. Saved profile in `~/.config/sentinel/cli.toml` (created via `sentinel auth login`)
-
-If not authenticated yet:
-- Ask the user for their Sentinel URL and a scoped API token (minted locally via `sentinel tokens create --name "agent" --agent-type "cli" --scopes "observe,control"` or in the web UI under **AI & API**).
-- Save it once with:
-  ```bash
-  sentinel auth login --url http://<host>:<port> --token <token>
-  ```
-
-## 2. Discover Devices & Available Commands
-
-Resources can be addressed by **UUID or case-insensitive display name** (e.g. `"Kitchen Island"` or `"Front Door"`):
+Check whether `sentinel-cli` or `sentinel` is installed locally:
 
 ```bash
-# List all devices (optional filters: --kind light|thermostat|camera|doorbell|floodlight|outlet|appliance, --search <text>)
-sentinel resources list
-sentinel resources list --kind light
-sentinel resources get "Front Door"
-
-# List rooms/spaces and integrations
-sentinel spaces list
-sentinel integrations list
-sentinel integrations discover   # trigger LAN mDNS/SSDP discovery
-
-# List every canonical command with exact JSON input schemas & required scopes
-sentinel commands list
+CLI="$(command -v sentinel-cli || command -v sentinel || true)"
 ```
 
-## 3. Common Smart-Home Operations
+If neither is installed and the user is on macOS or Linux, you can install the lightweight standalone remote client (`~3 MB`, no sudo, no server components) in one command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | bash
+```
+
+Authenticate once against the remote Sentinel server (LAN IP like `http://192.168.1.20:8443` or Tailscale HTTPS like `https://sentinel.my-tailnet.ts.net`):
+
+```bash
+# Users can mint a scoped token in the Sentinel Web UI -> AI & API (no SSH needed!)
+sentinel-cli auth login --url https://<your-sentinel> --token <snt_tok_...>
+sentinel-cli status
+```
+
+`sentinel-cli` / `sentinel` resolves credentials in order:
+1. `--url <URL>` / `--token <TOKEN>` flags
+2. `SENTINEL_URL` and `SENTINEL_TOKEN` (or `SENTINEL_AGENT_TOKEN`) env vars
+3. `~/.config/sentinel/cli.toml` (mode `0600`)
+
+---
+
+## 2. Operating Sentinel via `sentinel-cli` / `sentinel`
+
+All commands output structured JSON (`--compact` for single-line JSON) and accept **UUIDs or case-insensitive display names** (e.g. `"Kitchen Island"` or `"Front Door"`). Substitute `sentinel-cli` or `sentinel` interchangeably:
+
+### Discover Devices, Rooms & Commands
+```bash
+sentinel-cli resources list
+sentinel-cli resources list --kind light
+sentinel-cli resources get "Front Door"
+sentinel-cli spaces list
+sentinel-cli integrations list
+sentinel-cli integrations discover
+sentinel-cli commands list
+```
 
 ### Lights & Switches
 ```bash
-sentinel lights list
-sentinel lights on "Living Room" --brightness 75
-sentinel lights off "Porch Light"
-sentinel lights brightness "Kitchen Island" 50
-sentinel lights color-temp "Bedroom" 2700 --brightness 40
-sentinel lights color "Desk Lamp" --hue 30 --saturation 85 --brightness 60
-sentinel lights scene "Living Room" "<scene-id>"
+sentinel-cli lights list
+sentinel-cli lights on "Living Room" --brightness 75
+sentinel-cli lights off "Porch Light"
+sentinel-cli lights brightness "Kitchen Island" 50
+sentinel-cli lights color-temp "Bedroom" 2700 --brightness 40
+sentinel-cli lights color "Desk Lamp" --hue 30 --saturation 85 --brightness 60
+sentinel-cli lights scene "Living Room" "<scene-id>"
 ```
 
 ### Climate & Thermostats (Ecobee / Matter / HVAC)
 ```bash
-sentinel climate list
-sentinel climate set "Downstairs" --heat-f 70 --cool-f 74 --mode auto
-sentinel climate set "Upstairs" --temp-f 68
-sentinel climate mode "Downstairs" heat
-sentinel climate comfort "Downstairs" sleep   # home | away | sleep
-sentinel climate resume "Downstairs"          # clear hold & resume schedule
+sentinel-cli climate list
+sentinel-cli climate set "Downstairs" --heat-f 70 --cool-f 74 --mode auto
+sentinel-cli climate set "Upstairs" --temp-f 68
+sentinel-cli climate mode "Downstairs" heat
+sentinel-cli climate comfort "Downstairs" sleep   # home | away | sleep
+sentinel-cli climate resume "Downstairs"          # clear manual hold
 ```
 
 ### Cameras, Doorbells & Floodlights (UniFi Protect)
 ```bash
-sentinel cameras list
-sentinel cameras snapshot "Front Door" --out /tmp/front-door.jpg
-sentinel cameras lcd "Front Door" --text "Leave package at door" --duration-minutes 30
-sentinel cameras lcd "Front Door" --preset LEAVE_PACKAGE_AT_DOOR --duration-minutes 60
-sentinel cameras speak "Front Door" "Please leave the delivery by the porch." --volume 80
-sentinel cameras ir "Driveway" auto           # auto | on | off | autoFilterOnly
-sentinel cameras hdr "Driveway" auto          # auto | normal | off
-sentinel cameras led "Driveway" off           # on | off
-sentinel cameras volume "Front Door" 75
-# Privileged (requires explicit user confirmation + security scope):
-sentinel cameras privacy "Indoor Cam" on --yes
+sentinel-cli cameras list
+sentinel-cli cameras snapshot "Front Door" --out /tmp/front-door.jpg
+sentinel-cli cameras lcd "Front Door" --text "Leave package at door" --duration-minutes 30
+sentinel-cli cameras lcd "Front Door" --preset LEAVE_PACKAGE_AT_DOOR --duration-minutes 60
+sentinel-cli cameras speak "Front Door" "Please leave the delivery by the porch." --volume 80
+sentinel-cli cameras ir "Driveway" auto           # auto | on | off | autoFilterOnly
+sentinel-cli cameras hdr "Driveway" auto          # auto | normal | off
+sentinel-cli cameras led "Driveway" off           # on | off
+sentinel-cli cameras volume "Front Door" 75
+# Privileged (confirm with user first; requires `security` scope):
+sentinel-cli cameras privacy "Indoor Cam" on --yes
 ```
 
-### Appliances & Smart Outlets
+### Appliances, Network, Automations, House Registry & Skins
 ```bash
-sentinel appliances list
-sentinel appliances control "Dehumidifier" set_humidity --humidity 45
-sentinel appliances control "Air Purifier" set_percentage --percentage 60
+sentinel-cli appliances list
+sentinel-cli appliances control "Dehumidifier" set_humidity --humidity 45
+sentinel-cli network guest-wifi "UniFi Gateway"
+sentinel-cli automations list
+sentinel-cli events list --limit 25
+sentinel-cli house overview
+sentinel-cli house search "water heater"
+sentinel-cli skins list
+sentinel-cli skins install https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json
 ```
 
-### Network & Guest Wi-Fi (UniFi Network)
+### Any Canonical Command or Raw API Endpoint
 ```bash
-sentinel network list
-sentinel network guest-wifi "UniFi Gateway"
-sentinel network toggle-wlan "UniFi Gateway" --wlan-id "<id>" --enabled true
+sentinel-cli commands run <command_name> --resource "<id-or-name>" --input '{"key":"value"}'
+sentinel-cli api GET /api/v1/security/posture
 ```
 
-### Automations, Events & Audit
+---
+
+## 3. Zero-Install Remote Fallback (Direct HTTPS / `curl` or Streamable HTTP MCP)
+
+If you cannot install binaries in your environment, talk directly to the remote Sentinel server over HTTP/HTTPS using `SENTINEL_URL` and `SENTINEL_TOKEN`:
+
 ```bash
-sentinel automations list
-sentinel automations runs --limit 15
-sentinel events list --limit 25
-sentinel audit list --limit 25
-sentinel runtime
+# List devices and available canonical commands
+curl -fsS -H "Authorization: Bearer $SENTINEL_TOKEN" "$SENTINEL_URL/api/v1/resources"
+curl -fsS -H "Authorization: Bearer $SENTINEL_TOKEN" "$SENTINEL_URL/api/v1/commands"
+
+# Execute any canonical command
+curl -fsS -X POST \
+  -H "Authorization: Bearer $SENTINEL_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"command_name":"light.set_brightness","resource_id":"<UUID>","input":{"brightness":75}}' \
+  "$SENTINEL_URL/api/v1/commands/execute"
+
+# Download a live camera snapshot
+curl -fsS -H "Authorization: Bearer $SENTINEL_TOKEN" \
+  "$SENTINEL_URL/api/v1/resources/<UUID>/snapshot" -o /tmp/snap.jpg
 ```
 
-### House Operations Registry (Panels, Breakers, Equipment & Indexed PDF Manuals)
-```bash
-sentinel house overview
-sentinel house assets --system electrical
-sentinel house circuits
-sentinel house documents
-sentinel house search "water heater"
+For native remote MCP clients (Claude Code, Cursor, Antigravity, Windsurf), point directly at Sentinel's **Streamable HTTP MCP endpoint**:
+```json
+{
+  "mcpServers": {
+    "sentinel": {
+      "url": "https://<your-sentinel>/mcp",
+      "headers": {
+        "Authorization": "Bearer <snt_tok_...>"
+      }
+    }
+  }
+}
 ```
 
-### Full-Layout Skins (Winamp-Style UI Customization)
-```bash
-sentinel skins list
-sentinel skins install ./my-custom.sentinel-skin.json
-sentinel skins install https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json
-```
-
-### Generic Command Execution & Raw API Escape Hatch
-For ANY canonical command or endpoint not covered by a shortcut:
-```bash
-# Execute any canonical command by name
-sentinel commands run <command_name> --resource "<id-or-name>" --input '{"key":"value"}'
-
-# Raw authenticated API call (just like `gh api`)
-sentinel api GET /api/v1/security/posture
-sentinel api POST /api/v1/automations/dry-run --body '{"automation_id":"..."}'
-```
+---
 
 ## 4. Safety Rules
 
-- **Confirm privileged or disruptive actions** with the user before passing `--yes` to `camera.set_privacy`, `device.reboot`, `tokens revoke`, or deleting automations/resources.
-- **Never print or commit** raw bearer tokens, `master.key`, `.env`, or Wi-Fi passphrases to files or logs.
-- **Read before writing**: when a user names a room or device loosely (e.g. "turn down the upstairs"), run `sentinel climate list` or `sentinel resources list` first to confirm the exact resource name and current state.
+- **Confirm privileged or disruptive actions** with the user before passing `--yes` to `camera.set_privacy`, `device.reboot`, `tokens revoke`, or deleting automations.
+- **Never print or commit** raw bearer tokens, `master.key`, `.env`, `~/.config/sentinel/cli.toml`, or Wi-Fi passphrases.
+- **Read before writing**: when a user names a room or device loosely, list resources first to verify the exact device name and current state.

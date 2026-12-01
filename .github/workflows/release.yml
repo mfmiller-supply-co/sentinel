@@ -73,15 +73,71 @@ jobs:
             sentinel-linux-${{ matrix.arch }}.tar.gz
             sentinel-linux-${{ matrix.arch }}.tar.gz.sha256
 
+  build-remote-cli:
+    name: Build Remote CLI (${{ matrix.os }}-${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            arch: aarch64
+            runner: macos-15
+            ext: tar.gz
+          - os: macos
+            arch: x86_64
+            runner: macos-15-intel
+            ext: tar.gz
+          - os: linux
+            arch: x86_64
+            runner: ubuntu-latest
+            ext: tar.gz
+          - os: linux
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+            ext: tar.gz
+          - os: windows
+            arch: x86_64
+            runner: windows-latest
+            ext: zip
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build lightweight sentinel-cli binary
+        run: cargo build --release -p sentinel-cli --bin sentinel-cli
+      - name: Package Unix tarball
+        if: matrix.ext == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/sentinel-cli dist/sentinel-cli
+          tar -C dist -czf "sentinel-cli-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" sentinel-cli
+          shasum -a 256 "sentinel-cli-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" > "sentinel-cli-${{ matrix.os }}-${{ matrix.arch }}.tar.gz.sha256"
+      - name: Package Windows zip
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/sentinel-cli.exe dist/sentinel-cli.exe
+          Compress-Archive -Path dist/sentinel-cli.exe -DestinationPath "sentinel-cli-windows-x86_64.zip" -Force
+          (Get-FileHash "sentinel-cli-windows-x86_64.zip" -Algorithm SHA256).Hash.ToLower() + "  sentinel-cli-windows-x86_64.zip" | Out-File -Encoding ascii "sentinel-cli-windows-x86_64.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-cli-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            sentinel-cli-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.ext }}
+            sentinel-cli-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.ext }}.sha256
+
   publish-github-release:
     name: Publish GitHub Release
-    needs: build-linux-binaries
+    needs: [build-linux-binaries, build-remote-cli]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: sentinel-linux-*
+          pattern: sentinel-*
           merge-multiple: true
           path: release-assets
       - name: Create GitHub Release
