@@ -67,7 +67,7 @@ import {
 import { MultiCamSyncModal } from "../components/MultiCamSyncModal";
 import { SmoothCameraSnapshot, cameraSnapshotUrl, type CameraLens } from "../components/SmoothCameraSnapshot";
 import { CameraWallSkeleton } from "../components/StateScreens";
-import { EmptyState } from "../components/ui";
+import { EmptyState, SegmentedControl } from "../components/ui";
 import { useCameraOrder } from "../hooks/useCameraOrder";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
@@ -2347,37 +2347,41 @@ export function SecurityPage() {
             {/* Full-Width Unified Camera Control Bar */}
             {cameras.length > 0 && (
                 <div className="sentinel-surface-card flex w-full flex-col gap-2 rounded-2xl p-2 sm:p-2.5 lg:flex-row lg:items-center lg:justify-between">
-                    {/* Segmented Mode Switch: Snapshots vs Live 30fps */}
-                    <div className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[var(--bg-canvas)]/70 p-1 lg:w-auto lg:min-w-[230px]">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                if (liveGrid) toggleLiveGrid();
-                            }}
-                            className={`inline-flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                                !liveGrid
-                                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm ring-1 ring-[var(--border-subtle)]"
-                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Camera className="h-3.5 w-3.5 shrink-0" />
-                            <span>Snapshots</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => {
-                                if (!liveGrid) toggleLiveGrid();
-                            }}
-                            className={`inline-flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                                liveGrid
-                                    ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)] ring-1 ring-[var(--status-ok)]/40"
-                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Radio className={`h-3.5 w-3.5 shrink-0 ${liveGrid ? "animate-pulse" : ""}`} />
-                            <span>Live 30fps</span>
-                        </button>
-                    </div>
+                    {/* Animated Sliding Segmented Switch: Snapshots vs Live 30fps */}
+                    <SegmentedControl
+                        ariaLabel="Camera wall feed mode"
+                        value={liveGrid ? "live" : "snapshots"}
+                        onChange={(next) => {
+                            if ((next === "live") !== liveGrid) {
+                                toggleLiveGrid();
+                            }
+                        }}
+                        className="w-full lg:w-auto lg:min-w-[235px]"
+                        options={[
+                            {
+                                value: "snapshots",
+                                activeTone: "surface",
+                                label: (
+                                    <>
+                                        <Camera className="h-3.5 w-3.5 shrink-0" />
+                                        <span>Snapshots</span>
+                                    </>
+                                ),
+                            },
+                            {
+                                value: "live",
+                                activeTone: "ok",
+                                label: (
+                                    <>
+                                        <Radio
+                                            className={`h-3.5 w-3.5 shrink-0 ${liveGrid ? "animate-pulse" : ""}`}
+                                        />
+                                        <span>Live 30fps</span>
+                                    </>
+                                ),
+                            },
+                        ]}
+                    />
 
                     {/* Uniform Action Controls Row */}
                     <div className="flex w-full flex-wrap items-center gap-1.5 lg:w-auto lg:justify-end">
@@ -2584,32 +2588,35 @@ export function SecurityPage() {
             {/* Unified Recent Clips Gallery & Activity Log */}
             <section className="space-y-3 pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 text-[12px]">
-                        <button
-                            type="button"
-                            onClick={() => setFeedTab("clips")}
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
-                                feedTab === "clips"
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Film className="h-3.5 w-3.5" />
-                            Recent Clips
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setFeedTab("log")}
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
-                                feedTab === "log"
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Bell className="h-3.5 w-3.5" />
-                            Activity Log
-                        </button>
-                    </div>
+                    <SegmentedControl
+                        ariaLabel="Camera activity feed view"
+                        value={feedTab}
+                        onChange={setFeedTab}
+                        tone="accent"
+                        size="sm"
+                        pill
+                        className="w-[248px]"
+                        options={[
+                            {
+                                value: "clips",
+                                label: (
+                                    <>
+                                        <Film className="h-3.5 w-3.5" />
+                                        <span>Recent Clips</span>
+                                    </>
+                                ),
+                            },
+                            {
+                                value: "log",
+                                label: (
+                                    <>
+                                        <Bell className="h-3.5 w-3.5" />
+                                        <span>Activity Log</span>
+                                    </>
+                                ),
+                            },
+                        ]}
+                    />
 
                     {feedTab === "log" && (
                         <div className="flex flex-wrap items-center gap-1.5">

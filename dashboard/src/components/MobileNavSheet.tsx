@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { useCallback, useRef, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
     ChevronDown,
@@ -27,6 +27,7 @@ import type { AuthSessionInfo } from "../api/client";
 import { useSession } from "../auth/useSession";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import type { NavItem } from "../navigation/registry";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import { useTheme } from "../theme/useTheme";
 import { SentinelLogo } from "./SentinelLogo";
 import { UserAvatar } from "./UserAvatar";
@@ -110,7 +111,18 @@ export function MobileNavSheet({
     onOpenProfile: () => void;
     onLogout: () => void;
 }) {
+    const navigate = useNavigate();
     const [showAdvanced, setShowAdvanced] = useState(false);
+    const [dragIndex, setDragIndex] = useState<number | null>(null);
+    const dockRef = useRef<HTMLDivElement>(null);
+    const suppressClickRef = useRef(false);
+    const touchDragRef = useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        dragged: boolean;
+        lastSlot: number;
+    } | null>(null);
     const { activeTheme, allThemes, selectTheme } = useTheme();
     const { canAccessPath, canAccessSection } = useSession();
 
@@ -130,6 +142,96 @@ export function MobileNavSheet({
         visibleSheetLinks.some((item) => isPathActive(item.path)) ||
         secondaryItems.some((item) => isPathActive(item.path));
 
+    const slotCount = visibleDockTabs.length + 1;
+    const moreSlotIndex = visibleDockTabs.length;
+    const matchedTabIndex = visibleDockTabs.findIndex((tab) => isPathActive(tab.path, tab.exact));
+    const activeSlotIndex = open || isMoreActive ? moreSlotIndex : matchedTabIndex >= 0 ? matchedTabIndex : 0;
+
+    const isDragging = dragIndex !== null;
+    const displayFloatIndex = dragIndex ?? activeSlotIndex;
+    const highlightedSlotIndex =
+        dragIndex !== null ? Math.min(slotCount - 1, Math.max(0, Math.round(dragIndex))) : activeSlotIndex;
+
+    const computeRubberBandSlot = (clientX: number): number => {
+        const rect = dockRef.current?.getBoundingClientRect();
+        if (!rect || rect.width <= 8) return activeSlotIndex;
+        const innerLeft = rect.left + 4;
+        const innerWidth = rect.width - 8;
+        const slotWidth = innerWidth / slotCount;
+        const raw = (clientX - innerLeft) / slotWidth - 0.5;
+        if (raw < 0) return raw * 0.22;
+        if (raw > slotCount - 1) return slotCount - 1 + (raw - (slotCount - 1)) * 0.22;
+        return raw;
+    };
+
+    const handleDockPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+        // Strictly touch-only sliding Liquid Glass lens — mouse/trackpad stays normal click
+        if (e.pointerType !== "touch") return;
+        touchDragRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            dragged: false,
+            lastSlot: activeSlotIndex,
+        };
+    };
+
+    const handleDockPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+        const drag = touchDragRef.current;
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        if (!drag.dragged) {
+            if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+                touchDragRef.current = null;
+                return;
+            }
+            if (Math.abs(dx) < 7) return;
+            drag.dragged = true;
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore if capture is unavailable
+            }
+            hapticTap();
+        }
+        const nextFloat = computeRubberBandSlot(e.clientX);
+        setDragIndex(nextFloat);
+        const snapped = Math.min(slotCount - 1, Math.max(0, Math.round(nextFloat)));
+        if (snapped !== drag.lastSlot) {
+            drag.lastSlot = snapped;
+            hapticTap();
+        }
+    };
+
+    const finishDockDrag = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+        const drag = touchDragRef.current;
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        const wasDragged = drag.dragged;
+        const targetSlot = drag.lastSlot;
+        touchDragRef.current = null;
+        setDragIndex(null);
+
+        if (!wasDragged || cancelled) return;
+
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+            suppressClickRef.current = false;
+        }, 90);
+
+        if (targetSlot === moreSlotIndex) {
+            onOpenChange(true);
+            return;
+        }
+        const targetTab = visibleDockTabs[targetSlot];
+        if (targetTab) {
+            if (open) onOpenChange(false);
+            if (!isPathActive(targetTab.path, targetTab.exact)) {
+                void navigate({ to: targetTab.path });
+            }
+        }
+    };
+
     const preferredIds = [
         activeTheme.id,
         "gruvbox-dark-hard",
@@ -145,32 +247,68 @@ export function MobileNavSheet({
 
     return (
         <>
-            {/* Floating Optical Glass Mobile Bottom Dock */}
+            {/* Floating Liquid Glass Mobile Bottom Dock (Touch-Sliding Glass Lens) */}
             <nav
                 aria-label="Mobile navigation"
                 className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pt-1 pb-[max(0.6rem,calc(env(safe-area-inset-bottom,0px)-6px))] md:hidden"
             >
                 <div
-                    style={{
-                        gridTemplateColumns: `repeat(${visibleDockTabs.length + 1}, minmax(0, 1fr))`,
+                    ref={dockRef}
+                    onPointerDown={handleDockPointerDown}
+                    onPointerMove={handleDockPointerMove}
+                    onPointerUp={(e) => finishDockDrag(e, false)}
+                    onPointerCancel={(e) => finishDockDrag(e, true)}
+                    onClickCapture={(e) => {
+                        if (suppressClickRef.current) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            suppressClickRef.current = false;
+                        }
                     }}
-                    className="sentinel-glass-bar pointer-events-auto grid gap-0.5 rounded-2xl p-1"
+                    style={{
+                        gridTemplateColumns: `repeat(${slotCount}, minmax(0, 1fr))`,
+                        touchAction: "pan-y",
+                    }}
+                    className="sentinel-liquid-dock pointer-events-auto grid select-none rounded-[22px] p-1"
                 >
-                    {visibleDockTabs.map((tab) => {
+                    {/* Apple-style Liquid Glass Sliding Lens Thumb (tracks finger on touch, springs on settle) */}
+                    <div
+                        aria-hidden="true"
+                        data-dragging={isDragging ? "true" : "false"}
+                        style={{
+                            width: `calc((100% - 8px) / ${slotCount})`,
+                            transform: `translate3d(${displayFloatIndex * 100}%, 0, 0)`,
+                        }}
+                        className="sentinel-liquid-thumb-track"
+                    >
+                        <div className="sentinel-liquid-thumb-lens" />
+                    </div>
+
+                    {visibleDockTabs.map((tab, idx) => {
                         const Icon = tab.icon;
                         const active = isPathActive(tab.path, tab.exact);
+                        const highlighted = highlightedSlotIndex === idx;
                         return (
                             <Link
                                 key={tab.path}
                                 to={tab.path}
+                                draggable={false}
                                 aria-current={active ? "page" : undefined}
-                                className={`relative flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[11px] font-medium transition-all duration-200 active:scale-[0.94] ${
-                                    active
-                                        ? "sentinel-nav-pill-active font-semibold"
-                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
+                                onClick={() => {
+                                    if (!active) hapticTap();
+                                }}
+                                className={`relative z-10 flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-1 rounded-[15px] px-1 py-1.5 text-[11px] transition-all duration-200 ${
+                                    highlighted
+                                        ? "font-semibold text-[var(--accent)]"
+                                        : "font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                } ${isDragging && highlighted ? "scale-[1.08]" : "active:scale-[0.93]"}`}
                             >
-                                <Icon className="h-[20px] w-[20px]" aria-hidden="true" />
+                                <Icon
+                                    className={`h-[20px] w-[20px] transition-transform duration-200 ${
+                                        highlighted ? "scale-[1.06]" : ""
+                                    }`}
+                                    aria-hidden="true"
+                                />
                                 <span className="truncate leading-none">{tab.label}</span>
                             </Link>
                         );
@@ -178,18 +316,25 @@ export function MobileNavSheet({
 
                     <button
                         type="button"
-                        onClick={() => onOpenChange(!open)}
+                        onClick={() => {
+                            hapticTap();
+                            onOpenChange(!open);
+                        }}
                         aria-expanded={open}
                         aria-haspopup="dialog"
-                        className={`relative flex min-h-[54px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[11px] font-medium transition-all duration-200 active:scale-[0.94] ${
-                            isMoreActive || open
-                                ? "sentinel-nav-pill-active font-semibold"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
+                        className={`relative z-10 flex min-h-[54px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-[15px] px-1 py-1.5 text-[11px] transition-all duration-200 ${
+                            highlightedSlotIndex === moreSlotIndex
+                                ? "font-semibold text-[var(--accent)]"
+                                : "font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        } ${isDragging && highlightedSlotIndex === moreSlotIndex ? "scale-[1.08]" : "active:scale-[0.93]"}`}
                     >
                         <Menu
                             className={`h-[20px] w-[20px] transition-transform duration-200 ${
-                                open ? "rotate-90 scale-90" : ""
+                                open
+                                    ? "rotate-90 scale-90"
+                                    : highlightedSlotIndex === moreSlotIndex
+                                      ? "scale-[1.06]"
+                                      : ""
                             }`}
                             aria-hidden="true"
                         />

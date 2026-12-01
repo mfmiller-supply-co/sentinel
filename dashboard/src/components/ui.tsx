@@ -1,7 +1,8 @@
-import { useCallback, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { X } from "lucide-react";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+import { hapticTap } from "../pwa/nativeCapabilities";
 
 type Tone = "neutral" | "ok" | "warn" | "err" | "info" | "accent";
 type ModalSize = "sm" | "md" | "lg" | "xl";
@@ -52,7 +53,12 @@ export function StatusDot({ tone = "ok" }: { tone?: "ok" | "warn" | "err" | "mut
     return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${color}`} aria-hidden="true" />;
 }
 
-/** Tactile native iOS-style pill switch for instant On/Off controls. */
+/**
+ * Tactile spring-physics iOS-style pill switch:
+ * - Elastic squash-and-stretch capsule on press (anchored on the active edge)
+ * - Spring overshoot glide when toggling
+ * - Touch slide-to-toggle with haptic feedback
+ */
 export function IosSwitch({
     checked,
     onChange,
@@ -66,16 +72,22 @@ export function IosSwitch({
     ariaLabel: string;
     size?: "sm" | "md";
 }) {
-    const track = size === "sm" ? "h-7 w-12" : "h-8 w-[54px]";
-    const thumb = size === "sm" ? "h-5.5 w-5.5" : "h-6.5 w-6.5";
-    const shift =
-        size === "sm"
-            ? checked
-                ? "translate-x-[21px]"
-                : "translate-x-[3px]"
-            : checked
-              ? "translate-x-[25px]"
-              : "translate-x-[3px]";
+    const [pressed, setPressed] = useState(false);
+    const dragRef = useRef<{
+        pointerId: number;
+        startX: number;
+        slid: boolean;
+        lastChecked: boolean;
+    } | null>(null);
+
+    const trackW = size === "sm" ? 48 : 54;
+    const trackH = size === "sm" ? 28 : 32;
+    const baseThumb = size === "sm" ? 22 : 26;
+    const stretchedThumb = size === "sm" ? 28 : 33;
+    const pad = 3;
+
+    const thumbW = pressed ? stretchedThumb : baseThumb;
+    const thumbLeft = checked ? trackW - pad - thumbW : pad;
 
     return (
         <button
@@ -84,18 +96,178 @@ export function IosSwitch({
             aria-checked={checked}
             aria-label={ariaLabel}
             disabled={disabled}
+            data-checked={checked ? "true" : "false"}
+            data-pressed={pressed ? "true" : "false"}
+            style={{ width: `${trackW}px`, height: `${trackH}px` }}
+            onPointerDown={(e) => {
+                if (disabled) return;
+                e.stopPropagation();
+                setPressed(true);
+                if (e.pointerType === "touch") {
+                    try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                        // ignore synthetic capture failure
+                    }
+                    dragRef.current = {
+                        pointerId: e.pointerId,
+                        startX: e.clientX,
+                        slid: false,
+                        lastChecked: checked,
+                    };
+                }
+            }}
+            onPointerMove={(e) => {
+                const drag = dragRef.current;
+                if (!drag || e.pointerId !== drag.pointerId) return;
+                const dx = e.clientX - drag.startX;
+                if (Math.abs(dx) < 8) return;
+                const target = dx > 0;
+                if (target !== drag.lastChecked) {
+                    drag.slid = true;
+                    drag.lastChecked = target;
+                    hapticTap();
+                    onChange(target);
+                }
+            }}
+            onPointerUp={(e) => {
+                setPressed(false);
+                if (dragRef.current && e.pointerId === dragRef.current.pointerId) {
+                    if (dragRef.current.slid) {
+                        // Suppress trailing synthetic click after touch-drag flip
+                        const reset = dragRef.current;
+                        window.setTimeout(() => {
+                            if (dragRef.current === reset) {
+                                dragRef.current = null;
+                            }
+                        }, 60);
+                    } else {
+                        dragRef.current = null;
+                    }
+                }
+            }}
+            onPointerCancel={() => {
+                setPressed(false);
+                dragRef.current = null;
+            }}
+            onPointerLeave={() => {
+                if (!dragRef.current) {
+                    setPressed(false);
+                }
+            }}
             onClick={(e) => {
                 e.stopPropagation();
+                if (dragRef.current?.slid) {
+                    dragRef.current = null;
+                    return;
+                }
+                hapticTap();
                 onChange(!checked);
             }}
-            className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-45 ${track} ${
-                checked ? "bg-[var(--accent)]" : "bg-[var(--bg-hover)]"
-            }`}
+            className="sentinel-switch cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
         >
             <span
-                className={`pointer-events-none block rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.32)] transition-transform duration-200 ease-out ${thumb} ${shift}`}
+                aria-hidden="true"
+                style={{
+                    width: `${thumbW}px`,
+                    height: `${baseThumb}px`,
+                    left: `${thumbLeft}px`,
+                }}
+                className="sentinel-switch-thumb"
             />
         </button>
+    );
+}
+
+/**
+ * Animated sliding-thumb segmented control with spring overshoot physics.
+ */
+export function SegmentedControl<T extends string>({
+    options,
+    value,
+    onChange,
+    ariaLabel,
+    tone = "surface",
+    size = "md",
+    pill = false,
+    className = "",
+}: {
+    options: ReadonlyArray<{
+        value: T;
+        label: ReactNode;
+        activeTone?: "surface" | "accent" | "ok";
+    }>;
+    value: T;
+    onChange: (next: T) => void;
+    ariaLabel?: string;
+    tone?: "surface" | "accent" | "ok";
+    size?: "sm" | "md";
+    pill?: boolean;
+    className?: string;
+}) {
+    const activeIndex = Math.max(
+        0,
+        options.findIndex((opt) => opt.value === value),
+    );
+    const activeOpt = options[activeIndex];
+    const resolvedTone = activeOpt?.activeTone ?? tone;
+    const count = Math.max(1, options.length);
+    const pad = 4;
+
+    return (
+        <div
+            role="tablist"
+            aria-label={ariaLabel}
+            style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
+            className={`relative grid items-center border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-1 ${
+                pill ? "rounded-full" : "rounded-xl"
+            } ${className}`}
+        >
+            <div
+                aria-hidden="true"
+                data-tone={resolvedTone}
+                style={{
+                    width: `calc((100% - ${pad * 2}px) / ${count})`,
+                    transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
+                }}
+                className={`sentinel-seg-thumb pointer-events-none absolute top-1 bottom-1 left-1 z-0 ${
+                    pill ? "!rounded-full" : ""
+                }`}
+            />
+            {options.map((opt) => {
+                const isActive = opt.value === value;
+                const optTone = opt.activeTone ?? tone;
+                const activeText =
+                    optTone === "accent"
+                        ? "text-[var(--accent-fg)]"
+                        : optTone === "ok"
+                          ? "text-[var(--status-ok)]"
+                          : "text-[var(--text-primary)]";
+                return (
+                    <button
+                        key={opt.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => {
+                            if (!isActive) {
+                                hapticTap();
+                                onChange(opt.value);
+                            }
+                        }}
+                        className={`relative z-10 inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-colors duration-200 ${
+                            size === "sm" ? "min-h-[30px] px-2.5 text-[11.5px]" : "min-h-[36px] px-3 text-xs"
+                        } ${
+                            isActive
+                                ? activeText
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        {opt.label}
+                    </button>
+                );
+            })}
+        </div>
     );
 }
 
@@ -110,12 +282,12 @@ export function Button({
 }) {
     const variantCls =
         variant === "primary"
-            ? "bg-[var(--accent)] text-[var(--accent-fg)] border-transparent shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.22)] hover:bg-[var(--accent-hover)]"
+            ? "sentinel-btn-primary text-[var(--accent-fg)] border-transparent"
             : variant === "danger"
-              ? "bg-[var(--status-err-bg)] text-[var(--status-err)] border-[var(--status-err)]/25 hover:opacity-90"
+              ? "bg-[var(--status-err-bg)] text-[var(--status-err)] border-[var(--status-err)]/30 hover:border-[var(--status-err)]/55 hover:brightness-105"
               : variant === "ghost"
                 ? "bg-transparent text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                : "bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]";
+                : "bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.12)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]";
     const sizeCls =
         size === "sm"
             ? "min-h-[40px] px-3.5 text-[13.5px] lg:min-h-[36px] lg:px-3 lg:text-[13px]"
@@ -125,7 +297,7 @@ export function Button({
         <button
             type="button"
             {...props}
-            className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border font-medium transition-all duration-150 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 ${variantCls} ${sizeCls} ${className}`}
+            className={`sentinel-btn inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border font-medium disabled:cursor-not-allowed disabled:opacity-45 ${variantCls} ${sizeCls} ${className}`}
         />
     );
 }

@@ -911,6 +911,253 @@ select:focus-visible {
     animation: sentinel-lcd-pulse 2.2s ease-in-out infinite;
 }
 
+/* ── Tactile Spring Buttons, Elastic Switches & Liquid Glass Controls ─────── */
+
+.sentinel-btn {
+    transition:
+        transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1),
+        background-color 160ms ease,
+        border-color 160ms ease,
+        color 160ms ease,
+        box-shadow 220ms ease,
+        opacity 150ms ease;
+    will-change: transform;
+}
+
+.sentinel-btn:active:not(:disabled) {
+    transform: scale(0.955);
+    transition-duration: 90ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sentinel-btn-primary {
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, #ffffff 12%, var(--accent)) 0%,
+        var(--accent) 100%
+    );
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.28),
+        0 2px 8px color-mix(in srgb, var(--accent) 26%, rgba(0, 0, 0, 0.25));
+}
+
+.sentinel-btn-primary:hover:not(:disabled) {
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, #ffffff 16%, var(--accent-hover)) 0%,
+        var(--accent-hover) 100%
+    );
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.34),
+        0 4px 14px color-mix(in srgb, var(--accent) 34%, rgba(0, 0, 0, 0.28));
+}
+
+/* Spring-physics iOS-style elastic switch */
+.sentinel-switch {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    border-radius: 9999px;
+    touch-action: pan-y;
+    user-select: none;
+    -webkit-user-select: none;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 260ms ease,
+        transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.32);
+}
+
+.sentinel-switch[data-checked="true"] {
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, #ffffff 10%, var(--accent)) 0%,
+        var(--accent) 100%
+    );
+    box-shadow:
+        inset 0 1px 1px rgba(255, 255, 255, 0.22),
+        0 0 14px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+.sentinel-switch[data-checked="false"] {
+    background-color: var(--bg-hover);
+}
+
+[data-theme="light"] .sentinel-switch[data-checked="false"] {
+    background-color: color-mix(in srgb, var(--border-strong) 78%, var(--bg-subtle));
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.sentinel-switch:active:not(:disabled) {
+    transform: scale(0.96);
+}
+
+.sentinel-switch-thumb {
+    position: absolute;
+    top: 3px;
+    border-radius: 9999px;
+    background: linear-gradient(180deg, #ffffff 0%, #f1f3f5 100%);
+    box-shadow:
+        0 2px 6px rgba(0, 0, 0, 0.3),
+        0 1px 2px rgba(0, 0, 0, 0.18),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    pointer-events: none;
+    will-change: left, width;
+    transition:
+        left 340ms cubic-bezier(0.34, 1.48, 0.64, 1),
+        width 200ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 200ms ease;
+}
+
+.sentinel-switch[data-pressed="true"] .sentinel-switch-thumb {
+    box-shadow:
+        0 3px 10px rgba(0, 0, 0, 0.34),
+        inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+
+/* Sliding Segmented Control Glass Thumb */
+.sentinel-seg-thumb {
+    border-radius: 0.65rem;
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, #ffffff 10%, var(--bg-surface-solid)) 0%,
+        var(--bg-surface) 100%
+    );
+    border: 1px solid color-mix(in srgb, var(--border-strong) 65%, transparent);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.14),
+        0 2px 8px rgba(0, 0, 0, 0.22);
+    transition: transform 340ms cubic-bezier(0.3, 1.32, 0.42, 1);
+    will-change: transform;
+}
+
+[data-theme="light"] .sentinel-seg-thumb {
+    background: linear-gradient(180deg, #ffffff 0%, color-mix(in srgb, var(--bg-surface) 96%, #e5e7eb) 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 2px 8px rgba(15, 23, 42, 0.1);
+}
+
+.sentinel-seg-thumb[data-tone="accent"] {
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, #ffffff 12%, var(--accent)) 0%,
+        var(--accent) 100%
+    );
+    border-color: transparent;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.3),
+        0 2px 10px color-mix(in srgb, var(--accent) 34%, rgba(0, 0, 0, 0.2));
+}
+
+.sentinel-seg-thumb[data-tone="ok"] {
+    background: color-mix(in srgb, var(--status-ok) 18%, var(--bg-surface-solid));
+    border-color: color-mix(in srgb, var(--status-ok) 45%, transparent);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        0 0 12px color-mix(in srgb, var(--status-ok) 22%, transparent);
+}
+
+/* Apple iOS-style Liquid Glass Mobile Dock & Touch-Sliding Lens Thumb */
+.sentinel-liquid-dock {
+    position: relative;
+    background: color-mix(in srgb, var(--bg-surface-solid) 78%, transparent);
+    backdrop-filter: blur(26px) saturate(200%);
+    -webkit-backdrop-filter: blur(26px) saturate(200%);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 55%, rgba(255, 255, 255, 0.14));
+    box-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.16),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+        0 14px 36px rgba(0, 0, 0, 0.44);
+}
+
+[data-theme="light"] .sentinel-liquid-dock {
+    background: color-mix(in srgb, #ffffff 74%, var(--bg-surface-solid));
+    border-color: color-mix(in srgb, var(--border-strong) 55%, rgba(255, 255, 255, 0.85));
+    box-shadow:
+        inset 0 1.5px 0 rgba(255, 255, 255, 0.92),
+        0 12px 32px rgba(21, 24, 21, 0.15);
+}
+
+.sentinel-liquid-thumb-track {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    pointer-events: none;
+    z-index: 0;
+    will-change: transform;
+    transition: transform 420ms cubic-bezier(0.28, 1.38, 0.42, 1);
+}
+
+.sentinel-liquid-thumb-track[data-dragging="true"] {
+    transition: none;
+}
+
+.sentinel-liquid-thumb-lens {
+    width: 100%;
+    height: 100%;
+    border-radius: 0.95rem;
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, #ffffff 22%, var(--accent-soft)) 0%,
+        color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.05)) 100%
+    );
+    backdrop-filter: blur(16px) saturate(220%) brightness(1.08);
+    -webkit-backdrop-filter: blur(16px) saturate(220%) brightness(1.08);
+    border: 1px solid color-mix(in srgb, var(--accent) 34%, rgba(255, 255, 255, 0.28));
+    box-shadow:
+        inset 0 1.5px 0.5px rgba(255, 255, 255, 0.42),
+        inset 0 -1px 1px rgba(255, 255, 255, 0.08),
+        0 4px 14px color-mix(in srgb, var(--accent) 20%, rgba(0, 0, 0, 0.28));
+    transition:
+        transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
+        box-shadow 220ms ease,
+        background 220ms ease,
+        border-color 220ms ease;
+    will-change: transform;
+}
+
+.sentinel-liquid-thumb-track[data-dragging="true"] .sentinel-liquid-thumb-lens {
+    transform: scale(1.06, 1.12);
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, #ffffff 34%, var(--accent-soft)) 0%,
+        color-mix(in srgb, var(--accent) 28%, rgba(255, 255, 255, 0.1)) 55%,
+        color-mix(in srgb, #ffffff 18%, var(--accent-soft)) 100%
+    );
+    border-color: color-mix(in srgb, #ffffff 55%, var(--accent));
+    box-shadow:
+        inset 0 2px 1px rgba(255, 255, 255, 0.62),
+        inset 0 -1.5px 2px rgba(255, 255, 255, 0.2),
+        0 8px 24px color-mix(in srgb, var(--accent) 32%, rgba(0, 0, 0, 0.36));
+}
+
+[data-theme="light"] .sentinel-liquid-thumb-lens {
+    background: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.88) 0%,
+        color-mix(in srgb, var(--accent) 16%, rgba(255, 255, 255, 0.66)) 100%
+    );
+    border-color: color-mix(in srgb, var(--accent) 32%, rgba(255, 255, 255, 0.95));
+    box-shadow:
+        inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+        0 4px 14px color-mix(in srgb, var(--accent) 16%, rgba(15, 23, 42, 0.12));
+}
+
+[data-theme="light"] .sentinel-liquid-thumb-track[data-dragging="true"] .sentinel-liquid-thumb-lens {
+    background: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.96) 0%,
+        color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.78)) 100%
+    );
+    border-color: color-mix(in srgb, var(--accent) 50%, #ffffff);
+    box-shadow:
+        inset 0 2px 1px #ffffff,
+        0 8px 22px color-mix(in srgb, var(--accent) 24%, rgba(15, 23, 42, 0.18));
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
