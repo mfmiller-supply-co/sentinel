@@ -83,7 +83,7 @@ export function IosSwitch({
     const trackW = size === "sm" ? 48 : 54;
     const trackH = size === "sm" ? 28 : 32;
     const baseThumb = size === "sm" ? 22 : 26;
-    const stretchedThumb = size === "sm" ? 28 : 33;
+    const stretchedThumb = size === "sm" ? 25 : 30;
     const pad = 3;
 
     const thumbW = pressed ? stretchedThumb : baseThumb;
@@ -215,72 +215,72 @@ export function SegmentedControl<T extends string>({
     const activeOpt = options[activeIndex];
     const resolvedTone = activeOpt?.activeTone ?? tone;
     const count = Math.max(1, options.length);
-    const pad = size === "xs" ? 2 : 4;
 
     return (
         <div
             role="tablist"
             aria-label={ariaLabel}
-            style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
-            className={`relative grid items-center border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 ${
+            className={`overflow-hidden border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 ${
                 size === "xs" ? "p-0.5" : "p-1"
             } ${pill ? "rounded-full" : "rounded-xl"} ${className}`}
         >
             <div
-                aria-hidden="true"
-                style={{
-                    width: `calc((100% - ${pad * 2}px) / ${count})`,
-                    transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
-                    top: `${pad}px`,
-                    bottom: `${pad}px`,
-                    left: `${pad}px`,
-                }}
-                className="sentinel-seg-track pointer-events-none absolute z-0"
+                style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
+                className="relative grid w-full items-center"
             >
                 <div
-                    data-tone={resolvedTone}
-                    data-hop={hopPhase === "idle" ? undefined : hopPhase}
-                    className={`sentinel-seg-thumb ${pill ? "!rounded-full" : ""}`}
-                />
+                    aria-hidden="true"
+                    style={{
+                        width: `${100 / count}%`,
+                        transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
+                    }}
+                    className="sentinel-seg-track pointer-events-none absolute inset-y-0 left-0 z-0"
+                >
+                    <div
+                        data-tone={resolvedTone}
+                        data-hop={hopPhase === "idle" ? undefined : hopPhase}
+                        className={`sentinel-seg-thumb ${pill ? "!rounded-full" : ""}`}
+                    />
+                </div>
+                {options.map((opt) => {
+                    const isActive = opt.value === value;
+                    const optTone = opt.activeTone ?? tone;
+                    const activeText =
+                        optTone === "accent"
+                            ? "text-[var(--accent-fg)]"
+                            : optTone === "ok"
+                              ? "text-[var(--status-ok)]"
+                              : "text-[var(--text-primary)]";
+                    const btnSize =
+                        size === "xs"
+                            ? "min-h-[24px] px-2 text-[11px]"
+                            : size === "sm"
+                              ? "min-h-[30px] px-2.5 text-[11.5px]"
+                              : "min-h-[36px] px-3 text-xs";
+                    return (
+                        <button
+                            key={opt.value}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => {
+                                if (!isActive) {
+                                    hapticTap();
+                                    setHopPhase((p) => (p === "a" ? "b" : "a"));
+                                    onChange(opt.value);
+                                }
+                            }}
+                            className={`relative z-10 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-colors duration-200 ${btnSize} ${
+                                isActive
+                                    ? activeText
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {opt.label}
+                        </button>
+                    );
+                })}
             </div>
-            {options.map((opt) => {
-                const isActive = opt.value === value;
-                const optTone = opt.activeTone ?? tone;
-                const activeText =
-                    optTone === "accent"
-                        ? "text-[var(--accent-fg)]"
-                        : optTone === "ok"
-                          ? "text-[var(--status-ok)]"
-                          : "text-[var(--text-primary)]";
-                const btnSize =
-                    size === "xs"
-                        ? "min-h-[24px] px-2 text-[11px]"
-                        : size === "sm"
-                          ? "min-h-[30px] px-2.5 text-[11.5px]"
-                          : "min-h-[36px] px-3 text-xs";
-                return (
-                    <button
-                        key={opt.value}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        onClick={() => {
-                            if (!isActive) {
-                                hapticTap();
-                                setHopPhase((p) => (p === "a" ? "b" : "a"));
-                                onChange(opt.value);
-                            }
-                        }}
-                        className={`relative z-10 inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-colors duration-200 ${btnSize} ${
-                            isActive
-                                ? activeText
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        {opt.label}
-                    </button>
-                );
-            })}
         </div>
     );
 }

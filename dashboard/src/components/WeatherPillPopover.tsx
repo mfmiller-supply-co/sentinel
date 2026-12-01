@@ -85,11 +85,11 @@ export function WeatherPillPopover({ onClose }: { onClose: () => void }) {
                     <button
                         type="button"
                         onClick={() => setEditingLoc((v) => !v)}
-                        className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-lg px-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="inline-flex min-h-[32px] min-w-0 flex-1 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                        <MapPin className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span className="max-w-[165px] truncate">{location.label}</span>
-                        <span className="text-[11px] text-[var(--text-muted)]">· Change</span>
+                        <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                        <span className="truncate">{location.label}</span>
+                        <span className="shrink-0 text-[11px] text-[var(--text-muted)]">· Edit</span>
                     </button>
 
                     <SegmentedControl
@@ -99,7 +99,7 @@ export function WeatherPillPopover({ onClose }: { onClose: () => void }) {
                         tone="accent"
                         size="xs"
                         pill
-                        className="w-[74px] shrink-0"
+                        className="w-[76px] shrink-0"
                         options={[
                             { value: "F", label: "°F" },
                             { value: "C", label: "°C" },
