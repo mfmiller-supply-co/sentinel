@@ -51,6 +51,7 @@ import {
 } from "lucide-react";
 import { api, type CameraTimelineEvent, type DomainEvent, type Resource } from "../api/client";
 import { useSession } from "../auth/useSession";
+import { CameraDetectionsGallery } from "../components/CameraDetectionsGallery";
 import { CameraHardwareDrawer, useCameraSnoozeMap } from "../components/CameraQuickControls";
 import {
     DoorbellMessageSheet,
@@ -2128,6 +2129,7 @@ export function SecurityPage() {
     const [lensByCam, setLensByCam] = useState<Record<string, CameraLens>>({});
     const [reorderMode, setReorderMode] = useState(false);
     const [isDraggingCam, setIsDraggingCam] = useState(false);
+    const [feedTab, setFeedTab] = useState<"clips" | "log">("clips");
     const [logCategory, setLogCategory] = useState<"all" | "messages" | "detections">("all");
     const [logCamId, setLogCamId] = useState<string>("all");
     const [messageSheet, setMessageSheet] = useState<{
@@ -2579,52 +2581,98 @@ export function SecurityPage() {
                 </DragDropProvider>
             )}
 
-            {/* Unified Camera & Doorbell Event Log */}
-            <section className="space-y-2.5 pt-2">
+            {/* Unified Recent Clips Gallery & Activity Log */}
+            <section className="space-y-3 pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="px-0.5 text-[13px] font-semibold text-[var(--text-muted)]">Event Log</h2>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 text-[11.5px]">
-                            {(
-                                [
-                                    { id: "all", label: "All" },
-                                    { id: "messages", label: "Messages" },
-                                    { id: "detections", label: "Rings & Motion" },
-                                ] as const
-                            ).map((opt) => (
-                                <button
-                                    key={opt.id}
-                                    type="button"
-                                    onClick={() => setLogCategory(opt.id)}
-                                    className={`cursor-pointer rounded-full px-2.5 py-1 font-semibold transition ${
-                                        logCategory === opt.id
-                                            ? "sentinel-nav-pill-active"
-                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {opt.label}
-                                </button>
-                            ))}
-                        </div>
-                        {cameras.length > 1 && (
-                            <select
-                                value={logCamId}
-                                onChange={(e) => setLogCamId(e.target.value)}
-                                aria-label="Filter events by camera"
-                                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]"
-                            >
-                                <option value="all">All Cameras</option>
-                                {cameras.map((c) => (
-                                    <option key={c.id} value={c.id}>
-                                        {c.name}
-                                    </option>
-                                ))}
-                            </select>
-                        )}
+                    <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 text-[12px]">
+                        <button
+                            type="button"
+                            onClick={() => setFeedTab("clips")}
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
+                                feedTab === "clips"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <Film className="h-3.5 w-3.5" />
+                            Recent Clips
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setFeedTab("log")}
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
+                                feedTab === "log"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <Bell className="h-3.5 w-3.5" />
+                            Activity Log
+                        </button>
                     </div>
+
+                    {feedTab === "log" && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 text-[11.5px]">
+                                {(
+                                    [
+                                        { id: "all", label: "All" },
+                                        { id: "messages", label: "Messages" },
+                                        { id: "detections", label: "Rings & Motion" },
+                                    ] as const
+                                ).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => setLogCategory(opt.id)}
+                                        className={`cursor-pointer rounded-full px-2.5 py-1 font-semibold transition ${
+                                            logCategory === opt.id
+                                                ? "sentinel-nav-pill-active"
+                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                            {cameras.length > 1 && (
+                                <select
+                                    value={logCamId}
+                                    onChange={(e) => setLogCamId(e.target.value)}
+                                    aria-label="Filter events by camera"
+                                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]"
+                                >
+                                    <option value="all">All Cameras</option>
+                                    {cameras.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                            {c.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            )}
+                        </div>
+                    )}
                 </div>
 
-                {cameraLog.length === 0 ? (
+                {feedTab === "clips" ? (
+                    cameras.length > 0 ? (
+                        <CameraDetectionsGallery
+                            cameras={cameras}
+                            onSelectClip={(cam, tsMs, eventId) =>
+                                setExpandedCam({
+                                    id: cam.id,
+                                    name: cam.name,
+                                    mode: "timeline",
+                                    lens: "main",
+                                    initialTimestampMs: tsMs,
+                                    initialEventId: eventId,
+                                    hasPackageCamera: resourceHasPackageCamera(cam),
+                                    supportsMessages: canUseDoorbellMessages && resourceSupportsMessages(cam),
+                                })
+                            }
+                        />
+                    ) : null
+                ) : cameraLog.length === 0 ? (
                     <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
                         No logged camera events yet. Doorbell rings, motion, screen messages, and voice
                         announcements appear here.

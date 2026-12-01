@@ -436,6 +436,7 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex flex-wrap items-center gap-2">
                         <Button
+                            type="button"
                             size="sm"
                             variant="secondary"
                             disabled={testMut.isPending}
@@ -455,6 +456,7 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
                         </Button>
 
                         <Button
+                            type="button"
                             size="sm"
                             variant="primary"
                             disabled={runMut.isPending}
@@ -469,6 +471,7 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
                         </Button>
 
                         <Button
+                            type="button"
                             size="sm"
                             variant="secondary"
                             disabled={syncManualsMut.isPending}
@@ -537,10 +540,7 @@ export function SynologyBackupCard() {
             {isLoading || !data ? (
                 <div className="h-36 animate-pulse rounded-xl bg-[var(--bg-subtle)]/40" />
             ) : (
-                <SynologyBackupForm
-                    key={`${data.configured}-${data.host_url}-${data.folder_path}-${data.manuals_folder_path ?? ""}-${data.last_backup_at ?? ""}-${data.last_manuals_sync_at ?? ""}`}
-                    initial={data}
-                />
+                <SynologyBackupForm key={`${data.configured}-${data.host_url}`} initial={data} />
             )}
         </Section>
     );

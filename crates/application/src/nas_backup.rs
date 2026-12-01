@@ -201,6 +201,7 @@ fn build_http_client(
     timeout_secs: u64,
 ) -> DomainResult<reqwest::Client> {
     reqwest::Client::builder()
+        .http1_only()
         .danger_accept_invalid_certs(accept_invalid_certs)
         .timeout(Duration::from_secs(timeout_secs))
         .build()
@@ -355,6 +356,35 @@ fn build_synology_upload_body(
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
     (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+async fn synology_ensure_folder(
+    client: &reqwest::Client,
+    base_url: &str,
+    sid: &str,
+    folder_path: &str,
+) {
+    let trimmed = folder_path.trim_end_matches('/');
+    let Some((parent, name)) = trimmed.rsplit_once('/') else {
+        return;
+    };
+    if parent.is_empty() || name.is_empty() {
+        return;
+    }
+    let base = base_url.trim_end_matches('/');
+    let _ = client
+        .get(format!("{base}/webapi/entry.cgi"))
+        .query(&[
+            ("api", "SYNO.FileStation.CreateFolder"),
+            ("version", "2"),
+            ("method", "create"),
+            ("folder_path", parent),
+            ("name", name),
+            ("force_parent", "true"),
+            ("_sid", sid),
+        ])
+        .send()
+        .await;
 }
 
 async fn synology_upload_file(
@@ -1138,14 +1168,22 @@ impl AppService {
         let mut uploaded_to_nas = 0usize;
         let mut skipped_existing = 0usize;
         let mut total_remote_pdfs = 0usize;
+        let mut file_errors: Vec<String> = Vec::new();
+
+        tracing::info!(
+            target_folder = %target_folder,
+            local_pdf_count = local_pdfs.len(),
+            "Starting two-way NAS house manuals sync"
+        );
 
         match cfg.mode {
             NasBackupMode::SynologyDsm => {
                 let password = self.decrypt_nas_password(&cfg)?;
-                let client = build_http_client(cfg.accept_invalid_certs, 90)?;
+                let client = build_http_client(cfg.accept_invalid_certs, 300)?;
                 let sid = synology_login(&client, &cfg.host_url, &cfg.username, &password).await?;
 
                 let sync_res: DomainResult<()> = async {
+                    synology_ensure_folder(&client, &cfg.host_url, &sid, &target_folder).await;
                     let remote_files =
                         synology_list_pdfs(&client, &cfg.host_url, &sid, &target_folder).await?;
                     let mut remote_names: HashSet<String> = remote_files
@@ -1159,10 +1197,22 @@ impl AppService {
                             skipped_existing += 1;
                             continue;
                         }
-                        let bytes =
-                            synology_download_file(&client, &cfg.host_url, &sid, remote_path)
-                                .await?;
-                        if bytes.is_empty() || bytes.len() > 50 * 1024 * 1024 {
+                        let bytes = match synology_download_file(
+                            &client,
+                            &cfg.host_url,
+                            &sid,
+                            remote_path,
+                        )
+                        .await
+                        {
+                            Ok(b) => b,
+                            Err(e) => {
+                                tracing::warn!(file = %name, error = %e, "Failed to download manual from NAS");
+                                file_errors.push(format!("{name}: {e}"));
+                                continue;
+                            }
+                        };
+                        if bytes.is_empty() || bytes.len() > 60 * 1024 * 1024 {
                             continue;
                         }
                         if !bytes.starts_with(b"%PDF-") {
@@ -1177,20 +1227,30 @@ impl AppService {
                             .trim_end_matches(".pdf")
                             .trim_end_matches(".PDF")
                             .replace(['_', '-'], " ");
-                        self.upload_house_attachment(
-                            actor,
-                            name,
-                            "application/pdf",
-                            bytes,
-                            None,
-                            Some("manual".into()),
-                            Some(clean_title),
-                            Some(format!("Imported from NAS folder {target_folder}")),
-                        )
-                        .await?;
-                        known_hashes.insert(sha);
-                        known_filenames.insert(name.to_ascii_lowercase());
-                        imported_from_nas += 1;
+                        match self
+                            .upload_house_attachment(
+                                actor,
+                                name,
+                                "application/pdf",
+                                bytes,
+                                None,
+                                Some("manual".into()),
+                                Some(clean_title),
+                                Some(format!("Imported from NAS folder {target_folder}")),
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                known_hashes.insert(sha);
+                                known_filenames.insert(name.to_ascii_lowercase());
+                                imported_from_nas += 1;
+                                tracing::info!(file = %name, "Imported manual PDF from Synology NAS");
+                            }
+                            Err(e) => {
+                                tracing::warn!(file = %name, error = %e, "Failed to import NAS manual into Sentinel");
+                                file_errors.push(format!("{name}: {e}"));
+                            }
+                        }
                     }
 
                     // 2. Push/mirror Sentinel PDFs -> NAS
@@ -1205,7 +1265,7 @@ impl AppService {
                         if bytes.is_empty() {
                             continue;
                         }
-                        synology_upload_file(
+                        match synology_upload_file(
                             &client,
                             &cfg.host_url,
                             &sid,
@@ -1213,12 +1273,34 @@ impl AppService {
                             fname,
                             &bytes,
                         )
-                        .await?;
-                        remote_names.insert(fname.to_ascii_lowercase());
-                        uploaded_to_nas += 1;
+                        .await
+                        {
+                            Ok(()) => {
+                                remote_names.insert(fname.to_ascii_lowercase());
+                                uploaded_to_nas += 1;
+                                tracing::info!(
+                                    file = %fname,
+                                    bytes = bytes.len(),
+                                    "Mirrored manual PDF to Synology NAS"
+                                );
+                            }
+                            Err(e) => {
+                                tracing::warn!(file = %fname, error = %e, "Failed to mirror manual PDF to Synology NAS");
+                                file_errors.push(format!("{fname}: {e}"));
+                            }
+                        }
                     }
 
                     total_remote_pdfs = remote_names.len();
+                    if imported_from_nas == 0
+                        && uploaded_to_nas == 0
+                        && skipped_existing == 0
+                        && !file_errors.is_empty()
+                    {
+                        return Err(DomainError::IntegrationUnavailable(
+                            file_errors[0].clone(),
+                        ));
+                    }
                     Ok(())
                 }
                 .await;

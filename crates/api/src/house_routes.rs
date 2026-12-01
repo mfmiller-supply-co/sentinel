@@ -488,12 +488,36 @@ async fn post_house_manuals_sync_nas(
 ) -> Result<Json<sentinel_application::NasManualsSyncResult>, ApiError> {
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let override_folder = body.and_then(|Json(p)| p.manuals_folder_path);
-    let result = state
-        .app
-        .sync_house_manuals_with_nas(&actor, override_folder)
-        .await
-        .map_err(|e| ApiError::from_domain(e, corr))?;
-    Ok(Json(result))
+    let app = state.app.clone();
+    let folder_hint = override_folder.clone().unwrap_or_default();
+
+    // Run in a detached Tokio task so transferring large (40MB+) manuals cannot be
+    // cancelled if a mobile browser drops the connection or hits a proxy timeout.
+    let handle = tokio::spawn(async move {
+        app.sync_house_manuals_with_nas(&actor, override_folder)
+            .await
+    });
+
+    match tokio::time::timeout(std::time::Duration::from_secs(25), handle).await {
+        Ok(Ok(Ok(result))) => Ok(Json(result)),
+        Ok(Ok(Err(e))) => Err(ApiError::from_domain(e, corr)),
+        Ok(Err(join_err)) => Err(ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "sync_task_failed",
+            format!("Manuals sync task panicked: {join_err}"),
+            corr,
+        )),
+        Err(_elapsed) => Ok(Json(sentinel_application::NasManualsSyncResult {
+            ok: true,
+            folder_path: folder_hint,
+            imported_from_nas: 0,
+            uploaded_to_nas: 0,
+            skipped_existing: 0,
+            total_remote_pdfs: 0,
+            completed_at: chrono::Utc::now().to_rfc3339(),
+            message: "Large manuals sync is continuing in the background — refresh in ~15 seconds to see completed totals.".into(),
+        })),
+    }
 }
 
 #[derive(Deserialize)]
