@@ -1,4 +1,4 @@
-const CACHE_NAME = "sentinel-shell-v46";
+const CACHE_NAME = "sentinel-shell-v47";
 const RUNTIME_ASSET_CACHE = "sentinel-assets-v35";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
@@ -190,23 +190,67 @@ self.addEventListener("notificationclick", (event) => {
     if (self.navigator && typeof self.navigator.clearAppBadge === "function") {
         void self.navigator.clearAppBadge().catch(() => undefined);
     }
-    const targetUrl =
+    const rawTarget =
         (event.notification && event.notification.data && event.notification.data.url) || "/security";
+    let resolvedUrl;
+    try {
+        resolvedUrl = new URL(rawTarget, self.location.origin);
+        if (resolvedUrl.origin !== self.location.origin) {
+            resolvedUrl = new URL("/security", self.location.origin);
+        }
+    } catch {
+        resolvedUrl = new URL("/security", self.location.origin);
+    }
+    const absoluteTarget = resolvedUrl.href;
+    const relativeTarget = `${resolvedUrl.pathname}${resolvedUrl.search}${resolvedUrl.hash}`;
+
+    const navigateViaMessage = (client) =>
+        new Promise((resolve) => {
+            try {
+                const channel = new MessageChannel();
+                const timer = setTimeout(() => resolve(false), 350);
+                channel.port1.onmessage = () => {
+                    clearTimeout(timer);
+                    resolve(true);
+                };
+                client.postMessage({ type: "SENTINEL_NAVIGATE", url: relativeTarget }, [channel.port2]);
+            } catch {
+                resolve(false);
+            }
+        });
 
     event.waitUntil(
         self.clients
             .matchAll({ type: "window", includeUncontrolled: true })
-            .then((clientList) => {
-                for (const client of clientList) {
-                    if (client.url.startsWith(self.location.origin) && "focus" in client) {
-                        if ("navigate" in client && typeof client.navigate === "function") {
-                            return client.navigate(targetUrl).then(() => client.focus());
+            .then(async (clientList) => {
+                const sameOrigin = clientList.filter(
+                    (c) => typeof c.url === "string" && c.url.startsWith(self.location.origin),
+                );
+                const targetClient =
+                    sameOrigin.find((c) => c.focused || c.visibilityState === "visible") || sameOrigin[0];
+
+                if (targetClient) {
+                    if ("focus" in targetClient && typeof targetClient.focus === "function") {
+                        await targetClient.focus().catch(() => undefined);
+                    }
+                    const handledBySpa = await navigateViaMessage(targetClient);
+                    if (handledBySpa) {
+                        return targetClient;
+                    }
+                    if ("navigate" in targetClient && typeof targetClient.navigate === "function") {
+                        try {
+                            const navigated = await targetClient.navigate(absoluteTarget);
+                            if (navigated && "focus" in navigated) {
+                                await navigated.focus().catch(() => undefined);
+                            }
+                            return navigated;
+                        } catch {
+                            // Fall through to openWindow if iOS/Safari rejects client.navigate
                         }
-                        return client.focus();
                     }
                 }
                 if (self.clients.openWindow) {
-                    return self.clients.openWindow(targetUrl);
+                    return self.clients.openWindow(absoluteTarget);
                 }
                 return undefined;
             }),

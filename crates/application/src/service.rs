@@ -944,11 +944,46 @@ impl AppService {
             }
         };
 
+        let event_ts_ms = event
+            .payload
+            .get("start_ms")
+            .or_else(|| event.payload.pointer("/raw/start_ms"))
+            .or_else(|| event.payload.get("last_ring"))
+            .and_then(Value::as_i64)
+            .filter(|&v| v > 1_000_000_000_000)
+            .unwrap_or_else(|| event.timestamp.timestamp_millis());
+
+        let deep_link_url = |mode: &str, include_ts: bool| -> String {
+            let Some(rid) = event.resource_id else {
+                return "/security".to_string();
+            };
+            let mut url = format!("/security?camera={rid}&mode={mode}");
+            if include_ts {
+                url.push_str(&format!("&ts={event_ts_ms}"));
+            }
+            if let Some(eid) = event_id {
+                let encoded: String = eid
+                    .bytes()
+                    .flat_map(|b| {
+                        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                            vec![b as char]
+                        } else {
+                            format!("%{b:02X}").chars().collect()
+                        }
+                    })
+                    .collect();
+                if !encoded.is_empty() {
+                    url.push_str(&format!("&event={encoded}"));
+                }
+            }
+            url
+        };
+
         let payload = if is_ring {
             PushNotificationPayload {
                 title: format!("Doorbell · {label}"),
                 body: format!("{label} is ringing. Tap to open live video and talk back."),
-                url: "/security".into(),
+                url: deep_link_url("live", false),
                 tag: format!("sentinel-doorbell-{label}"),
                 badge_increment: 1,
                 image: signed_image,
@@ -970,8 +1005,8 @@ impl AppService {
             let detail = all_labels.join(" & ");
             PushNotificationPayload {
                 title: format!("{primary_label} detected · {label}"),
-                body: format!("{detail} spotted at {label}. Tap to view live feed & clip."),
-                url: "/security".into(),
+                body: format!("{detail} spotted at {label}. Tap to view clip."),
+                url: deep_link_url("timeline", true),
                 tag: format!("sentinel-detect-{label}-{primary_key}"),
                 badge_increment: 1,
                 image: signed_image,
@@ -980,8 +1015,8 @@ impl AppService {
         } else {
             PushNotificationPayload {
                 title: format!("Motion detected · {label}"),
-                body: format!("Motion activity at {label}. Tap to view live feed & timeline."),
-                url: "/security".into(),
+                body: format!("Motion activity at {label}. Tap to view clip."),
+                url: deep_link_url("timeline", true),
                 tag: format!("sentinel-motion-{label}"),
                 badge_increment: 1,
                 image: signed_image,

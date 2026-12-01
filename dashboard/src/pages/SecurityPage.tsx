@@ -11,7 +11,7 @@ import { DragDropProvider, DragOverlay, KeyboardSensor, PointerSensor } from "@d
 import { isSortableOperation, useSortable } from "@dnd-kit/react/sortable";
 import { move } from "@dnd-kit/helpers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
     ArrowLeftRight,
     ArrowUpDown,
@@ -313,6 +313,7 @@ function CameraFullscreenPlayer({
     initialMode = "live",
     initialLens = "main",
     initialTimestampMs = null,
+    initialEventId = null,
     hasPackageCamera = false,
     supportsMessages = false,
     onOpenMessages,
@@ -323,6 +324,7 @@ function CameraFullscreenPlayer({
     initialMode?: "live" | "timeline";
     initialLens?: CameraLens;
     initialTimestampMs?: number | null;
+    initialEventId?: string | null;
     hasPackageCamera?: boolean;
     supportsMessages?: boolean;
     onOpenMessages?: (tab: "screen" | "voice") => void;
@@ -351,7 +353,10 @@ function CameraFullscreenPlayer({
 
     // Timeline & scrubbing state
     const [anchorNow, setAnchorNow] = useState<number>(() => Date.now());
-    const windowStart = anchorNow - windowHours * 3_600 * 1000;
+    const windowStart = Math.min(
+        anchorNow - windowHours * 3_600 * 1000,
+        initialTimestampMs ? initialTimestampMs - 30 * 60_000 : anchorNow,
+    );
     const windowEnd = anchorNow;
 
     const [scrubTs, setScrubTs] = useState<number>(() => initialTimestampMs ?? Date.now() - 60_000);
@@ -364,14 +369,24 @@ function CameraFullscreenPlayer({
         eventId?: string;
     } | null>(() => {
         if (!initialTimestampMs) return null;
-        const start = Math.floor(initialTimestampMs - 4_000);
-        const end = Math.floor(Math.min(Date.now(), initialTimestampMs + 35_000));
-        return { start, end, label: formatClock(initialTimestampMs) };
+        const safeNow = Date.now() - 1_000;
+        const targetTs = Math.min(safeNow, initialTimestampMs);
+        // 6s pre-roll guarantees a playable clip even when tapped seconds after motion begins
+        const start = Math.floor(targetTs - 6_000);
+        const end = Math.floor(Math.min(safeNow, Math.max(targetTs + 30_000, start + 15_000)));
+        return {
+            start,
+            end: Math.max(start + 4_000, end),
+            label: formatClock(targetTs),
+            eventId: initialEventId ?? undefined,
+        };
     });
     const [clipError, setClipError] = useState<string | null>(null);
     const [clipReady, setClipReady] = useState(false);
     const [clipSpeed, setClipSpeed] = useState<1 | 2 | 4 | 8>(1);
     const [savingClip, setSavingClip] = useState(false);
+    const [clipAutoRetried, setClipAutoRetried] = useState(false);
+    const clipRetryTimerRef = useRef<number | null>(null);
     const [timelineFilter, setTimelineFilter] = useState<
         "all" | "person" | "package" | "vehicle" | "animal" | "ring"
     >("all");
@@ -474,6 +489,9 @@ function CameraFullscreenPlayer({
             if (scrubTimerRef.current !== null) {
                 window.clearTimeout(scrubTimerRef.current);
             }
+            if (clipRetryTimerRef.current !== null) {
+                window.clearTimeout(clipRetryTimerRef.current);
+            }
         };
     }, []);
 
@@ -555,7 +573,22 @@ function CameraFullscreenPlayer({
     // Automatically select latest recorded event on initial Timeline load if user hasn't picked one yet
     const latestEvent = filteredTimelineEvents[0] ?? timelineEvents[0] ?? null;
     const effectiveClip = useMemo(() => {
-        if (activeClip) return activeClip;
+        if (activeClip) {
+            if (initialTimestampMs && timelineEvents.length > 0 && !activeClip.label.includes("•")) {
+                const matched =
+                    (initialEventId ? timelineEvents.find((ev) => ev.id === initialEventId) : undefined) ??
+                    timelineEvents.find((ev) => Math.abs(ev.start_ms - initialTimestampMs) <= 15_000);
+                if (matched) {
+                    const app = eventAppearance(matched);
+                    return {
+                        ...activeClip,
+                        eventId: matched.id,
+                        label: `${app.label} • ${formatClock(matched.start_ms)}`,
+                    };
+                }
+            }
+            return activeClip;
+        }
         if (mode === "timeline" && !isScrubbing && latestEvent) {
             const app = eventAppearance(latestEvent);
             const start = Math.max(windowStart, latestEvent.start_ms - 3_000);
@@ -572,7 +605,17 @@ function CameraFullscreenPlayer({
             };
         }
         return null;
-    }, [activeClip, isScrubbing, latestEvent, mode, windowEnd, windowStart]);
+    }, [
+        activeClip,
+        initialEventId,
+        initialTimestampMs,
+        isScrubbing,
+        latestEvent,
+        mode,
+        timelineEvents,
+        windowEnd,
+        windowStart,
+    ]);
 
     const clipUrl = effectiveClip
         ? `/api/v1/resources/${encodeURIComponent(cam.id)}/clip?start=${effectiveClip.start}&end=${effectiveClip.end}`
@@ -1062,14 +1105,29 @@ function CameraFullscreenPlayer({
                             </div>
                         )}
                         {!isScrubbing && (
-                            <button
-                                type="button"
-                                onClick={() => playAroundTimestamp(scrubTs)}
-                                className="absolute bottom-4 left-1/2 inline-flex min-h-[44px] -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full bg-[var(--accent)] px-5 text-[14px] font-semibold text-[var(--accent-fg)] shadow-lg transition hover:bg-[var(--accent-hover)] active:scale-95"
-                            >
-                                <Play className="h-4 w-4 fill-current" />
-                                Play Here
-                            </button>
+                            <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => playAroundTimestamp(scrubTs)}
+                                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full bg-[var(--accent)] px-5 text-[14px] font-semibold text-[var(--accent-fg)] shadow-lg transition hover:bg-[var(--accent-hover)] active:scale-95"
+                                >
+                                    <Play className="h-4 w-4 fill-current" />
+                                    {clipError ? "Retry Clip" : "Play Here"}
+                                </button>
+                                {clipError && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setClipError(null);
+                                            setMode("live");
+                                        }}
+                                        className="sentinel-glass-bar inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold text-[var(--text-primary)] shadow-lg transition hover:brightness-110 active:scale-95"
+                                    >
+                                        <Radio className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                        Watch Live
+                                    </button>
+                                )}
+                            </div>
                         )}
                     </div>
                 ) : (
@@ -1108,11 +1166,38 @@ function CameraFullscreenPlayer({
                                     clipVideoRef.current.playbackRate = clipSpeed;
                                 }
                             }}
-                            onError={() =>
+                            onError={() => {
+                                const isVeryRecent =
+                                    Boolean(activeClip) && Date.now() - (activeClip?.end ?? 0) < 25_000;
+                                if (isVeryRecent && !clipAutoRetried && activeClip) {
+                                    setClipAutoRetried(true);
+                                    setClipError("Finalizing recent recording… retrying in 2s");
+                                    if (clipRetryTimerRef.current !== null) {
+                                        window.clearTimeout(clipRetryTimerRef.current);
+                                    }
+                                    clipRetryTimerRef.current = window.setTimeout(() => {
+                                        const freshNow = Date.now();
+                                        setAnchorNow(freshNow);
+                                        setClipError(null);
+                                        setClipReady(false);
+                                        setActiveClip((prev) => {
+                                            if (!prev) return prev;
+                                            const nextEnd = Math.floor(
+                                                Math.min(freshNow - 1_000, prev.start + 35_000),
+                                            );
+                                            return {
+                                                ...prev,
+                                                end: Math.max(prev.start + 6_000, nextEnd),
+                                            };
+                                        });
+                                        void refetchTimeline();
+                                    }, 2_200);
+                                    return;
+                                }
                                 setClipError(
-                                    "No recording at this exact timestamp — tap a highlighted event below.",
-                                )
-                            }
+                                    "No recording at this exact timestamp — tap a highlighted event below or watch live.",
+                                );
+                            }}
                             className={`absolute inset-0 z-10 h-full w-full bg-[var(--bg-terminal)] object-contain transition-opacity duration-300 ease-out ${
                                 clipReady ? "opacity-100" : "opacity-0"
                             }`}
@@ -1907,12 +1992,21 @@ export function SecurityPage() {
         targetId?: string;
         tab: "screen" | "voice" | "timers";
     }>({ open: false, tab: "screen" });
+    const navigate = useNavigate();
+    const routeSearch = useSearch({ strict: false }) as {
+        camera?: string;
+        mode?: "live" | "timeline";
+        ts?: number;
+        event?: string;
+    };
+    const lastDeepLinkRef = useRef<string | null>(null);
     const [expandedCam, setExpandedCam] = useState<{
         id: string;
         name: string;
         mode: "live" | "timeline";
         lens: CameraLens;
         initialTimestampMs?: number | null;
+        initialEventId?: string | null;
         hasPackageCamera: boolean;
         supportsMessages: boolean;
     } | null>(null);
@@ -1996,6 +2090,48 @@ export function SecurityPage() {
         [cameras, canUseDoorbellMessages],
     );
     const camById = useMemo(() => new Map(cameras.map((c) => [c.id, c])), [cameras]);
+
+    // Deep-link from Web Push notifications (e.g. /security?camera=<id>&mode=timeline&ts=<ms>&event=<id>)
+    // straight into the matching camera's clip or live doorbell player.
+    useEffect(() => {
+        const targetCamId = routeSearch.camera;
+        if (!targetCamId) {
+            lastDeepLinkRef.current = null;
+            return;
+        }
+        const cam = camById.get(targetCamId);
+        if (!cam) return;
+
+        const targetMode: "live" | "timeline" =
+            routeSearch.mode ?? (routeSearch.ts !== undefined ? "timeline" : "live");
+        const key = `${targetCamId}|${targetMode}|${routeSearch.ts ?? ""}|${routeSearch.event ?? ""}`;
+        if (lastDeepLinkRef.current === key) return;
+        lastDeepLinkRef.current = key;
+
+        const hasPkg = resourceHasPackageCamera(cam);
+        const canMsg = canUseDoorbellMessages && resourceSupportsMessages(cam);
+        setSyncOpen(false);
+        setExpandedCam({
+            id: cam.id,
+            name: cam.name,
+            mode: targetMode,
+            lens: "main",
+            initialTimestampMs: routeSearch.ts ?? null,
+            initialEventId: routeSearch.event ?? null,
+            hasPackageCamera: hasPkg,
+            supportsMessages: canMsg,
+        });
+        // Clear query params so closing the player doesn't reopen it and future alerts always trigger
+        void navigate({ to: "/security", search: {}, replace: true });
+    }, [
+        camById,
+        canUseDoorbellMessages,
+        navigate,
+        routeSearch.camera,
+        routeSearch.event,
+        routeSearch.mode,
+        routeSearch.ts,
+    ]);
     const warmIdsKey = useMemo(
         () =>
             rawCameras
@@ -2352,55 +2488,103 @@ export function SecurityPage() {
                     </div>
                 ) : (
                     <div className="sentinel-surface-card divide-y divide-[var(--border-subtle)]/65 overflow-hidden rounded-2xl">
-                        {cameraLog.slice(0, 25).map((ev) => (
-                            <div
-                                key={ev.id}
-                                className="flex items-center justify-between gap-3 px-4 py-3 text-[13.5px] sm:py-2.5 sm:text-[13px]"
-                            >
-                                <div className="flex min-w-0 items-center gap-2.5">
-                                    <span
-                                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
-                                            ev.category === "messages"
-                                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-                                        }`}
-                                    >
-                                        {ev.category === "messages" ? (
-                                            <MessageSquare className="h-3.5 w-3.5" />
-                                        ) : (
-                                            <Bell className="h-3.5 w-3.5" />
-                                        )}
-                                    </span>
-                                    <div className="min-w-0">
-                                        <div className="truncate font-medium text-[var(--text-primary)]">
-                                            {ev.title}
-                                        </div>
-                                        <div className="truncate text-[11.5px] text-[var(--text-muted)]">
-                                            {ev.detail}
-                                            {ev.actor ? ` · ${ev.actor}` : ""}
+                        {cameraLog.slice(0, 25).map((ev) => {
+                            const targetCam = ev.resourceId ? camById.get(ev.resourceId) : undefined;
+                            const evTs = Date.parse(ev.timestamp);
+                            const canOpenClip =
+                                ev.category === "detections" && Boolean(targetCam) && Number.isFinite(evTs);
+
+                            const rowContent = (
+                                <>
+                                    <div className="flex min-w-0 items-center gap-2.5">
+                                        <span
+                                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                                                ev.category === "messages"
+                                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                    : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                                            }`}
+                                        >
+                                            {ev.category === "messages" ? (
+                                                <MessageSquare className="h-3.5 w-3.5" />
+                                            ) : (
+                                                <Bell className="h-3.5 w-3.5" />
+                                            )}
+                                        </span>
+                                        <div className="min-w-0 text-left">
+                                            <div className="truncate font-medium text-[var(--text-primary)]">
+                                                {ev.title}
+                                            </div>
+                                            <div className="truncate text-[11.5px] text-[var(--text-muted)]">
+                                                {ev.detail}
+                                                {ev.actor ? ` · ${ev.actor}` : ""}
+                                            </div>
                                         </div>
                                     </div>
+                                    <div className="flex shrink-0 items-center gap-2">
+                                        {canOpenClip && (
+                                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                                                <Play className="h-2.5 w-2.5 fill-current" />
+                                                Clip
+                                            </span>
+                                        )}
+                                        <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
+                                            {new Date(ev.timestamp).toLocaleTimeString([], {
+                                                hour: "numeric",
+                                                minute: "2-digit",
+                                            })}
+                                        </span>
+                                    </div>
+                                </>
+                            );
+
+                            if (canOpenClip && targetCam) {
+                                return (
+                                    <button
+                                        key={ev.id}
+                                        type="button"
+                                        onClick={() =>
+                                            setExpandedCam({
+                                                id: targetCam.id,
+                                                name: targetCam.name,
+                                                mode: "timeline",
+                                                lens: "main",
+                                                initialTimestampMs: evTs,
+                                                initialEventId: null,
+                                                hasPackageCamera: resourceHasPackageCamera(targetCam),
+                                                supportsMessages:
+                                                    canUseDoorbellMessages &&
+                                                    resourceSupportsMessages(targetCam),
+                                            })
+                                        }
+                                        className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-[13.5px] transition hover:bg-[var(--bg-subtle)]/55 sm:py-2.5 sm:text-[13px]"
+                                    >
+                                        {rowContent}
+                                    </button>
+                                );
+                            }
+
+                            return (
+                                <div
+                                    key={ev.id}
+                                    className="flex items-center justify-between gap-3 px-4 py-3 text-[13.5px] sm:py-2.5 sm:text-[13px]"
+                                >
+                                    {rowContent}
                                 </div>
-                                <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)]">
-                                    {new Date(ev.timestamp).toLocaleTimeString([], {
-                                        hour: "numeric",
-                                        minute: "2-digit",
-                                    })}
-                                </span>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 )}
             </section>
 
             {expandedCam && (
                 <CameraFullscreenPlayer
-                    key={`${expandedCam.id}-${expandedCam.mode}-${expandedCam.initialTimestampMs ?? "live"}`}
+                    key={`${expandedCam.id}-${expandedCam.mode}-${expandedCam.initialTimestampMs ?? "live"}-${expandedCam.initialEventId ?? ""}`}
                     cam={{ id: expandedCam.id, name: expandedCam.name }}
                     cameraResource={camById.get(expandedCam.id)}
                     initialMode={expandedCam.mode}
                     initialLens={expandedCam.lens}
                     initialTimestampMs={expandedCam.initialTimestampMs ?? null}
+                    initialEventId={expandedCam.initialEventId ?? null}
                     hasPackageCamera={expandedCam.hasPackageCamera}
                     supportsMessages={expandedCam.supportsMessages}
                     onOpenMessages={(tab) => {

@@ -265,6 +265,37 @@ function buildRouter(onLogout: () => void) {
     const securityRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/security",
+        validateSearch: (
+            search: Record<string, unknown>,
+        ): {
+            camera?: string;
+            mode?: "live" | "timeline";
+            ts?: number;
+            event?: string;
+        } => {
+            const camera =
+                typeof search.camera === "string" && search.camera.trim().length > 0
+                    ? search.camera.trim()
+                    : undefined;
+            const mode = search.mode === "live" || search.mode === "timeline" ? search.mode : undefined;
+            const rawTs =
+                typeof search.ts === "number"
+                    ? search.ts
+                    : typeof search.ts === "string"
+                      ? Number(search.ts)
+                      : Number.NaN;
+            const ts = Number.isFinite(rawTs) && rawTs > 1_000_000_000_000 ? Math.floor(rawTs) : undefined;
+            const event =
+                typeof search.event === "string" && search.event.trim().length > 0
+                    ? search.event.trim()
+                    : undefined;
+            return {
+                ...(camera ? { camera } : {}),
+                ...(mode ? { mode } : {}),
+                ...(ts !== undefined ? { ts } : {}),
+                ...(event ? { event } : {}),
+            };
+        },
         component: SecurityPage,
     });
     const climateRoute = createRoute({
@@ -487,6 +518,27 @@ function SentinelBootstrap() {
     }, [refetch]);
 
     const router = useMemo(() => buildRouter(handleLogout), [handleLogout]);
+
+    // Handle instant SPA deep-link navigation when the user taps a Web Push notification
+    // while Sentinel is already open or backgrounded.
+    useEffect(() => {
+        if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+        const onSwMessage = (event: MessageEvent) => {
+            const data = event.data as { type?: string; url?: string } | null;
+            if (!data || data.type !== "SENTINEL_NAVIGATE" || typeof data.url !== "string") return;
+            event.ports?.[0]?.postMessage("ok");
+            try {
+                const parsed = new URL(data.url, window.location.origin);
+                if (parsed.origin !== window.location.origin) return;
+                const relative = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+                void router.navigate({ href: relative });
+            } catch {
+                // ignore malformed notification deep link
+            }
+        };
+        navigator.serviceWorker.addEventListener("message", onSwMessage);
+        return () => navigator.serviceWorker.removeEventListener("message", onSwMessage);
+    }, [router]);
 
     return (
         <ThemeProvider authenticated={Boolean(activeSession)} userId={activeSession?.user_id ?? null}>
