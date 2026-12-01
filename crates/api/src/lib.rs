@@ -2899,6 +2899,7 @@ async fn serve_guest_only_assets(headers: HeaderMap, uri: Uri) -> Response {
                 | "icon-192.png"
                 | "icon-512.png"
                 | "apple-touch-icon.png"
+                | "favicon-32.png"
                 | "favicon.ico"
         );
     if is_static_asset || path == "/guest" || path.starts_with("/guest/") {

@@ -59,12 +59,14 @@ function GuestPortalEditorForm({
 
     const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8443";
     const shareUrl = useMemo(() => {
-        const base = `${origin}/guest`;
+        const custom = cfg.public_url?.trim();
+        const base = custom ? custom.replace(/\/$/, "") : `${origin}/guest`;
         if (cfg.access_mode === "pass" && cfg.pass_token) {
-            return `${base}?pass=${encodeURIComponent(cfg.pass_token)}`;
+            const sep = base.includes("?") ? "&" : "?";
+            return `${base}${sep}pass=${encodeURIComponent(cfg.pass_token)}`;
         }
         return base;
-    }, [cfg.access_mode, cfg.pass_token, origin]);
+    }, [cfg.access_mode, cfg.pass_token, cfg.public_url, origin]);
 
     useEffect(() => {
         let cancelled = false;
@@ -241,6 +243,17 @@ function GuestPortalEditorForm({
                                     className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-sm text-[var(--text-primary)]"
                                 />
                             </div>
+                            <div className="sm:col-span-2">
+                                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                                    Public Guest URL (optional — used for printable QR code)
+                                </label>
+                                <input
+                                    value={cfg.public_url ?? ""}
+                                    onChange={(e) => setCfg((p) => ({ ...p, public_url: e.target.value }))}
+                                    placeholder="https://guest.yourdomain.com/guest"
+                                    className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)]"
+                                />
+                            </div>
                         </div>
 
                         <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-4">
@@ -305,14 +318,49 @@ function GuestPortalEditorForm({
                                 </div>
                             )}
 
-                            <p className="text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                                <strong>UniFi Guest VLAN tip:</strong> Set{" "}
-                                <code className="font-mono">SENTINEL_GUEST_PORT=8080</code> (or{" "}
-                                <code className="font-mono">--guest-port 8080</code>) to run a hardened
-                                guest-only HTTP listener that returns <strong>404</strong> for all admin,
-                                auth, camera, and MCP routes — then allow only{" "}
-                                <code className="font-mono">Guest VLAN → Sentinel:8080</code>.
-                            </p>
+                            <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-3">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div>
+                                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                            UniFi External Captive Portal (Auto-Authorize)
+                                        </div>
+                                        <div className="text-[11px] text-[var(--text-muted)]">
+                                            Replace UniFi&apos;s splash screen completely: point UniFi&apos;s
+                                            External Portal Server at your Guest URL (Encrypted Redirect URL
+                                            OFF) and Sentinel will authorize guest Wi-Fi via your local UniFi
+                                            gateway automatically.
+                                        </div>
+                                    </div>
+                                    <IosSwitch
+                                        checked={cfg.captive_auto_authorize ?? true}
+                                        onChange={(captive_auto_authorize) =>
+                                            setCfg((p) => ({ ...p, captive_auto_authorize }))
+                                        }
+                                        ariaLabel="Auto-authorize UniFi Captive Portal guests"
+                                    />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                    <span className="text-[var(--text-secondary)]">
+                                        Wi-Fi Session Duration:
+                                    </span>
+                                    <select
+                                        value={cfg.captive_session_minutes ?? 1440}
+                                        onChange={(e) =>
+                                            setCfg((p) => ({
+                                                ...p,
+                                                captive_session_minutes: Number(e.target.value) || 1440,
+                                            }))
+                                        }
+                                        className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 font-mono text-xs text-[var(--text-primary)]"
+                                    >
+                                        <option value={240}>4 hours</option>
+                                        <option value={720}>12 hours</option>
+                                        <option value={1440}>24 hours</option>
+                                        <option value={4320}>3 days</option>
+                                        <option value={10080}>7 days</option>
+                                    </select>
+                                </div>
+                            </div>
                         </div>
                     </div>
 

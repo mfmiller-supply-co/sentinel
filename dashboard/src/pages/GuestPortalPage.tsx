@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Check,
@@ -36,6 +36,32 @@ import { BUILTIN_THEMES, DEFAULT_APPEARANCE, DEFAULT_THEME, applyThemeToDocument
 
 const GUEST_PASS_STORAGE_KEY = "sentinel.guest.pass.v1";
 const GUEST_PIN_STORAGE_KEY = "sentinel.guest.pin.v1";
+
+interface UniFiCaptiveContext {
+    mac: string;
+    apMac?: string;
+    ssid?: string;
+    continueUrl?: string;
+}
+
+function readUniFiCaptiveContext(): UniFiCaptiveContext | null {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    const rawMac = (params.get("id") ?? params.get("mac") ?? "").trim();
+    if (!/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(rawMac)) {
+        return null;
+    }
+    const apMac = params.get("ap")?.trim() || undefined;
+    const ssid = params.get("ssid")?.trim() || undefined;
+    const rawUrl = params.get("url")?.trim() || "";
+    const continueUrl = rawUrl.startsWith("http://") || rawUrl.startsWith("https://") ? rawUrl : undefined;
+    return {
+        mac: rawMac.replaceAll("-", ":").toLowerCase(),
+        apMac: apMac && /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(apMac) ? apMac : undefined,
+        ssid,
+        continueUrl,
+    };
+}
 
 function readInitialGuestCreds(): { pass: string; pin: string } {
     if (typeof window === "undefined") return { pass: "", pin: "" };
@@ -340,6 +366,10 @@ function GuestDeviceCard({
 export function GuestPortalPage() {
     const queryClient = useQueryClient();
     const [creds, setCreds] = useState<{ pass: string; pin: string }>(() => readInitialGuestCreds());
+    const [captiveCtx] = useState<UniFiCaptiveContext | null>(() => readUniFiCaptiveContext());
+    const [captiveAuthorizedMins, setCaptiveAuthorizedMins] = useState<number | null>(null);
+    const [captiveError, setCaptiveError] = useState<string | null>(null);
+    const autoAuthAttemptedRef = useRef(false);
     const [pinInput, setPinInput] = useState("");
     const [passInput, setPassInput] = useState("");
     const [searchQuery, setSearchQuery] = useState("");
@@ -406,6 +436,45 @@ export function GuestPortalPage() {
             window.setTimeout(() => setCommandNotice(null), 3500);
         },
     });
+
+    const captiveMut = useMutation({
+        mutationFn: api.authorizeGuestWifi,
+        onSuccess: (res) => {
+            setCaptiveError(null);
+            setCaptiveAuthorizedMins(res.minutes);
+        },
+        onError: (err) => {
+            setCaptiveError(err instanceof Error ? err.message : "Could not authorize Wi-Fi access");
+        },
+    });
+
+    const triggerCaptiveAuthorize = () => {
+        if (!captiveCtx || captiveMut.isPending) return;
+        setCaptiveError(null);
+        captiveMut.mutate({
+            mac: captiveCtx.mac,
+            ap_mac: captiveCtx.apMac,
+            pass: creds.pass || undefined,
+            pin: creds.pin || undefined,
+        });
+    };
+
+    // When UniFi redirects a guest straight into Sentinel (/guest/s/<site>/?id=<mac>),
+    // automatically authorize their Wi-Fi session once the Guest Portal is unlocked.
+    const autoAuthorizeEnabled = portal?.captive?.auto_authorize ?? true;
+    const isPortalUnlocked = Boolean(portal?.enabled && portal?.unlocked);
+    const mutateCaptive = captiveMut.mutate;
+    useEffect(() => {
+        if (!captiveCtx || !isPortalUnlocked || !autoAuthorizeEnabled) return;
+        if (autoAuthAttemptedRef.current) return;
+        autoAuthAttemptedRef.current = true;
+        mutateCaptive({
+            mac: captiveCtx.mac,
+            ap_mac: captiveCtx.apMac,
+            pass: creds.pass || undefined,
+            pin: creds.pin || undefined,
+        });
+    }, [autoAuthorizeEnabled, captiveCtx, creds.pass, creds.pin, isPortalUnlocked, mutateCaptive]);
 
     const engines: GuestSearchEngine[] = useMemo(
         () => portal?.search?.engines ?? [],
@@ -586,6 +655,66 @@ export function GuestPortalPage() {
                         <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">
                             {portal.subtitle}
                         </p>
+                    )}
+
+                    {/* Native UniFi External Captive Portal Banner (replaces UniFi splash screen!) */}
+                    {captiveCtx && (
+                        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-4 py-3.5">
+                            <div className="flex items-center gap-3">
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)]">
+                                    {captiveMut.isPending ? (
+                                        <Loader2 className="h-5 w-5 animate-spin" />
+                                    ) : captiveAuthorizedMins !== null ? (
+                                        <Check className="h-5 w-5" />
+                                    ) : (
+                                        <Wifi className="h-5 w-5" />
+                                    )}
+                                </div>
+                                <div>
+                                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                                        {captiveMut.isPending
+                                            ? `Connecting to ${captiveCtx.ssid || "Guest Wi-Fi"}…`
+                                            : captiveAuthorizedMins !== null
+                                              ? `Connected to ${captiveCtx.ssid || "Guest Wi-Fi"}`
+                                              : `Tap to join ${captiveCtx.ssid || "Guest Wi-Fi"}`}
+                                    </div>
+                                    <div className="text-xs text-[var(--text-secondary)]">
+                                        {captiveError
+                                            ? captiveError
+                                            : captiveAuthorizedMins !== null
+                                              ? `Internet access active for ${
+                                                    captiveAuthorizedMins >= 60
+                                                        ? `${Math.round(captiveAuthorizedMins / 60)}h`
+                                                        : `${captiveAuthorizedMins}m`
+                                                }. You can browse freely or use the house portal below.`
+                                              : "One tap enables full internet access on this device."}
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                {captiveAuthorizedMins === null ? (
+                                    <button
+                                        type="button"
+                                        disabled={captiveMut.isPending}
+                                        onClick={triggerCaptiveAuthorize}
+                                        className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                                    >
+                                        <Wifi className="h-3.5 w-3.5" />
+                                        {captiveMut.isPending ? "Authorizing…" : "Connect to Wi-Fi"}
+                                    </button>
+                                ) : (
+                                    captiveCtx.continueUrl && (
+                                        <a
+                                            href={captiveCtx.continueUrl}
+                                            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                        >
+                                            Continue to Web
+                                            <ExternalLink className="h-3.5 w-3.5" />
+                                        </a>
+                                    )
+                                )}
+                            </div>
+                        </div>
                     )}
 
                     {/* Network-Controlled Search Engine */}

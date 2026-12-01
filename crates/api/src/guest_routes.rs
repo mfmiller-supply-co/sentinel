@@ -139,6 +139,12 @@ pub struct GuestPortalConfig {
     pub house_notes: Vec<GuestNote>,
     pub links: Vec<GuestLink>,
     pub allowed_devices: Vec<GuestAllowedDevice>,
+    /// Optional custom public URL for QR codes (e.g. "https://guest.sandybridge.io/guest").
+    pub public_url: String,
+    /// Automatically authorize UniFi External Portal clients once guest access is unlocked.
+    pub captive_auto_authorize: bool,
+    /// Wi-Fi authorization duration in minutes when acting as a UniFi External Portal Server.
+    pub captive_session_minutes: u32,
 }
 
 impl Default for GuestPortalConfig {
@@ -195,6 +201,9 @@ impl Default for GuestPortalConfig {
             ],
             links: vec![],
             allowed_devices: vec![],
+            public_url: String::new(),
+            captive_auto_authorize: true,
+            captive_session_minutes: 1440,
         }
     }
 }
@@ -203,6 +212,7 @@ pub fn guest_public_router() -> Router<ApiState> {
     Router::new()
         .route("/guest/portal", get(get_guest_portal))
         .route("/guest/command", post(post_guest_command))
+        .route("/guest/unifi-authorize", post(post_guest_unifi_authorize))
 }
 
 pub fn guest_admin_router() -> Router<ApiState> {
@@ -295,6 +305,14 @@ fn sanitize_guest_config(mut cfg: GuestPortalConfig) -> Result<GuestPortalConfig
             dev.max_temp_f = Some(min_t);
         }
     }
+    cfg.public_url = cfg.public_url.trim().chars().take(200).collect();
+    if !cfg.public_url.is_empty()
+        && !cfg.public_url.starts_with("http://")
+        && !cfg.public_url.starts_with("https://")
+    {
+        return Err("public_url must start with http:// or https://".into());
+    }
+    cfg.captive_session_minutes = cfg.captive_session_minutes.clamp(5, 43_200);
     Ok(cfg)
 }
 
@@ -509,6 +527,156 @@ async fn get_guest_portal(
         "house_notes": cfg.house_notes,
         "links": cfg.links,
         "devices": safe_devices,
+        "captive": {
+            "auto_authorize": cfg.captive_auto_authorize,
+            "session_minutes": cfg.captive_session_minutes,
+        },
+    })))
+}
+
+#[derive(Deserialize)]
+struct GuestUniFiAuthorizeRequest {
+    mac: String,
+    #[serde(default)]
+    ap_mac: Option<String>,
+    #[serde(default)]
+    pass: Option<String>,
+    #[serde(default)]
+    pin: Option<String>,
+}
+
+fn normalize_guest_mac(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().replace('-', ":").to_ascii_lowercase();
+    let parts: Vec<&str> = cleaned.split(':').collect();
+    if parts.len() != 6
+        || !parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    Some(parts.join(":"))
+}
+
+/// Authorizes a guest client MAC address via the local UniFi Network gateway when Sentinel
+/// is configured as UniFi's External Portal Server (`/guest/s/<site>/?id=<mac>&ap=<ap>`).
+async fn post_guest_unifi_authorize(
+    State(state): State<ApiState>,
+    Extension(limiter): Extension<Arc<LoginRateLimiter>>,
+    headers: HeaderMap,
+    Json(req): Json<GuestUniFiAuthorizeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let corr = CorrelationId::new().to_string();
+    let cfg = load_guest_config(&state).await;
+
+    if !cfg.enabled {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "guest_portal_disabled",
+            "Guest Portal is currently disabled".to_string(),
+            corr,
+        ));
+    }
+
+    let unlocked = match check_guest_access(
+        &cfg,
+        &headers,
+        req.pass.as_deref(),
+        req.pin.as_deref(),
+        &limiter,
+    ) {
+        Ok(ok) => ok,
+        Err(wait_secs) => {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                format!("Too many invalid attempts. Please try again in {wait_secs}s."),
+                corr,
+            ));
+        }
+    };
+    if !unlocked {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "guest_unauthorized",
+            "Valid guest pass or PIN is required before Wi-Fi authorization".to_string(),
+            corr,
+        ));
+    }
+
+    let Some(mac) = normalize_guest_mac(&req.mac) else {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_mac",
+            "Valid client MAC address is required".to_string(),
+            corr,
+        ));
+    };
+    let ap_mac = req.ap_mac.as_deref().and_then(normalize_guest_mac);
+
+    let sys_actor = ActorContext::system("guest-captive-portal");
+    let resources = state
+        .app
+        .list_resources(&sys_actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+
+    let gateway = resources.into_iter().find(|r| {
+        r.capabilities.iter().any(|c| {
+            c.supported_commands
+                .iter()
+                .any(|cmd| cmd == "network.authorize_guest")
+        }) || (r.kind == sentinel_core::ResourceKind::NetworkDevice
+            && r.state
+                .get("device_role")
+                .and_then(Value::as_str)
+                .is_some_and(|role| matches!(role, "udm" | "ugw" | "uxg")))
+    });
+
+    let Some(gw) = gateway else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unifi_gateway_not_found",
+            "No connected UniFi Network gateway found in Sentinel to authorize guest Wi-Fi"
+                .to_string(),
+            corr,
+        ));
+    };
+
+    let minutes = u64::from(cfg.captive_session_minutes.clamp(5, 43_200));
+    let mut input = json!({
+        "mac": mac,
+        "minutes": minutes,
+    });
+    if let (Some(ap), Some(obj)) = (ap_mac, input.as_object_mut()) {
+        obj.insert("ap_mac".into(), json!(ap));
+    }
+
+    let mut guest_actor = ActorContext::system("guest-captive-portal");
+    guest_actor.label = "Guest Captive Portal".into();
+
+    let execution = state
+        .app
+        .execute_command(
+            &guest_actor,
+            CommandRequest {
+                command_name: "network.authorize_guest".to_string(),
+                resource_id: Some(gw.id),
+                input,
+                idempotency_key: None,
+                correlation_id: CorrelationId::new(),
+                deadline_ms: None,
+                confirmation_token: None,
+            },
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+
+    Ok(Json(json!({
+        "authorized": true,
+        "status": execution.status,
+        "mac": mac,
+        "minutes": minutes,
     })))
 }
 

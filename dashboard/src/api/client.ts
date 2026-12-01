@@ -1176,6 +1176,11 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+    authorizeGuestWifi: (body: { mac: string; ap_mac?: string; pass?: string; pin?: string }) =>
+        apiFetch<{ authorized: boolean; mac: string; minutes: number }>("/api/v1/guest/unifi-authorize", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
     getAdminGuestPortal: () =>
         apiFetch<{ config: GuestPortalConfig; dedicated_guest_listen_addr: string | null }>(
             "/api/v1/admin/guest-portal",
@@ -1243,6 +1248,9 @@ export interface GuestPortalConfig {
     house_notes: GuestNote[];
     links: GuestLink[];
     allowed_devices: GuestAllowedDevice[];
+    public_url?: string;
+    captive_auto_authorize?: boolean;
+    captive_session_minutes?: number;
 }
 
 export interface GuestDeviceView {
@@ -1285,6 +1293,10 @@ export interface GuestPortalPublicResponse {
     house_notes?: GuestNote[];
     links?: GuestLink[];
     devices?: GuestDeviceView[];
+    captive?: {
+        auto_authorize: boolean;
+        session_minutes: number;
+    };
 }
 
 // ── Shared TanStack Query Option Factories ───────────────────────────────────

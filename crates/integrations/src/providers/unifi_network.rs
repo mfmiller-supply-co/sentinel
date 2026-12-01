@@ -676,6 +676,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 "network.get_guest_wifi".into(),
                 "network.set_wlan_enabled".into(),
                 "network.set_wlan_passphrase".into(),
+                "network.authorize_guest".into(),
             ],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
@@ -1011,6 +1012,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         "network.get_guest_wifi",
                         "network.set_wlan_enabled",
                         "network.set_wlan_passphrase",
+                        "network.authorize_guest",
                     ])
                 } else {
                     Capability::new(CapabilityKind::NetworkConnectivity)
@@ -1237,11 +1239,68 @@ impl IntegrationProvider for UniFiNetworkProvider {
                     }),
                 })
             }
+            "network.authorize_guest" => {
+                let raw_mac = input
+                    .get("mac")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let mac = normalize_mac_addr(raw_mac).ok_or_else(|| {
+                    IntegrationError::InvalidConfig(
+                        "valid client MAC address (aa:bb:cc:dd:ee:ff) is required".into(),
+                    )
+                })?;
+                let minutes = input
+                    .get("minutes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1440)
+                    .clamp(5, 43_200);
+                let mut body = serde_json::Map::new();
+                body.insert("cmd".into(), json!("authorize-guest"));
+                body.insert("mac".into(), json!(mac));
+                body.insert("minutes".into(), json!(minutes));
+                if let Some(ap_raw) = input.get("ap_mac").and_then(Value::as_str)
+                    && let Some(ap_mac) = normalize_mac_addr(ap_raw)
+                {
+                    body.insert("ap_mac".into(), json!(ap_mac));
+                }
+                let _ = self
+                    .mutate_json_cached(
+                        instance_id,
+                        &cfg,
+                        reqwest::Method::POST,
+                        &format!("/proxy/network/api/s/{site}/cmd/stamgr"),
+                        &Value::Object(body),
+                    )
+                    .await?;
+                Ok(ProviderCommandResult {
+                    confirmed: true,
+                    state_patch: None,
+                    output: json!({
+                        "authorized": true,
+                        "mac": mac,
+                        "minutes": minutes,
+                    }),
+                })
+            }
             _ => Err(IntegrationError::UnsupportedCommand(
                 command_name.to_string(),
             )),
         }
     }
+}
+
+fn normalize_mac_addr(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().replace('-', ":").to_ascii_lowercase();
+    let parts: Vec<&str> = cleaned.split(':').collect();
+    if parts.len() != 6
+        || !parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    Some(parts.join(":"))
 }
 
 #[cfg(test)]
