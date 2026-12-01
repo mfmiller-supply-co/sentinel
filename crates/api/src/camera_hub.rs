@@ -183,10 +183,22 @@ impl CameraStreamHub {
 
     /// Keeps a camera lens's zero-transcode fMP4 hub permanently hot in RAM
     /// (with automatic self-healing reconnect on RTSP hiccups) so tapping any
-    /// camera or swapping to a Doorbell's Package lens opens live 30fps video
+    /// camera or swapping to a Doorbell's Package lens opens live video
     /// instantaneously without waiting for RTSP handshake or the next keyframe.
     pub async fn warm_persistent(&self, resource_id: ResourceId, rtsp_url: String) {
         let _ = self.get_or_start(resource_id, false, rtsp_url, true).await;
+    }
+
+    /// Keeps a specific lens (`package_lens = true` or `false`) hot in RAM.
+    pub async fn warm_persistent_lens(
+        &self,
+        resource_id: ResourceId,
+        package_lens: bool,
+        rtsp_url: String,
+    ) {
+        let _ = self
+            .get_or_start(resource_id, package_lens, rtsp_url, true)
+            .await;
     }
 
     /// Ensures a zero-transcode fMP4 remuxer is running for `(resource_id, package_lens)`,
@@ -222,7 +234,7 @@ impl CameraStreamHub {
             let mut backoff_secs = 1u64;
             loop {
                 let started = Instant::now();
-                run_ffmpeg_fmp4_worker(worker_ch.clone(), rtsp_url.clone()).await;
+                run_ffmpeg_fmp4_worker(worker_ch.clone(), package_lens, rtsp_url.clone()).await;
                 if !worker_ch.keep_warm.load(Ordering::Acquire) {
                     break;
                 }
@@ -385,11 +397,50 @@ impl CameraStreamHub {
     }
 }
 
-async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, rtsp_url: String) {
-    info!(resource_id = %channel.resource_id, "Starting zero-transcode fMP4 live camera hub");
+async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool, rtsp_url: String) {
+    info!(
+        resource_id = %channel.resource_id,
+        package_lens,
+        "Starting zero-transcode fMP4 live camera hub"
+    );
 
-    let mut child = match tokio::process::Command::new("ffmpeg")
-        .args([
+    // Secondary doorbell package lenses typically run at ~2 fps and either have no
+    // audio or advertise an SDP audio m-line that emits 0 packets. Mapping audio on
+    // those channels causes ffmpeg to abort with "at least one of its streams
+    // received no packets", and a 350ms analyze window is shorter than 1 frame at 2 fps.
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    if package_lens {
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-probesize",
+            "1000000",
+            "-analyzeduration",
+            "2500000",
+            "-fflags",
+            "+nobuffer+genpts+discardcorrupt",
+            "-flags",
+            "low_delay",
+            "-rtsp_transport",
+            "tcp",
+            "-i",
+            &rtsp_url,
+            "-map",
+            "0:v:0",
+            "-an",
+            "-c:v",
+            "copy",
+            "-movflags",
+            "+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+            "-flush_packets",
+            "1",
+            "-f",
+            "mp4",
+            "-",
+        ]);
+    } else {
+        cmd.args([
             "-hide_banner",
             "-loglevel",
             "error",
@@ -428,7 +479,10 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, rtsp_url: String) {
             "-f",
             "mp4",
             "-",
-        ])
+        ]);
+    }
+
+    let mut child = match cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -437,7 +491,7 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, rtsp_url: String) {
     {
         Ok(c) => c,
         Err(err) => {
-            warn!(resource_id = %channel.resource_id, error = %err, "Failed to spawn ffmpeg fMP4 hub");
+            warn!(resource_id = %channel.resource_id, package_lens, error = %err, "Failed to spawn ffmpeg fMP4 hub");
             return;
         }
     };

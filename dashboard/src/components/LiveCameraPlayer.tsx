@@ -96,8 +96,9 @@ function H264LiveSlot({
         let initAppended = false;
         const queue: Uint8Array<ArrayBuffer>[] = [];
 
-        const TARGET_LATENCY_S = 0.45;
-        const MIN_START_BUFFER_S = 0.12;
+        const TARGET_LATENCY_S = lens === "package" ? 0.25 : 0.45;
+        const MIN_START_BUFFER_S = lens === "package" ? 0 : 0.12;
+        const STALL_THRESHOLD_MS = lens === "package" ? 8_500 : 5_500;
 
         const fail = () => {
             if (disposed) return;
@@ -108,11 +109,14 @@ function H264LiveSlot({
             }
         };
 
-        const startupTimeout = window.setTimeout(() => {
-            if (!disposed && !hasSignaledReady) {
-                callbacksRef.current.onFatalError();
-            }
-        }, 7_500);
+        const startupTimeout = window.setTimeout(
+            () => {
+                if (!disposed && !hasSignaledReady) {
+                    callbacksRef.current.onFatalError();
+                }
+            },
+            lens === "package" ? 9_000 : 7_500,
+        );
 
         // Background stall watchdog + live stream telemetry sampler (latency / FPS / bitrate)
         const stallWatchdog = window.setInterval(() => {
@@ -122,7 +126,7 @@ function H264LiveSlot({
             if (video.currentTime !== lastObservedTime) {
                 lastObservedTime = video.currentTime;
                 lastFrameAdvanceAt = Date.now();
-            } else if (Date.now() - lastFrameAdvanceAt > 5_500) {
+            } else if (Date.now() - lastFrameAdvanceAt > STALL_THRESHOLD_MS) {
                 lastFrameAdvanceAt = Date.now();
                 callbacksRef.current.onStalled();
             }
@@ -419,6 +423,11 @@ function H264LiveSlot({
         const video = videoRef.current;
         const onPlaying = () => {
             if (disposed || !video) return;
+            // On 2fps package lenses, reveal immediately on first painted frame rather than waiting for a second frame callback.
+            if (lens === "package") {
+                signalDecodedFrame();
+                return;
+            }
             // Prefer requestVideoFrameCallback so the Liquid-Glass veil dissolves ONLY after
             // an actual decoded H.264 video frame has been painted to the compositor!
             if (video.requestVideoFrameCallback) {
@@ -430,13 +439,24 @@ function H264LiveSlot({
                 signalDecodedFrame();
             }
         };
+        const onLoadedData = () => {
+            if (disposed || !video) return;
+            if (lens === "package") {
+                if (video.paused) {
+                    void video.play().catch(() => {});
+                }
+                signalDecodedFrame();
+            }
+        };
         video?.addEventListener("playing", onPlaying);
+        video?.addEventListener("loadeddata", onLoadedData);
 
         return () => {
             disposed = true;
             window.clearTimeout(startupTimeout);
             window.clearInterval(stallWatchdog);
             video?.removeEventListener("playing", onPlaying);
+            video?.removeEventListener("loadeddata", onLoadedData);
             cleanupMedia();
         };
     }, [cameraId, lens]);

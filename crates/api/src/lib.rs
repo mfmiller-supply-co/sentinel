@@ -827,6 +827,31 @@ pub fn build_router_with_guest_info(
                             }
                         });
                     }
+                    let has_pkg = r
+                        .state
+                        .get("has_package_camera")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || r.metadata
+                            .get("has_package_camera")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        || r.model
+                            .as_deref()
+                            .is_some_and(|m| m.to_ascii_lowercase().contains("doorbell pro"));
+                    if has_pkg && !warm_hub.has_live_channel(r.id, true).await {
+                        let app_c = warm_app.clone();
+                        let actor_c = sys_actor.clone();
+                        let hub_c = warm_hub.clone();
+                        tokio::spawn(async move {
+                            if let Ok(rtsp_url) = app_c
+                                .resolve_resource_stream_url_lens(&actor_c, r.id, true)
+                                .await
+                            {
+                                hub_c.warm_persistent_lens(r.id, true, rtsp_url).await;
+                            }
+                        });
+                    }
                 }
             }
         });
@@ -1949,32 +1974,28 @@ async fn get_resource_stream(
         _ => ("scale=min(960\\,iw):-2", "15", "8"),
     };
 
-    let mut child = tokio::process::Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-fflags",
-            "nobuffer+discardcorrupt",
-            "-flags",
-            "low_delay",
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-            &rtsp_url,
-            "-an",
-            "-vf",
-            scale_vf,
-            "-r",
-            fps,
-            "-q:v",
-            qv,
-            "-f",
-            "mpjpeg",
-            "-boundary_tag",
-            "frame",
-            "-",
-        ])
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-fflags",
+        "nobuffer+discardcorrupt",
+        "-flags",
+        "low_delay",
+        "-rtsp_transport",
+        "tcp",
+        "-i",
+        &rtsp_url,
+        "-an",
+        "-vf",
+        scale_vf,
+    ]);
+    if !package_lens {
+        cmd.args(["-r", fps]);
+    }
+    let mut child = cmd
+        .args(["-q:v", qv, "-f", "mpjpeg", "-boundary_tag", "frame", "-"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

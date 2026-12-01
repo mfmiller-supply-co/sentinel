@@ -36,6 +36,7 @@ import {
 } from "../search/searchEngines";
 import { useTheme } from "../theme/useTheme";
 import { launchAppUrl } from "../widgets/registry";
+import { Kbd } from "./ui";
 
 export function fuzzyScore(query: string, target: string): number {
     const q = query.trim().toLowerCase();
@@ -780,9 +781,9 @@ export function CommandPalette({
                             >
                                 Done
                             </button>
-                            <kbd className="hidden rounded-lg border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 px-2 py-1 font-mono text-[10.5px] text-[var(--text-muted)] sm:inline">
-                                ESC
-                            </kbd>
+                            <Kbd size="sm" className="hidden sm:inline-flex">
+                                Esc
+                            </Kbd>
                         </div>
                     </div>
 
@@ -942,7 +943,12 @@ export function CommandPalette({
                             >
                                 + Customize
                             </button>
-                            <span className="hidden opacity-75 sm:inline">↑↓ · ↵</span>
+                            <span className="hidden shrink-0 items-center gap-1 sm:inline-flex">
+                                <Kbd size="xs">↑</Kbd>
+                                <Kbd size="xs">↓</Kbd>
+                                <span className="mx-0.5 opacity-45">·</span>
+                                <Kbd size="xs">↵</Kbd>
+                            </span>
                         </span>
                     </div>
                 </Dialog.Popup>

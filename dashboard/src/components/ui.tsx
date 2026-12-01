@@ -359,6 +359,57 @@ export function formatAppleHomeMode(mode: string): { label: string; tone: Tone }
     }
 }
 
+export function Kbd({
+    children,
+    size = "sm",
+    active = false,
+    className = "",
+}: {
+    children: ReactNode;
+    size?: "xs" | "sm" | "md";
+    active?: boolean;
+    className?: string;
+}) {
+    const sizes: Record<"xs" | "sm" | "md", string> = {
+        xs: "min-w-[18px] h-[18px] px-1 text-[10px]",
+        sm: "min-w-[20px] h-[20px] px-1.5 text-[11px]",
+        md: "min-w-[24px] h-[24px] px-1.5 text-[12px]",
+    };
+    return (
+        <kbd
+            className={`inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-[5px] border font-sans font-medium leading-none tracking-normal ${
+                active
+                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                    : "border-[var(--border-strong)]/75 bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[inset_0_-1px_0_var(--border-strong)]"
+            } ${sizes[size]} ${className}`}
+        >
+            {children}
+        </kbd>
+    );
+}
+
+export function KbdChord({
+    keys,
+    size = "sm",
+    active = false,
+    className = "",
+}: {
+    keys: string[];
+    size?: "xs" | "sm" | "md";
+    active?: boolean;
+    className?: string;
+}) {
+    return (
+        <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap ${className}`}>
+            {keys.map((key, idx) => (
+                <Kbd key={`${key}-${idx}`} size={size} active={active}>
+                    {key}
+                </Kbd>
+            ))}
+        </span>
+    );
+}
+
 export function formatBytes(bytes: number): string {
     if (bytes <= 0) return "0 B";
     const units = ["B", "KB", "MB", "GB"];

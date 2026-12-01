@@ -92,7 +92,7 @@ export function MultiCamSyncModal({
     };
 
     return (
-        <div className="fixed inset-0 z-[72] flex h-[var(--app-height)] w-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        <div className="fixed inset-0 z-[72] flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
             {/* Top Bar */}
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/92 px-3 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-xl sm:px-5">
                 <div className="flex min-w-0 items-center gap-2.5">

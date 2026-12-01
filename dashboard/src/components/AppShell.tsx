@@ -22,7 +22,7 @@ import {
 import { api, sentinelQueries, type AuthSessionInfo } from "../api/client";
 import type { SentinelWsClient, WsStatusSnapshot } from "../api/wsClient";
 import { useSession } from "../auth/useSession";
-import { resolveShortcutKey, type ShortcutOverrides } from "../hotkeys/registry";
+import { formatShortcutParts, resolveShortcutKey, type ShortcutOverrides } from "../hotkeys/registry";
 import { getVisibleNavItems, recordRecentDestination, type NavItem } from "../navigation/registry";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { promptNativeInstall, usePwa } from "../pwa/usePwa";
@@ -41,7 +41,7 @@ import { ToastViewport } from "./ToastViewport";
 import { UserAvatar } from "./UserAvatar";
 import { WallDashboardOverlay } from "./WallDashboardOverlay";
 import { WeatherPillPopover } from "./WeatherPillPopover";
-import { StatusDot } from "./ui";
+import { KbdChord, StatusDot } from "./ui";
 
 const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     {
@@ -390,9 +390,12 @@ export function AppShell({
                                     <Search className="h-3.5 w-3.5 shrink-0" />
                                     <span className="truncate">Search…</span>
                                 </span>
-                                <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                                    ⌘K
-                                </kbd>
+                                <KbdChord
+                                    keys={formatShortcutParts(
+                                        resolveShortcutKey("command_palette.open", overrides),
+                                    )}
+                                    size="sm"
+                                />
                             </button>
                         )}
                     </div>
@@ -821,8 +824,13 @@ export function AppShell({
                                 title="Search (⌘K)"
                                 className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
-                                <Search className="h-3.5 w-3.5" />
-                                <kbd className="font-mono text-[10px]">⌘K</kbd>
+                                <Search className="h-3.5 w-3.5 shrink-0" />
+                                <KbdChord
+                                    keys={formatShortcutParts(
+                                        resolveShortcutKey("command_palette.open", overrides),
+                                    )}
+                                    size="xs"
+                                />
                             </button>
                             <button
                                 type="button"
@@ -1119,10 +1127,14 @@ export function AppShell({
                                     title="Search (⌘K)"
                                     className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 >
-                                    <Search className="h-3.5 w-3.5" />
-                                    <kbd className="hidden font-mono text-[10.5px] text-[var(--text-muted)] lg:inline">
-                                        ⌘K
-                                    </kbd>
+                                    <Search className="h-3.5 w-3.5 shrink-0" />
+                                    <KbdChord
+                                        keys={formatShortcutParts(
+                                            resolveShortcutKey("command_palette.open", overrides),
+                                        )}
+                                        size="xs"
+                                        className="hidden lg:inline-flex"
+                                    />
                                 </button>
 
                                 <button

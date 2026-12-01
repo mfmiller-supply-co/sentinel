@@ -4,11 +4,11 @@ import { AlertTriangle, Keyboard, RotateCcw } from "lucide-react";
 import {
     SHORTCUT_DEFINITIONS,
     detectShortcutConflicts,
-    formatShortcutLabel,
+    formatShortcutParts,
     resolveShortcutKey,
     type ShortcutOverrides,
 } from "../hotkeys/registry";
-import { Badge, Button, ModalDialog } from "./ui";
+import { Badge, Button, Kbd, KbdChord, ModalDialog } from "./ui";
 
 export function ShortcutsModal({
     open,
@@ -63,9 +63,11 @@ export function ShortcutsModal({
             description="Powered by TanStack Hotkeys. Click any binding to record a custom shortcut; typing in inputs automatically pauses single-key bindings."
             footer={
                 <div className="flex w-full items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                        <Keyboard className="h-3.5 w-3.5" />
-                        Press Escape while recording to cancel
+                    <span className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                        <Keyboard className="h-3.5 w-3.5 shrink-0" />
+                        <span>Press</span>
+                        <Kbd size="xs">Esc</Kbd>
+                        <span>while recording to cancel</span>
                     </span>
                     <div className="flex items-center gap-2">
                         {Object.keys(overrides).length > 0 && (
@@ -122,15 +124,23 @@ export function ShortcutsModal({
                                                     <button
                                                         type="button"
                                                         onClick={() => startRecording(def.id)}
-                                                        className={`min-w-[78px] cursor-pointer rounded-[var(--radius-sm)] border px-2.5 py-1 text-center font-mono text-[11px] transition-colors ${
+                                                        title="Click to record custom shortcut"
+                                                        className={`inline-flex min-h-[30px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border px-2 py-1 transition-colors ${
                                                             isRecording
                                                                 ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 hover:border-[var(--accent)]"
                                                         }`}
                                                     >
-                                                        {isRecording
-                                                            ? "Press keys…"
-                                                            : formatShortcutLabel(activeKey)}
+                                                        {isRecording ? (
+                                                            <span className="px-1 text-[11px] font-medium whitespace-nowrap">
+                                                                Press keys…
+                                                            </span>
+                                                        ) : (
+                                                            <KbdChord
+                                                                keys={formatShortcutParts(activeKey)}
+                                                                size="sm"
+                                                            />
+                                                        )}
                                                     </button>
                                                 </div>
                                             </div>

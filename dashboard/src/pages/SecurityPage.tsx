@@ -51,11 +51,7 @@ import {
 } from "lucide-react";
 import { api, type CameraTimelineEvent, type DomainEvent, type Resource } from "../api/client";
 import { useSession } from "../auth/useSession";
-import {
-    CameraHardwareDrawer,
-    QuickVoiceReplyStrip,
-    useCameraSnoozeMap,
-} from "../components/CameraQuickControls";
+import { CameraHardwareDrawer, useCameraSnoozeMap } from "../components/CameraQuickControls";
 import {
     DoorbellMessageSheet,
     formatLcdSummary,
@@ -254,7 +250,7 @@ function InPlayerIntercomBar({ cameraId, cameraName }: { cameraId: string; camer
     };
 
     return (
-        <div className="shrink-0 space-y-2.5 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/95 px-3.5 py-3 backdrop-blur-xl sm:px-5">
+        <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl sm:px-5 sm:py-3">
             <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
                 {QUICK_INTERCOM_PHRASES.map((p) => (
                     <button
@@ -680,7 +676,7 @@ function CameraFullscreenPlayer({
     };
 
     return (
-        <div className="fixed inset-0 z-[70] flex h-[var(--app-height)] w-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        <div className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
             {/* Themed Optical-Glass Top Control Bar (2 clean rows on mobile/tablet, unified on desktop) */}
             <div className="shrink-0 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/92 px-3 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-xl sm:px-5">
                 <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
@@ -1207,15 +1203,12 @@ function CameraFullscreenPlayer({
 
             {/* Live 1-Tap Quick Voice Replies + In-Player Doorbell Intercom Bar */}
             {mode === "live" && supportsMessages && (
-                <div className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/95">
-                    <QuickVoiceReplyStrip cameraId={cam.id} cameraName={cam.name} />
-                    <InPlayerIntercomBar cameraId={cam.id} cameraName={cam.name} />
-                </div>
+                <InPlayerIntercomBar cameraId={cam.id} cameraName={cam.name} />
             )}
 
             {/* Bottom Interactive Timeline Scrubber & Detection Events Strip */}
             {mode === "timeline" && (
-                <div className="shrink-0 space-y-2.5 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/95 px-3.5 pt-3 pb-3.5 backdrop-blur-xl sm:px-5">
+                <div className="max-h-[46dvh] shrink-0 space-y-2.5 overflow-y-auto border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/95 px-3.5 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl sm:px-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                             <div className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5">
@@ -1639,7 +1632,7 @@ function SortableCameraTile({
                 )}
 
                 {/* Package Detected Pill (1-tap jump to delivery clip) + Snoozed Badge */}
-                {!reorderMode && (packageDetectedAt || (snoozeRemainingMin && snoozeRemainingMin > 0)) && (
+                {!reorderMode && (Boolean(packageDetectedAt) || (snoozeRemainingMin ?? 0) > 0) && (
                     <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
                         {packageDetectedAt && (
                             <button

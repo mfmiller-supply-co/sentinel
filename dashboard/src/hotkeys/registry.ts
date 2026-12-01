@@ -157,3 +157,63 @@ export function formatShortcutLabel(hotkey: Hotkey): string {
         return String(hotkey);
     }
 }
+
+function isApplePlatform(): boolean {
+    if (typeof navigator === "undefined") return true;
+    const platform = navigator.platform || navigator.userAgent || "";
+    return /Mac|iPhone|iPad|iPod/i.test(platform);
+}
+
+/**
+ * Splits a hotkey string (e.g. `"Mod+Shift+A"`) into discrete display keycap tokens
+ * (`["⌘", "⇧", "A"]` on Apple platforms, `["Ctrl", "Shift", "A"]` elsewhere)
+ * so UI components can render crisp individual `<kbd>` elements.
+ */
+export function formatShortcutParts(hotkey: Hotkey): string[] {
+    const apple = isApplePlatform();
+    const raw = String(hotkey).trim();
+    if (!raw) return [];
+    return raw
+        .split("+")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .map((token) => {
+            const lower = token.toLowerCase();
+            switch (lower) {
+                case "mod":
+                    return apple ? "⌘" : "Ctrl";
+                case "meta":
+                case "cmd":
+                case "command":
+                    return apple ? "⌘" : "Win";
+                case "control":
+                case "ctrl":
+                    return apple ? "⌃" : "Ctrl";
+                case "alt":
+                case "option":
+                    return apple ? "⌥" : "Alt";
+                case "shift":
+                    return apple ? "⇧" : "Shift";
+                case "escape":
+                case "esc":
+                    return "Esc";
+                case "enter":
+                case "return":
+                    return "↵";
+                case "space":
+                    return "Space";
+                case "backspace":
+                    return apple ? "⌫" : "Bksp";
+                case "arrowup":
+                    return "↑";
+                case "arrowdown":
+                    return "↓";
+                case "arrowleft":
+                    return "←";
+                case "arrowright":
+                    return "→";
+                default:
+                    return token.length === 1 ? token.toUpperCase() : token;
+            }
+        });
+}
