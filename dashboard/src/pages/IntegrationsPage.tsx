@@ -323,7 +323,7 @@ export function IntegrationsPage() {
     const visibleDiscovered = showAlreadyAdded ? discovered : unconfiguredDiscovered;
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-8">
             <PageHeader
                 title="Integrations"
                 description="Connected smart home hubs and automatic local network discovery."

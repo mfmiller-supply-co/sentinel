@@ -75,7 +75,7 @@ export function TrustPage() {
     );
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-8">
             <PageHeader
                 title="Security & Access"
                 description="Review vault encryption, block or restore individual devices, and reference local firewall ports."
@@ -155,24 +155,28 @@ export function TrustPage() {
                                 : "No matching devices."}
                         </div>
                     ) : (
-                        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)]">
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                             {visibleResources.map((r) => {
                                 const isQuarantined = r.trust_state === "quarantined";
                                 return (
                                     <div
                                         key={r.id}
-                                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[13px] sm:text-xs"
+                                        className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 text-xs transition ${
+                                            isQuarantined
+                                                ? "border-[var(--status-err)]/40 bg-[var(--status-err-bg)]/30"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35"
+                                        }`}
                                     >
                                         <div className="min-w-0">
-                                            <div className="truncate font-medium text-[var(--text-primary)]">
+                                            <div className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
                                                 {r.name}
                                             </div>
-                                            <div className="text-[11.5px] text-[var(--text-muted)]">
+                                            <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
                                                 {r.kind.replace(/_/g, " ")}
                                                 {r.model ? ` · ${r.model}` : ""}
                                             </div>
                                         </div>
-                                        <div className="flex shrink-0 items-center gap-2">
+                                        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-2.5">
                                             <Badge tone={healthTone(r.trust_state)}>
                                                 {isQuarantined ? "Quarantined" : "Trusted"}
                                             </Badge>

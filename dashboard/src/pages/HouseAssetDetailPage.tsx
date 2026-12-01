@@ -37,6 +37,7 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
     const { data: detail, isLoading, error } = useQuery(sentinelQueries.houseAssetDetail(assetId));
     const { data: allAssets = [] } = useQuery(sentinelQueries.houseAssets(null));
 
+    const [activeTab, setActiveTab] = useState<"overview" | "files" | "service" | "checklist">("overview");
     const [mediaTarget, setMediaTarget] = useState<MediaPreviewTarget | null>(null);
     const [editOpen, setEditOpen] = useState(false);
     const [specOpen, setSpecOpen] = useState(false);
@@ -275,6 +276,16 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
         },
     });
 
+    const dismissQMutation = useMutation({
+        mutationFn: (qId: string) =>
+            api.houseResolveQuestion(qId, {
+                status: "dismissed",
+                resolution_answer: "Dismissed by homeowner",
+                resolution_evidence_ref: null,
+            }),
+        onSuccess: refreshAll,
+    });
+
     const openEditModal = () => {
         if (!detail) return;
         const a = detail.asset;
@@ -421,6 +432,40 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                         <span>Service</span>
                     </Button>
                 </div>
+
+                {/* Clean 4-Tab Bar to Keep Details Scannable */}
+                <div className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
+                    {(
+                        [
+                            { id: "overview", label: "Overview" },
+                            {
+                                id: "files",
+                                label: `Files & Manuals (${detail.attachments.length + detail.documents.length})`,
+                            },
+                            {
+                                id: "service",
+                                label: `Service (${detail.maintenance_entries.length + detail.maintenance_tasks.length})`,
+                            },
+                            {
+                                id: "checklist",
+                                label: `Checklist (${detail.questions.filter((q) => q.status === "open").length})`,
+                            },
+                        ] as const
+                    ).map((t) => (
+                        <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setActiveTab(t.id)}
+                            className={`min-h-[38px] shrink-0 cursor-pointer rounded-xl px-3.5 text-[13px] font-semibold whitespace-nowrap transition ${
+                                activeTab === t.id
+                                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {t.label}
+                        </button>
+                    ))}
+                </div>
             </div>
 
             {/* Import Conflict Banner */}
@@ -458,604 +503,583 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                 </div>
             )}
 
-            {/* Core Identification & Provenance */}
-            <Section title="Identity & Provenance">
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="rounded-lg bg-[var(--bg-subtle)]/40 p-3 sm:bg-transparent sm:p-0">
-                        <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
-                            Manufacturer
-                        </div>
-                        <div className="mt-1 text-[15px] font-medium text-[var(--text-primary)] sm:text-xs">
-                            {asset.manufacturer ?? "Unknown"}
-                        </div>
-                    </div>
-                    <div className="rounded-lg bg-[var(--bg-subtle)]/40 p-3 sm:bg-transparent sm:p-0">
-                        <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
-                            Installed Model
-                        </div>
-                        <div className="mt-1 font-mono text-[15px] font-medium text-[var(--text-primary)] sm:text-xs">
-                            {asset.model ?? (
-                                <span className="font-sans italic text-[var(--status-warn)]">
-                                    Unknown (unconfirmed)
-                                </span>
-                            )}
-                        </div>
-                        {asset.candidate_model && (
-                            <div className="mt-0.5 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                Candidate: <code className="font-mono">{asset.candidate_model}</code>
-                            </div>
-                        )}
-                    </div>
-                    <div className="rounded-lg bg-[var(--bg-subtle)]/40 p-3 sm:bg-transparent sm:p-0">
-                        <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
-                            Location & Serial
-                        </div>
-                        <div className="mt-1 text-[15px] text-[var(--text-primary)] sm:text-xs">
-                            {asset.location_text ?? "Unspecified"}
-                        </div>
-                        <div className="mt-0.5 font-mono text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                            Serial: {asset.serial ?? "Unknown"}
-                        </div>
-                    </div>
-                    <div className="rounded-lg bg-[var(--bg-subtle)]/40 p-3 sm:bg-transparent sm:p-0">
-                        <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
-                            Install Date
-                        </div>
-                        <div className="mt-1 font-mono text-[15px] text-[var(--text-primary)] sm:text-xs">
-                            {asset.install_date ?? (
-                                <span className="font-sans italic text-[var(--text-muted)]">Unknown</span>
-                            )}
-                        </div>
-                    </div>
-                </div>
-
-                {asset.sentinel_notes.length > 0 && (
-                    <div className="mt-4 border-t border-[var(--border-subtle)] pt-3.5 text-[14.5px] sm:text-xs">
-                        <div className="mb-1.5 font-semibold text-[var(--text-primary)]">Notes</div>
-                        <ul className="list-disc space-y-1.5 pl-5 text-[var(--text-secondary)]">
-                            {asset.sentinel_notes.map((n, i) => (
-                                <li key={i}>{n}</li>
-                            ))}
-                        </ul>
-                    </div>
-                )}
-
-                {asset.configuration_notes.length > 0 && (
-                    <div className="mt-4 space-y-2 border-t border-[var(--border-subtle)] pt-3.5">
-                        <div className="text-[14.5px] font-semibold text-[var(--status-warn)] sm:text-xs">
-                            Historical Configuration Notes (Unverified)
-                        </div>
-                        {asset.configuration_notes.map((cn, idx) => (
-                            <div
-                                key={idx}
-                                className="rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] p-3.5 text-[14px] text-[var(--status-warn)] sm:rounded-[var(--radius-sm)] sm:p-3 sm:text-xs"
-                            >
-                                <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold">
-                                    <span>
-                                        {String(cn.raw_note ?? cn.note ?? cn.id ?? "Historical note")}
-                                    </span>
-                                    <Badge tone="warn">
-                                        {String(cn.status ?? "historical_note_unverified")}
-                                    </Badge>
+            {activeTab === "overview" && (
+                <>
+                    {/* Core Details */}
+                    <Section title="Equipment Details">
+                        <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+                            <div className="rounded-xl bg-[var(--bg-subtle)]/40 p-3">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Brand
                                 </div>
-                                {Boolean(cn.caution ?? cn.meaning) && (
-                                    <p className="mt-1.5 leading-relaxed opacity-90">
-                                        {String(cn.caution ?? cn.meaning)}
-                                    </p>
+                                <div className="mt-1 text-[14px] font-medium text-[var(--text-primary)]">
+                                    {asset.manufacturer ?? "—"}
+                                </div>
+                            </div>
+                            <div className="rounded-xl bg-[var(--bg-subtle)]/40 p-3">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Model
+                                </div>
+                                <div className="mt-1 font-mono text-[14px] font-medium text-[var(--text-primary)]">
+                                    {asset.model ?? asset.candidate_model ?? "—"}
+                                </div>
+                            </div>
+                            <div className="rounded-xl bg-[var(--bg-subtle)]/40 p-3">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Location &amp; Serial
+                                </div>
+                                <div className="mt-1 truncate text-[13.5px] text-[var(--text-primary)]">
+                                    {asset.location_text ?? "—"}
+                                </div>
+                                {asset.serial && (
+                                    <div className="mt-0.5 font-mono text-[11.5px] text-[var(--text-muted)]">
+                                        S/N {asset.serial}
+                                    </div>
                                 )}
                             </div>
-                        ))}
-                    </div>
-                )}
-            </Section>
-
-            {/* Specifications: Mobile Card List + Desktop Table */}
-            <Section
-                title={`Specifications (${detail.specifications.length})`}
-                subtitle="Tap any source citation to view the referenced photo or manual."
-                actions={
-                    <Button size="sm" variant="secondary" onClick={() => setSpecOpen(true)}>
-                        <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                        Add Spec
-                    </Button>
-                }
-            >
-                {detail.specifications.length === 0 ? (
-                    <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                        No specifications recorded yet.
-                    </p>
-                ) : (
-                    <>
-                        {/* Mobile stacked key-value cards — ZERO horizontal scroll! */}
-                        <div className="space-y-2.5 md:hidden">
-                            {detail.specifications.map((sp) => (
-                                <div
-                                    key={sp.id}
-                                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5"
-                                >
-                                    <div className="flex items-start justify-between gap-2">
-                                        <span className="font-mono text-[13px] text-[var(--text-muted)]">
-                                            {sp.spec_key}
-                                        </span>
-                                        <Badge
-                                            tone={
-                                                sp.evidence_status === "observed" ||
-                                                sp.evidence_status === "verified"
-                                                    ? "info"
-                                                    : sp.evidence_status === "unknown"
-                                                      ? "neutral"
-                                                      : "warn"
-                                            }
-                                        >
-                                            {sp.evidence_status}
-                                        </Badge>
-                                    </div>
-                                    <div className="mt-1 font-mono text-[16px] font-semibold text-[var(--text-primary)]">
-                                        {formatSpecValue(sp.value, sp.unit)}
-                                    </div>
-                                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px]">
-                                        {sp.source_ref ? (
-                                            <button
-                                                type="button"
-                                                onClick={() => handleSourceClick(sp.source_ref ?? "")}
-                                                className="cursor-pointer rounded-md bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[12.5px] font-medium text-[var(--accent)] active:scale-95"
-                                            >
-                                                Source: {sp.source_ref}
-                                            </button>
-                                        ) : (
-                                            <span className="text-[var(--text-muted)]">
-                                                Provenance: {sp.provenance_kind}
-                                            </span>
-                                        )}
-                                        {sp.user_modified && <Badge tone="accent">Edited</Badge>}
-                                    </div>
+                            <div className="rounded-xl bg-[var(--bg-subtle)]/40 p-3">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Install Date
                                 </div>
-                            ))}
+                                <div className="mt-1 font-mono text-[14px] text-[var(--text-primary)]">
+                                    {asset.install_date ?? "—"}
+                                </div>
+                            </div>
                         </div>
 
-                        {/* Desktop table */}
-                        <div className="hidden overflow-x-auto md:block">
-                            <table className="w-full border-collapse text-left text-xs">
-                                <thead>
-                                    <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                                        <th className="px-3 py-2">Specification</th>
-                                        <th className="px-3 py-2">Value</th>
-                                        <th className="px-3 py-2">Evidence Status</th>
-                                        <th className="px-3 py-2">Source / Provenance</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-[var(--border-subtle)]">
+                        {asset.sentinel_notes.length > 0 && (
+                            <div className="mt-4 border-t border-[var(--border-subtle)] pt-3 text-xs">
+                                <div className="mb-1.5 font-semibold text-[var(--text-primary)]">Notes</div>
+                                <ul className="list-disc space-y-1 pl-5 text-[var(--text-secondary)]">
+                                    {asset.sentinel_notes.map((n, i) => (
+                                        <li key={i}>{n}</li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                    </Section>
+
+                    {/* Specifications */}
+                    <Section
+                        title={`Specifications (${detail.specifications.length})`}
+                        actions={
+                            <Button size="sm" variant="secondary" onClick={() => setSpecOpen(true)}>
+                                <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                Add Spec
+                            </Button>
+                        }
+                    >
+                        {detail.specifications.length === 0 ? (
+                            <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
+                                No specifications recorded yet.
+                            </p>
+                        ) : (
+                            <>
+                                {/* Mobile stacked key-value cards — ZERO horizontal scroll! */}
+                                <div className="space-y-2.5 md:hidden">
                                     {detail.specifications.map((sp) => (
-                                        <tr key={sp.id}>
-                                            <td className="px-3 py-2.5 font-mono text-[var(--text-primary)]">
-                                                {sp.spec_key}
-                                            </td>
-                                            <td className="px-3 py-2.5 font-mono font-semibold text-[var(--text-primary)]">
+                                        <div
+                                            key={sp.id}
+                                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5"
+                                        >
+                                            <div className="flex items-start justify-between gap-2">
+                                                <span className="font-mono text-[13px] text-[var(--text-muted)]">
+                                                    {sp.spec_key}
+                                                </span>
+                                                <Badge
+                                                    tone={
+                                                        sp.evidence_status === "observed" ||
+                                                        sp.evidence_status === "verified"
+                                                            ? "info"
+                                                            : sp.evidence_status === "unknown"
+                                                              ? "neutral"
+                                                              : "warn"
+                                                    }
+                                                >
+                                                    {sp.evidence_status}
+                                                </Badge>
+                                            </div>
+                                            <div className="mt-1 font-mono text-[16px] font-semibold text-[var(--text-primary)]">
                                                 {formatSpecValue(sp.value, sp.unit)}
-                                            </td>
-                                            <td className="px-3 py-2.5">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <Badge
-                                                        tone={
-                                                            sp.evidence_status === "observed" ||
-                                                            sp.evidence_status === "verified"
-                                                                ? "info"
-                                                                : sp.evidence_status === "unknown"
-                                                                  ? "neutral"
-                                                                  : "warn"
-                                                        }
-                                                    >
-                                                        {sp.evidence_status}
-                                                    </Badge>
-                                                    {sp.user_modified && <Badge tone="accent">Edited</Badge>}
-                                                </div>
-                                            </td>
-                                            <td className="px-3 py-2.5 text-[var(--text-secondary)]">
+                                            </div>
+                                            <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px]">
                                                 {sp.source_ref ? (
                                                     <button
                                                         type="button"
                                                         onClick={() => handleSourceClick(sp.source_ref ?? "")}
-                                                        className="cursor-pointer font-mono text-[var(--accent)] hover:underline"
+                                                        className="cursor-pointer rounded-md bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[12.5px] font-medium text-[var(--accent)] active:scale-95"
                                                     >
-                                                        {sp.source_ref}
+                                                        Source: {sp.source_ref}
                                                     </button>
                                                 ) : (
                                                     <span className="text-[var(--text-muted)]">
-                                                        {sp.provenance_kind}
+                                                        Provenance: {sp.provenance_kind}
                                                     </span>
                                                 )}
-                                            </td>
-                                        </tr>
+                                                {sp.user_modified && <Badge tone="accent">Edited</Badge>}
+                                            </div>
+                                        </div>
                                     ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </>
-                )}
-            </Section>
+                                </div>
 
-            {/* Photos & Manuals */}
-            <div className="grid gap-4 lg:grid-cols-2 lg:gap-5">
-                <Section
-                    title={`Photos & Files (${detail.attachments.length})`}
-                    subtitle="File availability is tracked separately from equipment health."
-                    actions={
-                        <Button size="sm" variant="secondary" onClick={() => setUploadOpen(true)}>
-                            <Camera className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            Upload
-                        </Button>
-                    }
-                >
-                    {detail.attachments.length === 0 ? (
-                        <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                            No photos or attachments linked yet.
-                        </p>
-                    ) : (
-                        <div className="grid grid-cols-2 gap-3">
-                            {detail.attachments.map((link) => {
-                                const att = link.attachment;
-                                const availMeta = attachmentAvailabilityMeta(att.availability);
-                                const isImage = att.mime_type.startsWith("image/");
-                                const canView =
-                                    att.availability === "available" ||
-                                    att.availability === "fallback_available";
-                                return (
+                                {/* Desktop table */}
+                                <div className="hidden overflow-x-auto md:block">
+                                    <table className="w-full border-collapse text-left text-xs">
+                                        <thead>
+                                            <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                                                <th className="px-3 py-2">Specification</th>
+                                                <th className="px-3 py-2">Value</th>
+                                                <th className="px-3 py-2">Evidence Status</th>
+                                                <th className="px-3 py-2">Source / Provenance</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-[var(--border-subtle)]">
+                                            {detail.specifications.map((sp) => (
+                                                <tr key={sp.id}>
+                                                    <td className="px-3 py-2.5 font-mono text-[var(--text-primary)]">
+                                                        {sp.spec_key}
+                                                    </td>
+                                                    <td className="px-3 py-2.5 font-mono font-semibold text-[var(--text-primary)]">
+                                                        {formatSpecValue(sp.value, sp.unit)}
+                                                    </td>
+                                                    <td className="px-3 py-2.5">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <Badge
+                                                                tone={
+                                                                    sp.evidence_status === "observed" ||
+                                                                    sp.evidence_status === "verified"
+                                                                        ? "info"
+                                                                        : sp.evidence_status === "unknown"
+                                                                          ? "neutral"
+                                                                          : "warn"
+                                                                }
+                                                            >
+                                                                {sp.evidence_status}
+                                                            </Badge>
+                                                            {sp.user_modified && (
+                                                                <Badge tone="accent">Edited</Badge>
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-3 py-2.5 text-[var(--text-secondary)]">
+                                                        {sp.source_ref ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    handleSourceClick(sp.source_ref ?? "")
+                                                                }
+                                                                className="cursor-pointer font-mono text-[var(--accent)] hover:underline"
+                                                            >
+                                                                {sp.source_ref}
+                                                            </button>
+                                                        ) : (
+                                                            <span className="text-[var(--text-muted)]">
+                                                                {sp.provenance_kind}
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </>
+                        )}
+                    </Section>
+
+                    {/* Circuits in Panel */}
+                    {detail.circuits_in_panel.length > 0 && (
+                        <Section
+                            title={`Panel Circuits (${detail.circuits_in_panel.length})`}
+                            actions={
+                                <Link
+                                    to="/house/electrical"
+                                    className="text-xs font-medium text-[var(--accent)] hover:underline"
+                                >
+                                    Open interactive breaker panel →
+                                </Link>
+                            }
+                        >
+                            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                {detail.circuits_in_panel.map((c) => (
                                     <div
-                                        key={att.id}
-                                        className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)]"
+                                        key={c.id}
+                                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
                                     >
-                                        {isImage && canView ? (
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    setMediaTarget({
-                                                        kind: "photo",
-                                                        attachmentId: att.id,
-                                                        title: att.title,
-                                                        attachment: att,
-                                                    })
-                                                }
-                                                className="block aspect-square w-full cursor-pointer overflow-hidden bg-black/25 sm:aspect-[4/3]"
-                                            >
-                                                <img
-                                                    src={`/api/v1/house/attachments/${encodeURIComponent(att.id)}/thumbnail`}
-                                                    alt={att.title}
-                                                    loading="lazy"
-                                                    className="h-full w-full object-cover transition-transform duration-200 active:scale-95 hover:scale-105"
-                                                />
-                                            </button>
-                                        ) : (
-                                            <div className="flex aspect-[4/3] items-center justify-center bg-[var(--bg-subtle)] px-2 text-center text-[13px] text-[var(--text-muted)] sm:text-xs">
-                                                {availMeta.label}
-                                            </div>
-                                        )}
-                                        <div className="space-y-1.5 p-2.5">
-                                            <div className="truncate text-[13.5px] font-medium text-[var(--text-primary)] sm:text-xs">
-                                                {att.filename}
-                                            </div>
-                                            <div className="flex flex-wrap items-center gap-1">
-                                                <Badge tone={availMeta.tone}>{availMeta.label}</Badge>
-                                            </div>
-                                            {att.resolution_status === "ambiguous" && (
-                                                <Button
-                                                    size="sm"
-                                                    variant="secondary"
-                                                    className="w-full"
-                                                    onClick={() => setAmbiguousAtt(att)}
-                                                >
-                                                    Resolve ({att.candidate_matches.length})
-                                                </Button>
-                                            )}
-                                            {!isImage && canView && (
-                                                <Button
-                                                    size="sm"
-                                                    variant="secondary"
-                                                    className="w-full"
+                                        <div className="min-w-0">
+                                            <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                                {c.positions.join("–")}
+                                            </span>{" "}
+                                            <span className="truncate text-xs text-[var(--text-secondary)]">
+                                                {c.label_verbatim}
+                                            </span>
+                                        </div>
+                                        <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                                            {c.pole_count}P {c.amperes ? `${c.amperes}A` : ""}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        </Section>
+                    )}
+                </>
+            )}
+
+            {/* Photos & Manuals Tab */}
+            {activeTab === "files" && (
+                <div className="grid gap-4 lg:grid-cols-2 lg:gap-5">
+                    <Section
+                        title={`Photos & Files (${detail.attachments.length})`}
+                        actions={
+                            <Button size="sm" variant="secondary" onClick={() => setUploadOpen(true)}>
+                                <Camera className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                Upload
+                            </Button>
+                        }
+                    >
+                        {detail.attachments.length === 0 ? (
+                            <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
+                                No photos or attachments linked yet.
+                            </p>
+                        ) : (
+                            <div className="grid grid-cols-2 gap-3">
+                                {detail.attachments.map((link) => {
+                                    const att = link.attachment;
+                                    const availMeta = attachmentAvailabilityMeta(att.availability);
+                                    const isImage = att.mime_type.startsWith("image/");
+                                    const canView =
+                                        att.availability === "available" ||
+                                        att.availability === "fallback_available";
+                                    return (
+                                        <div
+                                            key={att.id}
+                                            className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)]"
+                                        >
+                                            {isImage && canView ? (
+                                                <button
+                                                    type="button"
                                                     onClick={() =>
                                                         setMediaTarget({
-                                                            kind: "pdf",
+                                                            kind: "photo",
                                                             attachmentId: att.id,
                                                             title: att.title,
                                                             attachment: att,
                                                         })
                                                     }
+                                                    className="block aspect-square w-full cursor-pointer overflow-hidden bg-black/25 sm:aspect-[4/3]"
                                                 >
-                                                    Open PDF
-                                                </Button>
+                                                    <img
+                                                        src={`/api/v1/house/attachments/${encodeURIComponent(att.id)}/thumbnail`}
+                                                        alt={att.title}
+                                                        loading="lazy"
+                                                        className="h-full w-full object-cover transition-transform duration-200 active:scale-95 hover:scale-105"
+                                                    />
+                                                </button>
+                                            ) : (
+                                                <div className="flex aspect-[4/3] items-center justify-center bg-[var(--bg-subtle)] px-2 text-center text-[13px] text-[var(--text-muted)] sm:text-xs">
+                                                    {availMeta.label}
+                                                </div>
                                             )}
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
-                </Section>
-
-                <Section
-                    title={`Manuals & References (${detail.documents.length})`}
-                    subtitle="Archived PDFs are full-text indexed automatically."
-                    actions={
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                                setUploadRole("manual_pdf");
-                                setUploadOpen(true);
-                            }}
-                        >
-                            <Upload className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            Add PDF
-                        </Button>
-                    }
-                >
-                    {detail.documents.length === 0 ? (
-                        <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                            No manuals linked to this asset.
-                        </p>
-                    ) : (
-                        <div className="space-y-3">
-                            {detail.documents.map((doc) => {
-                                const scopeMeta = matchScopeMeta(doc.match_scope);
-                                return (
-                                    <div
-                                        key={doc.id}
-                                        className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
-                                    >
-                                        <div className="text-[15px] font-semibold leading-snug text-[var(--text-primary)] sm:text-xs">
-                                            {doc.title}
-                                        </div>
-
-                                        <div className="flex flex-wrap gap-1.5">
-                                            <Badge
-                                                tone={
-                                                    doc.archive_status === "downloaded_original_pdf" ||
-                                                    doc.archive_status === "user_uploaded"
-                                                        ? "ok"
-                                                        : "neutral"
-                                                }
-                                            >
-                                                {doc.archive_status === "downloaded_original_pdf"
-                                                    ? "Archived PDF"
-                                                    : doc.archive_status === "user_uploaded"
-                                                      ? "Uploaded PDF"
-                                                      : "External Link"}
-                                            </Badge>
-                                            <Badge tone={scopeMeta.tone}>{scopeMeta.label}</Badge>
-                                            {doc.archived_revision && (
-                                                <Badge tone="neutral">Rev {doc.archived_revision}</Badge>
-                                            )}
-                                            {doc.revision_match_to_owner_paperwork === false && (
-                                                <Badge tone="warn">
-                                                    Paperwork Rev {doc.owner_paperwork_revision} differs
-                                                </Badge>
-                                            )}
-                                        </div>
-
-                                        {doc.applicability && (
-                                            <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
-                                                {doc.applicability}
-                                            </p>
-                                        )}
-
-                                        {doc.attachment_id ? (
-                                            <Button
-                                                size="sm"
-                                                variant="primary"
-                                                className="w-full sm:w-auto"
-                                                onClick={() =>
-                                                    setMediaTarget({
-                                                        kind: "pdf",
-                                                        attachmentId: doc.attachment_id ?? "",
-                                                        title: doc.title,
-                                                        document: doc,
-                                                    })
-                                                }
-                                            >
-                                                <BookOpen className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                                                Open PDF{doc.page_count ? ` (${doc.page_count} pages)` : ""}
-                                            </Button>
-                                        ) : doc.url ? (
-                                            <a
-                                                href={doc.url}
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-[14px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)] sm:min-h-0 sm:h-8 sm:w-auto sm:text-xs"
-                                            >
-                                                <span>Open External Reference</span>
-                                                <ExternalLink className="h-3.5 w-3.5" />
-                                            </a>
-                                        ) : null}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
-                </Section>
-            </div>
-
-            {/* Typed System Relationships + Read-Only Telemetry */}
-            <div className="grid gap-4 lg:grid-cols-2 lg:gap-5">
-                <Section
-                    title={`System Relationships (${detail.relationships.length})`}
-                    actions={
-                        <Button size="sm" variant="secondary" onClick={() => setRelOpen(true)}>
-                            <GitBranch className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            Add
-                        </Button>
-                    }
-                >
-                    {detail.relationships.length === 0 ? (
-                        <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                            No system relationships mapped yet.
-                        </p>
-                    ) : (
-                        <div className="space-y-2.5">
-                            {detail.relationships.map((r) => {
-                                const outgoing = r.source_id === assetId;
-                                const peerId = outgoing ? r.target_id : r.source_id;
-                                const peerName = assetNameMap.get(peerId) ?? peerId;
-                                const vMeta = verificationStatusMeta(r.verification_status);
-                                return (
-                                    <Link
-                                        key={r.id}
-                                        to="/house/assets/$assetId"
-                                        params={{ assetId: peerId }}
-                                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 active:scale-[0.99] hover:border-[var(--accent)] sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
-                                    >
-                                        <div className="min-w-0 space-y-1.5">
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                                <Badge tone="accent">
-                                                    {outgoing
-                                                        ? r.relationship_type.replaceAll("_", " ")
-                                                        : `${r.relationship_type.replaceAll("_", " ")} (in)`}
-                                                </Badge>
-                                                <Badge tone={vMeta.tone}>{vMeta.label}</Badge>
+                                            <div className="space-y-1.5 p-2.5">
+                                                <div className="truncate text-[13.5px] font-medium text-[var(--text-primary)] sm:text-xs">
+                                                    {att.filename}
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-1">
+                                                    <Badge tone={availMeta.tone}>{availMeta.label}</Badge>
+                                                </div>
+                                                {att.resolution_status === "ambiguous" && (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        className="w-full"
+                                                        onClick={() => setAmbiguousAtt(att)}
+                                                    >
+                                                        Resolve ({att.candidate_matches.length})
+                                                    </Button>
+                                                )}
+                                                {!isImage && canView && (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        className="w-full"
+                                                        onClick={() =>
+                                                            setMediaTarget({
+                                                                kind: "pdf",
+                                                                attachmentId: att.id,
+                                                                title: att.title,
+                                                                attachment: att,
+                                                            })
+                                                        }
+                                                    >
+                                                        Open PDF
+                                                    </Button>
+                                                )}
                                             </div>
-                                            <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                                                {peerName}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </Section>
+
+                    <Section
+                        title={`Manuals & References (${detail.documents.length})`}
+                        subtitle="Archived PDFs are full-text indexed automatically."
+                        actions={
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                    setUploadRole("manual_pdf");
+                                    setUploadOpen(true);
+                                }}
+                            >
+                                <Upload className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                Add PDF
+                            </Button>
+                        }
+                    >
+                        {detail.documents.length === 0 ? (
+                            <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
+                                No manuals linked to this asset.
+                            </p>
+                        ) : (
+                            <div className="space-y-3">
+                                {detail.documents.map((doc) => {
+                                    const scopeMeta = matchScopeMeta(doc.match_scope);
+                                    return (
+                                        <div
+                                            key={doc.id}
+                                            className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
+                                        >
+                                            <div className="text-[15px] font-semibold leading-snug text-[var(--text-primary)] sm:text-xs">
+                                                {doc.title}
                                             </div>
-                                            {r.notes && (
-                                                <p className="text-[13.5px] leading-snug text-[var(--text-secondary)] sm:text-[11px]">
-                                                    {r.notes}
+
+                                            <div className="flex flex-wrap gap-1.5">
+                                                <Badge
+                                                    tone={
+                                                        doc.archive_status === "downloaded_original_pdf" ||
+                                                        doc.archive_status === "user_uploaded"
+                                                            ? "ok"
+                                                            : "neutral"
+                                                    }
+                                                >
+                                                    {doc.archive_status === "downloaded_original_pdf"
+                                                        ? "Archived PDF"
+                                                        : doc.archive_status === "user_uploaded"
+                                                          ? "Uploaded PDF"
+                                                          : "External Link"}
+                                                </Badge>
+                                                <Badge tone={scopeMeta.tone}>{scopeMeta.label}</Badge>
+                                                {doc.archived_revision && (
+                                                    <Badge tone="neutral">Rev {doc.archived_revision}</Badge>
+                                                )}
+                                                {doc.revision_match_to_owner_paperwork === false && (
+                                                    <Badge tone="warn">
+                                                        Paperwork Rev {doc.owner_paperwork_revision} differs
+                                                    </Badge>
+                                                )}
+                                            </div>
+
+                                            {doc.applicability && (
+                                                <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
+                                                    {doc.applicability}
                                                 </p>
                                             )}
-                                        </div>
-                                        <ChevronRight className="h-5 w-5 shrink-0 text-[var(--text-muted)]" />
-                                    </Link>
-                                );
-                            })}
-                        </div>
-                    )}
-                </Section>
 
-                <Section
-                    title="Live Telemetry (Read-Only)"
-                    subtitle="Autonomous house controls remain strictly external."
-                >
-                    {detail.observations.length === 0 ? (
-                        <div className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-4 sm:rounded-[var(--radius-sm)]">
-                            <Activity className="mt-0.5 h-5 w-5 shrink-0 text-[var(--text-muted)] sm:h-4 sm:w-4" />
-                            <div>
-                                <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                                    Not connected
-                                </div>
-                                <p className="mt-1 text-[13.5px] leading-relaxed text-[var(--text-muted)] sm:text-xs">
-                                    No live telemetry integration is linked to this asset. Live observations
-                                    stay strictly separate from nameplate specifications and historical notes.
-                                </p>
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="space-y-2">
-                            {detail.observations.map((obs) => (
-                                <div
-                                    key={obs.id}
-                                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
-                                >
-                                    <div>
-                                        <div className="font-mono text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
-                                            {obs.metric}: {formatSpecValue(obs.value, obs.unit)}
+                                            {doc.attachment_id ? (
+                                                <Button
+                                                    size="sm"
+                                                    variant="primary"
+                                                    className="w-full sm:w-auto"
+                                                    onClick={() =>
+                                                        setMediaTarget({
+                                                            kind: "pdf",
+                                                            attachmentId: doc.attachment_id ?? "",
+                                                            title: doc.title,
+                                                            document: doc,
+                                                        })
+                                                    }
+                                                >
+                                                    <BookOpen className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                                    Open PDF
+                                                    {doc.page_count ? ` (${doc.page_count} pages)` : ""}
+                                                </Button>
+                                            ) : doc.url ? (
+                                                <a
+                                                    href={doc.url}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-[14px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)] sm:min-h-0 sm:h-8 sm:w-auto sm:text-xs"
+                                                >
+                                                    <span>Open External Reference</span>
+                                                    <ExternalLink className="h-3.5 w-3.5" />
+                                                </a>
+                                            ) : null}
                                         </div>
-                                        <div className="text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
-                                            {obs.source} • {new Date(obs.observed_at).toLocaleString()}
-                                        </div>
-                                    </div>
-                                    <Badge tone={obs.stale ? "warn" : "info"}>
-                                        {obs.stale ? "Stale" : obs.quality}
-                                    </Badge>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </Section>
-            </div>
-
-            {/* Circuits in Panel */}
-            {detail.circuits_in_panel.length > 0 && (
-                <Section
-                    title={`Panel Circuits (${detail.circuits_in_panel.length})`}
-                    actions={
-                        <Link
-                            to="/house/electrical"
-                            className="text-[13.5px] font-medium text-[var(--accent)] hover:underline sm:text-xs"
-                        >
-                            Full schedule →
-                        </Link>
-                    }
-                >
-                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {detail.circuits_in_panel.map((c) => (
-                            <div
-                                key={c.id}
-                                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
-                            >
-                                <div className="min-w-0">
-                                    <span className="font-mono text-[14px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                                        {c.positions.join("–")}
-                                    </span>{" "}
-                                    <span className="truncate text-[14px] text-[var(--text-secondary)] sm:text-xs">
-                                        {c.label_verbatim}
-                                    </span>
-                                </div>
-                                <span className="shrink-0 font-mono text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
-                                    {c.pole_count}P {c.amperes ? `${c.amperes}A` : ""}
-                                </span>
+                                    );
+                                })}
                             </div>
-                        ))}
-                    </div>
-                </Section>
+                        )}
+                    </Section>
+                </div>
             )}
 
-            {/* Open Questions + Maintenance */}
-            <div className="grid gap-4 lg:grid-cols-2 lg:gap-5">
-                <Section title={`Verification Questions (${detail.questions.length})`}>
+            {/* Relationships + Live Telemetry */}
+            {activeTab === "overview" && (
+                <div className="grid gap-4 lg:grid-cols-2 lg:gap-5">
+                    <Section
+                        title={`Connected Equipment (${detail.relationships.length})`}
+                        actions={
+                            <Button size="sm" variant="secondary" onClick={() => setRelOpen(true)}>
+                                <GitBranch className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                Add
+                            </Button>
+                        }
+                    >
+                        {detail.relationships.length === 0 ? (
+                            <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
+                                No system relationships mapped yet.
+                            </p>
+                        ) : (
+                            <div className="space-y-2.5">
+                                {detail.relationships.map((r) => {
+                                    const outgoing = r.source_id === assetId;
+                                    const peerId = outgoing ? r.target_id : r.source_id;
+                                    const peerName = assetNameMap.get(peerId) ?? peerId;
+                                    const vMeta = verificationStatusMeta(r.verification_status);
+                                    return (
+                                        <Link
+                                            key={r.id}
+                                            to="/house/assets/$assetId"
+                                            params={{ assetId: peerId }}
+                                            className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 active:scale-[0.99] hover:border-[var(--accent)] sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
+                                        >
+                                            <div className="min-w-0 space-y-1.5">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <Badge tone="accent">
+                                                        {outgoing
+                                                            ? r.relationship_type.replaceAll("_", " ")
+                                                            : `${r.relationship_type.replaceAll("_", " ")} (in)`}
+                                                    </Badge>
+                                                    <Badge tone={vMeta.tone}>{vMeta.label}</Badge>
+                                                </div>
+                                                <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
+                                                    {peerName}
+                                                </div>
+                                                {r.notes && (
+                                                    <p className="text-[13.5px] leading-snug text-[var(--text-secondary)] sm:text-[11px]">
+                                                        {r.notes}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            <ChevronRight className="h-5 w-5 shrink-0 text-[var(--text-muted)]" />
+                                        </Link>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </Section>
+
+                    <Section
+                        title="Live Telemetry (Read-Only)"
+                        subtitle="Autonomous house controls remain strictly external."
+                    >
+                        {detail.observations.length === 0 ? (
+                            <div className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-4 sm:rounded-[var(--radius-sm)]">
+                                <Activity className="mt-0.5 h-5 w-5 shrink-0 text-[var(--text-muted)] sm:h-4 sm:w-4" />
+                                <div>
+                                    <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
+                                        Not connected
+                                    </div>
+                                    <p className="mt-1 text-[13.5px] leading-relaxed text-[var(--text-muted)] sm:text-xs">
+                                        No live telemetry integration is linked to this asset. Live
+                                        observations stay strictly separate from nameplate specifications and
+                                        historical notes.
+                                    </p>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="space-y-2">
+                                {detail.observations.map((obs) => (
+                                    <div
+                                        key={obs.id}
+                                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
+                                    >
+                                        <div>
+                                            <div className="font-mono text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
+                                                {obs.metric}: {formatSpecValue(obs.value, obs.unit)}
+                                            </div>
+                                            <div className="text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
+                                                {obs.source} • {new Date(obs.observed_at).toLocaleString()}
+                                            </div>
+                                        </div>
+                                        <Badge tone={obs.stale ? "warn" : "info"}>
+                                            {obs.stale ? "Stale" : obs.quality}
+                                        </Badge>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </Section>
+                </div>
+            )}
+
+            {/* Checklist Tab */}
+            {activeTab === "checklist" && (
+                <Section title={`Checklist (${detail.questions.length})`}>
                     {detail.questions.length === 0 ? (
                         <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                            No verification questions recorded.
+                            No open checklist items for this equipment.
                         </p>
                     ) : (
                         <div className="space-y-2.5">
                             {detail.questions.map((q) => (
                                 <div
                                     key={q.id}
-                                    className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
+                                    className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 sm:flex-row sm:items-start sm:justify-between sm:bg-[var(--bg-surface)] sm:p-3"
                                 >
                                     <div className="flex items-start gap-2.5">
                                         <HelpCircle
                                             className={`mt-0.5 h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5 ${
                                                 q.status === "resolved"
                                                     ? "text-[var(--status-ok)]"
-                                                    : "text-[var(--status-warn)]"
+                                                    : "text-[var(--accent)]"
                                             }`}
                                         />
-                                        <span className="text-[14.5px] leading-relaxed text-[var(--text-primary)] sm:text-xs">
+                                        <span className="text-[14px] leading-relaxed text-[var(--text-primary)] sm:text-xs">
                                             {q.question}
                                         </span>
                                     </div>
                                     {q.status !== "resolved" ? (
-                                        <Button
-                                            size="sm"
-                                            variant="secondary"
-                                            className="w-full sm:w-auto"
-                                            onClick={() => {
-                                                setResolvingQ(q);
-                                                setQAnswer("");
-                                                setQEvidence("");
-                                            }}
-                                        >
-                                            Resolve with Evidence
-                                        </Button>
+                                        <div className="flex shrink-0 items-center gap-1.5">
+                                            <Button
+                                                size="sm"
+                                                variant="secondary"
+                                                onClick={() => {
+                                                    setResolvingQ(q);
+                                                    setQAnswer("");
+                                                    setQEvidence("");
+                                                }}
+                                            >
+                                                Mark Done
+                                            </Button>
+                                            <Button
+                                                size="sm"
+                                                variant="ghost"
+                                                disabled={dismissQMutation.isPending}
+                                                onClick={() => dismissQMutation.mutate(q.id)}
+                                            >
+                                                Skip
+                                            </Button>
+                                        </div>
                                     ) : (
-                                        <div className="rounded-lg bg-[var(--bg-subtle)] p-2.5 text-[13.5px] text-[var(--text-secondary)] sm:text-[11px]">
+                                        <div className="rounded-lg bg-[var(--bg-subtle)] p-2.5 text-xs text-[var(--text-secondary)]">
                                             <Badge tone="ok" className="mb-1">
-                                                Resolved
+                                                Done
                                             </Badge>
                                             <div>{q.resolution_answer}</div>
-                                            {q.resolution_evidence_ref && (
-                                                <div className="mt-0.5 font-mono text-[var(--text-muted)]">
-                                                    Evidence: {q.resolution_evidence_ref}
-                                                </div>
-                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -1063,9 +1087,12 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                         </div>
                     )}
                 </Section>
+            )}
 
+            {/* Service & Tasks Tab */}
+            {activeTab === "service" && (
                 <Section
-                    title="Maintenance & Tasks"
+                    title="Service History & Maintenance Tasks"
                     actions={
                         <div className="flex gap-1.5">
                             <Button size="sm" variant="secondary" onClick={() => setTaskOpen(true)}>
@@ -1144,7 +1171,7 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                         </div>
                     </div>
                 </Section>
-            </div>
+            )}
 
             {/* Modals */}
             <HouseMediaViewerModal target={mediaTarget} onClose={() => setMediaTarget(null)} />

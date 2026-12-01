@@ -263,7 +263,7 @@ export function ActivityPage() {
     });
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-8">
             <PageHeader
                 title="Activity Log"
                 description="Recent actions, alerts, and automations across your home."

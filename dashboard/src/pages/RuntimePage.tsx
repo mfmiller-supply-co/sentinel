@@ -30,7 +30,7 @@ export function RuntimePage() {
     const recentErrors = rt?.recent_errors ?? [];
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-8">
             <PageHeader
                 title="System Health"
                 description="Live server uptime, active connections, device freshness, and background services."

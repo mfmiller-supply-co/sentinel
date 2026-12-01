@@ -120,7 +120,7 @@ sentinel-cli login --url ${origin} --token "${tokenPlaceholder}" --install-skill
                 };
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-8">
             <PageHeader
                 title="AI & API"
                 description="Create scoped access tokens and connect Claude, Cursor, CLI tools, or scripts."

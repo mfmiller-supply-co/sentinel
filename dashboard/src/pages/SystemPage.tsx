@@ -196,7 +196,7 @@ export function SystemPage() {
     };
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-8">
             {/* Clean Native Settings Header + Segmented Tabs */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">

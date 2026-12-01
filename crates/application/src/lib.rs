@@ -8,10 +8,10 @@ pub mod runtime_state;
 pub mod service;
 
 pub use house_api::{
-    CreateMaintenanceEntryInput, ImportManualUrlInput, RecordObservationInput,
-    ResolveAttachmentInput, ResolveQuestionInput, StageImportPreview, UpdateHouseAssetInput,
-    UpdateHouseCircuitInput, UpsertHouseRelationshipInput, UpsertHouseSpecInput,
-    UpsertMaintenanceTaskInput, default_house_storage_from_data_dir,
+    CreateHouseCircuitInput, CreateMaintenanceEntryInput, ImportManualUrlInput,
+    RecordObservationInput, ResolveAttachmentInput, ResolveQuestionInput, StageImportPreview,
+    UpdateHouseAssetInput, UpdateHouseCircuitInput, UpsertHouseRelationshipInput,
+    UpsertHouseSpecInput, UpsertMaintenanceTaskInput, default_house_storage_from_data_dir,
 };
 pub use house_files::HouseStorageConfig;
 pub use nas_backup::{

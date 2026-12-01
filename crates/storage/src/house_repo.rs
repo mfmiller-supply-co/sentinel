@@ -1259,6 +1259,17 @@ impl Store {
             .await
     }
 
+    pub async fn delete_house_circuit(&self, id: &str) -> StorageResult<bool> {
+        let cid = id.to_string();
+        self.database()
+            .run(move |conn| {
+                let n = diesel::delete(house_circuits::table.filter(house_circuits::id.eq(&cid)))
+                    .execute(conn)?;
+                Ok(n > 0)
+            })
+            .await
+    }
+
     pub async fn list_house_relationships(
         &self,
         entity_id: Option<String>,

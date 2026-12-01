@@ -182,7 +182,23 @@ pub struct UpsertHouseSpecInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateHouseCircuitInput {
+    pub panel_asset_id: String,
+    pub positions: Vec<i32>,
+    #[serde(default)]
+    pub pole_count: Option<i32>,
+    pub label_verbatim: String,
+    pub amperes: Option<i32>,
+    #[serde(default)]
+    pub verification_status: Option<String>,
+    pub note: Option<String>,
+    pub load_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateHouseCircuitInput {
+    pub positions: Option<Vec<i32>>,
+    pub pole_count: Option<i32>,
     pub label_verbatim: Option<String>,
     pub amperes: Option<i32>,
     pub verification_status: Option<String>,
@@ -1039,6 +1055,97 @@ impl AppService {
             .map_err(map_storage)
     }
 
+    pub async fn create_house_circuit(
+        &self,
+        actor: &ActorContext,
+        input: CreateHouseCircuitInput,
+    ) -> DomainResult<HouseCircuit> {
+        require_scope(actor, PermissionScope::Control)?;
+        self.ensure_house_initialized().await?;
+        let panel_id = input.panel_asset_id.trim().to_string();
+        if panel_id.is_empty() {
+            return Err(DomainError::Validation("panel_asset_id is required".into()));
+        }
+        let label = input.label_verbatim.trim().to_string();
+        if label.is_empty() {
+            return Err(DomainError::Validation("circuit label is required".into()));
+        }
+        let mut positions: Vec<i32> = input
+            .positions
+            .into_iter()
+            .filter(|&p| p > 0 && p <= 84)
+            .collect();
+        positions.sort_unstable();
+        positions.dedup();
+        if positions.is_empty() {
+            return Err(DomainError::Validation(
+                "at least one valid breaker slot position (1–84) is required".into(),
+            ));
+        }
+        let pole_count = input
+            .pole_count
+            .unwrap_or(positions.len() as i32)
+            .clamp(1, 3);
+        let id = format!("hcir-{}", uuid::Uuid::now_v7());
+        let stable_key = format!(
+            "manual:{panel_id}:{}",
+            positions
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join("-")
+        );
+        let now = Utc::now();
+        let circuit = HouseCircuit {
+            id,
+            source_record_id: None,
+            stable_key,
+            panel_asset_id: panel_id,
+            positions,
+            pole_count,
+            label_verbatim: label,
+            amperes: input.amperes.filter(|&a| a > 0),
+            evidence_file: None,
+            verification_status: input
+                .verification_status
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "verified".into()),
+            note: input.note.and_then(non_empty),
+            load_notes: input.load_notes.and_then(non_empty),
+            user_modified: true,
+            import_conflict: None,
+            extra_fields: json!({}),
+            created_at: now,
+            updated_at: now,
+        };
+        let saved = self
+            .store()
+            .upsert_house_circuit(&circuit)
+            .await
+            .map_err(map_storage)?;
+        self.emit_house_event("house.circuit_created", json!({"circuit_id": saved.id}))
+            .await;
+        Ok(saved)
+    }
+
+    pub async fn delete_house_circuit(
+        &self,
+        actor: &ActorContext,
+        circuit_id: &str,
+    ) -> DomainResult<bool> {
+        require_scope(actor, PermissionScope::Control)?;
+        let deleted = self
+            .store()
+            .delete_house_circuit(circuit_id)
+            .await
+            .map_err(map_storage)?;
+        if deleted {
+            self.emit_house_event("house.circuit_deleted", json!({"circuit_id": circuit_id}))
+                .await;
+        }
+        Ok(deleted)
+    }
+
     pub async fn update_house_circuit(
         &self,
         actor: &ActorContext,
@@ -1051,6 +1158,17 @@ impl AppService {
             .get_house_circuit(circuit_id)
             .await
             .map_err(map_storage)?;
+        if let Some(pos) = patch.positions {
+            let mut clean: Vec<i32> = pos.into_iter().filter(|&p| p > 0 && p <= 84).collect();
+            clean.sort_unstable();
+            clean.dedup();
+            if !clean.is_empty() {
+                circuit.positions = clean;
+            }
+        }
+        if let Some(poles) = patch.pole_count {
+            circuit.pole_count = poles.clamp(1, 3);
+        }
         if let Some(lbl) = patch.label_verbatim {
             circuit.label_verbatim = lbl;
         }

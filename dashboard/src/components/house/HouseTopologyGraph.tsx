@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
     Background,
@@ -14,7 +15,18 @@ import {
     type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ArrowUpRight, Cpu, Droplets, Flame, Network, Shield, Wrench, Zap } from "lucide-react";
+import {
+    ArrowUpRight,
+    Cpu,
+    Droplets,
+    Flame,
+    Maximize2,
+    Minimize2,
+    Network,
+    Shield,
+    Wrench,
+    Zap,
+} from "lucide-react";
 import type { HouseAsset, HouseRelationship } from "../../api/client";
 
 interface HouseNodeData extends Record<string, unknown> {
@@ -216,7 +228,7 @@ function buildHouseTopology(
             nodes.push({
                 id,
                 type: "house_asset",
-                position: { x: 40 + col * 320, y: 40 + rowIdx * 124 },
+                position: { x: 40 + col * 280, y: 40 + rowIdx * 108 },
                 data: {
                     assetId: id,
                     name: asset?.name ?? id,
@@ -276,10 +288,17 @@ export function HouseTopologyGraph({
     assetMap: Map<string, HouseAsset>;
     onEditRelationship: (r: HouseRelationship) => void;
 }) {
+    const [fullscreen, setFullscreen] = useState(false);
     const { nodes, edges, relByEdgeId } = buildHouseTopology(relationships, assetMap);
 
     return (
-        <div className="relative h-[560px] w-full overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+        <div
+            className={
+                fullscreen
+                    ? "fixed inset-0 z-[70] bg-[var(--bg-canvas)]"
+                    : "relative h-[calc(100dvh-230px)] min-h-[600px] w-full overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+            }
+        >
             <ReactFlow
                 nodes={nodes}
                 edges={edges}
@@ -290,7 +309,9 @@ export function HouseTopologyGraph({
                 }}
                 className="dark"
                 fitView
-                fitViewOptions={{ padding: 0.2 }}
+                fitViewOptions={{ padding: 0.1, minZoom: 0.65, maxZoom: 1.15 }}
+                minZoom={0.35}
+                maxZoom={2}
                 nodesDraggable
                 nodesConnectable={false}
                 proOptions={{ hideAttribution: true }}
@@ -315,6 +336,25 @@ export function HouseTopologyGraph({
                     maskColor="rgba(0, 0, 0, 0.45)"
                     className="!rounded-xl !border !border-[var(--border-subtle)] !bg-[var(--bg-surface)]"
                 />
+                <Panel position="top-right">
+                    <button
+                        type="button"
+                        onClick={() => setFullscreen((f) => !f)}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 text-xs font-semibold text-[var(--text-primary)] shadow-sm backdrop-blur-md transition hover:border-[var(--accent)]"
+                    >
+                        {fullscreen ? (
+                            <>
+                                <Minimize2 className="h-3.5 w-3.5" />
+                                Exit Fullscreen
+                            </>
+                        ) : (
+                            <>
+                                <Maximize2 className="h-3.5 w-3.5" />
+                                Expand
+                            </>
+                        )}
+                    </button>
+                </Panel>
                 <Panel position="bottom-left">
                     <div className="flex flex-wrap items-center gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-[11px] text-[var(--text-secondary)] backdrop-blur-md">
                         <span>
@@ -326,7 +366,7 @@ export function HouseTopologyGraph({
                         <span className="inline-flex items-center gap-1.5">
                             <span className="h-0.5 w-4 border-t border-dashed border-slate-400" /> Tentative
                         </span>
-                        <span className="text-white/45">Click any edge to verify</span>
+                        <span className="text-[var(--text-muted)]">Click any link to edit</span>
                     </div>
                 </Panel>
             </ReactFlow>

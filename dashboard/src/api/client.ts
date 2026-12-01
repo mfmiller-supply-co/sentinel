@@ -978,11 +978,33 @@ export const api = {
         const qs = panelAssetId ? `?panel_asset_id=${encodeURIComponent(panelAssetId)}` : "";
         return apiFetch<HouseCircuit[]>(`/api/v1/house/circuits${qs}`);
     },
-    houseUpdateCircuit: (circuitId: string, input: UpdateHouseCircuitInput) =>
+    houseCreateCircuit: (input: {
+        panel_asset_id: string;
+        positions: number[];
+        pole_count?: number;
+        label_verbatim: string;
+        amperes?: number | null;
+        verification_status?: string;
+        note?: string | null;
+        load_notes?: string | null;
+    }) =>
+        apiFetch<HouseCircuit>("/api/v1/house/circuits", {
+            method: "POST",
+            body: JSON.stringify(input),
+        }),
+    houseUpdateCircuit: (
+        circuitId: string,
+        input: UpdateHouseCircuitInput & { positions?: number[]; pole_count?: number },
+    ) =>
         apiFetch<HouseCircuit>(`/api/v1/house/circuits/${encodeURIComponent(circuitId)}`, {
             method: "PATCH",
             body: JSON.stringify(input),
         }),
+    houseDeleteCircuit: (circuitId: string) =>
+        apiFetch<{ deleted: boolean; id: string }>(
+            `/api/v1/house/circuits/${encodeURIComponent(circuitId)}`,
+            { method: "DELETE" },
+        ),
     houseListRelationships: (assetId?: string | null) => {
         const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : "";
         return apiFetch<HouseRelationship[]>(`/api/v1/house/relationships${qs}`);

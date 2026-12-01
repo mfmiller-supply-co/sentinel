@@ -12,10 +12,10 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 use sentinel_application::{
-    CreateMaintenanceEntryInput, ImportManualUrlInput, RecordObservationInput,
-    ResolveAttachmentInput, ResolveQuestionInput, StageImportPreview, UpdateHouseAssetInput,
-    UpdateHouseCircuitInput, UpsertHouseRelationshipInput, UpsertHouseSpecInput,
-    UpsertMaintenanceTaskInput,
+    CreateHouseCircuitInput, CreateMaintenanceEntryInput, ImportManualUrlInput,
+    RecordObservationInput, ResolveAttachmentInput, ResolveQuestionInput, StageImportPreview,
+    UpdateHouseAssetInput, UpdateHouseCircuitInput, UpsertHouseRelationshipInput,
+    UpsertHouseSpecInput, UpsertMaintenanceTaskInput,
 };
 use sentinel_core::{
     HouseAsset, HouseAssetDetail, HouseAssetSpecification, HouseAttachment, HouseCircuit,
@@ -43,8 +43,14 @@ pub fn house_router() -> Router<ApiState> {
             "/house/assets/{id}/observations",
             post(record_house_observation),
         )
-        .route("/house/circuits", get(list_house_circuits))
-        .route("/house/circuits/{id}", patch(update_house_circuit))
+        .route(
+            "/house/circuits",
+            get(list_house_circuits).post(create_house_circuit),
+        )
+        .route(
+            "/house/circuits/{id}",
+            patch(update_house_circuit).delete(delete_house_circuit),
+        )
         .route(
             "/house/relationships",
             get(list_house_relationships).post(upsert_house_relationship),
@@ -254,6 +260,21 @@ async fn list_house_circuits(
     Ok(Json(items))
 }
 
+async fn create_house_circuit(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<CreateHouseCircuitInput>,
+) -> Result<Json<HouseCircuit>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let created = state
+        .app
+        .create_house_circuit(&actor, body)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(created))
+}
+
 async fn update_house_circuit(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -268,6 +289,21 @@ async fn update_house_circuit(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(saved))
+}
+
+async fn delete_house_circuit(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let deleted = state
+        .app
+        .delete_house_circuit(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "deleted": deleted, "id": id })))
 }
 
 #[derive(Deserialize)]

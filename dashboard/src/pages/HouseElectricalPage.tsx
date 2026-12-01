@@ -1,98 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import {
-    createColumnHelper,
-    flexRender,
-    getCoreRowModel,
-    getFilteredRowModel,
-    getSortedRowModel,
-    useReactTable,
-    type SortingState,
-} from "@tanstack/react-table";
-import {
-    AlertTriangle,
-    ChevronDown,
-    ChevronRight,
-    Edit3,
-    LayoutGrid,
-    List,
-    Search,
-    WifiOff,
-    Zap,
-} from "lucide-react";
+import { CheckCircle2, LayoutGrid, List, Plus, Search, Trash2, WifiOff, Zap } from "lucide-react";
 import { api, sentinelQueries, type HouseCircuit } from "../api/client";
-import { HouseSubNav, verificationStatusMeta } from "../components/house/HouseShared";
-import { Badge, Button, ModalDialog, PageHeader, Section } from "../components/ui";
+import { HouseSubNav } from "../components/house/HouseShared";
+import { Badge, Button, ModalDialog, PageHeader } from "../components/ui";
 import { readOfflineAssets, readOfflineCircuits, saveOfflineCircuits } from "../pwa/offlineVault";
+import { toast } from "../store/toastStore";
 
-const columnHelper = createColumnHelper<HouseCircuit>();
-
-function buildCircuitColumns(onEdit: (c: HouseCircuit) => void) {
-    return [
-        columnHelper.accessor("positions", {
-            header: "Pos",
-            cell: (info) => (
-                <span className="font-mono font-semibold text-[var(--text-primary)]">
-                    {info.getValue().join("–")}
-                </span>
-            ),
-        }),
-        columnHelper.accessor("pole_count", {
-            header: "Poles",
-            cell: (info) => (
-                <Badge tone={info.getValue() >= 2 ? "accent" : "neutral"}>{info.getValue()}P</Badge>
-            ),
-        }),
-        columnHelper.accessor("label_verbatim", {
-            header: "Circuit",
-            cell: (info) => (
-                <div>
-                    <div className="font-medium text-[var(--text-primary)]">{info.getValue()}</div>
-                    {info.row.original.note && (
-                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                            {info.row.original.note}
-                        </div>
-                    )}
-                </div>
-            ),
-        }),
-        columnHelper.accessor("amperes", {
-            header: "Amps",
-            cell: (info) => {
-                const amps = info.getValue();
-                return (
-                    <span className="font-mono font-medium">
-                        {amps ? `${amps} A` : <span className="text-[var(--text-muted)]">—</span>}
-                    </span>
-                );
-            },
-        }),
-        columnHelper.accessor("verification_status", {
-            header: "Status",
-            cell: (info) => {
-                const val = info.getValue();
-                const meta = verificationStatusMeta(val);
-                return <Badge tone={meta.tone}>{val === "verified" ? "Verified" : "Untraced"}</Badge>;
-            },
-        }),
-        columnHelper.display({
-            id: "actions",
-            header: "",
-            cell: (info) => (
-                <Button size="sm" variant="ghost" onClick={() => onEdit(info.row.original)}>
-                    <Edit3 className="h-3.5 w-3.5" />
-                    Edit
-                </Button>
-            ),
-        }),
-    ];
-}
+const AMP_PRESETS = [15, 20, 30, 40, 50, 60, 100] as const;
 
 interface PanelSlotRender {
-    kind: "circuit" | "occupied_lower" | "unmapped_opening";
+    kind: "circuit" | "occupied_lower" | "empty";
     position: number;
     circuit?: HouseCircuit;
+}
+
+function ampBadgeClass(amps?: number | null): string {
+    if (!amps) return "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]";
+    if (amps >= 50) return "border-red-500/40 bg-red-500/15 text-red-400";
+    if (amps >= 30) return "border-amber-500/40 bg-amber-500/15 text-amber-400";
+    if (amps >= 20) return "border-sky-500/40 bg-sky-500/15 text-sky-400";
+    return "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]";
 }
 
 function buildPanelColumns(
@@ -125,7 +54,7 @@ function buildPanelColumns(
                     target.push({ kind: "occupied_lower", position: pos, circuit: c });
                 }
             } else {
-                target.push({ kind: "unmapped_opening", position: pos });
+                target.push({ kind: "empty", position: pos });
             }
         }
     };
@@ -136,7 +65,6 @@ function buildPanelColumns(
         if (i % 2 === 1) oddPositions.push(i);
         else evenPositions.push(i);
     }
-
     fillColumn(oddPositions, left);
     fillColumn(evenPositions, right);
     return { left, right };
@@ -144,32 +72,20 @@ function buildPanelColumns(
 
 export function HouseElectricalPage() {
     const queryClient = useQueryClient();
-    const [selectedPanelId, setSelectedPanelId] = useState<string>("elec-main");
-    const [mobileView, setMobileView] = useState<"list" | "panel">("list");
-    const [cautionOpen, setCautionOpen] = useState(false);
-    const [searchFilter, setSearchFilter] = useState("");
-    const [poleFilter, setPoleFilter] = useState<"all" | "1" | "2">("all");
-    const [sorting, setSorting] = useState<SortingState>([]);
-    const [editingCircuit, setEditingCircuit] = useState<HouseCircuit | null>(null);
-    const [editLabel, setEditLabel] = useState("");
-    const [editAmperes, setEditAmperes] = useState("");
-    const [editStatus, setEditStatus] = useState("label_reported_untraced");
-    const [editNote, setEditNote] = useState("");
-    const [editLoadNotes, setEditLoadNotes] = useState("");
-
     const {
         data: liveCircuits,
-        isLoading,
+        isLoading: liveLoading,
         isError: circuitsError,
     } = useQuery(sentinelQueries.houseCircuits(null));
     const { data: liveAssets } = useQuery(sentinelQueries.houseAssets("sys-electrical"));
+
     const { data: offlineCircuits = [] } = useQuery({
-        queryKey: ["offline-vault-circuits"],
+        queryKey: ["offline-circuits-vault"],
         queryFn: readOfflineCircuits,
         staleTime: Infinity,
     });
     const { data: offlineAssets = [] } = useQuery({
-        queryKey: ["offline-vault-assets"],
+        queryKey: ["offline-assets-vault"],
         queryFn: readOfflineAssets,
         staleTime: Infinity,
     });
@@ -180,28 +96,56 @@ export function HouseElectricalPage() {
         }
     }, [liveCircuits]);
 
-    const usingOfflineVault = Boolean(circuitsError && offlineCircuits.length > 0);
-    const circuits = liveCircuits && liveCircuits.length > 0 ? liveCircuits : offlineCircuits;
-    const assets = liveAssets && liveAssets.length > 0 ? liveAssets : offlineAssets;
+    const usingOfflineVault = Boolean((circuitsError || !liveCircuits) && offlineCircuits.length > 0);
+    const circuits = useMemo(
+        () => liveCircuits ?? (usingOfflineVault ? offlineCircuits : []),
+        [liveCircuits, usingOfflineVault, offlineCircuits],
+    );
+    const assets = useMemo(
+        () => liveAssets ?? (usingOfflineVault ? offlineAssets : []),
+        [liveAssets, usingOfflineVault, offlineAssets],
+    );
+    const isLoading = liveLoading && !usingOfflineVault;
+
+    const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+    const [viewMode, setViewMode] = useState<"panel" | "list">("panel");
+    const [poleFilter, setPoleFilter] = useState<"all" | "1p" | "2p" | "verified">("all");
+    const [searchFilter, setSearchFilter] = useState("");
+    const [customSlotCap, setCustomSlotCap] = useState<Record<string, number>>({});
+
+    // Breaker editor modal (serves both Add and Edit!)
+    const [modalOpen, setModalOpen] = useState(false);
+    const [editingCircuit, setEditingCircuit] = useState<HouseCircuit | null>(null);
+    const [slotStart, setSlotStart] = useState<number>(1);
+    const [poleCount, setPoleCount] = useState<1 | 2>(1);
+    const [label, setLabel] = useState("");
+    const [amperes, setAmperes] = useState<string>("20");
+    const [verified, setVerified] = useState<boolean>(true);
+    const [note, setNote] = useState("");
+    const [loadNotes, setLoadNotes] = useState("");
 
     const panels = useMemo(() => {
-        const panelIds = Array.from(new Set(circuits.map((c) => c.panel_asset_id)));
-        const electricalPanels = assets.filter(
-            (a) => panelIds.includes(a.id) || a.id === "elec-main" || a.id === "elec-well-septic",
-        );
-        return electricalPanels.length > 0
-            ? electricalPanels
-            : panelIds.map((id) => ({
-                  id,
-                  name: id === "elec-main" ? "Main Panel" : id,
-                  model: null,
-                  candidate_model: null,
-              }));
+        const panelAssets = assets.filter((a) => a.category.includes("panel") || a.id.includes("elec-"));
+        const idsFromCircuits = Array.from(new Set(circuits.map((c) => c.panel_asset_id)));
+        const list: Array<{ id: string; name: string }> = [];
+        for (const id of idsFromCircuits) {
+            const found = panelAssets.find((p) => p.id === id) ?? assets.find((a) => a.id === id);
+            list.push({ id, name: found?.name ?? id });
+        }
+        for (const p of panelAssets) {
+            if (!list.some((x) => x.id === p.id) && p.category.includes("panel")) {
+                list.push({ id: p.id, name: p.name });
+            }
+        }
+        if (list.length === 0) {
+            list.push({ id: "elec-main", name: "Main Breaker Panel" });
+        }
+        return list;
     }, [assets, circuits]);
 
-    const activePanelId = panels.some((p) => p.id === selectedPanelId)
-        ? selectedPanelId
-        : (panels[0]?.id ?? "elec-main");
+    const activePanelId = selectedPanelId ?? panels[0]?.id ?? "elec-main";
+    const activePanel = panels.find((p) => p.id === activePanelId);
+    const activePanelAsset = assets.find((a) => a.id === activePanelId);
 
     const panelCircuits = useMemo(
         () => circuits.filter((c) => c.panel_asset_id === activePanelId),
@@ -211,13 +155,13 @@ export function HouseElectricalPage() {
     const filteredCircuits = useMemo(() => {
         const q = searchFilter.trim().toLowerCase();
         return panelCircuits.filter((c) => {
-            if (poleFilter === "1" && c.pole_count !== 1) return false;
-            if (poleFilter === "2" && c.pole_count !== 2) return false;
+            if (poleFilter === "1p" && c.pole_count !== 1) return false;
+            if (poleFilter === "2p" && c.pole_count < 2) return false;
+            if (poleFilter === "verified" && c.verification_status !== "verified") return false;
             if (!q) return true;
             return (
                 c.label_verbatim.toLowerCase().includes(q) ||
-                c.positions.join("/").includes(q) ||
-                c.positions.join("-").includes(q) ||
+                c.positions.join(" ").includes(q) ||
                 (c.note ?? "").toLowerCase().includes(q) ||
                 (c.load_notes ?? "").toLowerCase().includes(q) ||
                 String(c.amperes ?? "").includes(q)
@@ -226,485 +170,647 @@ export function HouseElectricalPage() {
     }, [panelCircuits, poleFilter, searchFilter]);
 
     const maxSlots = useMemo(() => {
-        if (activePanelId === "elec-main") return 42;
-        if (activePanelId === "elec-well-septic") return 12;
-        const maxPos = panelCircuits.flatMap((c) => c.positions).reduce((m, v) => Math.max(m, v), 12);
-        return maxPos % 2 === 0 ? maxPos : maxPos + 1;
-    }, [activePanelId, panelCircuits]);
+        const override = customSlotCap[activePanelId];
+        if (override) return override;
+        const maxPos = panelCircuits.flatMap((c) => c.positions).reduce((m, v) => Math.max(m, v), 0);
+        if (activePanelId === "elec-main") return Math.max(42, maxPos % 2 === 0 ? maxPos : maxPos + 1);
+        if (activePanelId === "elec-well-septic") return Math.max(12, maxPos % 2 === 0 ? maxPos : maxPos + 1);
+        return Math.max(20, maxPos % 2 === 0 ? maxPos : maxPos + 1);
+    }, [activePanelId, panelCircuits, customSlotCap]);
 
     const schedule = useMemo(() => buildPanelColumns(panelCircuits, maxSlots), [panelCircuits, maxSlots]);
 
-    const openEdit = (c: HouseCircuit) => {
-        setEditingCircuit(c);
-        setEditLabel(c.label_verbatim);
-        setEditAmperes(c.amperes !== null && c.amperes !== undefined ? String(c.amperes) : "");
-        setEditStatus(c.verification_status);
-        setEditNote(c.note ?? "");
-        setEditLoadNotes(c.load_notes ?? "");
+    const matchesSearchOrFilter = (c: HouseCircuit): boolean => {
+        if (poleFilter === "1p" && c.pole_count !== 1) return false;
+        if (poleFilter === "2p" && c.pole_count < 2) return false;
+        if (poleFilter === "verified" && c.verification_status !== "verified") return false;
+        const q = searchFilter.trim().toLowerCase();
+        if (!q) return true;
+        return (
+            c.label_verbatim.toLowerCase().includes(q) ||
+            c.positions.join(" ").includes(q) ||
+            (c.note ?? "").toLowerCase().includes(q) ||
+            String(c.amperes ?? "").includes(q)
+        );
     };
 
-    const updateMutation = useMutation({
+    const openAddAtSlot = (position: number) => {
+        setEditingCircuit(null);
+        setSlotStart(position);
+        setPoleCount(1);
+        setLabel("");
+        setAmperes("20");
+        setVerified(true);
+        setNote("");
+        setLoadNotes("");
+        setModalOpen(true);
+    };
+
+    const openEditCircuit = (c: HouseCircuit) => {
+        setEditingCircuit(c);
+        const sorted = [...c.positions].sort((a, b) => a - b);
+        setSlotStart(sorted[0] ?? 1);
+        setPoleCount(c.pole_count >= 2 ? 2 : 1);
+        setLabel(c.label_verbatim);
+        setAmperes(c.amperes ? String(c.amperes) : "");
+        setVerified(c.verification_status === "verified");
+        setNote(c.note ?? "");
+        setLoadNotes(c.load_notes ?? "");
+        setModalOpen(true);
+    };
+
+    const computedPositions = useMemo(
+        () => (poleCount === 2 ? [slotStart, slotStart + 2] : [slotStart]),
+        [slotStart, poleCount],
+    );
+
+    const invalidateCircuits = async () => {
+        await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["house-circuits"] }),
+            queryClient.invalidateQueries({ queryKey: ["house-asset"] }),
+            queryClient.invalidateQueries({ queryKey: ["house-overview"] }),
+        ]);
+    };
+
+    const saveMutation = useMutation({
         mutationFn: async () => {
-            if (!editingCircuit) return;
-            const parsedAmps = editAmperes.trim() ? Number.parseInt(editAmperes.trim(), 10) : null;
-            return api.houseUpdateCircuit(editingCircuit.id, {
-                label_verbatim: editLabel.trim() || null,
-                amperes: Number.isNaN(parsedAmps ?? NaN) ? null : parsedAmps,
-                verification_status: editStatus,
-                note: editNote.trim() || null,
-                load_notes: editLoadNotes.trim() || null,
+            const parsedAmps = amperes.trim() ? Number.parseInt(amperes.trim(), 10) : null;
+            const cleanAmps = parsedAmps && !Number.isNaN(parsedAmps) ? parsedAmps : null;
+            const status = verified ? "verified" : "label_reported_untraced";
+            if (editingCircuit) {
+                return api.houseUpdateCircuit(editingCircuit.id, {
+                    positions: computedPositions,
+                    pole_count: poleCount,
+                    label_verbatim: label.trim(),
+                    amperes: cleanAmps,
+                    verification_status: status,
+                    note: note.trim() || null,
+                    load_notes: loadNotes.trim() || null,
+                });
+            }
+            return api.houseCreateCircuit({
+                panel_asset_id: activePanelId,
+                positions: computedPositions,
+                pole_count: poleCount,
+                label_verbatim: label.trim(),
+                amperes: cleanAmps,
+                verification_status: status,
+                note: note.trim() || null,
+                load_notes: loadNotes.trim() || null,
             });
         },
         onSuccess: async () => {
-            setEditingCircuit(null);
-            await Promise.all([
-                queryClient.invalidateQueries({ queryKey: ["house-circuits"] }),
-                queryClient.invalidateQueries({ queryKey: ["house-asset"] }),
-                queryClient.invalidateQueries({ queryKey: ["house-overview"] }),
-            ]);
+            setModalOpen(false);
+            toast.ok(editingCircuit ? `Updated "${label.trim()}"` : `Added breaker "${label.trim()}"`);
+            await invalidateCircuits();
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not save breaker");
         },
     });
 
-    const columns = useMemo(() => buildCircuitColumns(openEdit), []);
-
-    const table = useReactTable({
-        data: filteredCircuits,
-        columns,
-        state: { sorting },
-        onSortingChange: setSorting,
-        getCoreRowModel: getCoreRowModel(),
-        getSortedRowModel: getSortedRowModel(),
-        getFilteredRowModel: getFilteredRowModel(),
+    const deleteMutation = useMutation({
+        mutationFn: (id: string) => api.houseDeleteCircuit(id),
+        onSuccess: async () => {
+            setModalOpen(false);
+            toast.info("Breaker removed from panel");
+            await invalidateCircuits();
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not delete breaker");
+        },
     });
 
-    const renderSlot = (slot: PanelSlotRender) => {
-        if (slot.kind === "unmapped_opening") {
+    const renderBreakerSlot = (slot: PanelSlotRender, side: "left" | "right") => {
+        if (slot.kind === "empty") {
             return (
-                <div
-                    key={`slot-${slot.position}`}
-                    className="flex min-h-[50px] items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3 py-2 text-[13px] text-[var(--text-muted)] sm:min-h-[46px] sm:text-xs"
+                <button
+                    key={`empty-${slot.position}`}
+                    type="button"
+                    onClick={() => openAddAtSlot(slot.position)}
+                    className={`group flex h-[54px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 px-3 text-left transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/25 ${
+                        side === "right" ? "flex-row-reverse text-right" : ""
+                    }`}
                 >
-                    <span className="font-mono text-[12px] sm:text-[11px]">{slot.position}</span>
-                    <span className="truncate italic">Empty / Unused</span>
-                </div>
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-subtle)] font-mono text-[11px] font-semibold text-[var(--text-muted)] group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)]">
+                        {slot.position}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] group-hover:text-[var(--accent)]">
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add breaker</span>
+                    </span>
+                </button>
             );
         }
+
         const c = slot.circuit;
         if (!c) return null;
         const isTwoPole = c.pole_count >= 2;
-        const vMeta = verificationStatusMeta(c.verification_status);
+        const isHighlighted = matchesSearchOrFilter(c);
+        const isVerified = c.verification_status === "verified";
+
+        // Physical breaker switch graphic positioned next to the central busbar
+        const switchHandle = (
+            <div
+                className={`flex shrink-0 items-center gap-1.5 ${side === "right" ? "flex-row-reverse" : ""}`}
+            >
+                <span
+                    className={`inline-flex min-w-[36px] items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-bold ${ampBadgeClass(
+                        c.amperes,
+                    )}`}
+                >
+                    {c.amperes ? `${c.amperes}A` : "—"}
+                </span>
+                {/* Physical toggle nub */}
+                <div
+                    className={`flex flex-col items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-terminal)] px-1 shadow-inner ${
+                        isTwoPole ? "h-14 w-5" : "h-7 w-5"
+                    }`}
+                    title={isTwoPole ? "2-Pole 240V Breaker" : "1-Pole 120V Breaker"}
+                >
+                    <span
+                        className={`block w-2.5 rounded-sm ${
+                            isTwoPole ? "h-9 bg-[var(--accent)]" : "h-3.5 bg-[var(--text-secondary)]"
+                        }`}
+                    />
+                </div>
+            </div>
+        );
+
         return (
             <button
                 key={c.id}
                 type="button"
-                onClick={() => openEdit(c)}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors active:scale-[0.99] hover:border-[var(--accent)] ${
+                onClick={() => openEditCircuit(c)}
+                className={`group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition active:scale-[0.99] hover:border-[var(--accent)] ${
                     isTwoPole
-                        ? "min-h-[96px] border-[var(--accent)]/45 bg-[var(--accent-soft)]/35"
-                        : "min-h-[52px] border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                        ? "h-[114px] border-[var(--accent)]/40 bg-[var(--accent-soft)]/20"
+                        : "h-[54px] border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                } ${!isHighlighted ? "opacity-30" : ""} ${
+                    side === "right" ? "flex-row-reverse text-right" : ""
                 }`}
             >
-                <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[14px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                            {c.positions.join("–")}
-                        </span>
-                        <Badge tone={isTwoPole ? "accent" : "neutral"}>{c.pole_count}P</Badge>
-                        {c.amperes ? (
-                            <span className="font-mono text-[13px] font-semibold text-[var(--text-secondary)] sm:text-[11px]">
-                                {c.amperes}A
+                <div
+                    className={`flex min-w-0 flex-1 items-center gap-2.5 ${
+                        side === "right" ? "flex-row-reverse" : ""
+                    }`}
+                >
+                    <span className="flex h-6 min-w-[26px] shrink-0 items-center justify-center rounded-md bg-[var(--bg-subtle)] px-1 font-mono text-[11px] font-bold text-[var(--text-primary)]">
+                        {c.positions.join("/")}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                        <div className={`flex items-center gap-1.5 ${side === "right" ? "justify-end" : ""}`}>
+                            <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                {c.label_verbatim}
                             </span>
-                        ) : null}
-                    </div>
-                    <div className="mt-1 truncate text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
-                        {c.label_verbatim}
+                            {isVerified && (
+                                <CheckCircle2
+                                    className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]"
+                                    aria-label="Verified"
+                                />
+                            )}
+                        </div>
+                        {(c.note || isTwoPole) && (
+                            <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                {c.note ? c.note : "2-Pole · 240V"}
+                            </div>
+                        )}
                     </div>
                 </div>
-                <Badge tone={vMeta.tone} className="shrink-0">
-                    {c.verification_status === "verified" ? "Verified" : "Untraced"}
-                </Badge>
+                {switchHandle}
             </button>
         );
     };
 
+    const occupiedSlots = panelCircuits.reduce((sum, c) => sum + Math.max(1, c.positions.length), 0);
+    const verifiedCount = panelCircuits.filter((c) => c.verification_status === "verified").length;
+
     return (
-        <div className="space-y-4 sm:space-y-5">
+        <div className="w-full space-y-5 pb-8">
             <div className="hidden sm:block">
                 <PageHeader
                     title="Breaker Panel"
-                    description="Circuit directory, amperage ratings, and offline-ready breaker map."
+                    description="Interactive electrical panel — tap any empty slot to add a breaker or tap any circuit to edit, label, or verify it."
+                    actions={
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => {
+                                const used = new Set(panelCircuits.flatMap((c) => c.positions));
+                                let firstFree = 1;
+                                while (used.has(firstFree) && firstFree <= maxSlots) firstFree += 1;
+                                openAddAtSlot(firstFree);
+                            }}
+                        >
+                            <Plus className="h-3.5 w-3.5" />
+                            Add Breaker
+                        </Button>
+                    }
                 />
             </div>
 
             <HouseSubNav />
 
             {usingOfflineVault && (
-                <div className="flex items-center gap-2 rounded-xl border border-[var(--status-info)]/35 bg-[var(--status-info-bg)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--status-info)]">
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--status-info)]/35 bg-[var(--status-info-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--status-info)]">
                     <WifiOff className="h-4 w-4 shrink-0" />
-                    <span>
-                        Viewing cached Offline Breaker Vault ({offlineCircuits.length} circuits) — ready even
-                        when power or Wi-Fi is out.
-                    </span>
+                    <span>Offline Breaker Vault active ({offlineCircuits.length} circuits cached).</span>
                 </div>
             )}
 
-            {/* Panel Selector — Clean Segmented Bar on mobile */}
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+            {/* Panel Switcher + Toolbar */}
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex flex-wrap items-center gap-2">
                     {panels.map((p) => {
                         const count = circuits.filter((c) => c.panel_asset_id === p.id).length;
-                        const shortTitle =
-                            p.id === "elec-main"
-                                ? "Main Panel"
-                                : p.id === "elec-well-septic"
-                                  ? "Well & Septic"
-                                  : p.name;
-                        const active = activePanelId === p.id;
+                        const active = p.id === activePanelId;
                         return (
                             <button
                                 key={p.id}
                                 type="button"
                                 onClick={() => setSelectedPanelId(p.id)}
-                                className={`flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 text-[14px] font-semibold transition-all active:scale-[0.98] sm:min-h-0 sm:h-9 sm:rounded-[var(--radius-sm)] sm:px-3.5 sm:text-xs ${
+                                className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition ${
                                     active
-                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                 }`}
                             >
-                                <Zap className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-                                <span className="truncate">{shortTitle}</span>
-                                <span className="font-mono text-[12px] opacity-85">({count})</span>
+                                <Zap className="h-3.5 w-3.5" />
+                                <span>{p.name}</span>
+                                <span className="font-mono opacity-80">{count}</span>
                             </button>
                         );
                     })}
+                    {activePanelAsset && (
+                        <Link
+                            to="/house/assets/$assetId"
+                            params={{ assetId: activePanelAsset.id }}
+                            className="text-xs font-medium text-[var(--accent)] hover:underline"
+                        >
+                            Panel details →
+                        </Link>
+                    )}
                 </div>
-                <Link
-                    to="/house/assets/$assetId"
-                    params={{ assetId: activePanelId }}
-                    className="text-[13.5px] font-medium text-[var(--accent)] hover:underline sm:text-xs"
-                >
-                    Open full panel record →
-                </Link>
-            </div>
 
-            {/* Compact Collapsible Caution Banner on mobile (always open on desktop) */}
-            <div className="rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] text-[var(--status-warn)] sm:rounded-[var(--radius-md)]">
-                <button
-                    type="button"
-                    onClick={() => setCautionOpen((o) => !o)}
-                    className="flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-2.5 px-3.5 py-2.5 text-left sm:hidden"
-                >
-                    <span className="flex items-center gap-2 text-[13.5px] font-semibold">
-                        <AlertTriangle className="h-4 w-4 shrink-0" />
-                        <span>HOMC42UC / HOMC12UC & untraced label notice</span>
-                    </span>
-                    <ChevronDown
-                        className={`h-4 w-4 shrink-0 transition-transform ${cautionOpen ? "rotate-180" : ""}`}
-                    />
-                </button>
-                <div
-                    className={`px-3.5 pb-3.5 text-[13.5px] leading-relaxed sm:flex sm:items-start sm:gap-2.5 sm:p-3.5 sm:text-xs ${
-                        cautionOpen ? "block" : "hidden sm:flex"
-                    }`}
-                >
-                    <AlertTriangle className="mt-0.5 hidden h-4 w-4 shrink-0 sm:block" />
-                    <div className="space-y-1">
-                        <div className="hidden font-semibold sm:block">
-                            Panel interior ratings, spare bus usability, and circuit tracing remain unverified
-                        </div>
-                        <p className="opacity-95">
-                            <code className="font-mono">HOMC42UC</code> and{" "}
-                            <code className="font-mono">HOMC12UC</code> are cover numbers — actual interior
-                            models, bus ratings, and main amperage are unconfirmed. Breaker ratings (A) are
-                            overcurrent ratings only, not measured current or nameplate demand (two 4.5 kW
-                            Rheem water heaters = 9.0 kW / 37.5 A combined nameplate demand; left/right
-                            mapping unknown).
-                        </p>
-                    </div>
-                </div>
-            </div>
-
-            {/* Mobile View Switcher: Scannable Directory Cards vs Physical Panel Layout */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 md:hidden">
-                <button
-                    type="button"
-                    onClick={() => setMobileView("list")}
-                    className={`flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-lg text-[14px] font-semibold transition-colors ${
-                        mobileView === "list"
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-secondary)]"
-                    }`}
-                >
-                    <List className="h-4 w-4" />
-                    Directory List
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setMobileView("panel")}
-                    className={`flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-lg text-[14px] font-semibold transition-colors ${
-                        mobileView === "panel"
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-secondary)]"
-                    }`}
-                >
-                    <LayoutGrid className="h-4 w-4" />
-                    Panel Layout
-                </button>
-            </div>
-
-            {/* Search & Pole Filter (shown when in mobile list or always on desktop) */}
-            <div className={mobileView === "panel" ? "hidden md:block" : "block"}>
-                <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="relative flex-1">
-                        <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4.5 w-4.5 -translate-y-1/2 text-[var(--text-muted)] sm:h-4 sm:w-4" />
+                <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative min-w-[200px] flex-1 sm:flex-none">
+                        <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                         <input
                             type="search"
                             value={searchFilter}
                             onChange={(e) => setSearchFilter(e.target.value)}
-                            placeholder="Filter breaker labels, positions, amps…"
-                            className="h-12 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 pl-10 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:rounded-[var(--radius-sm)] sm:text-xs"
+                            placeholder="Search breaker or room…"
+                            className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                         />
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5 sm:flex">
-                        {(["all", "1", "2"] as const).map((p) => (
-                            <Button
-                                key={p}
-                                size="sm"
-                                variant={poleFilter === p ? "primary" : "secondary"}
-                                className="w-full sm:w-auto"
-                                onClick={() => setPoleFilter(p)}
+
+                    <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
+                        {(
+                            [
+                                { id: "all", label: "All" },
+                                { id: "2p", label: "240V (2P)" },
+                                { id: "verified", label: "Verified" },
+                            ] as const
+                        ).map((f) => (
+                            <button
+                                key={f.id}
+                                type="button"
+                                onClick={() => setPoleFilter(f.id)}
+                                className={`cursor-pointer rounded-lg px-2.5 py-1 font-medium transition ${
+                                    poleFilter === f.id
+                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
                             >
-                                {p === "all" ? "All" : `${p}-Pole`}
-                            </Button>
+                                {f.label}
+                            </button>
                         ))}
                     </div>
-                </div>
 
-                {/* MOBILE: Generous scannable Circuit Cards — ZERO horizontal scroll! */}
-                <div className="space-y-2.5 md:hidden">
-                    {isLoading ? (
-                        <p className="py-6 text-center text-[14.5px] text-[var(--text-muted)]">
-                            Loading circuits…
-                        </p>
-                    ) : filteredCircuits.length === 0 ? (
-                        <p className="py-6 text-center text-[14.5px] text-[var(--text-muted)]">
-                            No matching circuits.
-                        </p>
-                    ) : (
-                        filteredCircuits.map((c) => {
-                            const isTwoPole = c.pole_count >= 2;
-                            const vMeta = verificationStatusMeta(c.verification_status);
-                            return (
-                                <button
-                                    key={c.id}
-                                    type="button"
-                                    onClick={() => openEdit(c)}
-                                    className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border p-3.5 text-left transition-all active:scale-[0.985] ${
-                                        isTwoPole
-                                            ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]/25"
-                                            : "sentinel-surface-card border-[var(--border-subtle)]"
-                                    }`}
+                    <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                        <button
+                            type="button"
+                            onClick={() => setViewMode("panel")}
+                            aria-label="Physical Panel View"
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ${
+                                viewMode === "panel"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "text-[var(--text-muted)]"
+                            }`}
+                        >
+                            <LayoutGrid className="h-3.5 w-3.5" /> Panel
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setViewMode("list")}
+                            aria-label="List View"
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ${
+                                viewMode === "list"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "text-[var(--text-muted)]"
+                            }`}
+                        >
+                            <List className="h-3.5 w-3.5" /> List
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            {isLoading ? (
+                <div className="py-12 text-center text-xs text-[var(--text-muted)]">
+                    Loading breaker panel…
+                </div>
+            ) : viewMode === "panel" ? (
+                /* ── Realistic Physical 2-Column Breaker Panel Enclosure ── */
+                <div className="sentinel-surface-card overflow-hidden rounded-2xl border-2 border-[var(--border-strong)]/80">
+                    {/* Panel Metal Header + Main Breaker */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-4 py-3.5 sm:px-6">
+                        <div className="flex items-center gap-3">
+                            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]">
+                                <Zap className="h-5 w-5" />
+                            </div>
+                            <div>
+                                <div className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
+                                    {activePanel?.name ?? "Breaker Panel"}
+                                </div>
+                                <div className="text-xs text-[var(--text-muted)]">
+                                    {occupiedSlots} of {maxSlots} slots used · {verifiedCount} verified
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                                <span>Spaces</span>
+                                <select
+                                    value={maxSlots}
+                                    onChange={(e) =>
+                                        setCustomSlotCap((prev) => ({
+                                            ...prev,
+                                            [activePanelId]: Number(e.target.value),
+                                        }))
+                                    }
+                                    className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-xs text-[var(--text-primary)]"
                                 >
-                                    <div
-                                        className={`flex min-w-[64px] shrink-0 flex-col items-center justify-center rounded-lg px-2 py-2 font-mono ${
-                                            isTwoPole
-                                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                : "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        <span className="text-[15px] font-bold leading-tight">
-                                            {c.positions.join("–")}
-                                        </span>
-                                        <span className="mt-0.5 text-[11.5px] font-semibold opacity-90">
-                                            {c.pole_count}P {c.amperes ? `• ${c.amperes}A` : ""}
-                                        </span>
-                                    </div>
-                                    <div className="min-w-0 flex-1">
-                                        <div className="text-[15.5px] font-semibold leading-snug text-[var(--text-primary)]">
-                                            {c.label_verbatim}
-                                        </div>
-                                        {c.note && (
-                                            <div className="mt-0.5 line-clamp-2 text-[13px] text-[var(--text-secondary)]">
-                                                {c.note}
-                                            </div>
-                                        )}
-                                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                            <Badge tone={vMeta.tone}>
-                                                {c.verification_status === "verified"
-                                                    ? "Verified"
-                                                    : "Untraced label"}
-                                            </Badge>
-                                            <span className="text-[12px] text-[var(--text-muted)]">
-                                                Measured: Not connected
-                                            </span>
-                                        </div>
-                                    </div>
-                                    <ChevronRight className="h-5 w-5 shrink-0 text-[var(--text-muted)]" />
-                                </button>
-                            );
-                        })
-                    )}
-                </div>
-
-                {/* DESKTOP: Full Searchable/Sortable TanStack Table */}
-                <div className="hidden md:block">
-                    <Section
-                        title={`Circuit Directory Table (${filteredCircuits.length} of ${panelCircuits.length})`}
-                        subtitle="Overcurrent breaker ratings are distinct from measured current and appliance nameplate demand."
-                    >
-                        <div className="overflow-x-auto">
-                            <table className="w-full border-collapse text-left text-xs">
-                                <thead>
-                                    {table.getHeaderGroups().map((hg) => (
-                                        <tr
-                                            key={hg.id}
-                                            className="border-b border-[var(--border-subtle)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
-                                        >
-                                            {hg.headers.map((header) => (
-                                                <th key={header.id} className="px-3 py-2.5">
-                                                    {header.isPlaceholder
-                                                        ? null
-                                                        : flexRender(
-                                                              header.column.columnDef.header,
-                                                              header.getContext(),
-                                                          )}
-                                                </th>
-                                            ))}
-                                        </tr>
+                                    {[12, 16, 20, 24, 30, 40, 42].map((n) => (
+                                        <option key={n} value={n}>
+                                            {n}
+                                        </option>
                                     ))}
-                                </thead>
-                                <tbody className="divide-y divide-[var(--border-subtle)]">
-                                    {table.getRowModel().rows.map((row) => (
-                                        <tr key={row.id} className="hover:bg-[var(--bg-hover)]/50">
-                                            {row.getVisibleCells().map((cell) => (
-                                                <td key={cell.id} className="px-3 py-2.5 align-middle">
-                                                    {flexRender(
-                                                        cell.column.columnDef.cell,
-                                                        cell.getContext(),
-                                                    )}
-                                                </td>
-                                            ))}
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                                </select>
+                            </label>
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                className="sm:hidden"
+                                onClick={() => openAddAtSlot(1)}
+                            >
+                                <Plus className="h-3.5 w-3.5" /> Add
+                            </Button>
                         </div>
-                    </Section>
-                </div>
-            </div>
+                    </div>
 
-            {/* Physical Two-Column Panel Schedule (toggled on mobile, always shown below on desktop) */}
-            <div className={mobileView === "list" ? "hidden md:block" : "block"}>
-                <Section
-                    title={`Physical Panel Layout (${maxSlots} Cover Openings)`}
-                    subtitle="Two-pole breakers span two positions as one circuit. Covered openings remain marked unverified."
-                >
-                    {isLoading ? (
-                        <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                            Loading panel schedule…
-                        </p>
-                    ) : (
-                        <div className="grid gap-4 md:grid-cols-2">
-                            <div className="space-y-2">
-                                <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    Left Bus (Odd Positions)
+                    {/* Two-Column Physical Breaker Layout with Central Busbar */}
+                    <div className="p-3 sm:p-5">
+                        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_14px_1fr] lg:gap-3">
+                            {/* Left Column (Odd Slots 1, 3, 5…) */}
+                            <div className="space-y-1.5">
+                                <div className="flex items-center justify-between px-1 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    <span>Left Side (Odd)</span>
+                                    <span>Bus</span>
                                 </div>
-                                {schedule.left.map(renderSlot)}
+                                {schedule.left.map((slot) => renderBreakerSlot(slot, "left"))}
                             </div>
-                            <div className="space-y-2">
-                                <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    Right Bus (Even Positions)
+
+                            {/* Central Busbar Spine (desktop) */}
+                            <div
+                                aria-hidden="true"
+                                className="hidden flex-col items-center justify-between rounded-full border border-[var(--border-strong)]/60 bg-gradient-to-b from-[var(--border-strong)]/50 via-[var(--bg-subtle)] to-[var(--border-strong)]/50 py-6 lg:flex"
+                            >
+                                <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                                <span className="h-2 w-2 rounded-full bg-[var(--border-strong)]" />
+                                <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                            </div>
+
+                            {/* Right Column (Even Slots 2, 4, 6…) */}
+                            <div className="space-y-1.5">
+                                <div className="flex items-center justify-between px-1 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    <span>Bus</span>
+                                    <span>Right Side (Even)</span>
                                 </div>
-                                {schedule.right.map(renderSlot)}
+                                {schedule.right.map((slot) => renderBreakerSlot(slot, "right"))}
                             </div>
                         </div>
-                    )}
-                </Section>
-            </div>
+                    </div>
+                </div>
+            ) : (
+                /* ── Clean Card-Grid List View ── */
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                    {filteredCircuits.map((c) => (
+                        <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => openEditCircuit(c)}
+                            className="sentinel-surface-card flex cursor-pointer flex-col justify-between gap-2 rounded-xl p-3.5 text-left transition hover:border-[var(--accent)]"
+                        >
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                    <div className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                                        {c.label_verbatim}
+                                    </div>
+                                    {c.note && (
+                                        <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
+                                            {c.note}
+                                        </div>
+                                    )}
+                                </div>
+                                <span
+                                    className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-xs font-bold ${ampBadgeClass(
+                                        c.amperes,
+                                    )}`}
+                                >
+                                    {c.amperes ? `${c.amperes}A` : "—"}
+                                </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                                <span className="font-mono text-[var(--text-muted)]">
+                                    Slot {c.positions.join("–")} · {c.pole_count}P
+                                </span>
+                                <Badge tone={c.verification_status === "verified" ? "ok" : "neutral"}>
+                                    {c.verification_status === "verified" ? "Verified" : "Untraced"}
+                                </Badge>
+                            </div>
+                        </button>
+                    ))}
+                </div>
+            )}
 
+            {/* Add / Edit Breaker Modal */}
             <ModalDialog
-                open={Boolean(editingCircuit)}
-                onOpenChange={(open) => {
-                    if (!open) setEditingCircuit(null);
-                }}
+                open={modalOpen}
+                size="md"
+                onOpenChange={setModalOpen}
                 title={
                     editingCircuit
-                        ? `Circuit Pos ${editingCircuit.positions.join("–")} (${editingCircuit.pole_count}P)`
-                        : "Edit Circuit"
+                        ? `Edit Breaker (Slot ${computedPositions.join("/")})`
+                        : `Add Breaker (Slot ${computedPositions.join("/")})`
                 }
-                description="Edits are preserved across future imports. Only mark Verified once physically traced."
+                description={`${activePanel?.name ?? "Electrical Panel"} · Configure breaker label, amperage, and pole size.`}
                 footer={
-                    <>
-                        <Button variant="ghost" onClick={() => setEditingCircuit(null)}>
-                            Cancel
-                        </Button>
-                        <Button
-                            variant="primary"
-                            disabled={updateMutation.isPending}
-                            onClick={() => updateMutation.mutate()}
-                        >
-                            Save Circuit
-                        </Button>
-                    </>
+                    <div className="flex w-full items-center justify-between gap-2">
+                        {editingCircuit ? (
+                            <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={deleteMutation.isPending}
+                                onClick={() => deleteMutation.mutate(editingCircuit.id)}
+                                className="text-[var(--status-err)] hover:bg-[var(--status-err-bg)]"
+                            >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Remove
+                            </Button>
+                        ) : (
+                            <span />
+                        )}
+                        <div className="flex items-center gap-2">
+                            <Button size="sm" variant="ghost" onClick={() => setModalOpen(false)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={!label.trim() || saveMutation.isPending}
+                                onClick={() => saveMutation.mutate()}
+                            >
+                                {saveMutation.isPending
+                                    ? "Saving…"
+                                    : editingCircuit
+                                      ? "Save Changes"
+                                      : "Add Breaker"}
+                            </Button>
+                        </div>
+                    </div>
                 }
             >
-                <div className="space-y-3 text-[14px] sm:text-xs">
-                    <label className="block space-y-1">
-                        <span className="font-medium text-[var(--text-primary)]">Directory Label</span>
+                <div className="space-y-4 text-xs">
+                    <div>
+                        <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                            Circuit Label
+                        </label>
                         <input
                             type="text"
-                            value={editLabel}
-                            onChange={(e) => setEditLabel(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:py-2 sm:text-xs"
+                            value={label}
+                            onChange={(e) => setLabel(e.target.value)}
+                            placeholder="e.g. Kitchen Outlets, Well Pump, Master Bedroom"
+                            autoFocus
+                            className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                         />
-                    </label>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                        <label className="block space-y-1">
-                            <span className="font-medium text-[var(--text-primary)]">
-                                Breaker Rating (Amps)
-                            </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                                Starting Slot
+                            </label>
                             <input
                                 type="number"
-                                value={editAmperes}
-                                onChange={(e) => setEditAmperes(e.target.value)}
-                                placeholder="e.g. 20 or 30"
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:py-2 sm:text-xs"
+                                min={1}
+                                max={84}
+                                value={slotStart}
+                                onChange={(e) => setSlotStart(Math.max(1, Number(e.target.value) || 1))}
+                                className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                             />
-                        </label>
-                        <label className="block space-y-1">
-                            <span className="font-medium text-[var(--text-primary)]">
-                                Verification Status
-                            </span>
-                            <select
-                                value={editStatus}
-                                onChange={(e) => setEditStatus(e.target.value)}
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:py-2 sm:text-xs"
-                            >
-                                <option value="label_reported_untraced">Label Reported (Untraced)</option>
-                                <option value="tentative">Tentative</option>
-                                <option value="likely_unverified">Likely (Unverified)</option>
-                                <option value="verified">Physically Verified / Traced</option>
-                            </select>
-                        </label>
+                        </div>
+                        <div>
+                            <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                                Breaker Type
+                            </label>
+                            <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setPoleCount(1)}
+                                    className={`h-8 cursor-pointer rounded-lg text-xs font-semibold transition ${
+                                        poleCount === 1
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                            : "text-[var(--text-muted)]"
+                                    }`}
+                                >
+                                    1-Pole (120V)
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setPoleCount(2)}
+                                    className={`h-8 cursor-pointer rounded-lg text-xs font-semibold transition ${
+                                        poleCount === 2
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                            : "text-[var(--text-muted)]"
+                                    }`}
+                                >
+                                    2-Pole (240V)
+                                </button>
+                            </div>
+                        </div>
                     </div>
-                    <label className="block space-y-1">
-                        <span className="font-medium text-[var(--text-primary)]">Tracing Notes</span>
-                        <textarea
-                            rows={2}
-                            value={editNote}
-                            onChange={(e) => setEditNote(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:p-2.5 sm:text-xs"
+
+                    <div>
+                        <label className="mb-1.5 block font-medium text-[var(--text-secondary)]">
+                            Amperage Rating
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {AMP_PRESETS.map((a) => {
+                                const active = Number(amperes) === a;
+                                return (
+                                    <button
+                                        key={a}
+                                        type="button"
+                                        onClick={() => setAmperes(String(a))}
+                                        className={`h-8 cursor-pointer rounded-lg border px-2.5 font-mono text-xs font-semibold transition ${
+                                            active
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {a}A
+                                    </button>
+                                );
+                            })}
+                            <input
+                                type="number"
+                                min={1}
+                                max={400}
+                                value={amperes}
+                                onChange={(e) => setAmperes(e.target.value)}
+                                placeholder="Custom"
+                                className="h-8 w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                            Rooms / What It Controls (optional)
+                        </label>
+                        <input
+                            type="text"
+                            value={note}
+                            onChange={(e) => setNote(e.target.value)}
+                            placeholder="e.g. Island outlets, microwave, fridge"
+                            className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                         />
-                    </label>
-                    <label className="block space-y-1">
-                        <span className="font-medium text-[var(--text-primary)]">
-                            Connected Load / Nameplate Notes
-                        </span>
-                        <textarea
-                            rows={2}
-                            value={editLoadNotes}
-                            onChange={(e) => setEditLoadNotes(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:p-2.5 sm:text-xs"
+                    </div>
+
+                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3.5 py-2.5">
+                        <div>
+                            <div className="font-medium text-[var(--text-primary)]">Physically verified</div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                                Confirmed this breaker controls the labeled rooms or appliance
+                            </div>
+                        </div>
+                        <input
+                            type="checkbox"
+                            checked={verified}
+                            onChange={(e) => setVerified(e.target.checked)}
+                            className="h-4 w-4 accent-[var(--accent)]"
                         />
                     </label>
                 </div>
