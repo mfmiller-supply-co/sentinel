@@ -1,0 +1,159 @@
+import { formatForDisplay, type Hotkey } from "@tanstack/react-hotkeys";
+
+export type ShortcutScope = "global" | "workspace" | "reader" | "navigation";
+
+export interface ShortcutDefinition {
+    id: string;
+    label: string;
+    description: string;
+    scope: ShortcutScope;
+    defaultKey: Hotkey;
+}
+
+export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
+    {
+        id: "command_palette.open",
+        label: "Open Command Palette",
+        description: "Launch apps, search bookmarks, run commands, switch themes or workspaces",
+        scope: "global",
+        defaultKey: "Mod+K",
+    },
+    {
+        id: "shortcuts.help",
+        label: "Show Keyboard Shortcuts",
+        description: "Open keyboard shortcut reference and remapping panel",
+        scope: "global",
+        defaultKey: "Shift+/",
+    },
+    {
+        id: "workspace.toggle_edit",
+        label: "Toggle Workspace Edit Mode",
+        description: "Switch between presentation mode and drag-and-drop layout editing",
+        scope: "workspace",
+        defaultKey: "Mod+E",
+    },
+    {
+        id: "workspace.quick_add_widget",
+        label: "Add Widget to Workspace",
+        description: "Open the widget picker drawer in the active workspace",
+        scope: "workspace",
+        defaultKey: "Mod+Shift+A",
+    },
+    {
+        id: "nav.workspace",
+        label: "Go to Personal Workspace",
+        description: "Return to your default launcher homepage",
+        scope: "navigation",
+        defaultKey: "Alt+1",
+    },
+    {
+        id: "nav.apps",
+        label: "Go to Apps & Bookmarks",
+        description: "Manage registered applications, icons, and health checks",
+        scope: "navigation",
+        defaultKey: "Alt+2",
+    },
+    {
+        id: "nav.reader",
+        label: "Go to RSS Reader",
+        description: "Open the dedicated RSS & Atom reading workspace",
+        scope: "navigation",
+        defaultKey: "Alt+3",
+    },
+    {
+        id: "nav.themes",
+        label: "Go to Theme Studio",
+        description: "Browse IDE themes and edit semantic color tokens",
+        scope: "navigation",
+        defaultKey: "Alt+4",
+    },
+    {
+        id: "nav.overview",
+        label: "Go to Command Center",
+        description: "Open household infrastructure overview & Apple Home status",
+        scope: "navigation",
+        defaultKey: "Alt+5",
+    },
+    {
+        id: "nav.security",
+        label: "Go to Security & Cameras",
+        description: "Open live camera grid, doorbells, and detections",
+        scope: "navigation",
+        defaultKey: "Alt+6",
+    },
+    {
+        id: "reader.next",
+        label: "Next Article",
+        description: "Select next article in RSS Reader",
+        scope: "reader",
+        defaultKey: "J",
+    },
+    {
+        id: "reader.prev",
+        label: "Previous Article",
+        description: "Select previous article in RSS Reader",
+        scope: "reader",
+        defaultKey: "K",
+    },
+    {
+        id: "reader.toggle_read",
+        label: "Toggle Read / Unread",
+        description: "Mark selected article as read or unread",
+        scope: "reader",
+        defaultKey: "M",
+    },
+    {
+        id: "reader.toggle_save",
+        label: "Save / Unsave Article",
+        description: "Bookmark selected article for later",
+        scope: "reader",
+        defaultKey: "S",
+    },
+    {
+        id: "reader.open_external",
+        label: "Open Original Link",
+        description: "Open selected article in a new browser tab",
+        scope: "reader",
+        defaultKey: "O",
+    },
+];
+
+export type ShortcutOverrides = Record<string, Hotkey>;
+
+export function resolveShortcutKey(id: string, overrides: ShortcutOverrides): Hotkey {
+    const custom = overrides[id];
+    if (custom) return custom;
+    const def = SHORTCUT_DEFINITIONS.find((d) => d.id === id);
+    return def ? def.defaultKey : "Mod+K";
+}
+
+export interface ShortcutConflict {
+    hotkey: string;
+    ids: string[];
+}
+
+export function detectShortcutConflicts(overrides: ShortcutOverrides): ShortcutConflict[] {
+    const byKey = new Map<string, string[]>();
+    for (const def of SHORTCUT_DEFINITIONS) {
+        const key = String(resolveShortcutKey(def.id, overrides)).toUpperCase();
+        const scopeKey = `${def.scope === "reader" ? "reader" : "app"}:${key}`;
+        const list = byKey.get(scopeKey) ?? [];
+        list.push(def.id);
+        byKey.set(scopeKey, list);
+    }
+    const conflicts: ShortcutConflict[] = [];
+    for (const [scopeKey, ids] of byKey.entries()) {
+        if (ids.length > 1) {
+            conflicts.push({ hotkey: scopeKey.split(":")[1] ?? scopeKey, ids });
+        }
+    }
+    return conflicts;
+}
+
+export function formatShortcutLabel(hotkey: Hotkey): string {
+    try {
+        return formatForDisplay(hotkey);
+    } catch {
+        return String(hotkey);
+    }
+}

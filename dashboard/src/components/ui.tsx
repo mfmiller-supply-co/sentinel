@@ -1,0 +1,372 @@
+import { useCallback, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import { X } from "lucide-react";
+import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+
+type Tone = "neutral" | "ok" | "warn" | "err" | "info" | "accent";
+type ModalSize = "sm" | "md" | "lg" | "xl";
+
+const TONE_STYLES: Record<Tone, string> = {
+    neutral: "bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-subtle)]",
+    ok: "bg-[var(--status-ok-bg)] text-[var(--status-ok)] border-transparent",
+    warn: "bg-[var(--status-warn-bg)] text-[var(--status-warn)] border-transparent",
+    err: "bg-[var(--status-err-bg)] text-[var(--status-err)] border-transparent",
+    info: "bg-[var(--status-info-bg)] text-[var(--status-info)] border-transparent",
+    accent: "bg-[var(--accent-soft)] text-[var(--accent)] border-transparent",
+};
+
+const MODAL_SIZE_STYLES: Record<ModalSize, string> = {
+    sm: "sm:w-[min(460px,92vw)]",
+    md: "sm:w-[min(600px,92vw)]",
+    lg: "sm:w-[min(740px,94vw)]",
+    xl: "sm:w-[min(900px,95vw)]",
+};
+
+export function Badge({
+    children,
+    tone = "neutral",
+    className = "",
+}: {
+    children: ReactNode;
+    tone?: Tone;
+    className?: string;
+}) {
+    return (
+        <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium tracking-tight sm:text-[11px] ${TONE_STYLES[tone]} ${className}`}
+        >
+            {children}
+        </span>
+    );
+}
+
+export function StatusDot({ tone = "ok" }: { tone?: "ok" | "warn" | "err" | "muted" }) {
+    const color =
+        tone === "ok"
+            ? "bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]"
+            : tone === "warn"
+              ? "bg-[var(--status-warn)]"
+              : tone === "err"
+                ? "bg-[var(--status-err)]"
+                : "bg-[var(--text-muted)]";
+    return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${color}`} aria-hidden="true" />;
+}
+
+/** Tactile native iOS-style pill switch for instant On/Off controls. */
+export function IosSwitch({
+    checked,
+    onChange,
+    disabled = false,
+    ariaLabel,
+    size = "md",
+}: {
+    checked: boolean;
+    onChange: (next: boolean) => void;
+    disabled?: boolean;
+    ariaLabel: string;
+    size?: "sm" | "md";
+}) {
+    const track = size === "sm" ? "h-7 w-12" : "h-8 w-[54px]";
+    const thumb = size === "sm" ? "h-5.5 w-5.5" : "h-6.5 w-6.5";
+    const shift =
+        size === "sm"
+            ? checked
+                ? "translate-x-[21px]"
+                : "translate-x-[3px]"
+            : checked
+              ? "translate-x-[25px]"
+              : "translate-x-[3px]";
+
+    return (
+        <button
+            type="button"
+            role="switch"
+            aria-checked={checked}
+            aria-label={ariaLabel}
+            disabled={disabled}
+            onClick={(e) => {
+                e.stopPropagation();
+                onChange(!checked);
+            }}
+            className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-45 ${track} ${
+                checked ? "bg-[var(--accent)]" : "bg-[var(--bg-hover)]"
+            }`}
+        >
+            <span
+                className={`pointer-events-none block rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.32)] transition-transform duration-200 ease-out ${thumb} ${shift}`}
+            />
+        </button>
+    );
+}
+
+export function Button({
+    variant = "secondary",
+    size = "md",
+    className = "",
+    ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+    variant?: "primary" | "secondary" | "ghost" | "danger";
+    size?: "sm" | "md";
+}) {
+    const variantCls =
+        variant === "primary"
+            ? "bg-[var(--accent)] text-[var(--accent-fg)] border-transparent shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.22)] hover:bg-[var(--accent-hover)]"
+            : variant === "danger"
+              ? "bg-[var(--status-err-bg)] text-[var(--status-err)] border-[var(--status-err)]/25 hover:opacity-90"
+              : variant === "ghost"
+                ? "bg-transparent text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                : "bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]";
+    const sizeCls =
+        size === "sm"
+            ? "min-h-[40px] px-3.5 text-[13.5px] lg:min-h-[36px] lg:px-3 lg:text-[13px]"
+            : "min-h-[44px] px-4 text-[14.5px] lg:min-h-[40px] lg:px-4 lg:text-[13.5px]";
+
+    return (
+        <button
+            type="button"
+            {...props}
+            className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border font-medium transition-all duration-150 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 ${variantCls} ${sizeCls} ${className}`}
+        />
+    );
+}
+
+export function Section({
+    title,
+    subtitle,
+    actions,
+    children,
+    className = "",
+}: {
+    title?: string;
+    subtitle?: string;
+    actions?: ReactNode;
+    children: ReactNode;
+    className?: string;
+}) {
+    return (
+        <section
+            className={`sentinel-surface-card overflow-hidden rounded-2xl sm:rounded-[var(--radius-md)] ${className}`}
+        >
+            {(title || actions) && (
+                <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 pt-3.5 pb-1 sm:border-b sm:border-[var(--border-subtle)]/65 sm:px-5 sm:py-3.5">
+                    <div className="min-w-0">
+                        {title && (
+                            <h2 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)] sm:text-[13.5px]">
+                                {title}
+                            </h2>
+                        )}
+                        {subtitle && (
+                            <p className="mt-0.5 text-[13px] leading-snug text-[var(--text-muted)] sm:text-xs">
+                                {subtitle}
+                            </p>
+                        )}
+                    </div>
+                    {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+                </div>
+            )}
+            <div className="p-4 sm:p-5">{children}</div>
+        </section>
+    );
+}
+
+export function PageHeader({
+    title,
+    description,
+    actions,
+}: {
+    title: string;
+    description?: string;
+    actions?: ReactNode;
+}) {
+    return (
+        <div className="mb-3.5 flex flex-wrap items-end justify-between gap-3 md:mb-6 md:gap-4">
+            <div className="min-w-0">
+                <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
+                    {title}
+                </h1>
+                {description && (
+                    <p className="max-w-2xl text-[13px] leading-relaxed text-[var(--text-muted)] md:mt-1 md:text-[13px] md:text-[var(--text-secondary)]">
+                        {description}
+                    </p>
+                )}
+            </div>
+            {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+        </div>
+    );
+}
+
+export function MetricStrip({
+    items,
+}: {
+    items: Array<{ label: string; value: string | number; hint?: string; tone?: Tone }>;
+}) {
+    return (
+        <div className="sentinel-surface-card grid grid-cols-2 gap-px overflow-hidden rounded-[var(--radius-md)] bg-[var(--border-subtle)] sm:grid-cols-4">
+            {items.map((item) => (
+                <div key={item.label} className="bg-[var(--bg-surface)] px-4 py-3.5 sm:py-3.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10.5px]">
+                        {item.label}
+                    </div>
+                    <div className="mt-1.5 flex items-baseline gap-2">
+                        <span className="tabular-nums font-mono text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-xl">
+                            {item.value}
+                        </span>
+                        {item.hint && (
+                            <span className="text-[13px] text-[var(--text-muted)] sm:text-xs">
+                                {item.hint}
+                            </span>
+                        )}
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+export function EmptyState({
+    title,
+    description,
+    action,
+}: {
+    title: string;
+    description: string;
+    action?: ReactNode;
+}) {
+    return (
+        <div className="flex flex-col items-center justify-center rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-6 py-10 text-center">
+            <p className="text-[13.5px] font-semibold text-[var(--text-primary)]">{title}</p>
+            <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">{description}</p>
+            {action && <div className="mt-4">{action}</div>}
+        </div>
+    );
+}
+
+/**
+ * Three-zone flagship modal / mobile bottom-sheet dialog:
+ * - Pinned header with close control
+ * - Independently scrollable body (zero nested scrollbars)
+ * - Optional pinned footer so Save / Cancel buttons are ALWAYS visible and never cut off
+ */
+export function ModalDialog({
+    open,
+    onOpenChange,
+    title,
+    description,
+    size = "md",
+    footer,
+    children,
+}: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    title: string;
+    description?: string;
+    size?: ModalSize;
+    footer?: ReactNode;
+    children: ReactNode;
+}) {
+    const closeModal = useCallback(() => onOpenChange(false), [onOpenChange]);
+    const swipe = useSwipeToDismiss({
+        onDismiss: closeModal,
+        enabled: open,
+    });
+
+    return (
+        <Dialog.Root open={open} onOpenChange={onOpenChange}>
+            <Dialog.Portal>
+                <Dialog.Backdrop
+                    ref={swipe.overlayRef}
+                    className="sentinel-backdrop-in fixed inset-0 z-[85] bg-black/55 sm:backdrop-blur-[4px]"
+                />
+                <Dialog.Popup
+                    ref={swipe.sheetRef}
+                    className={`sentinel-responsive-sheet-in sentinel-glass-sheet fixed right-0 bottom-0 left-0 z-[90] flex max-h-[min(90dvh,calc(100dvh-env(safe-area-inset-top,0px)-16px))] w-full max-w-[100vw] flex-col overflow-hidden rounded-t-[24px] sm:top-1/2 sm:right-auto sm:bottom-auto sm:left-1/2 sm:max-h-[88dvh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/55 ${MODAL_SIZE_STYLES[size]}`}
+                >
+                    {/* Swipe Handle + Pinned Header */}
+                    <div
+                        ref={swipe.handleRef}
+                        style={{ touchAction: "none" }}
+                        className="shrink-0 select-none"
+                    >
+                        <div className="flex justify-center pt-2.5 pb-0.5 sm:hidden" aria-hidden="true">
+                            <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
+                        </div>
+
+                        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)]/70 px-5 py-3.5 sm:px-6 sm:py-4">
+                            <div className="min-w-0">
+                                <Dialog.Title className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)] sm:text-[16px]">
+                                    {title}
+                                </Dialog.Title>
+                                {description && (
+                                    <Dialog.Description className="mt-1 text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
+                                        {description}
+                                    </Dialog.Description>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={swipe.dismissAnimated}
+                                aria-label="Close"
+                                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:w-8"
+                            >
+                                <X className="h-5 w-5 sm:h-4 sm:w-4" />
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Scrollable Body */}
+                    <div
+                        ref={swipe.bodyRef}
+                        className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:py-5 ${
+                            footer ? "" : "pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:pb-5"
+                        }`}
+                    >
+                        {children}
+                    </div>
+
+                    {/* Pinned Footer (always visible, never scrolled out of view) */}
+                    {footer && (
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/45 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-3.5">
+                            {footer}
+                        </div>
+                    )}
+                </Dialog.Popup>
+            </Dialog.Portal>
+        </Dialog.Root>
+    );
+}
+
+export function healthTone(health: string): Tone {
+    if (health === "healthy" || health === "running" || health === "fresh") return "ok";
+    if (health === "degraded" || health === "reconnecting" || health === "stale" || health === "restarting") {
+        return "warn";
+    }
+    if (health === "unreachable" || health === "failed" || health === "offline" || health === "quarantined") {
+        return "err";
+    }
+    return "neutral";
+}
+
+export function formatAppleHomeMode(mode: string): { label: string; tone: Tone } {
+    switch (mode) {
+        case "native_direct":
+            return { label: "Apple Home Native", tone: "ok" };
+        case "bridged_by_sentinel":
+            return { label: "Bridged by Sentinel", tone: "accent" };
+        case "eligible_not_published":
+            return { label: "Eligible (Unpublished)", tone: "neutral" };
+        default:
+            return { label: "Infrastructure", tone: "neutral" };
+    }
+}
+
+export function formatBytes(bytes: number): string {
+    if (bytes <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    let val = bytes;
+    let i = 0;
+    while (val >= 1024 && i < units.length - 1) {
+        val /= 1024;
+        i += 1;
+    }
+    return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}

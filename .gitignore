@@ -1,0 +1,53 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Databases & local runtime state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+/data/
+/backups/
+/cache/
+/media/
+
+# Secrets, keys & local configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.p12
+master.key
+config.local.toml
+sentinel.local.toml
+secrets/
+
+# Local personal bundles & archives
+*.zip
+sentinel-home-inventory*.json
+
+# Frontend / Node / pnpm
+dashboard/node_modules/
+dashboard/dist/
+dashboard/.vite/
+dashboard/coverage/
+dashboard/test-results/
+dashboard/playwright-report/
+*.tsbuildinfo
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

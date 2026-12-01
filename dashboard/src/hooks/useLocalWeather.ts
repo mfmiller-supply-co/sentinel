@@ -1,0 +1,163 @@
+import { useQuery } from "@tanstack/react-query";
+import { Cloud, CloudLightning, CloudRain, CloudSnow, CloudSun, Sun, type LucideIcon } from "lucide-react";
+import { api } from "../api/client";
+import { useUiStore, type WeatherLocationPref } from "../store/uiStore";
+
+export interface WeatherForecastData {
+    current: {
+        temperature: number;
+        apparentTemperature: number;
+        humidity: number;
+        windSpeed: number;
+        weatherCode: number;
+    };
+    daily: Array<{
+        date: string;
+        max: number;
+        min: number;
+        weatherCode: number;
+    }>;
+}
+
+export interface GeocodingMatch {
+    id: number;
+    name: string;
+    admin1?: string;
+    country_code?: string;
+    latitude: number;
+    longitude: number;
+}
+
+export function describeWmoCode(code: number): { label: string; Icon: LucideIcon } {
+    if (code === 0) return { label: "Clear", Icon: Sun };
+    if (code <= 3) return { label: "Partly Cloudy", Icon: CloudSun };
+    if (code <= 48) return { label: "Foggy", Icon: Cloud };
+    if (code <= 67) return { label: "Rain", Icon: CloudRain };
+    if (code <= 77) return { label: "Snow", Icon: CloudSnow };
+    if (code <= 82) return { label: "Showers", Icon: CloudRain };
+    return { label: "Storms", Icon: CloudLightning };
+}
+
+export async function searchWeatherLocations(query: string): Promise<GeocodingMatch[]> {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return [];
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=5&language=en&format=json`;
+    const resp = await fetch(url);
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { results?: GeocodingMatch[] };
+    return data.results ?? [];
+}
+
+function parseValidLocation(val: unknown): WeatherLocationPref | null {
+    if (!val || typeof val !== "object") return null;
+    const obj = val as Record<string, unknown>;
+    if (
+        typeof obj.latitude === "number" &&
+        typeof obj.longitude === "number" &&
+        Number.isFinite(obj.latitude) &&
+        Number.isFinite(obj.longitude) &&
+        obj.latitude >= -90 &&
+        obj.latitude <= 90 &&
+        obj.longitude >= -180 &&
+        obj.longitude <= 180
+    ) {
+        return {
+            label: typeof obj.label === "string" && obj.label.trim() ? obj.label : "Home",
+            latitude: obj.latitude,
+            longitude: obj.longitude,
+            unit: obj.unit === "C" ? "C" : "F",
+        };
+    }
+    return null;
+}
+
+const UNCONFIGURED_LOCATION: WeatherLocationPref = {
+    label: "Set location",
+    latitude: 0,
+    longitude: 0,
+    unit: "F",
+};
+
+/**
+ * Shared TanStack Query weather hook (15 min cache) used by the Floating Command
+ * Pill, Workspace Dashboard Weather card, Climate page, and Solar schedules.
+ * Hydrates from the server-stored `home_location` preference so every device in
+ * the household shares one configured city with zero hardcoded defaults.
+ */
+export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
+    const stored = useUiStore((s) => s.weatherLocation);
+    const { data: remotePref } = useQuery({
+        queryKey: ["preference", "home_location"],
+        queryFn: () => api.getPreference("home_location"),
+        staleTime: 10 * 60_000,
+        retry: false,
+    });
+
+    const remoteLoc = parseValidLocation(remotePref);
+    const baseLoc = remoteLoc ?? stored;
+    const hasOverrideCoords =
+        typeof override?.latitude === "number" && typeof override?.longitude === "number";
+    const configured = hasOverrideCoords || baseLoc !== null;
+
+    const loc: WeatherLocationPref = configured
+        ? {
+              label: override?.label ?? baseLoc?.label ?? "Home",
+              latitude: override?.latitude ?? baseLoc?.latitude ?? 0,
+              longitude: override?.longitude ?? baseLoc?.longitude ?? 0,
+              unit: override?.unit ?? baseLoc?.unit ?? "F",
+          }
+        : UNCONFIGURED_LOCATION;
+
+    const query = useQuery<WeatherForecastData>({
+        queryKey: ["sentinel-weather", loc.latitude, loc.longitude, loc.unit],
+        enabled: configured,
+        queryFn: async () => {
+            const tempUnit = loc.unit === "C" ? "celsius" : "fahrenheit";
+            const windUnit = loc.unit === "C" ? "kmh" : "mph";
+            const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&temperature_unit=${tempUnit}&wind_speed_unit=${windUnit}&timezone=auto`;
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error("Weather service unavailable");
+            const raw = (await resp.json()) as {
+                current?: {
+                    temperature_2m?: number;
+                    apparent_temperature?: number;
+                    relative_humidity_2m?: number;
+                    wind_speed_10m?: number;
+                    weather_code?: number;
+                };
+                daily?: {
+                    time?: string[];
+                    weather_code?: number[];
+                    temperature_2m_max?: number[];
+                    temperature_2m_min?: number[];
+                };
+            };
+            if (!raw.current) throw new Error("Weather payload incomplete");
+            const times = raw.daily?.time ?? [];
+            const codes = raw.daily?.weather_code ?? [];
+            const maxes = raw.daily?.temperature_2m_max ?? [];
+            const mins = raw.daily?.temperature_2m_min ?? [];
+            return {
+                current: {
+                    temperature: Math.round(raw.current.temperature_2m ?? 0),
+                    apparentTemperature: Math.round(
+                        raw.current.apparent_temperature ?? raw.current.temperature_2m ?? 0,
+                    ),
+                    humidity: Math.round(raw.current.relative_humidity_2m ?? 0),
+                    windSpeed: Math.round(raw.current.wind_speed_10m ?? 0),
+                    weatherCode: raw.current.weather_code ?? 0,
+                },
+                daily: times.map((date, idx) => ({
+                    date,
+                    max: Math.round(maxes[idx] ?? 0),
+                    min: Math.round(mins[idx] ?? 0),
+                    weatherCode: codes[idx] ?? 0,
+                })),
+            };
+        },
+        staleTime: 15 * 60_000,
+        retry: 1,
+    });
+
+    return { location: loc, configured, ...query };
+}

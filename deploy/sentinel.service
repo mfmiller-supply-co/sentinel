@@ -1,0 +1,27 @@
+[Unit]
+Description=Sentinel Household Control Plane
+Documentation=https://github.com/thesandybridge/sentinel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentinel
+Group=sentinel
+ExecStart=/usr/local/bin/sentinel serve --config /etc/sentinel/config.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Hardening (no root privileges required; ideal for Debian / Ubuntu / Arch / Proxmox LXC)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/sentinel
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

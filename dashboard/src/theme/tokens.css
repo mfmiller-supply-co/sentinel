@@ -1,0 +1,921 @@
+@import "tailwindcss";
+
+/*
+ * Default Gruvbox Dark Medium semantic token baseline.
+ * Applied immediately before JavaScript hydrates so there is never an unstyled flash.
+ */
+:root,
+[data-theme="dark"] {
+    --bg-canvas: #282828;
+    --bg-surface: #32302f;
+    --bg-surface-solid: #32302f;
+    --bg-subtle: #3c3836;
+    --bg-elevated: #3c3836;
+    --bg-hover: #504945;
+    --bg-terminal: #1d2021;
+    --border-subtle: #504945;
+    --border-strong: #665c54;
+    --border-width: 1px;
+    --text-primary: #ebdbb2;
+    --text-secondary: #d5c4a1;
+    --text-muted: #a89984;
+    --accent: #fe8019;
+    --accent-hover: #d65d0e;
+    --accent-soft: rgba(254, 128, 25, 0.16);
+    --accent-fg: #1d2021;
+    --accent-secondary: #fabd2f;
+    --status-ok: #b8bb26;
+    --status-ok-bg: rgba(184, 187, 38, 0.16);
+    --status-warn: #fabd2f;
+    --status-warn-bg: rgba(250, 189, 47, 0.16);
+    --status-err: #fb4934;
+    --status-err-bg: rgba(251, 73, 52, 0.16);
+    --status-info: #83a598;
+    --status-info-bg: rgba(131, 165, 152, 0.16);
+    --status-stale: #a89984;
+    --status-stale-bg: rgba(168, 153, 132, 0.16);
+    --chart-1: #fe8019;
+    --chart-2: #b8bb26;
+    --chart-3: #83a598;
+    --chart-4: #d3869b;
+    --chart-5: #fabd2f;
+    --chart-6: #8ec07c;
+    --syntax-keyword: #d3869b;
+    --syntax-string: #b8bb26;
+    --syntax-number: #fe8019;
+    --syntax-comment: #a89984;
+    --syntax-func: #83a598;
+    --syntax-type: #fabd2f;
+    --focus-ring: 0 0 0 2px var(--bg-surface-solid), 0 0 0 4px var(--accent);
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --font-size-base: 13.5px;
+    --line-height-base: 1.48;
+    --backdrop-blur: 0px;
+}
+
+[data-theme="light"] {
+    --bg-canvas: #fbf1c7;
+    --bg-surface: #f9f5d7;
+    --bg-surface-solid: #f9f5d7;
+    --bg-subtle: #f2e5bc;
+    --bg-elevated: #fffbeb;
+    --bg-hover: #ebdbb2;
+    --bg-terminal: #f2e5bc;
+    --border-subtle: #d5c4a1;
+    --border-strong: #bdae93;
+    --text-primary: #3c3836;
+    --text-secondary: #504945;
+    --text-muted: #7c6f64;
+    --accent: #af3a03;
+    --accent-hover: #d65d0e;
+    --accent-soft: rgba(175, 58, 3, 0.12);
+    --accent-fg: #fbf1c7;
+    --accent-secondary: #b57614;
+    --status-ok: #79740e;
+    --status-ok-bg: rgba(121, 116, 14, 0.12);
+    --status-warn: #b57614;
+    --status-warn-bg: rgba(181, 118, 20, 0.12);
+    --status-err: #9d0006;
+    --status-err-bg: rgba(157, 0, 6, 0.12);
+    --status-info: #076678;
+    --status-info-bg: rgba(7, 102, 120, 0.12);
+}
+
+* {
+    box-sizing: border-box;
+}
+
+:root {
+    --app-height: 100dvh;
+}
+
+/* On iOS standalone PWAs with a cached black-translucent WebClip, WebKit shifts 100dvh up by
+   env(safe-area-inset-top) (~59px), leaving a bottom chin gap. Adding env(safe-area-inset-top)
+   fills 100% of the physical OLED height; on standard/re-added WebClips safe-area-inset-top is 0px. */
+@media (display-mode: standalone) {
+    :root {
+        --app-height: calc(100dvh + env(safe-area-inset-top, 0px));
+    }
+}
+
+[data-pwa-standalone="true"] {
+    --app-height: calc(100dvh + env(safe-area-inset-top, 0px));
+}
+
+html {
+    height: var(--app-height);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    /* Keep root at true 16px so Tailwind rem typography, spacing, and touch targets are never shrunk */
+    font-size: 16px;
+    line-height: var(--line-height-base);
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+    max-width: 100%;
+}
+
+body {
+    margin: 0;
+    height: var(--app-height);
+    min-height: var(--app-height);
+    width: 100%;
+    max-width: 100%;
+    font-size: var(--font-size-base);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow-x: clip;
+}
+
+#root {
+    position: relative;
+    z-index: 1;
+    margin: 0;
+    height: var(--app-height);
+    min-height: var(--app-height);
+    width: 100%;
+    max-width: 100%;
+    font-size: var(--font-size-base);
+    background-color: transparent;
+    color: var(--text-primary);
+    overflow-x: clip;
+}
+
+/*
+ * Subtle glowing architectural background layers (default: vector SVG dot-matrix).
+ * Uses a razor-sharp SVG mask over theme-reactive radial glow gradients so every dot
+ * stays pin-sharp on 2x/3x Retina displays while glowing smoothly in each theme's accent.
+ */
+body::before,
+body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* Layer 1: Soft ambient accent bloom behind the crisp SVG matrix */
+body::before {
+    background-image: radial-gradient(
+        ellipse 74% 40% at 50% -6%,
+        color-mix(in srgb, var(--accent) 16%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 5%, transparent) 46%,
+        transparent 76%
+    );
+}
+
+/* Layer 2: Crisp vector SVG dot-matrix lit smoothly by the accent glow */
+body::after {
+    background-color: color-mix(in srgb, var(--text-muted) 22%, transparent);
+    background-image: radial-gradient(
+        ellipse 66% 46% at 50% 4%,
+        color-mix(in srgb, var(--accent) 92%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 44%, transparent) 38%,
+        transparent 76%
+    );
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='1.1' fill='black'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='1.1' fill='black'/%3E%3C/svg%3E");
+    -webkit-mask-size: 22px 22px;
+    mask-size: 22px 22px;
+    -webkit-mask-position: center center;
+    mask-position: center center;
+    -webkit-mask-repeat: repeat;
+    mask-repeat: repeat;
+}
+
+[data-theme="light"] body::before {
+    background-image: radial-gradient(
+        ellipse 74% 40% at 50% -6%,
+        color-mix(in srgb, var(--accent) 11%, transparent) 0%,
+        transparent 74%
+    );
+}
+
+[data-theme="light"] body::after {
+    background-color: color-mix(in srgb, var(--text-muted) 20%, transparent);
+    background-image: radial-gradient(
+        ellipse 66% 46% at 50% 4%,
+        color-mix(in srgb, var(--accent) 55%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 20%, transparent) 40%,
+        transparent 76%
+    );
+}
+
+/* Alternate pattern: Crisp vector SVG hairline grid with glowing accent sheen */
+[data-bg-pattern="grid"] body::after {
+    background-color: color-mix(in srgb, var(--border-subtle) 32%, transparent);
+    background-image: radial-gradient(
+        ellipse 68% 46% at 50% 4%,
+        color-mix(in srgb, var(--accent) 55%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 18%, transparent) 44%,
+        transparent 78%
+    );
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M32 0H0V32' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M32 0H0V32' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E");
+    -webkit-mask-size: 32px 32px;
+    mask-size: 32px 32px;
+}
+
+/* Alternate pattern: Soft ambient aura only */
+[data-bg-pattern="aura"] body::before {
+    background-image: radial-gradient(ellipse 82% 45% at 50% -10%, var(--accent-soft), transparent 72%);
+}
+
+[data-bg-pattern="aura"] body::after {
+    display: none;
+}
+
+/* Alternate pattern: Pure flat canvas */
+[data-bg-pattern="none"] body::before,
+[data-bg-pattern="none"] body::after {
+    display: none;
+}
+
+a,
+button,
+input,
+select,
+textarea {
+    touch-action: manipulation;
+}
+
+button,
+nav,
+header,
+aside,
+[role="slider"] {
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.tabular-nums {
+    font-variant-numeric: tabular-nums;
+}
+
+.sentinel-surface-card {
+    background-color: var(--bg-surface);
+    border: 1px solid color-mix(in srgb, var(--border-subtle) 68%, transparent);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.05),
+        var(--shadow-sm);
+    transition:
+        border-color 150ms ease,
+        box-shadow 150ms ease;
+}
+
+.sentinel-elevated-panel {
+    background-color: color-mix(in srgb, var(--bg-surface-solid) 95%, transparent);
+    backdrop-filter: blur(24px) saturate(175%);
+    -webkit-backdrop-filter: blur(24px) saturate(175%);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 55%, transparent);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        var(--shadow-md);
+}
+
+/* Optical glass bars & sheets */
+.sentinel-glass-bar {
+    background-color: color-mix(in srgb, var(--bg-surface-solid) 88%, transparent);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 50%, transparent);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 12px 34px rgba(0, 0, 0, 0.42);
+}
+
+.sentinel-glass-sheet {
+    background-color: var(--bg-surface-solid);
+    border-top: 1px solid color-mix(in srgb, var(--border-strong) 55%, transparent);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 -12px 32px rgba(0, 0, 0, 0.44);
+    will-change: transform;
+    contain: layout style;
+}
+
+@media (min-width: 768px) {
+    .sentinel-glass-sheet {
+        background-color: color-mix(in srgb, var(--bg-surface-solid) 94%, transparent);
+        backdrop-filter: blur(22px) saturate(170%);
+        -webkit-backdrop-filter: blur(22px) saturate(170%);
+    }
+}
+
+[data-theme="light"] .sentinel-elevated-panel,
+[data-theme="light"] .sentinel-glass-bar,
+[data-theme="light"] .sentinel-glass-sheet {
+    border-color: color-mix(in srgb, var(--border-strong) 65%, transparent);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.85),
+        0 10px 30px rgba(21, 24, 21, 0.14);
+}
+
+.sentinel-nav-pill-active {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/*
+ * Mobile & iOS Safari ergonomics:
+ * - True iOS Dynamic Type scale (16.5px root, >= 16px inputs to prevent Safari auto-zoom)
+ * - Avoid background-attachment: fixed repaint jank when Safari toolbar collapses
+ * - Smooth momentum scrolling without disabling user pinch-to-zoom
+ */
+@media (max-width: 767px), (pointer: coarse) {
+    html {
+        font-size: 16.5px;
+    }
+
+    body,
+    #root {
+        font-size: max(15.5px, var(--font-size-base));
+        background-attachment: scroll;
+    }
+
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+    textarea,
+    select {
+        font-size: 16px !important;
+    }
+}
+
+code,
+pre,
+.font-mono {
+    font-family: var(--font-mono);
+}
+
+:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Composite search inputs where the outer rounded pill owns the focus ring */
+.sentinel-bare-input:focus,
+.sentinel-bare-input:focus-visible {
+    outline: none;
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.sentinel-search-shell:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Safe-area aware layout utilities for iPhone Safari & standalone PWA */
+.safe-pt {
+    padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Full top safe-area clearance so header never sits behind iOS status bar / fixed top plate */
+.safe-pt-header {
+    padding-top: env(safe-area-inset-top, 0px);
+}
+
+@media (display-mode: standalone) {
+    .safe-pt-header {
+        padding-top: max(12px, env(safe-area-inset-top, 12px));
+    }
+}
+
+[data-pwa-standalone="true"] .safe-pt-header {
+    padding-top: max(12px, env(safe-area-inset-top, 12px));
+}
+
+/* iOS 26 Liquid Glass fix: a solid opaque position:fixed element (>=10px tall, full-width, at top:0)
+   signals WebKit to use a solid status bar tint instead of the progressive blur feather over the header. */
+.ios-pwa-top-plate {
+    display: none;
+}
+
+@media (display-mode: standalone) {
+    .ios-pwa-top-plate {
+        display: block;
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        width: 100%;
+        height: max(12px, env(safe-area-inset-top, 12px));
+        background-color: var(--bg-canvas);
+        z-index: 60;
+        pointer-events: none;
+    }
+}
+
+[data-pwa-standalone="true"] .ios-pwa-top-plate {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: max(12px, env(safe-area-inset-top, 12px));
+    background-color: var(--bg-canvas);
+    z-index: 60;
+    pointer-events: none;
+}
+
+.safe-pb {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Native iOS tab-bar bottom cushion: flush to physical screen bottom with compact home-indicator clearance */
+.safe-pb-tabbar {
+    padding-bottom: max(8px, calc(env(safe-area-inset-bottom, 0px) - 8px));
+}
+
+.safe-px {
+    padding-left: max(1rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+/* Native standalone PWA feel: lock outer viewport so header never scrolls under status bar */
+[data-pwa-standalone="true"],
+[data-pwa-standalone="true"] body {
+    overflow: hidden;
+    overscroll-behavior-y: none;
+    -webkit-touch-callout: none;
+}
+
+@media (display-mode: standalone) {
+    html,
+    body {
+        overflow: hidden;
+        overscroll-behavior-y: none;
+        -webkit-touch-callout: none;
+    }
+}
+
+.no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+    display: none;
+}
+
+/* Container-responsive widgets */
+.widget-container {
+    container-type: inline-size;
+    backdrop-filter: blur(var(--backdrop-blur));
+}
+
+/* Theme-aware scrollbars */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+}
+
+/* Sanitized RSS Reader & Markdown prose styling */
+.sentinel-prose {
+    color: var(--text-primary);
+    line-height: 1.65;
+    word-break: break-word;
+}
+
+.sentinel-prose h1,
+.sentinel-prose h2,
+.sentinel-prose h3,
+.sentinel-prose h4 {
+    color: var(--text-primary);
+    font-weight: 600;
+    margin-top: 1.25em;
+    margin-bottom: 0.45em;
+}
+
+.sentinel-prose p {
+    margin-bottom: 0.85em;
+}
+
+.sentinel-prose a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.sentinel-prose blockquote {
+    border-left: 3px solid var(--accent);
+    margin: 0.9em 0;
+    padding: 0.25em 0.9em;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.sentinel-prose pre {
+    background: var(--bg-terminal);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 0.75rem;
+    overflow-x: auto;
+    font-size: 0.88em;
+}
+
+.sentinel-prose code {
+    background: var(--bg-subtle);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+    font-size: 0.9em;
+}
+
+.sentinel-prose pre code {
+    background: transparent;
+    padding: 0;
+}
+
+.sentinel-prose ul,
+.sentinel-prose ol {
+    padding-left: 1.4rem;
+    margin-bottom: 0.85em;
+}
+
+.sentinel-prose li {
+    margin-bottom: 0.25em;
+}
+
+.sentinel-prose img {
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--radius-sm);
+}
+
+/* Buttery modal & toast micro-motion */
+@keyframes sentinel-fade-in {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes sentinel-modal-in {
+    from {
+        opacity: 0;
+        scale: 0.975;
+    }
+    to {
+        opacity: 1;
+        scale: 1;
+    }
+}
+
+@keyframes sentinel-toast-in {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes sentinel-sheet-in {
+    from {
+        transform: translate3d(0, 100%, 0);
+    }
+    to {
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+.sentinel-backdrop-in {
+    animation: sentinel-fade-in 300ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+    will-change: opacity;
+}
+
+.sentinel-modal-in {
+    animation: sentinel-modal-in 220ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+
+.sentinel-sheet-in {
+    animation: sentinel-sheet-in 380ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+
+@media (min-width: 640px) {
+    .sentinel-responsive-sheet-in {
+        animation: sentinel-modal-in 220ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+    }
+}
+
+@media (max-width: 639px) {
+    .sentinel-responsive-sheet-in {
+        animation: sentinel-sheet-in 380ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+    }
+}
+
+.sentinel-toast-in {
+    animation: sentinel-toast-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* Loading skeletons & Sentinel crest animations */
+@keyframes sentinel-shimmer {
+    0% {
+        background-position: 200% 0;
+    }
+    100% {
+        background-position: -200% 0;
+    }
+}
+
+@keyframes sentinel-orbit {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@keyframes sentinel-beacon {
+    0%,
+    100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 0.72;
+        transform: scale(0.92);
+    }
+}
+
+@keyframes sentinel-progress {
+    0% {
+        transform: translateX(-100%);
+    }
+    50% {
+        transform: translateX(70%);
+    }
+    100% {
+        transform: translateX(220%);
+    }
+}
+
+.sentinel-shimmer {
+    background: linear-gradient(105deg, var(--bg-subtle) 25%, var(--bg-hover) 50%, var(--bg-subtle) 75%);
+    background-size: 200% 100%;
+    animation: sentinel-shimmer 1.6s ease-in-out infinite;
+}
+
+.sentinel-orbit {
+    animation: sentinel-orbit 6.5s linear infinite;
+}
+
+.sentinel-beacon {
+    animation: sentinel-beacon 2.2s ease-in-out infinite;
+}
+
+.sentinel-progress-bar {
+    animation: sentinel-progress 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Liquid-Glass camera loading veil specular sweep */
+@keyframes sentinel-glass-sheen {
+    0% {
+        transform: translateX(-120%) skewX(-18deg);
+    }
+    100% {
+        transform: translateX(220%) skewX(-18deg);
+    }
+}
+
+.sentinel-glass-veil {
+    backdrop-filter: blur(18px) saturate(1.25);
+    -webkit-backdrop-filter: blur(18px) saturate(1.25);
+    background: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--bg-surface-solid) 32%, transparent) 0%,
+        color-mix(in srgb, var(--bg-canvas) 44%, transparent) 50%,
+        color-mix(in srgb, var(--bg-surface-solid) 24%, transparent) 100%
+    );
+    transition:
+        opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        backdrop-filter 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        -webkit-backdrop-filter 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sentinel-glass-veil[data-clear="true"] {
+    opacity: 0;
+    backdrop-filter: blur(0px) saturate(1) brightness(1);
+    -webkit-backdrop-filter: blur(0px) saturate(1) brightness(1);
+    transform: scale(1.02);
+    pointer-events: none;
+}
+
+.sentinel-glass-sheen {
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.09) 45%,
+        rgba(255, 255, 255, 0.14) 50%,
+        rgba(255, 255, 255, 0.09) 55%,
+        transparent 100%
+    );
+    animation: sentinel-glass-sheen 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Density adjustments */
+[data-density="compact"] .sentinel-card-body {
+    padding: 0.625rem 0.75rem;
+}
+
+[data-density="spacious"] .sentinel-card-body {
+    padding: 1.25rem 1.35rem;
+}
+
+/* ============================================================================
+ * Winamp-Style Full-Layout Skin & Surface Engine
+ * ============================================================================ */
+
+/* Additional Skin Backdrop Patterns: CRT Scanlines & Technical Blueprint */
+[data-bg-pattern="scanlines"] body::after {
+    background-color: transparent;
+    background-image: repeating-linear-gradient(
+        0deg,
+        transparent 0px,
+        transparent 2px,
+        color-mix(in srgb, var(--accent) 5%, rgba(0, 0, 0, 0.24)) 2px,
+        color-mix(in srgb, var(--accent) 5%, rgba(0, 0, 0, 0.24)) 3px
+    );
+    -webkit-mask-image: none;
+    mask-image: none;
+    opacity: 0.8;
+}
+
+[data-bg-pattern="blueprint"] body::after {
+    background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+    background-image:
+        linear-gradient(to right, color-mix(in srgb, var(--accent) 16%, transparent) 1px, transparent 1px),
+        linear-gradient(to bottom, color-mix(in srgb, var(--accent) 16%, transparent) 1px, transparent 1px),
+        linear-gradient(
+            to right,
+            color-mix(in srgb, var(--text-muted) 10%, transparent) 1px,
+            transparent 1px
+        ),
+        linear-gradient(
+            to bottom,
+            color-mix(in srgb, var(--text-muted) 10%, transparent) 1px,
+            transparent 1px
+        );
+    background-size:
+        96px 96px,
+        96px 96px,
+        24px 24px,
+        24px 24px;
+    -webkit-mask-image: none;
+    mask-image: none;
+    opacity: 0.55;
+}
+
+/* Content Width Modes */
+[data-skin-width="compact"] [data-skin-slot="main-inner"] {
+    max-width: 1080px;
+    margin-inline: auto;
+}
+
+[data-skin-width="wide"] [data-skin-slot="main-inner"] {
+    max-width: 1560px;
+    margin-inline: auto;
+}
+
+[data-skin-width="full"] [data-skin-slot="main-inner"] {
+    max-width: 100%;
+}
+
+/* Surface: Classic 3D Hardware Bevel (Winamp 2.9 Rack Chrome) */
+[data-skin-surface="bevel"] .sentinel-surface-card,
+[data-skin-surface="bevel"] .sentinel-glass-bar,
+[data-skin-surface="bevel"] .sentinel-elevated-panel,
+[data-skin-surface="bevel"] [data-skin-slot="sidebar"],
+[data-skin-surface="bevel"] [data-skin-slot="dock"],
+[data-skin-surface="bevel"] [data-skin-slot="topbar"] {
+    border-radius: 2px !important;
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--bg-elevated) 92%, #ffffff 8%) 0%,
+        var(--bg-surface) 18%,
+        var(--bg-subtle) 100%
+    ) !important;
+    border: 2px solid var(--border-subtle) !important;
+    box-shadow:
+        inset 1px 1px 0 rgba(255, 255, 255, 0.22),
+        inset -1px -1px 0 rgba(0, 0, 0, 0.65),
+        0 4px 12px rgba(0, 0, 0, 0.45) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+[data-skin-surface="bevel"] [data-skin-slot="lcd"] {
+    background: #060b07 !important;
+    color: var(--accent) !important;
+    border: 2px inset #12171e !important;
+    box-shadow:
+        inset 0 2px 8px rgba(0, 0, 0, 0.85),
+        0 1px 0 rgba(255, 255, 255, 0.14);
+    text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+    font-family: var(--font-mono);
+}
+
+/* Surface: Neo-Brutalist / Field Instrument (OP-1 / Dieter Rams) */
+[data-skin-surface="brutalist"] .sentinel-surface-card,
+[data-skin-surface="brutalist"] .sentinel-glass-bar,
+[data-skin-surface="brutalist"] .sentinel-elevated-panel,
+[data-skin-surface="brutalist"] [data-skin-slot="dock"],
+[data-skin-surface="brutalist"] [data-skin-slot="topbar"] {
+    border-radius: 6px !important;
+    border: 2px solid var(--border-strong) !important;
+    background: var(--bg-surface) !important;
+    box-shadow: 3px 3px 0 var(--border-strong) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+[data-skin-surface="brutalist"] .sentinel-nav-pill-active {
+    border: 2px solid var(--border-strong) !important;
+    box-shadow: 2px 2px 0 var(--border-strong) !important;
+}
+
+/* Surface: Flat Editorial Paper */
+[data-skin-surface="flat-paper"] .sentinel-surface-card,
+[data-skin-surface="flat-paper"] .sentinel-glass-bar,
+[data-skin-surface="flat-paper"] .sentinel-elevated-panel {
+    background: var(--bg-surface) !important;
+    border: 1px solid var(--border-subtle) !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* Surface: Cyberdeck Neon CRT */
+[data-skin-surface="neon-crt"] .sentinel-surface-card,
+[data-skin-surface="neon-crt"] .sentinel-glass-bar,
+[data-skin-surface="neon-crt"] .sentinel-elevated-panel,
+[data-skin-surface="neon-crt"] [data-skin-slot="sidebar"],
+[data-skin-surface="neon-crt"] [data-skin-slot="dock"],
+[data-skin-surface="neon-crt"] [data-skin-slot="topbar"] {
+    border-radius: 2px !important;
+    background: color-mix(in srgb, var(--bg-surface) 92%, transparent) !important;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border-subtle)) !important;
+    box-shadow:
+        0 0 18px color-mix(in srgb, var(--accent) 14%, transparent),
+        inset 0 0 12px color-mix(in srgb, var(--accent) 6%, transparent) !important;
+}
+
+[data-skin-surface="neon-crt"] [data-skin-slot="lcd"] {
+    background: #04090b !important;
+    color: var(--accent) !important;
+    border: 1px solid var(--accent) !important;
+    box-shadow:
+        0 0 14px color-mix(in srgb, var(--accent) 28%, transparent),
+        inset 0 0 10px color-mix(in srgb, var(--accent) 15%, transparent);
+    text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent);
+    font-family: var(--font-mono);
+}
+
+/* Winamp LCD Marquee Ticker Animation */
+@keyframes sentinel-lcd-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.45;
+    }
+}
+
+.sentinel-lcd-led {
+    animation: sentinel-lcd-pulse 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+    }
+}

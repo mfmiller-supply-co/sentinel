@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "name": "Sentinel Community Skins",
+  "description": "Zero-code full-layout skins for Sentinel. Load this URL inside Appearance -> Install Community Skin.",
+  "skins": [
+    {
+      "schema_version": 1,
+      "id": "starbridge-lcars",
+      "name": "Starbridge Console",
+      "author": "Sentinel Community",
+      "version": "1.0.0",
+      "description": "Warm amber, peach, and lavender bridge-console geometry with a right-hand navigation rail, full-bleed canvas, and glowing status telemetry.",
+      "tags": ["sci-fi", "right-rail", "amber", "console"],
+      "baseMode": "dark",
+      "layout": {
+        "shell": "sidebar-right",
+        "header": "lcd-marquee",
+        "surface": "flat-paper",
+        "contentWidth": "full",
+        "pattern": "none",
+        "radiusScale": "lg",
+        "density": "comfortable",
+        "borderWidth": 2,
+        "showTicker": true
+      },
+      "palette": {
+        "bgCanvas": "#08080c",
+        "bgSurface": "#14141f",
+        "bgSubtle": "#1c1c2b",
+        "bgElevated": "#242438",
+        "bgHover": "#2e2e47",
+        "borderSubtle": "#cc99cc",
+        "borderStrong": "#ff9933",
+        "textPrimary": "#fff3d6",
+        "textSecondary": "#e2c8ff",
+        "textMuted": "#9d8ab8",
+        "accent": "#ff9933",
+        "accentHover": "#ffb366",
+        "accentFg": "#110a00",
+        "accentSecondary": "#cc99ff",
+        "ok": "#66ddaa",
+        "warn": "#ffcc66",
+        "err": "#ff5566",
+        "info": "#88bbff"
+      },
+      "customCss": "[data-skin-slot=\"sidebar\"] { border-left: 4px solid var(--accent) !important; }\n.sentinel-surface-card { border-left: 4px solid var(--accent-secondary) !important; }"
+    },
+    {
+      "schema_version": 1,
+      "id": "solaris-workstation",
+      "name": "Solaris Warm Studio",
+      "author": "Sentinel Community",
+      "version": "1.0.0",
+      "description": "Sunlit editorial parchment layout with an edge-to-edge top command bar, clean hairline cards, and high-contrast indigo accents.",
+      "tags": ["light", "editorial", "topbar", "warm"],
+      "baseMode": "light",
+      "layout": {
+        "shell": "topbar",
+        "header": "full-bar",
+        "surface": "flat-paper",
+        "contentWidth": "compact",
+        "pattern": "dot-matrix",
+        "radiusScale": "md",
+        "density": "spacious",
+        "fontFamily": "humanist-serif"
+      },
+      "palette": {
+        "bgCanvas": "#f7f3eb",
+        "bgSurface": "#fffdf8",
+        "bgSubtle": "#efe8db",
+        "bgElevated": "#ffffff",
+        "bgHover": "#e8dfd0",
+        "borderSubtle": "#d8cebc",
+        "borderStrong": "#b5a68e",
+        "textPrimary": "#1f1d1a",
+        "textSecondary": "#4d473e",
+        "textMuted": "#7a7165",
+        "accent": "#2d4cc8",
+        "accentHover": "#1e3aa8",
+        "accentFg": "#ffffff",
+        "accentSecondary": "#c4512c",
+        "ok": "#1e7a48",
+        "warn": "#b36b00",
+        "err": "#b91c1c",
+        "info": "#0369a1"
+      }
+    }
+  ]
+}

@@ -1,0 +1,645 @@
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::Context;
+use clap::Parser;
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use tracing_subscriber::EnvFilter;
+
+use sentinel_api::{ApiState, build_router, openapi_spec};
+use sentinel_application::{AppService, HouseStorageConfig};
+use sentinel_cli::{
+    BackupSubcommand, Cli, CliCommand, CommandsSubcommand, ConfigSubcommand, HouseSubcommand,
+    McpSubcommand, ResourcesSubcommand, TokensSubcommand, run_remote_command,
+    run_remote_commands_list, run_remote_resources_list, run_remote_runtime_status,
+};
+use sentinel_core::{ActorContext, PermissionScope, TransportKind};
+use sentinel_homekit::HomeKitBridge;
+use sentinel_integration_protect::UniFiProtectProvider;
+use sentinel_integrations::{
+    BlueairProvider, BoschHomeConnectProvider, EcobeeProvider, FrigidaireProvider,
+    HomeAssistantProvider, IntegrationRegistry, LgThinQProvider, MockHouseholdProvider,
+    PhilipsHueProvider, SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider,
+};
+use sentinel_runtime::{RuntimeConfig, RuntimeSupervisor};
+use sentinel_storage::{Database, DatabaseConfig, MasterKey, SecretBox, Store};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SentinelConfig {
+    server: ServerSection,
+    storage: StorageSection,
+    security: SecuritySection,
+    homekit: HomeKitSection,
+    mcp: McpSection,
+    house: HouseSection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct ServerSection {
+    bind_addr: String,
+    data_dir: PathBuf,
+    log_format: String,
+    log_level: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct StorageSection {
+    database_path: Option<PathBuf>,
+    max_pool_size: u32,
+    busy_timeout_ms: u64,
+    event_retention_days: i64,
+    audit_retention_days: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct SecuritySection {
+    master_key_file: Option<PathBuf>,
+    session_ttl_hours: i64,
+    max_concurrent_requests: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct HomeKitSection {
+    enabled: bool,
+    bridge_name: String,
+    port: u16,
+    mdns_enabled: bool,
+    ffmpeg_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct McpSection {
+    streamable_http_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct HouseSection {
+    /// Explicitly configured read-only directory path where NAS equipment photos are mounted.
+    /// Leave unset when no NAS photo mount is configured; Sentinel never guesses or auto-mounts shares.
+    nas_photo_root: Option<PathBuf>,
+    /// Sentinel-managed writable directory for uploaded manuals, photos, and extracted bundle files.
+    managed_files_dir: Option<PathBuf>,
+    /// Cache directory for derived image thumbnails and extracted text caches.
+    cache_dir: Option<PathBuf>,
+    /// Maximum upload size in bytes for House attachments and ZIP bundles (default 150 MiB).
+    max_upload_bytes: usize,
+    /// Maximum file entries allowed inside an uploaded ZIP bundle (default 512).
+    max_zip_entries: usize,
+    /// Maximum total uncompressed size allowed for an uploaded ZIP bundle (default 256 MiB).
+    max_zip_uncompressed_bytes: u64,
+}
+
+impl Default for ServerSection {
+    fn default() -> Self {
+        Self {
+            bind_addr: "127.0.0.1:8443".into(),
+            data_dir: PathBuf::from("./data"),
+            log_format: "human".into(),
+            log_level: "info".into(),
+        }
+    }
+}
+
+impl Default for StorageSection {
+    fn default() -> Self {
+        Self {
+            database_path: None,
+            max_pool_size: 8,
+            busy_timeout_ms: 5000,
+            event_retention_days: 30,
+            audit_retention_days: 180,
+        }
+    }
+}
+
+impl Default for SecuritySection {
+    fn default() -> Self {
+        Self {
+            master_key_file: None,
+            session_ttl_hours: 720,
+            max_concurrent_requests: 128,
+        }
+    }
+}
+
+impl Default for HomeKitSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bridge_name: "Sentinel Bridge".into(),
+            port: 51827,
+            mdns_enabled: true,
+            ffmpeg_path: "ffmpeg".into(),
+        }
+    }
+}
+
+impl Default for McpSection {
+    fn default() -> Self {
+        Self {
+            streamable_http_enabled: true,
+        }
+    }
+}
+
+impl Default for HouseSection {
+    fn default() -> Self {
+        Self {
+            nas_photo_root: None,
+            managed_files_dir: None,
+            cache_dir: None,
+            max_upload_bytes: 150 * 1024 * 1024,
+            max_zip_entries: 512,
+            max_zip_uncompressed_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+impl SentinelConfig {
+    fn load(config_path: Option<&Path>, data_dir_override: Option<&Path>) -> anyhow::Result<Self> {
+        let mut cfg = if let Some(path) = config_path {
+            let content = std::fs::read_to_string(path)
+                .with_context(|| format!("failed to read config {}", path.display()))?;
+            toml::from_str::<Self>(&content)
+                .with_context(|| format!("failed to parse TOML config {}", path.display()))?
+        } else {
+            Self::default()
+        };
+        cfg.apply_env_overrides();
+        if let Some(dir) = data_dir_override {
+            cfg.server.data_dir = dir.to_path_buf();
+        }
+        Ok(cfg)
+    }
+
+    /// Applies standard `SENTINEL_*` environment overrides so Docker, systemd,
+    /// and headless deployments never need to hand-edit a TOML file.
+    fn apply_env_overrides(&mut self) {
+        if let Some(v) =
+            env_non_empty("SENTINEL_BIND_ADDR").or_else(|| env_non_empty("SENTINEL_BIND"))
+        {
+            self.server.bind_addr = v;
+        }
+        if let Some(v) = env_non_empty("SENTINEL_DATA_DIR") {
+            self.server.data_dir = PathBuf::from(v);
+        }
+        if let Some(v) = env_non_empty("SENTINEL_LOG_FORMAT") {
+            self.server.log_format = v;
+        }
+        if let Some(v) = env_non_empty("SENTINEL_LOG_LEVEL") {
+            self.server.log_level = v;
+        }
+        if let Some(v) = env_parse::<i64>("SENTINEL_SESSION_TTL_HOURS") {
+            self.security.session_ttl_hours = v.max(1);
+        }
+        if let Some(v) = env_parse::<bool>("SENTINEL_HOMEKIT_ENABLED") {
+            self.homekit.enabled = v;
+        }
+        if let Some(v) = env_non_empty("SENTINEL_HOMEKIT_BRIDGE_NAME") {
+            self.homekit.bridge_name = v;
+        }
+        if let Some(v) = env_parse::<u16>("SENTINEL_HOMEKIT_PORT") {
+            self.homekit.port = v;
+        }
+        if let Some(v) = env_parse::<bool>("SENTINEL_HOMEKIT_MDNS_ENABLED") {
+            self.homekit.mdns_enabled = v;
+        }
+        if let Some(v) = env_non_empty("SENTINEL_FFMPEG_PATH") {
+            self.homekit.ffmpeg_path = v;
+        }
+        if let Some(v) = env_parse::<bool>("SENTINEL_MCP_HTTP_ENABLED") {
+            self.mcp.streamable_http_enabled = v;
+        }
+        if let Some(v) = env_non_empty("SENTINEL_DATABASE_PATH") {
+            self.storage.database_path = Some(PathBuf::from(v));
+        }
+        if let Some(v) = env_non_empty("SENTINEL_MASTER_KEY_FILE") {
+            self.security.master_key_file = Some(PathBuf::from(v));
+        }
+    }
+
+    fn db_path(&self) -> PathBuf {
+        self.storage
+            .database_path
+            .clone()
+            .unwrap_or_else(|| self.server.data_dir.join("sentinel.sqlite"))
+    }
+
+    fn key_path(&self) -> PathBuf {
+        self.security
+            .master_key_file
+            .clone()
+            .unwrap_or_else(|| self.server.data_dir.join("master.key"))
+    }
+
+    fn backup_dir(&self) -> PathBuf {
+        self.server.data_dir.join("backups")
+    }
+
+    fn house_storage_config(&self) -> HouseStorageConfig {
+        let managed_files_dir = self
+            .house
+            .managed_files_dir
+            .clone()
+            .unwrap_or_else(|| self.server.data_dir.join("house-files"));
+        let cache_dir = self
+            .house
+            .cache_dir
+            .clone()
+            .unwrap_or_else(|| self.server.data_dir.join("house-cache"));
+        let nas_photo_root = self.house.nas_photo_root.clone().or_else(|| {
+            std::env::var("SENTINEL_HOUSE_NAS_PHOTO_ROOT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(PathBuf::from)
+        });
+        HouseStorageConfig {
+            nas_photo_root,
+            managed_files_dir,
+            cache_dir,
+            max_upload_bytes: self.house.max_upload_bytes,
+            max_zip_entries: self.house.max_zip_entries,
+            max_zip_uncompressed_bytes: self.house.max_zip_uncompressed_bytes,
+        }
+    }
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
+    env_non_empty(key)?.parse::<T>().ok()
+}
+
+fn init_tracing(log_format: &str, log_level: &str, to_stderr: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level));
+    if log_format.eq_ignore_ascii_case("json") {
+        let builder = tracing_subscriber::fmt().with_env_filter(filter).json();
+        if to_stderr {
+            let _ = builder.with_writer(std::io::stderr).try_init();
+        } else {
+            let _ = builder.try_init();
+        }
+    } else {
+        let builder = tracing_subscriber::fmt().with_env_filter(filter);
+        if to_stderr {
+            let _ = builder.with_writer(std::io::stderr).try_init();
+        } else {
+            let _ = builder.try_init();
+        }
+    }
+}
+
+fn compose_app(cfg: &SentinelConfig) -> anyhow::Result<AppService> {
+    std::fs::create_dir_all(&cfg.server.data_dir)?;
+    let master_key = if let Ok(env_key) = std::env::var("SENTINEL_MASTER_KEY") {
+        MasterKey::from_encoded(&env_key)?
+    } else {
+        MasterKey::load_or_create(&cfg.key_path())?
+    };
+
+    let db = Database::open(&DatabaseConfig {
+        path: cfg.db_path(),
+        max_pool_size: cfg.storage.max_pool_size,
+        busy_timeout_ms: cfg.storage.busy_timeout_ms,
+    })?;
+    let store = Store::new(db, SecretBox::new(master_key));
+
+    // Compile-time provider registration at composition root
+    let mut registry = IntegrationRegistry::new();
+    registry.register(Arc::new(UniFiProtectProvider::new()));
+    registry.register(Arc::new(UniFiNetworkProvider::new()));
+    registry.register(Arc::new(EcobeeProvider::new()));
+    registry.register(Arc::new(PhilipsHueProvider::new()));
+    registry.register(Arc::new(SmartOutletsProvider::new()));
+    registry.register(Arc::new(TuyaSmartLifeProvider::new()));
+    registry.register(Arc::new(HomeAssistantProvider::new()));
+    registry.register(Arc::new(BlueairProvider::new()));
+    registry.register(Arc::new(FrigidaireProvider::new()));
+    registry.register(Arc::new(BoschHomeConnectProvider::new()));
+    registry.register(Arc::new(LgThinQProvider::new()));
+    registry.register(Arc::new(MockHouseholdProvider::new()));
+
+    let homekit = HomeKitBridge::new(
+        store.clone(),
+        cfg.homekit.mdns_enabled,
+        cfg.homekit.ffmpeg_path.clone(),
+    );
+
+    Ok(AppService::new(
+        store,
+        Arc::new(registry),
+        homekit,
+        cfg.security.session_ttl_hours,
+    )
+    .with_house_storage(cfg.house_storage_config()))
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let mut cfg = SentinelConfig::load(cli.config.as_deref(), cli.data_dir.as_deref())?;
+
+    match cli.command {
+        CliCommand::Openapi { output } => {
+            let json = serde_json::to_string_pretty(&openapi_spec())?;
+            if let Some(path) = output {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, format!("{json}\n"))?;
+                eprintln!("Wrote OpenAPI 3.1 contract to {}", path.display());
+            } else {
+                println!("{json}");
+            }
+        }
+        CliCommand::Config {
+            action: ConfigSubcommand::Validate,
+        } => {
+            let _: SocketAddr = cfg
+                .server
+                .bind_addr
+                .parse()
+                .context("invalid server.bind_addr")?;
+            println!(
+                "Configuration valid. bind_addr={}, db_path={}, homekit_port={}",
+                cfg.server.bind_addr,
+                cfg.db_path().display(),
+                cfg.homekit.port
+            );
+        }
+        CliCommand::Backup { action } => {
+            init_tracing(&cfg.server.log_format, &cfg.server.log_level, true);
+            match action {
+                BackupSubcommand::Create { output } => {
+                    let app = compose_app(&cfg)?;
+                    let (dest, bytes) = app
+                        .create_backup(&ActorContext::system("cli-backup"), output)
+                        .await?;
+                    println!(
+                        "Created consistent SQLite backup: {} ({bytes} bytes)",
+                        dest.display()
+                    );
+                    println!(
+                        "Reminder: back up master key separately ({})",
+                        cfg.key_path().display()
+                    );
+                }
+                BackupSubcommand::Restore { input } => {
+                    if !input.exists() {
+                        anyhow::bail!("backup file not found: {}", input.display());
+                    }
+                    let db_path = cfg.db_path();
+                    if let Some(parent) = db_path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::copy(&input, &db_path)?;
+                    // Verify restored DB opens and passes migrations cleanly
+                    let _ = Database::open(&DatabaseConfig::file(&db_path))?;
+                    println!(
+                        "Restored SQLite database from {} to {}",
+                        input.display(),
+                        db_path.display()
+                    );
+                }
+            }
+        }
+        CliCommand::Tokens {
+            action:
+                TokensSubcommand::Create {
+                    name,
+                    agent_type,
+                    scopes,
+                },
+        } => {
+            let app = compose_app(&cfg)?;
+            let parsed_scopes = parse_scopes(&scopes)?;
+            let created = app
+                .create_access_token(
+                    &ActorContext::system("cli-token-mint"),
+                    name,
+                    agent_type,
+                    parsed_scopes,
+                    None,
+                )
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&created)?);
+        }
+        CliCommand::Mcp {
+            transport: McpSubcommand::Stdio { token },
+        } => {
+            // Stdio MCP MUST log to stderr only so stdout remains clean JSON-RPC
+            init_tracing(&cfg.server.log_format, &cfg.server.log_level, true);
+            let app = compose_app(&cfg)?;
+            let actor = app
+                .authenticate_bearer(&token, TransportKind::McpStdio)
+                .await
+                .context("MCP stdio authentication failed; mint a scoped token with `sentinel tokens create`")?;
+            sentinel_mcp::run_stdio_server(app, actor).await?;
+        }
+        CliCommand::Resources {
+            url,
+            token,
+            action: ResourcesSubcommand::List,
+        } => {
+            run_remote_resources_list(&url, &token).await?;
+        }
+        CliCommand::Commands { url, token, action } => match action {
+            CommandsSubcommand::List => run_remote_commands_list(&url, &token).await?,
+            CommandsSubcommand::Run {
+                command_name,
+                resource,
+                input,
+                confirm_token,
+            } => {
+                run_remote_command(&url, &token, command_name, resource, input, confirm_token)
+                    .await?;
+            }
+        },
+        CliCommand::House { action } => {
+            init_tracing(&cfg.server.log_format, &cfg.server.log_level, true);
+            let app = compose_app(&cfg)?;
+            let actor = ActorContext::system("cli-house");
+            match action {
+                HouseSubcommand::Import { path, stage_only } => {
+                    if !path.exists() {
+                        anyhow::bail!("file not found: {}", path.display());
+                    }
+                    let is_zip = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+                    let filename = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("inventory")
+                        .to_string();
+                    if is_zip {
+                        let bytes = std::fs::read(&path)?;
+                        let summary = app
+                            .import_house_zip_bundle(&actor, filename, bytes, !stage_only)
+                            .await?;
+                        println!("{}", serde_json::to_string_pretty(&summary)?);
+                    } else {
+                        let raw = std::fs::read_to_string(&path)?;
+                        let staged = app
+                            .stage_house_inventory_json(&actor, &raw, Some(filename), path.parent())
+                            .await?;
+                        if stage_only {
+                            println!("{}", serde_json::to_string_pretty(&staged)?);
+                        } else {
+                            let committed = app
+                                .commit_house_import(&actor, &staged.import_run_id, None)
+                                .await?;
+                            println!("{}", serde_json::to_string_pretty(&committed)?);
+                        }
+                    }
+                }
+                HouseSubcommand::RescanNas => {
+                    let result = app.rescan_house_nas_photos(&actor).await?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+            }
+        }
+        CliCommand::Runtime { url, token } => {
+            run_remote_runtime_status(&url, &token).await?;
+        }
+        CliCommand::Serve {
+            bind,
+            dev_seed,
+            dev_admin_password,
+        } => {
+            init_tracing(&cfg.server.log_format, &cfg.server.log_level, false);
+            if let Some(b) = bind {
+                cfg.server.bind_addr = b;
+            }
+            let app = compose_app(&cfg)?;
+            app.ensure_house_initialized().await?;
+            if dev_seed {
+                if !app.has_admin_user().await? {
+                    app.bootstrap_admin("admin", &dev_admin_password).await?;
+                    tracing::info!(
+                        username = "admin",
+                        "Bootstrapped development admin account (--dev-seed)"
+                    );
+                }
+                app.seed_dev_environment().await?;
+            }
+
+            let cancel = CancellationToken::new();
+            let mut supervisor = RuntimeSupervisor::new(
+                app.clone(),
+                RuntimeConfig {
+                    homekit_enabled: cfg.homekit.enabled,
+                    homekit_bridge_name: cfg.homekit.bridge_name.clone(),
+                    homekit_port: cfg.homekit.port,
+                    event_retention_days: cfg.storage.event_retention_days,
+                    audit_retention_days: cfg.storage.audit_retention_days,
+                },
+                cancel.clone(),
+            );
+            supervisor.start().await?;
+
+            let app_shutdown = app.clone();
+            let router = build_router(
+                ApiState {
+                    app,
+                    backup_dir: cfg.backup_dir(),
+                },
+                cfg.security.max_concurrent_requests,
+                cfg.mcp.streamable_http_enabled,
+            );
+            let addr: SocketAddr = cfg.server.bind_addr.parse()?;
+            let listener = TcpListener::bind(addr).await?;
+            let needs_setup = !app_shutdown.has_admin_user().await.unwrap_or(true);
+            tracing::info!(
+                addr = %addr,
+                data_dir = %cfg.server.data_dir.display(),
+                homekit_enabled = cfg.homekit.enabled,
+                homekit_port = cfg.homekit.port,
+                setup_required = needs_setup,
+                "Sentinel control plane listening"
+            );
+            if needs_setup {
+                let display_host = if addr.ip().is_unspecified() {
+                    "<this-host-ip>".to_string()
+                } else {
+                    addr.ip().to_string()
+                };
+                tracing::info!(
+                    setup_url = %format!("http://{display_host}:{}", addr.port()),
+                    "First-run setup ready — open Sentinel in your browser to create your owner account and pair devices"
+                );
+            }
+
+            let shutdown_cancel = cancel.clone();
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    #[cfg(unix)]
+                    {
+                        match tokio::signal::unix::signal(
+                            tokio::signal::unix::SignalKind::terminate(),
+                        ) {
+                            Ok(mut sigterm) => {
+                                tokio::select! {
+                                    _ = tokio::signal::ctrl_c() => {}
+                                    _ = sigterm.recv() => {}
+                                }
+                            }
+                            Err(_) => {
+                                let _ = tokio::signal::ctrl_c().await;
+                            }
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = tokio::signal::ctrl_c().await;
+                    }
+                    tracing::info!("Shutdown signal received; draining tasks");
+                    shutdown_cancel.cancel();
+                })
+                .await?;
+
+            supervisor.shutdown().await;
+            if let Err(err) = app_shutdown.store().database().checkpoint_wal().await {
+                tracing::warn!(error = %err, "Final SQLite WAL checkpoint failed during shutdown");
+            }
+            tracing::info!("Sentinel exited cleanly");
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_scopes(raw: &str) -> anyhow::Result<Vec<PermissionScope>> {
+    let mut out = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match part {
+            "observe" => out.push(PermissionScope::Observe),
+            "control" => out.push(PermissionScope::Control),
+            "security" => out.push(PermissionScope::Security),
+            "admin" => out.push(PermissionScope::Admin),
+            other => {
+                anyhow::bail!("unknown scope '{other}' (expected observe,control,security,admin)")
+            }
+        }
+    }
+    if out.is_empty() {
+        anyhow::bail!("at least one scope is required");
+    }
+    Ok(out)
+}

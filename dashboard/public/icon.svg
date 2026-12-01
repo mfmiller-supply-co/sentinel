@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+    <defs>
+        <radialGradient id="s-bg" cx="50%" cy="28%" r="76%">
+            <stop offset="0%" stop-color="#32302f" />
+            <stop offset="100%" stop-color="#1d2021" />
+        </radialGradient>
+        <linearGradient id="s-accent" x1="24" y1="16" x2="104" y2="112" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#fabd2f" />
+            <stop offset="52%" stop-color="#fe8019" />
+            <stop offset="100%" stop-color="#d65d0e" />
+        </linearGradient>
+        <linearGradient id="s-rim" x1="64" y1="14" x2="64" y2="114" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#ebdbb2" stop-opacity="0.32" />
+            <stop offset="100%" stop-color="#fe8019" stop-opacity="0.12" />
+        </linearGradient>
+    </defs>
+    <!-- App Squircle -->
+    <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#s-bg)" stroke="#504945" stroke-width="2" />
+    <!-- Outer Chamfered Shield Crest -->
+    <path
+        d="M64 18L102 33.5V65.5C102 88.5 85.8 104.2 64 111.5C42.2 104.2 26 88.5 26 65.5V33.5L64 18Z"
+        fill="#282828"
+        stroke="url(#s-accent)"
+        stroke-width="4.5"
+        stroke-linejoin="round"
+    />
+    <!-- Architectural Inner Bevel -->
+    <path
+        d="M64 27L93.5 39V64.5C93.5 82.8 80.7 95.4 64 101.6C47.3 95.4 34.5 82.8 34.5 64.5V39L64 27Z"
+        stroke="url(#s-rim)"
+        stroke-width="1.5"
+        stroke-linejoin="round"
+    />
+    <!-- Interlocking Geometric S-Aperture Chevrons -->
+    <path
+        d="M46 53L64 41.5L82 53"
+        stroke="#ebdbb2"
+        stroke-width="5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+    />
+    <path
+        d="M82 73L64 84.5L46 73"
+        stroke="#ebdbb2"
+        stroke-opacity="0.72"
+        stroke-width="5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+    />
+    <!-- Central Watchtower Optic Diamond -->
+    <path d="M64 52L74.5 63L64 74L53.5 63L64 52Z" fill="url(#s-accent)" />
+    <circle cx="64" cy="63" r="3.2" fill="#1d2021" />
+</svg>

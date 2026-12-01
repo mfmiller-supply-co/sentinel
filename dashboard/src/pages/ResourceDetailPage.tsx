@@ -1,0 +1,1050 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import {
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    Droplets,
+    Fan,
+    Lamp,
+    Lightbulb,
+    MessageSquare,
+    Minus,
+    PlugZap,
+    Plus,
+    Sparkles,
+    Star,
+    Thermometer,
+    Volume2,
+    WashingMachine,
+    WifiOff,
+    Zap,
+} from "lucide-react";
+import { api, SentinelApiError, type Resource, type TrustState } from "../api/client";
+import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
+import {
+    DoorbellMessageSheet,
+    formatLcdSummary,
+    readDoorbellLcd,
+    resourceSupportsMessages,
+} from "../components/DoorbellMessageSheet";
+import {
+    COLOR_SWATCHES,
+    COLOR_TEMP_PRESETS,
+    KelvinTempBar,
+    LuminousBrightnessBar,
+    QUICK_BRIGHTNESS,
+    SpectrumColorBar,
+    asBool,
+    asNum,
+    hasCap,
+    isLightReachable,
+    resolveLightRgb,
+    type HueScene,
+} from "../components/LightControls";
+import {
+    Badge,
+    Button,
+    IosSwitch,
+    ModalDialog,
+    Section,
+    formatAppleHomeMode,
+    healthTone,
+} from "../components/ui";
+import { readFavorites, recordRecentResource, toggleFavoriteResource } from "../navigation/registry";
+import { toast } from "../store/toastStore";
+
+const TRUST_STATES: TrustState[] = [
+    "discovered",
+    "identified",
+    "enrolled",
+    "authorized",
+    "restricted",
+    "quarantined",
+    "revoked",
+];
+
+function backLinkForKind(kind: string): { to: string; label: string } {
+    if (kind === "light" || kind === "floodlight" || kind === "light_group") {
+        return { to: "/lights", label: "Lights" };
+    }
+    if (kind === "thermostat" || kind === "sensor") {
+        return { to: "/climate", label: "Climate" };
+    }
+    if (kind === "outlet" || kind === "switch" || kind === "appliance") {
+        return { to: "/appliances", label: "Devices" };
+    }
+    if (kind === "camera" || kind === "doorbell") {
+        return { to: "/security", label: "Cameras" };
+    }
+    return { to: "/resources", label: "Resources" };
+}
+
+function scheduleDomainForKind(resource: Resource): "lights" | "climate" | "plugs" | "doorbells" | null {
+    const kind = resource.kind as string;
+    if (kind === "light" || kind === "floodlight" || kind === "light_group") return "lights";
+    if (kind === "thermostat") return "climate";
+    if (kind === "outlet" || kind === "switch") return "plugs";
+    if (kind === "doorbell") return "doorbells";
+    if (kind === "appliance" && hasCap(resource, "switchable")) return "plugs";
+    return null;
+}
+
+function LightHeroControl({
+    resource,
+    stateObj,
+    onCommand,
+}: {
+    resource: Resource;
+    stateObj: Record<string, unknown>;
+    onCommand: (command_name: string, input: Record<string, unknown>) => void;
+}) {
+    const isGroup = (resource.kind as string) === "light_group";
+    const reachable = isGroup || isLightReachable(resource);
+    const serverOn = asBool(stateObj.on) ?? false;
+    const serverBri = asNum(stateObj.brightness) ?? (serverOn ? 100 : 0);
+    const serverBriRounded = Math.round(serverBri);
+    const colorTempK = asNum(stateObj.color_temp_k);
+    const scenes = Array.isArray(stateObj.scenes) ? (stateObj.scenes as HueScene[]) : [];
+    const activeScene = typeof stateObj.active_scene === "string" ? stateObj.active_scene : null;
+    const supportsDim = isGroup || hasCap(resource, "dimmable");
+    const supportsCT = hasCap(resource, "color_temp_control");
+    const supportsColor = hasCap(resource, "color_control");
+
+    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
+    const [optBri, setOptBri] = useState<{ val: number; base: number } | null>(null);
+    const [optScene, setOptScene] = useState<{ val: string; base: string | null } | null>(null);
+
+    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
+    const effectiveOn = reachable && isOn;
+    const brightness = optBri && optBri.base === serverBriRounded ? optBri.val : serverBriRounded;
+    const selectedScene = optScene && optScene.base === activeScene ? optScene.val : activeScene;
+
+    const rgb = resolveLightRgb({ ...resource, state: stateObj });
+    const [r, g, b] = rgb;
+    const glowOpacity = effectiveOn ? Math.max(0.1, (brightness / 100) * 0.28) : 0;
+
+    return (
+        <section
+            className="space-y-5 rounded-[24px] border p-5 shadow-[var(--shadow-sm)] sm:p-6"
+            style={{
+                borderColor: !reachable
+                    ? "rgba(245,158,11,0.4)"
+                    : effectiveOn
+                      ? `rgba(${r},${g},${b},0.48)`
+                      : "var(--border-subtle)",
+                background: effectiveOn
+                    ? `radial-gradient(ellipse at 14% 0%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 62%), var(--bg-surface)`
+                    : "var(--bg-surface)",
+            }}
+        >
+            <div className="flex items-center justify-between gap-4">
+                <div className="flex min-w-0 items-center gap-3.5">
+                    <div
+                        className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border transition"
+                        style={
+                            !reachable
+                                ? {
+                                      borderColor: "rgba(245,158,11,0.4)",
+                                      backgroundColor: "rgba(245,158,11,0.12)",
+                                      color: "#f59e0b",
+                                  }
+                                : effectiveOn
+                                  ? {
+                                        borderColor: `rgba(${r},${g},${b},0.55)`,
+                                        backgroundColor: `rgba(${r},${g},${b},0.2)`,
+                                        color: `rgb(${r},${g},${b})`,
+                                        boxShadow: `0 0 28px rgba(${r},${g},${b},0.35)`,
+                                    }
+                                  : {
+                                        borderColor: "var(--border-subtle)",
+                                        backgroundColor: "var(--bg-subtle)",
+                                        color: "var(--text-muted)",
+                                    }
+                        }
+                    >
+                        {!reachable ? (
+                            <WifiOff className="h-6 w-6" />
+                        ) : isGroup ? (
+                            <Lightbulb className="h-7 w-7" />
+                        ) : (
+                            <Lamp className="h-7 w-7" />
+                        )}
+                    </div>
+                    <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[22px] font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
+                                {!reachable ? "Offline" : effectiveOn ? `${brightness || 100}%` : "Off"}
+                            </span>
+                            {colorTempK !== null && effectiveOn && (
+                                <Badge tone="neutral">{Math.round(colorTempK)}K</Badge>
+                            )}
+                            {!reachable && <Badge tone="warn">No Power</Badge>}
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
+                            {[resource.manufacturer, resource.model ?? (isGroup ? "Room" : "Light")]
+                                .filter(Boolean)
+                                .join(" · ")}
+                        </p>
+                    </div>
+                </div>
+
+                <IosSwitch
+                    checked={effectiveOn}
+                    ariaLabel={`Toggle ${resource.name}`}
+                    onChange={(next) => {
+                        setOptOn({ val: next, base: serverOn });
+                        if (next && brightness === 0) setOptBri({ val: 100, base: serverBriRounded });
+                        onCommand("switch.set_state", { on: next });
+                    }}
+                />
+            </div>
+
+            {supportsDim && (
+                <div className="space-y-2">
+                    <LuminousBrightnessBar
+                        value={brightness}
+                        isOn={effectiveOn}
+                        label={resource.name}
+                        rgb={rgb}
+                        onCommit={(next) => {
+                            setOptBri({ val: next, base: serverBriRounded });
+                            setOptOn({ val: next > 0, base: serverOn });
+                            onCommand("light.set_brightness", { brightness: next });
+                        }}
+                    />
+                    <div className="grid grid-cols-4 gap-2">
+                        {QUICK_BRIGHTNESS.map((pct) => (
+                            <button
+                                key={pct}
+                                type="button"
+                                onClick={() => {
+                                    setOptBri({ val: pct, base: serverBriRounded });
+                                    setOptOn({ val: true, base: serverOn });
+                                    onCommand("light.set_brightness", { brightness: pct });
+                                }}
+                                className={`min-h-[36px] cursor-pointer rounded-xl border font-mono text-xs font-semibold transition active:scale-95 ${
+                                    effectiveOn && Math.abs((brightness || 100) - pct) <= 4
+                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {pct}%
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {supportsColor && (
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                    <SpectrumColorBar
+                        label={resource.name}
+                        onCommitHue={(hue) => {
+                            setOptOn({ val: true, base: serverOn });
+                            onCommand("light.set_color", { hue, saturation: 92 });
+                        }}
+                    />
+                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+                        {COLOR_SWATCHES.map((sw) => (
+                            <button
+                                key={sw.name}
+                                type="button"
+                                onClick={() => {
+                                    setOptOn({ val: true, base: serverOn });
+                                    onCommand("light.set_color", { hue: sw.hue, saturation: sw.sat });
+                                }}
+                                className="flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <span
+                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: sw.hex }}
+                                />
+                                <span className="truncate">{sw.name}</span>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {supportsCT && (
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                    <KelvinTempBar
+                        currentK={colorTempK}
+                        label={resource.name}
+                        onCommitK={(k) => {
+                            setOptOn({ val: true, base: serverOn });
+                            onCommand("light.set_color_temp", { color_temp_k: k });
+                        }}
+                    />
+                    <div className="grid grid-cols-4 gap-2">
+                        {COLOR_TEMP_PRESETS.map((ct) => (
+                            <button
+                                key={ct.k}
+                                type="button"
+                                onClick={() => {
+                                    setOptOn({ val: true, base: serverOn });
+                                    onCommand("light.set_color_temp", { color_temp_k: ct.k });
+                                }}
+                                className="flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <span
+                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: ct.swatch }}
+                                />
+                                {ct.label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {scenes.length > 0 && (
+                <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-4">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+                        Hue Scenes
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        {scenes.map((sc) => {
+                            const active = selectedScene === sc.id;
+                            const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
+                            return (
+                                <button
+                                    key={sc.id}
+                                    type="button"
+                                    onClick={() => {
+                                        setOptOn({ val: true, base: serverOn });
+                                        setOptScene({ val: sc.id, base: activeScene });
+                                        onCommand("scene.activate", { scene_id: sc.id });
+                                    }}
+                                    className={`inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-full border px-3.5 text-xs font-semibold transition active:scale-95 ${
+                                        active
+                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {palette.length > 0 ? (
+                                        <span className="flex -space-x-1">
+                                            {palette.map((hex, i) => (
+                                                <span
+                                                    key={`${sc.id}-${i}`}
+                                                    className="h-3 w-3 rounded-full border border-black/30"
+                                                    style={{ backgroundColor: hex }}
+                                                />
+                                            ))}
+                                        </span>
+                                    ) : (
+                                        <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+                                    )}
+                                    {sc.name}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+        </section>
+    );
+}
+
+function PlugHeroControl({
+    resource,
+    stateObj,
+    onCommand,
+}: {
+    resource: Resource;
+    stateObj: Record<string, unknown>;
+    onCommand: (command_name: string, input: Record<string, unknown>) => void;
+}) {
+    const serverOn = asBool(stateObj.on) ?? false;
+    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
+    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
+    const watts = asNum(stateObj.power_watts);
+    const volts = asNum(stateObj.voltage_v);
+
+    return (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
+            <div className="flex items-center gap-3.5">
+                <div
+                    className={`flex h-14 w-14 items-center justify-center rounded-2xl border ${
+                        isOn
+                            ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                    }`}
+                >
+                    <PlugZap className="h-7 w-7" />
+                </div>
+                <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[22px] font-semibold text-[var(--text-primary)]">
+                            {isOn ? "On" : "Off"}
+                        </span>
+                        {watts !== null && (
+                            <Badge tone="accent">
+                                <Zap className="h-3 w-3" />
+                                {watts.toFixed(1)} W
+                            </Badge>
+                        )}
+                        {volts !== null && <Badge tone="neutral">{volts.toFixed(0)} V</Badge>}
+                    </div>
+                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                        {[resource.manufacturer, resource.model ?? "Smart Plug"].filter(Boolean).join(" · ")}
+                    </p>
+                </div>
+            </div>
+
+            <IosSwitch
+                checked={isOn}
+                ariaLabel={`Toggle ${resource.name}`}
+                onChange={(next) => {
+                    setOptOn({ val: next, base: serverOn });
+                    onCommand("switch.set_state", { on: next });
+                }}
+            />
+        </section>
+    );
+}
+
+function ThermostatHeroControl({
+    stateObj,
+    onCommand,
+}: {
+    stateObj: Record<string, unknown>;
+    onCommand: (command_name: string, input: Record<string, unknown>) => void;
+}) {
+    const curF = asNum(stateObj.current_temp_f);
+    const serverTarget = Math.round(asNum(stateObj.target_temp_f) ?? 70);
+    const mode = typeof stateObj.mode === "string" ? stateObj.mode.toLowerCase() : "heat";
+    const humidity = asNum(stateObj.humidity_pct);
+    const [optTarget, setOptTarget] = useState<{ val: number; base: number } | null>(null);
+    const targetF = optTarget && optTarget.base === serverTarget ? optTarget.val : serverTarget;
+
+    const step = (delta: number) => {
+        const next = Math.max(50, Math.min(88, targetF + delta));
+        setOptTarget({ val: next, base: serverTarget });
+        onCommand("climate.set_target_temperature", { target_temp_f: next });
+    };
+
+    return (
+        <section className="space-y-4 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <Thermometer className="h-7 w-7" />
+                    </div>
+                    <div>
+                        <div className="font-mono text-[28px] font-light leading-none tabular-nums text-[var(--text-primary)]">
+                            {curF !== null ? `${curF.toFixed(1)}°F` : "--°F"}
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--text-muted)]">
+                            Mode: <span className="capitalize text-[var(--text-secondary)]">{mode}</span>
+                            {humidity !== null ? ` · ${Math.round(humidity)}% RH` : ""}
+                        </p>
+                    </div>
+                </div>
+
+                <div className="inline-flex items-center gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1">
+                    <button
+                        type="button"
+                        onClick={() => step(-1)}
+                        aria-label="Decrease target temperature"
+                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                    >
+                        <Minus className="h-4 w-4" />
+                    </button>
+                    <span className="min-w-[54px] text-center font-mono text-lg font-semibold tabular-nums text-[var(--accent)]">
+                        {targetF}°F
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => step(1)}
+                        aria-label="Increase target temperature"
+                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                    >
+                        <Plus className="h-4 w-4" />
+                    </button>
+                </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+                {(["heat", "cool", "auto", "off"] as const).map((m) => (
+                    <button
+                        key={m}
+                        type="button"
+                        onClick={() => onCommand("climate.set_mode", { mode: m })}
+                        className={`min-h-[38px] cursor-pointer rounded-xl border text-xs font-semibold capitalize transition ${
+                            mode === m
+                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        {m}
+                    </button>
+                ))}
+            </div>
+        </section>
+    );
+}
+
+function ApplianceHeroControl({
+    resource,
+    stateObj,
+    onCommand,
+}: {
+    resource: Resource;
+    stateObj: Record<string, unknown>;
+    onCommand: (command_name: string, input: Record<string, unknown>) => void;
+}) {
+    const appType = typeof stateObj.appliance_type === "string" ? stateObj.appliance_type : "appliance";
+    const isFanLike = appType === "air_purifier" || appType === "fan";
+    const isHumidifierLike = appType === "dehumidifier" || appType === "humidifier";
+    const serverOn = asBool(stateObj.on) ?? stateObj.operation_state === "running";
+    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
+    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
+    const fanPct = asNum(stateObj.percentage);
+    const presetMode = typeof stateObj.preset_mode === "string" ? stateObj.preset_mode : null;
+    const presetModes = Array.isArray(stateObj.preset_modes)
+        ? stateObj.preset_modes.filter((m): m is string => typeof m === "string")
+        : [];
+    const targetHum = asNum(stateObj.target_humidity);
+    const currentHum = asNum(stateObj.current_humidity);
+    const minHum = asNum(stateObj.min_humidity) ?? 30;
+    const maxHum = asNum(stateObj.max_humidity) ?? 80;
+    const humMode = typeof stateObj.mode === "string" ? stateObj.mode : null;
+    const availableModes = Array.isArray(stateObj.available_modes)
+        ? stateObj.available_modes.filter((m): m is string => typeof m === "string")
+        : [];
+
+    return (
+        <section className="space-y-4 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                    <div
+                        className={`flex h-14 w-14 items-center justify-center rounded-2xl border ${
+                            isOn
+                                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        }`}
+                    >
+                        {isFanLike ? (
+                            <Fan className="h-7 w-7" />
+                        ) : isHumidifierLike ? (
+                            <Droplets className="h-7 w-7" />
+                        ) : (
+                            <WashingMachine className="h-7 w-7" />
+                        )}
+                    </div>
+                    <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[22px] font-semibold text-[var(--text-primary)]">
+                                {isOn ? "On" : "Off"}
+                            </span>
+                            {isFanLike && fanPct !== null && isOn && (
+                                <Badge tone="accent">{Math.round(fanPct)}% speed</Badge>
+                            )}
+                            {isHumidifierLike && currentHum !== null && (
+                                <Badge tone="info">{Math.round(currentHum)}% RH</Badge>
+                            )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                            {[resource.manufacturer, resource.model ?? appType].filter(Boolean).join(" · ")}
+                        </p>
+                    </div>
+                </div>
+
+                {hasCap(resource, "switchable") && (
+                    <IosSwitch
+                        checked={isOn}
+                        ariaLabel={`Toggle ${resource.name}`}
+                        onChange={(next) => {
+                            setOptOn({ val: next, base: serverOn });
+                            onCommand("switch.set_state", { on: next });
+                        }}
+                    />
+                )}
+            </div>
+
+            {isFanLike && (
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                    <div className="grid grid-cols-4 gap-2">
+                        {[25, 50, 75, 100].map((pct) => (
+                            <button
+                                key={pct}
+                                type="button"
+                                onClick={() =>
+                                    onCommand("appliance.control", {
+                                        action: "set_percentage",
+                                        percentage: pct,
+                                    })
+                                }
+                                className={`min-h-[38px] cursor-pointer rounded-xl border font-mono text-xs font-semibold transition active:scale-95 ${
+                                    isOn && fanPct !== null && Math.abs(fanPct - pct) <= 10
+                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {pct}%
+                            </button>
+                        ))}
+                    </div>
+                    {presetModes.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                            {presetModes.map((pm) => (
+                                <button
+                                    key={pm}
+                                    type="button"
+                                    onClick={() =>
+                                        onCommand("appliance.control", {
+                                            action: "set_preset_mode",
+                                            mode: pm,
+                                        })
+                                    }
+                                    className={`min-h-[36px] cursor-pointer rounded-full border px-3.5 text-xs font-semibold capitalize transition ${
+                                        presetMode === pm
+                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    {pm}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {isHumidifierLike && targetHum !== null && (
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                    <div className="flex items-center justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3">
+                        <span className="text-xs font-medium text-[var(--text-secondary)]">
+                            Target Humidity
+                        </span>
+                        <div className="inline-flex items-center gap-2">
+                            <button
+                                type="button"
+                                aria-label="Decrease target humidity"
+                                onClick={() =>
+                                    onCommand("appliance.control", {
+                                        action: "set_humidity",
+                                        humidity: Math.max(minHum, Math.round(targetHum) - 5),
+                                    })
+                                }
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                                <Minus className="h-4 w-4" />
+                            </button>
+                            <span className="min-w-[52px] text-center font-mono text-base font-semibold text-[var(--accent)]">
+                                {Math.round(targetHum)}%
+                            </span>
+                            <button
+                                type="button"
+                                aria-label="Increase target humidity"
+                                onClick={() =>
+                                    onCommand("appliance.control", {
+                                        action: "set_humidity",
+                                        humidity: Math.min(maxHum, Math.round(targetHum) + 5),
+                                    })
+                                }
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                                <Plus className="h-4 w-4" />
+                            </button>
+                        </div>
+                    </div>
+                    {availableModes.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                            {availableModes.map((m) => (
+                                <button
+                                    key={m}
+                                    type="button"
+                                    onClick={() =>
+                                        onCommand("appliance.control", { action: "set_mode", mode: m })
+                                    }
+                                    className={`min-h-[36px] cursor-pointer rounded-full border px-3.5 text-xs font-semibold capitalize transition ${
+                                        humMode === m
+                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    {m}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
+        </section>
+    );
+}
+
+export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
+    const qc = useQueryClient();
+    const [favorites, setFavorites] = useState<string[]>(() => readFavorites());
+    const [showDiagnostics, setShowDiagnostics] = useState(false);
+    const [doorbellSheet, setDoorbellSheet] = useState<{
+        open: boolean;
+        tab: "screen" | "voice" | "timers";
+    }>({ open: false, tab: "screen" });
+    const [confirmPending, setConfirmPending] = useState<{
+        command_name: string;
+        input: Record<string, unknown>;
+        token: string;
+        reason: string;
+    } | null>(null);
+
+    const { data: resource, isLoading } = useQuery({
+        queryKey: ["resource", resourceId],
+        queryFn: () => api.getResource(resourceId),
+    });
+    const { data: liveStates = [] } = useQuery({ queryKey: ["live-state"], queryFn: api.listLiveState });
+    const { data: events = [] } = useQuery({
+        queryKey: ["events", resourceId],
+        queryFn: () => api.listEvents({ resource_id: resourceId, limit: 25 }),
+    });
+    const { data: commands = [] } = useQuery({ queryKey: ["commands"], queryFn: api.listCommands });
+
+    useEffect(() => {
+        if (resource) {
+            recordRecentResource(resource.id, resource.name);
+        }
+    }, [resource]);
+
+    const execMutation = useMutation({
+        mutationFn: (payload: {
+            command_name: string;
+            input: Record<string, unknown>;
+            confirmation_token?: string;
+        }) =>
+            api.executeCommand({
+                command_name: payload.command_name,
+                resource_id: resourceId,
+                input: payload.input,
+                confirmation_token: payload.confirmation_token,
+            }),
+        onSuccess: () => {
+            setConfirmPending(null);
+            void qc.invalidateQueries({ queryKey: ["resource", resourceId] });
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            void qc.invalidateQueries({ queryKey: ["live-state"] });
+        },
+        onError: (err, vars) => {
+            if (
+                err instanceof SentinelApiError &&
+                err.code === "confirmation_required" &&
+                err.confirmationToken
+            ) {
+                setConfirmPending({
+                    command_name: vars.command_name,
+                    input: vars.input,
+                    token: err.confirmationToken,
+                    reason: err.reason ?? err.message,
+                });
+            } else {
+                toast.err(err instanceof Error ? err.message : "Command failed");
+            }
+        },
+    });
+
+    const trustMutation = useMutation({
+        mutationFn: (trust: TrustState) => api.updateResourceTrust(resourceId, trust),
+        onSuccess: (_data, trust) => {
+            toast.ok(`Trust updated to ${trust}`);
+            void qc.invalidateQueries({ queryKey: ["resource", resourceId] });
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            void qc.invalidateQueries({ queryKey: ["security-posture"] });
+        },
+    });
+
+    if (isLoading || !resource) {
+        return <div className="py-10 text-center text-xs text-[var(--text-muted)]">Loading device...</div>;
+    }
+
+    const kind = resource.kind as string;
+    const back = backLinkForKind(kind);
+    const scheduleDomain = scheduleDomainForKind(resource);
+    const isLightKind = kind === "light" || kind === "floodlight" || kind === "light_group";
+    const isPlugKind = kind === "outlet" || kind === "switch";
+    const isThermostatKind = kind === "thermostat";
+    const isApplianceKind = kind === "appliance";
+    const isDoorbellMsgKind = resourceSupportsMessages(resource);
+    const hasHeroControl =
+        isLightKind || isPlugKind || isThermostatKind || isApplianceKind || isDoorbellMsgKind;
+
+    const live = liveStates.find((s) => s.resource_id === resource.id);
+    const isFav = favorites.includes(resource.id);
+    const ah = formatAppleHomeMode(resource.apple_home_mode);
+    const applicableCommands = commands.filter(
+        (c) =>
+            c.required_capability && resource.capabilities.some((cap) => cap.kind === c.required_capability),
+    );
+    const stateObj = (live?.observed_state ?? resource.state) as Record<string, unknown>;
+    const dispatch = (command_name: string, input: Record<string, unknown>) =>
+        execMutation.mutate({ command_name, input });
+
+    const diagnosticsExpanded = !hasHeroControl || showDiagnostics;
+
+    return (
+        <div className="mx-auto max-w-5xl space-y-5 pb-6">
+            {/* Clean Back Navigation & Header */}
+            <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                    <Link
+                        to={back.to}
+                        className="-ml-1 inline-flex items-center gap-0.5 text-[14px] font-medium text-[var(--accent)] hover:opacity-80"
+                    >
+                        <ChevronLeft className="h-4.5 w-4.5" />
+                        {back.label}
+                    </Link>
+                    <h1 className="truncate text-[24px] font-bold tracking-tight text-[var(--text-primary)]">
+                        {resource.name}
+                    </h1>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2 pt-5">
+                    {resource.health !== "healthy" && (
+                        <Badge tone={healthTone(resource.health)}>{resource.health}</Badge>
+                    )}
+                    <button
+                        type="button"
+                        onClick={() => setFavorites(toggleFavoriteResource(resource.id))}
+                        aria-label={isFav ? "Unpin device" : "Pin device"}
+                        className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition active:scale-[0.97] ${
+                            isFav
+                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <Star
+                            className={`h-3.5 w-3.5 ${isFav ? "fill-[var(--accent)] text-[var(--accent)]" : ""}`}
+                        />
+                        {isFav ? "Pinned" : "Pin"}
+                    </button>
+                </div>
+            </div>
+
+            {/* First-Class Tactile Controls for Lights, Plugs & Thermostats */}
+            {isLightKind && <LightHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />}
+            {isPlugKind && <PlugHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />}
+            {isApplianceKind && (
+                <ApplianceHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />
+            )}
+            {isThermostatKind && <ThermostatHeroControl stateObj={stateObj} onCommand={dispatch} />}
+            {isDoorbellMsgKind && (
+                <section className="sentinel-surface-card space-y-4 rounded-[24px] p-5 sm:p-6">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/90 px-4 py-3.5 text-white ring-1 ring-white/10">
+                        <div className="min-w-0">
+                            <div className="text-[11px] font-medium text-white/55">Doorbell Screen</div>
+                            <div className="mt-0.5 truncate font-mono text-[17px] font-semibold">
+                                {formatLcdSummary(readDoorbellLcd({ ...resource, state: stateObj })) ??
+                                    "Welcome"}
+                            </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setDoorbellSheet({ open: true, tab: "screen" })}
+                                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition active:scale-95"
+                            >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                                Screen
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setDoorbellSheet({ open: true, tab: "voice" })}
+                                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-full bg-white/14 px-3.5 text-[13px] font-semibold text-white transition hover:bg-white/22 active:scale-95"
+                            >
+                                <Volume2 className="h-3.5 w-3.5" />
+                                Speak
+                            </button>
+                        </div>
+                    </div>
+                </section>
+            )}
+
+            {/* Dedicated Schedules for This Device (Time, Sunrise & Sunset) */}
+            {scheduleDomain && (
+                <DeviceSchedulePanel
+                    domain={scheduleDomain}
+                    targets={[resource]}
+                    defaultTargetId={resource.id}
+                    singleTarget
+                />
+            )}
+
+            {isDoorbellMsgKind && (
+                <DoorbellMessageSheet
+                    open={doorbellSheet.open}
+                    onOpenChange={(open) => setDoorbellSheet((prev) => ({ ...prev, open }))}
+                    doorbells={[{ ...resource, state: stateObj }]}
+                    initialTargetId={resource.id}
+                    initialTab={doorbellSheet.tab}
+                />
+            )}
+
+            {/* Recent Activity */}
+            {events.length > 0 && (
+                <Section title="Recent Activity">
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                        {events.slice(0, 10).map((ev) => (
+                            <div key={ev.id} className="flex items-center justify-between py-2 text-xs">
+                                <span className="font-mono text-[var(--text-primary)]">
+                                    {ev.event_type.replaceAll(".", " · ")}
+                                </span>
+                                <span className="text-[var(--text-muted)]">
+                                    {new Date(ev.timestamp).toLocaleString([], {
+                                        month: "short",
+                                        day: "numeric",
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                    })}
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+                </Section>
+            )}
+
+            {/* Diagnostics, Raw State & Trust Policy (collapsible on rich device pages) */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                {hasHeroControl && (
+                    <button
+                        type="button"
+                        onClick={() => setShowDiagnostics((v) => !v)}
+                        className="flex w-full cursor-pointer items-center justify-between px-4 py-3.5 text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                        <span className="flex items-center gap-2">
+                            <span>Device Info &amp; Diagnostics</span>
+                            <Badge tone={ah.tone}>{ah.label}</Badge>
+                        </span>
+                        {diagnosticsExpanded ? (
+                            <ChevronDown className="h-4 w-4" />
+                        ) : (
+                            <ChevronRight className="h-4 w-4" />
+                        )}
+                    </button>
+                )}
+
+                {diagnosticsExpanded && (
+                    <div
+                        className={`grid gap-5 p-4 lg:grid-cols-2 ${
+                            hasHeroControl ? "border-t border-[var(--border-subtle)]" : ""
+                        }`}
+                    >
+                        <div className="space-y-2">
+                            <div className="text-xs font-semibold text-[var(--text-secondary)]">
+                                Observed Live State
+                            </div>
+                            <pre className="overflow-x-auto rounded-[var(--radius-sm)] bg-[var(--bg-subtle)] p-3 font-mono text-xs text-[var(--text-primary)]">
+                                {JSON.stringify(
+                                    {
+                                        observed_state: stateObj,
+                                        desired_state: live?.desired_state ?? null,
+                                        state_version: live?.state_version ?? 0,
+                                        firmware_version: resource.firmware_version ?? null,
+                                        last_confirmed_at: live?.last_confirmed_at ?? resource.last_seen_at,
+                                    },
+                                    null,
+                                    2,
+                                )}
+                            </pre>
+                        </div>
+
+                        <div className="space-y-4">
+                            {applicableCommands.length > 0 && (
+                                <div className="space-y-2">
+                                    <div className="text-xs font-semibold text-[var(--text-secondary)]">
+                                        Commands
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        {applicableCommands.map((cmd) => {
+                                            const defaultInput: Record<string, unknown> =
+                                                cmd.name === "switch.set_state"
+                                                    ? { on: !stateObj.on }
+                                                    : cmd.name === "light.set_brightness"
+                                                      ? { brightness: stateObj.brightness === 100 ? 40 : 100 }
+                                                      : cmd.name === "camera.set_status_led"
+                                                        ? { enabled: !stateObj.status_led }
+                                                        : cmd.name === "camera.set_privacy"
+                                                          ? { enabled: !stateObj.privacy_mode }
+                                                          : cmd.name === "camera.set_hdr"
+                                                            ? { mode: "auto" }
+                                                            : {};
+                                            return (
+                                                <Button
+                                                    key={cmd.name}
+                                                    size="sm"
+                                                    variant={
+                                                        cmd.requires_confirmation ? "danger" : "secondary"
+                                                    }
+                                                    disabled={execMutation.isPending}
+                                                    onClick={() => dispatch(cmd.name, defaultInput)}
+                                                >
+                                                    {cmd.title}
+                                                    {cmd.requires_confirmation ? " *" : ""}
+                                                </Button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-3">
+                                <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                    Trust Policy
+                                </label>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                        value={resource.trust_state}
+                                        onChange={(e) => trustMutation.mutate(e.target.value as TrustState)}
+                                        className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                                    >
+                                        {TRUST_STATES.map((t) => (
+                                            <option key={t} value={t}>
+                                                {t}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                        Quarantined or revoked devices block control commands.
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            <ModalDialog
+                open={confirmPending !== null}
+                onOpenChange={(open) => {
+                    if (!open) setConfirmPending(null);
+                }}
+                title="Privileged Command Confirmation"
+                description={confirmPending?.reason}
+            >
+                <div className="flex justify-end gap-2">
+                    <Button variant="ghost" onClick={() => setConfirmPending(null)}>
+                        Cancel
+                    </Button>
+                    <Button
+                        variant="danger"
+                        disabled={execMutation.isPending}
+                        onClick={() => {
+                            if (confirmPending) {
+                                execMutation.mutate({
+                                    command_name: confirmPending.command_name,
+                                    input: confirmPending.input,
+                                    confirmation_token: confirmPending.token,
+                                });
+                            }
+                        }}
+                    >
+                        Confirm Execution
+                    </Button>
+                </div>
+            </ModalDialog>
+        </div>
+    );
+}

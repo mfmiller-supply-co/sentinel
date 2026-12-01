@@ -1,0 +1,45 @@
+# Multi-stage OCI Containerfile (identical to root Dockerfile; supports linux/amd64 and linux/arm64)
+FROM node:22-slim AS frontend
+RUN corepack enable && corepack prepare pnpm@10 --activate
+WORKDIR /app/dashboard
+COPY dashboard/package.json dashboard/pnpm-lock.yaml* ./
+RUN pnpm install --frozen-lockfile || pnpm install
+COPY dashboard/ ./
+RUN pnpm run build
+
+FROM rust:1.88-slim-bookworm AS backend
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pkg-config ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates
+COPY --from=frontend /app/dashboard/dist ./dashboard/dist
+RUN cargo build --release -p sentinel-server
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg poppler-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /data --create-home sentinel \
+    && mkdir -p /data/backups /data/skins \
+    && chown -R sentinel:sentinel /data
+
+COPY --from=backend /app/target/release/sentinel /usr/local/bin/sentinel
+
+USER sentinel
+WORKDIR /data
+
+ENV SENTINEL_DATA_DIR=/data
+ENV SENTINEL_BIND=0.0.0.0:8443
+ENV SENTINEL_LOG_FORMAT=human
+ENV SENTINEL_LOG_LEVEL=info
+
+VOLUME ["/data"]
+EXPOSE 8443 51827
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8443/api/v1/ready || exit 1
+
+ENTRYPOINT ["/usr/local/bin/sentinel"]
+CMD ["serve"]

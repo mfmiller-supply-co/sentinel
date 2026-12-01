@@ -1,0 +1,16 @@
+DROP TABLE IF EXISTS user_preferences;
+DROP TABLE IF EXISTS homekit_published_accessories;
+DROP TABLE IF EXISTS homekit_pairings;
+DROP TABLE IF EXISTS homekit_bridge_state;
+DROP TABLE IF EXISTS access_tokens;
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS admin_users;
+DROP TABLE IF EXISTS automation_runs;
+DROP TABLE IF EXISTS automations;
+DROP TABLE IF EXISTS audit_records;
+DROP TABLE IF EXISTS domain_events;
+DROP TABLE IF EXISTS command_executions;
+DROP TABLE IF EXISTS relationships;
+DROP TABLE IF EXISTS spaces;
+DROP TABLE IF EXISTS resources;
+DROP TABLE IF EXISTS integrations;

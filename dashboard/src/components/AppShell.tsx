@@ -1,0 +1,1325 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useHotkey } from "@tanstack/react-hotkeys";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import {
+    Check,
+    ChevronDown,
+    ChevronRight,
+    Download,
+    Eye,
+    Keyboard,
+    LogOut,
+    Maximize2,
+    Minimize2,
+    Palette,
+    PanelLeftClose,
+    PanelLeftOpen,
+    QrCode,
+    Search,
+    Users,
+} from "lucide-react";
+import { api, sentinelQueries, type AuthSessionInfo } from "../api/client";
+import type { SentinelWsClient, WsStatusSnapshot } from "../api/wsClient";
+import { useSession } from "../auth/useSession";
+import { resolveShortcutKey, type ShortcutOverrides } from "../hotkeys/registry";
+import { getVisibleNavItems, recordRecentDestination, type NavItem } from "../navigation/registry";
+import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
+import { promptNativeInstall, usePwa } from "../pwa/usePwa";
+import { useUiStore } from "../store/uiStore";
+import { useTheme } from "../theme/useTheme";
+import { CommandPalette } from "./CommandPalette";
+import { GuestWifiPassModal } from "./GuestWifiCard";
+import { MobileNavSheet } from "./MobileNavSheet";
+import { OnboardingWizard } from "./OnboardingWizard";
+import { ProfileEditorModal } from "./ProfileEditorModal";
+import { PwaBanners, PwaInstallSheet } from "./PwaManager";
+import { RoleInspectionBanner } from "./RoleInspectionBanner";
+import { SentinelLogo } from "./SentinelLogo";
+import { ShortcutsModal } from "./ShortcutsModal";
+import { ToastViewport } from "./ToastViewport";
+import { UserAvatar } from "./UserAvatar";
+import { WallDashboardOverlay } from "./WallDashboardOverlay";
+import { WeatherPillPopover } from "./WeatherPillPopover";
+import { StatusDot } from "./ui";
+
+const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
+    {
+        title: "Smart Home",
+        ids: ["launcher", "security", "climate", "lights", "appliances", "automations"],
+    },
+    {
+        title: "House",
+        ids: ["house", "network", "homekit"],
+    },
+    {
+        title: "Household",
+        ids: ["system", "themes"],
+    },
+];
+
+const PRIMARY_NAV_IDS = NAV_SECTIONS.flatMap((s) => s.ids);
+
+function useLiveClock(enabled: boolean): string {
+    const [now, setNow] = useState(() => new Date());
+    useEffect(() => {
+        if (!enabled) return;
+        const id = window.setInterval(() => setNow(new Date()), 15_000);
+        return () => window.clearInterval(id);
+    }, [enabled]);
+    return now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+export function AppShell({
+    session,
+    wsClient,
+    onLogout,
+    children,
+}: {
+    session: AuthSessionInfo;
+    wsClient: SentinelWsClient;
+    onLogout: () => void;
+    children: ReactNode;
+}) {
+    const queryClient = useQueryClient();
+    const navigate = useNavigate();
+    const { activeTheme, allThemes, activeSkin, allSkins, appearance, selectTheme, selectSkin } = useTheme();
+    const {
+        canAccessPath,
+        canAccessSection,
+        canImpersonate,
+        isImpersonating,
+        impersonateRole,
+        updateMyProfile,
+        isSwitchingRole,
+    } = useSession();
+    const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+    const [weatherOpen, setWeatherOpen] = useState(false);
+    const [installSheetOpen, setInstallSheetOpen] = useState(false);
+    const [guestWifiOpen, setGuestWifiOpen] = useState(false);
+    const [profileOpen, setProfileOpen] = useState(false);
+    const [inspectMenuOpen, setInspectMenuOpen] = useState(false);
+    const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+    const pwa = usePwa();
+    const { data: weatherData, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
+    const WeatherIcon = describeWmoCode(weatherData?.current.weatherCode ?? 0).Icon;
+
+    const { data: householdProfile } = useQuery({
+        queryKey: ["preference", "household_profile"],
+        queryFn: () => api.getPreference("household_profile"),
+        staleTime: 10 * 60_000,
+        retry: false,
+    });
+    const { data: onboardingPref, isFetched: onboardingPrefLoaded } = useQuery({
+        queryKey: ["preference", "onboarding_completed"],
+        queryFn: () => api.getPreference("onboarding_completed"),
+        staleTime: 10 * 60_000,
+        retry: false,
+    });
+    const { data: existingIntegrations, isFetched: integrationsLoaded } = useQuery({
+        queryKey: ["integrations"],
+        queryFn: api.listIntegrations,
+        staleTime: 60_000,
+        enabled: session.scopes.includes("admin"),
+    });
+    const onboardingAlreadyDone =
+        onboardingPref &&
+        typeof onboardingPref === "object" &&
+        Boolean((onboardingPref as Record<string, unknown>).completed);
+    const showFirstRunWizard =
+        !onboardingDismissed &&
+        session.scopes.includes("admin") &&
+        onboardingPrefLoaded &&
+        integrationsLoaded &&
+        !onboardingAlreadyDone &&
+        (existingIntegrations?.length ?? 0) === 0;
+    const householdName =
+        householdProfile &&
+        typeof householdProfile === "object" &&
+        typeof (householdProfile as Record<string, unknown>).name === "string" &&
+        String((householdProfile as Record<string, unknown>).name).trim().length > 0
+            ? String((householdProfile as Record<string, unknown>).name).trim()
+            : "Sentinel";
+
+    const { data: availableRoles = [] } = useQuery({
+        queryKey: ["roles"],
+        queryFn: api.listRoles,
+        enabled: canImpersonate && inspectMenuOpen,
+        staleTime: 30_000,
+    });
+
+    const handleInstallApp = async () => {
+        if (pwa.canNativeInstall) {
+            await promptNativeInstall();
+            return;
+        }
+        setInstallSheetOpen(true);
+    };
+
+    // Persisted & global UI state powered by Zustand
+    const sidebarRail = useUiStore((s) => s.sidebarRail);
+    const setSidebarRail = useUiStore((s) => s.setSidebarRail);
+    const kioskMode = useUiStore((s) => s.kioskMode);
+    const toggleKioskStore = useUiStore((s) => s.toggleKioskMode);
+    const systemNavExpanded = useUiStore((s) => s.systemNavExpanded);
+    const toggleSystemNav = useUiStore((s) => s.toggleSystemNav);
+    const paletteOpen = useUiStore((s) => s.paletteOpen);
+    const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
+    const togglePalette = useUiStore((s) => s.togglePalette);
+    const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
+    const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen);
+    const toggleShortcuts = useUiStore((s) => s.toggleShortcuts);
+    const mobileMenuOpen = useUiStore((s) => s.mobileMenuOpen);
+    const setMobileMenuOpen = useUiStore((s) => s.setMobileMenuOpen);
+
+    const [wsStatus, setWsStatus] = useState<WsStatusSnapshot>(() => wsClient.getStatus());
+    const [showWsBanner, setShowWsBanner] = useState(false);
+    const pathname = useRouterState({ select: (s) => s.location.pathname });
+
+    const clockText = useLiveClock(true);
+
+    // Subscribe to WebSocket status and debounce the outage banner so normal page loads
+    // and quick iOS/iPadOS Safari wake reconnects never flicker
+    useEffect(() => {
+        let bannerTimer: number | null = null;
+        const clearTimer = () => {
+            if (bannerTimer !== null) {
+                window.clearTimeout(bannerTimer);
+                bannerTimer = null;
+            }
+        };
+        const unsub = wsClient.onStatus((next) => {
+            setWsStatus(next);
+            clearTimer();
+            if (next.state === "connected") {
+                setShowWsBanner(false);
+            } else {
+                const delayMs = next.state === "connecting" ? 4_500 : 3_500;
+                bannerTimer = window.setTimeout(() => setShowWsBanner(true), delayMs);
+            }
+        });
+        return () => {
+            clearTimer();
+            unsub();
+        };
+    }, [wsClient]);
+
+    const { data: shortcutsPref } = useQuery({
+        queryKey: ["preference", "shortcuts", session.user_id],
+        queryFn: () => api.getPreference("shortcuts") as Promise<{ overrides?: ShortcutOverrides }>,
+        staleTime: 60_000,
+    });
+    const overrides: ShortcutOverrides = shortcutsPref?.overrides ?? {};
+
+    const saveShortcutsMut = useMutation({
+        mutationFn: (next: ShortcutOverrides) =>
+            api.putPreference("shortcuts", { schema_version: 1, overrides: next }),
+        onSuccess: (_data, next) => {
+            queryClient.setQueryData(["preference", "shortcuts", session.user_id], {
+                schema_version: 1,
+                overrides: next,
+            });
+        },
+    });
+
+    const { data: workspaces = [] } = useQuery(sentinelQueries.workspaces());
+
+    const items = useMemo(
+        () => getVisibleNavItems().filter((item) => canAccessPath(item.path)),
+        [canAccessPath],
+    );
+    const currentNav =
+        items
+            .filter((i) =>
+                i.path === "/" ? pathname === "/" : pathname === i.path || pathname.startsWith(`${i.path}/`),
+            )
+            .sort((a, b) => b.path.length - a.path.length)[0] ?? null;
+
+    const { primaryItems, secondaryItems } = useMemo(() => {
+        const primarySet = new Set<string>(PRIMARY_NAV_IDS);
+        const primary = PRIMARY_NAV_IDS.map((id) => items.find((i) => i.id === id)).filter(
+            (i): i is NavItem => Boolean(i),
+        );
+        const secondary = items.filter((i) => !primarySet.has(i.id));
+        return { primaryItems: primary, secondaryItems: secondary };
+    }, [items]);
+
+    const onSecondaryRoute = Boolean(currentNav && secondaryItems.some((item) => item.id === currentNav.id));
+
+    useEffect(() => {
+        if (currentNav) {
+            recordRecentDestination(currentNav.path, currentNav.label);
+        }
+    }, [currentNav]);
+
+    // Centralized keyboard shortcuts via @tanstack/react-hotkeys
+    useHotkey(resolveShortcutKey("command_palette.open", overrides), () => togglePalette(), {
+        ignoreInputs: false,
+    });
+    useHotkey(resolveShortcutKey("shortcuts.help", overrides), () => toggleShortcuts(), {
+        ignoreInputs: true,
+    });
+    useHotkey(resolveShortcutKey("nav.workspace", overrides), () => void navigate({ to: "/" }), {
+        ignoreInputs: true,
+    });
+    useHotkey(resolveShortcutKey("nav.apps", overrides), () => void navigate({ to: "/apps" }), {
+        ignoreInputs: true,
+    });
+    useHotkey(resolveShortcutKey("nav.reader", overrides), () => void navigate({ to: "/reader" }), {
+        ignoreInputs: true,
+    });
+    useHotkey(resolveShortcutKey("nav.themes", overrides), () => void navigate({ to: "/themes" }), {
+        ignoreInputs: true,
+    });
+    useHotkey(resolveShortcutKey("nav.overview", overrides), () => void navigate({ to: "/overview" }), {
+        ignoreInputs: true,
+    });
+    useHotkey(resolveShortcutKey("nav.security", overrides), () => void navigate({ to: "/security" }), {
+        ignoreInputs: true,
+    });
+
+    const handleToggleKiosk = () => {
+        const entering = !kioskMode;
+        toggleKioskStore();
+        if (typeof document === "undefined") return;
+        const docEl = document.documentElement as HTMLElement & {
+            webkitRequestFullscreen?: () => Promise<void> | void;
+        };
+        const doc = document as Document & {
+            webkitFullscreenElement?: Element | null;
+            webkitExitFullscreen?: () => Promise<void> | void;
+        };
+        if (entering) {
+            const req = docEl.requestFullscreen ?? docEl.webkitRequestFullscreen;
+            if (typeof req === "function") {
+                void Promise.resolve(req.call(docEl)).catch(() => {});
+            }
+        } else if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+            const exit = doc.exitFullscreen ?? doc.webkitExitFullscreen;
+            if (typeof exit === "function") {
+                void Promise.resolve(exit.call(doc)).catch(() => {});
+            }
+        }
+    };
+
+    const wsTone =
+        wsStatus.state === "connected"
+            ? "ok"
+            : wsStatus.state === "reconnecting" || wsStatus.state === "connecting"
+              ? "warn"
+              : "err";
+
+    const isItemActive = (item: NavItem) =>
+        item.path === "/" ? pathname === "/" : pathname === item.path || pathname.startsWith(`${item.path}/`);
+
+    const effectiveRail = kioskMode || sidebarRail;
+    const shellLayout = activeSkin.layout.shell;
+    const headerStyle = activeSkin.layout.header;
+    const showSidebar = shellLayout === "sidebar" || shellLayout === "sidebar-right";
+    const isRightSidebar = shellLayout === "sidebar-right";
+    const showTopNavBar = shellLayout === "topbar" || shellLayout === "compact-strip";
+    const showDesktopDock = shellLayout === "dock-bottom" || shellLayout === "compact-strip";
+    const showLcdMarquee = headerStyle === "lcd-marquee" || activeSkin.layout.showTicker;
+
+    return (
+        <div
+            data-skin-slot="shell"
+            className={`flex h-[var(--app-height)] w-full overflow-hidden bg-transparent text-[var(--text-primary)] ${
+                isRightSidebar ? "md:flex-row-reverse" : ""
+            }`}
+        >
+            {/* Solid top plate for iOS 26 standalone PWAs so WebKit disables progressive blur over the header */}
+            {!kioskMode && <div className="ios-pwa-top-plate md:hidden" aria-hidden="true" />}
+            {/* Tablet & Desktop Sidebar / Touch Rail (hidden on topbar / dock-bottom / compact-strip skins) */}
+            {showSidebar && (
+                <aside
+                    data-skin-slot="sidebar"
+                    className={`hidden shrink-0 flex-col bg-[var(--bg-surface)]/92 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-xl transition-[width] duration-200 md:flex ${
+                        isRightSidebar
+                            ? "border-l border-[var(--border-subtle)]/80 shadow-[inset_1px_0_0_rgba(255,255,255,0.03)]"
+                            : "border-r border-[var(--border-subtle)]/80 shadow-[inset_-1px_0_0_rgba(255,255,255,0.03)]"
+                    } ${effectiveRail ? "w-[84px]" : "w-[264px]"}`}
+                >
+                    {/* Brand Row */}
+                    <div
+                        className={`flex h-16 shrink-0 items-center border-b border-[var(--border-subtle)]/65 ${
+                            effectiveRail ? "justify-center px-2.5" : "justify-between px-4.5"
+                        }`}
+                    >
+                        <Link
+                            to="/"
+                            title="Sentinel Home"
+                            className="group flex min-w-0 items-center gap-2.5 text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]"
+                        >
+                            <SentinelLogo size={effectiveRail ? 34 : 30} />
+                            {!effectiveRail && <span className="truncate">{householdName}</span>}
+                        </Link>
+
+                        {!effectiveRail && (
+                            <button
+                                type="button"
+                                onClick={() => setSidebarRail(true)}
+                                title="Collapse sidebar"
+                                aria-label="Collapse sidebar"
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <PanelLeftClose className="h-4 w-4" />
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Sidebar Search Bar (command pill style) */}
+                    <div className={effectiveRail ? "px-2.5 pt-3.5" : "px-3.5 pt-3.5"}>
+                        {effectiveRail ? (
+                            <button
+                                type="button"
+                                onClick={() => setPaletteOpen(true)}
+                                title="Search (⌘K)"
+                                aria-label="Search Sentinel"
+                                className="mx-auto flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <Search className="h-4.5 w-4.5" />
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={() => setPaletteOpen(true)}
+                                className="flex h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3.5 text-[13px] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-[0.99]"
+                            >
+                                <span className="inline-flex items-center gap-2 truncate">
+                                    <Search className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">Search…</span>
+                                </span>
+                                <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                    ⌘K
+                                </kbd>
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Grouped Finger-Friendly Navigation */}
+                    <nav
+                        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain py-4 ${
+                            effectiveRail ? "flex flex-col items-center gap-2 px-2.5" : "space-y-5 px-3.5"
+                        }`}
+                        aria-label="Primary"
+                    >
+                        {effectiveRail ? (
+                            primaryItems.map((item) => {
+                                const Icon = item.id === "system" ? Users : item.icon;
+                                const label =
+                                    item.id === "system"
+                                        ? "People & Settings"
+                                        : item.id === "themes"
+                                          ? "Appearance"
+                                          : item.label;
+                                const shortLabel = item.id === "system" ? "People" : item.shortLabel;
+                                const active = isItemActive(item);
+                                return (
+                                    <Link
+                                        key={item.id}
+                                        to={item.path}
+                                        title={label}
+                                        aria-label={label}
+                                        className={`group flex h-13 w-13 flex-col items-center justify-center gap-1 rounded-xl transition-all duration-150 active:scale-95 ${
+                                            active
+                                                ? "sentinel-nav-pill-active font-semibold"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        <Icon className="h-[19px] w-[19px] shrink-0" />
+                                        <span className="max-w-[48px] truncate text-[10px] font-medium leading-none">
+                                            {shortLabel}
+                                        </span>
+                                    </Link>
+                                );
+                            })
+                        ) : (
+                            <>
+                                {NAV_SECTIONS.map((section) => {
+                                    const sectionItems = section.ids
+                                        .map((id) => items.find((i) => i.id === id))
+                                        .filter((i): i is NavItem => Boolean(i));
+                                    if (sectionItems.length === 0) return null;
+                                    return (
+                                        <div key={section.title} className="space-y-0.5">
+                                            <div className="px-2.5 pb-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                                                {section.title}
+                                            </div>
+                                            {sectionItems.map((item) => {
+                                                const Icon = item.id === "system" ? Users : item.icon;
+                                                const label =
+                                                    item.id === "system"
+                                                        ? "People & Settings"
+                                                        : item.id === "themes"
+                                                          ? "Appearance"
+                                                          : item.label;
+                                                const active = isItemActive(item);
+                                                return (
+                                                    <Link
+                                                        key={item.id}
+                                                        to={item.path}
+                                                        aria-current={active ? "page" : undefined}
+                                                        className={`group flex min-h-[38px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[13.5px] transition-all duration-150 active:scale-[0.98] ${
+                                                            active
+                                                                ? "sentinel-nav-pill-active font-semibold"
+                                                                : "font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]"
+                                                        }`}
+                                                    >
+                                                        <Icon
+                                                            className={`h-[17px] w-[17px] shrink-0 transition-colors ${
+                                                                active
+                                                                    ? "text-[var(--accent)]"
+                                                                    : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
+                                                            }`}
+                                                        />
+                                                        <span className="truncate">{label}</span>
+                                                    </Link>
+                                                );
+                                            })}
+                                        </div>
+                                    );
+                                })}
+
+                                {/* Collapsed Advanced Tools */}
+                                {(secondaryItems.length > 0 || workspaces.length > 1) && (
+                                    <div className="border-t border-[var(--border-subtle)]/55 pt-2.5">
+                                        {secondaryItems.length > 0 && (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    onClick={toggleSystemNav}
+                                                    className="flex min-h-[34px] w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                >
+                                                    <span>More &amp; Advanced</span>
+                                                    {systemNavExpanded || onSecondaryRoute ? (
+                                                        <ChevronDown className="h-3.5 w-3.5" />
+                                                    ) : (
+                                                        <ChevronRight className="h-3.5 w-3.5" />
+                                                    )}
+                                                </button>
+
+                                                {(systemNavExpanded || onSecondaryRoute) && (
+                                                    <div className="mt-1 space-y-0.5">
+                                                        {secondaryItems.map((item) => {
+                                                            const Icon = item.icon;
+                                                            const active = isItemActive(item);
+                                                            return (
+                                                                <Link
+                                                                    key={item.id}
+                                                                    to={item.path}
+                                                                    className={`flex min-h-[34px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                                                                        active
+                                                                            ? "sentinel-nav-pill-active font-semibold"
+                                                                            : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                                    }`}
+                                                                >
+                                                                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                                                                    <span className="truncate">
+                                                                        {item.label}
+                                                                    </span>
+                                                                </Link>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                            </>
+                                        )}
+
+                                        {workspaces.length > 1 && (
+                                            <div className="mt-3 border-t border-[var(--border-subtle)]/55 pt-2.5">
+                                                <div className="mb-1 px-2.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                                                    Workspaces
+                                                </div>
+                                                <div className="space-y-0.5">
+                                                    {workspaces.map((ws) => (
+                                                        <Link
+                                                            key={ws.id}
+                                                            to="/"
+                                                            search={{ ws: ws.slug }}
+                                                            className="flex min-h-[34px] items-center truncate rounded-[10px] px-2.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                        >
+                                                            {ws.name}
+                                                        </Link>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </nav>
+
+                    {/* Sidebar / Rail Footer */}
+                    <div
+                        className={`border-t border-[var(--border-subtle)]/70 ${
+                            effectiveRail
+                                ? "flex flex-col items-center gap-1.5 py-3"
+                                : "space-y-2.5 px-3 py-3"
+                        }`}
+                    >
+                        {effectiveRail ? (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => setGuestWifiOpen(true)}
+                                    title="Guest Wi-Fi QR Pass"
+                                    aria-label="Guest Wi-Fi QR Pass"
+                                    className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                                >
+                                    <QrCode className="h-4.5 w-4.5" />
+                                </button>
+                                {!kioskMode && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSidebarRail(false)}
+                                        title="Expand sidebar"
+                                        aria-label="Expand sidebar"
+                                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    >
+                                        <PanelLeftOpen className="h-4.5 w-4.5" />
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={handleToggleKiosk}
+                                    title={kioskMode ? "Exit Wall View" : "Wall-Tablet View"}
+                                    aria-label={kioskMode ? "Exit Wall View" : "Enter Wall-Tablet View"}
+                                    className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                                        kioskMode
+                                            ? "sentinel-nav-pill-active"
+                                            : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {kioskMode ? (
+                                        <Minimize2 className="h-4.5 w-4.5" />
+                                    ) : (
+                                        <Maximize2 className="h-4.5 w-4.5" />
+                                    )}
+                                </button>
+                                <div
+                                    title={`Live sync: ${wsStatus.state}${wsStatus.lastPongMs !== null ? ` (${wsStatus.lastPongMs}ms)` : ""}`}
+                                    className="flex h-7 w-7 items-center justify-center"
+                                >
+                                    <StatusDot tone={wsTone} />
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                <div
+                                    className={`grid gap-1.5 ${canAccessSection("network") ? "grid-cols-2" : "grid-cols-1"}`}
+                                >
+                                    {canAccessSection("network") && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setGuestWifiOpen(true)}
+                                            className="flex h-8.5 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/50 px-2 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/45 hover:text-[var(--text-primary)] active:scale-95"
+                                        >
+                                            <QrCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                            <span className="truncate">Guest Wi-Fi</span>
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={handleToggleKiosk}
+                                        className="flex h-8.5 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/50 px-2 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/45 hover:text-[var(--text-primary)] active:scale-95"
+                                    >
+                                        <Maximize2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                        <span className="truncate">Wall View</span>
+                                    </button>
+                                </div>
+
+                                <div className="relative flex w-full items-center justify-between gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => setProfileOpen(true)}
+                                        title="Edit your profile, username & avatar"
+                                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition hover:bg-[var(--bg-hover)]"
+                                    >
+                                        <UserAvatar
+                                            username={session.username}
+                                            displayName={session.display_name}
+                                            avatarUrl={session.avatar_data_url}
+                                            size="sm"
+                                        />
+                                        <div className="min-w-0 leading-tight">
+                                            <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                                {session.display_name || session.username}
+                                            </div>
+                                            <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                                {session.role_name} · Profile
+                                            </div>
+                                        </div>
+                                    </button>
+                                    {canImpersonate && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setInspectMenuOpen((v) => !v)}
+                                            title="Inspect Sentinel as another role"
+                                            aria-label="Inspect as role"
+                                            className={`flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+                                                isImpersonating || inspectMenuOpen
+                                                    ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                                            }`}
+                                        >
+                                            <Eye className="h-4 w-4" />
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={onLogout}
+                                        title="Sign out"
+                                        aria-label="Sign out"
+                                        className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    >
+                                        <LogOut className="h-4 w-4" />
+                                    </button>
+
+                                    {inspectMenuOpen && canImpersonate && (
+                                        <>
+                                            <div
+                                                className="fixed inset-0 z-40"
+                                                onClick={() => setInspectMenuOpen(false)}
+                                                aria-hidden="true"
+                                            />
+                                            <div className="sentinel-modal-in sentinel-elevated-panel absolute right-0 bottom-11 z-50 w-56 overflow-hidden rounded-2xl p-1.5">
+                                                <div className="px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                                    Inspect as Role
+                                                </div>
+                                                <div className="space-y-0.5">
+                                                    {availableRoles
+                                                        .filter((r) => r.id !== session.real_role_id)
+                                                        .map((r) => {
+                                                            const active =
+                                                                session.impersonating_role_id === r.id;
+                                                            return (
+                                                                <button
+                                                                    key={r.id}
+                                                                    type="button"
+                                                                    disabled={isSwitchingRole}
+                                                                    onClick={() => {
+                                                                        setInspectMenuOpen(false);
+                                                                        void impersonateRole(r.id);
+                                                                    }}
+                                                                    className={`flex min-h-[36px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[13px] transition ${
+                                                                        active
+                                                                            ? "sentinel-nav-pill-active font-semibold"
+                                                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                                    }`}
+                                                                >
+                                                                    <span className="truncate">{r.name}</span>
+                                                                    {active && (
+                                                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                                                    )}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    {isImpersonating && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={isSwitchingRole}
+                                                            onClick={() => {
+                                                                setInspectMenuOpen(false);
+                                                                void impersonateRole(null);
+                                                            }}
+                                                            className="mt-1 flex min-h-[36px] w-full cursor-pointer items-center justify-center rounded-xl bg-[var(--accent)] px-2.5 py-1.5 text-[12.5px] font-semibold text-[var(--accent-fg)]"
+                                                        >
+                                                            Exit to {session.real_role_name}
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </aside>
+            )}
+
+            {/* Main Content Shell */}
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                {/* Winamp / Cyberdeck Recessed LCD Telemetry Marquee (desktop & tablet) */}
+                {showLcdMarquee && !kioskMode && (
+                    <div
+                        data-skin-slot="lcd"
+                        className="hidden shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-terminal)] px-4 py-1.5 font-mono text-[11.5px] tracking-wider md:flex"
+                    >
+                        <div className="flex min-w-0 items-center gap-3">
+                            <span className="sentinel-lcd-led inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" />
+                            <span className="truncate font-bold uppercase text-[var(--accent)]">
+                                {householdName}
+                                {" // "}
+                                {activeSkin.name}
+                            </span>
+                            <span className="hidden text-[var(--text-muted)] lg:inline">
+                                [{currentNav?.label ?? "HOME"}]
+                            </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-4 tabular-nums">
+                            <span className="text-[var(--text-secondary)]">
+                                SYNC:{wsStatus.state.toUpperCase()}
+                            </span>
+                            {weatherConfigured && weatherData && (
+                                <button
+                                    type="button"
+                                    onClick={() => setWeatherOpen((o) => !o)}
+                                    className="cursor-pointer text-[var(--accent)] hover:underline"
+                                >
+                                    {weatherLoc.label.toUpperCase()} {weatherData.current.temperature}°
+                                    {weatherLoc.unit}
+                                </button>
+                            )}
+                            <span className="font-bold text-[var(--accent)]">{clockText}</span>
+                        </div>
+                    </div>
+                )}
+
+                {/* Horizontal Top Navigation Deck (for `topbar` & `compact-strip` skins on desktop/tablet) */}
+                {showTopNavBar && !kioskMode && (
+                    <header
+                        data-skin-slot="topbar"
+                        className="hidden shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-4 py-2 backdrop-blur-xl md:flex"
+                    >
+                        <Link
+                            to="/"
+                            className="flex shrink-0 items-center gap-2.5 text-[15px] font-semibold tracking-tight text-[var(--text-primary)] no-underline"
+                        >
+                            <SentinelLogo size={26} />
+                            <span className="max-w-[140px] truncate">{householdName}</span>
+                        </Link>
+                        <nav
+                            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1"
+                            aria-label="Primary top navigation"
+                        >
+                            {primaryItems.slice(0, 9).map((item) => {
+                                const Icon = item.id === "system" ? Users : item.icon;
+                                const active = isItemActive(item);
+                                return (
+                                    <Link
+                                        key={item.id}
+                                        to={item.path}
+                                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                                            active
+                                                ? "sentinel-nav-pill-active font-semibold"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                                        <span>{item.shortLabel}</span>
+                                    </Link>
+                                );
+                            })}
+                        </nav>
+                        <div className="flex shrink-0 items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={() => setPaletteOpen(true)}
+                                title="Search (⌘K)"
+                                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                                <Search className="h-3.5 w-3.5" />
+                                <kbd className="font-mono text-[10px]">⌘K</kbd>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setThemeMenuOpen(false);
+                                    setWeatherOpen((o) => !o);
+                                }}
+                                title={
+                                    weatherConfigured
+                                        ? `Weather in ${weatherLoc.label}`
+                                        : "Set home city for weather"
+                                }
+                                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                                <WeatherIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span className="font-mono tabular-nums">
+                                    {weatherConfigured && weatherData
+                                        ? `${weatherData.current.temperature}°`
+                                        : "Set city"}
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setWeatherOpen(false);
+                                    setThemeMenuOpen((o) => !o);
+                                }}
+                                title={`Skin: ${activeSkin.name} · Theme: ${activeTheme.name}`}
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                            >
+                                <Palette className="h-4 w-4" />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setProfileOpen(true)}
+                                title={session.display_name || session.username}
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full hover:ring-2 hover:ring-[var(--accent)]/50"
+                            >
+                                <UserAvatar
+                                    username={session.username}
+                                    displayName={session.display_name}
+                                    avatarUrl={session.avatar_data_url}
+                                    size="sm"
+                                />
+                            </button>
+                        </div>
+                    </header>
+                )}
+
+                {/* Mobile Top Bar (<md only): clean brand/title + quick Search, QR & Weather */}
+                <header
+                    data-skin-slot="header"
+                    className="safe-pt-header shrink-0 border-b border-[var(--border-subtle)]/45 bg-[var(--bg-canvas)]/88 backdrop-blur-xl md:hidden"
+                >
+                    <div className="flex h-13 items-center justify-between gap-2 px-4">
+                        <Link
+                            to="/"
+                            className="group flex min-w-0 items-center gap-2.5 text-[var(--text-primary)] no-underline"
+                        >
+                            <SentinelLogo size={24} />
+                            <h1 className="truncate text-[18px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+                                {currentNav?.id === "launcher"
+                                    ? householdName
+                                    : (currentNav?.label ?? householdName)}
+                            </h1>
+                        </Link>
+                        <div className="flex shrink-0 items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={() => setPaletteOpen(true)}
+                                aria-label="Search Sentinel"
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <Search className="h-[18px] w-[18px]" />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setGuestWifiOpen(true)}
+                                aria-label="Guest Wi-Fi QR Pass"
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                            >
+                                <QrCode className="h-[18px] w-[18px]" />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setThemeMenuOpen(false);
+                                    setWeatherOpen((o) => !o);
+                                }}
+                                aria-label={weatherConfigured ? "Local weather" : "Set home city"}
+                                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/90 px-2.5 font-mono text-[12px] font-semibold text-[var(--text-primary)] active:scale-95"
+                            >
+                                <WeatherIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span>
+                                    {weatherConfigured && weatherData
+                                        ? `${weatherData.current.temperature}°`
+                                        : "City"}
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+                </header>
+
+                {/* Weather Popover */}
+                {weatherOpen && <WeatherPillPopover onClose={() => setWeatherOpen(false)} />}
+
+                {/* Shared Theme Switcher Popover (anchored top-right for both mobile & desktop pill) */}
+                {themeMenuOpen && (
+                    <>
+                        <div
+                            className="fixed inset-0 z-[84]"
+                            onClick={() => setThemeMenuOpen(false)}
+                            aria-hidden="true"
+                        />
+                        <div className="sentinel-modal-in sentinel-elevated-panel fixed top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] right-4 z-[86] w-[min(304px,calc(100vw-24px))] overflow-hidden rounded-2xl p-2 md:right-8">
+                            <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Layout Skins
+                            </div>
+                            <div className="mb-2 grid grid-cols-2 gap-1 px-1">
+                                {allSkins.slice(0, 6).map((s) => {
+                                    const isCurrent = s.id === activeSkin.id;
+                                    return (
+                                        <button
+                                            key={s.id}
+                                            type="button"
+                                            onClick={() => {
+                                                selectSkin(s.id);
+                                                setThemeMenuOpen(false);
+                                            }}
+                                            className={`flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 text-left text-[12px] transition-colors ${
+                                                isCurrent
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                    : "border-[var(--border-subtle)]/60 bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            <span className="truncate">{s.name}</span>
+                                            {isCurrent && <Check className="h-3.5 w-3.5 shrink-0" />}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="border-t border-[var(--border-subtle)] px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Quick Palettes
+                            </div>
+                            <div className="max-h-80 space-y-0.5 overflow-y-auto">
+                                {allThemes
+                                    .filter(
+                                        (t) =>
+                                            (appearance.favorite_themes ?? []).includes(t.id) ||
+                                            t.id === activeTheme.id ||
+                                            [
+                                                "gruvbox-dark-medium",
+                                                "gruvbox-light-medium",
+                                                "catppuccin-mocha",
+                                                "tokyo-night",
+                                                "nord",
+                                                "dracula",
+                                                "rose-pine",
+                                            ].includes(t.id),
+                                    )
+                                    .slice(0, 10)
+                                    .map((t) => {
+                                        const isCurrent = t.id === activeTheme.id;
+                                        return (
+                                            <button
+                                                key={t.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    selectTheme(t.id);
+                                                    setThemeMenuOpen(false);
+                                                }}
+                                                className={`flex min-h-[42px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[14px] transition-colors ${
+                                                    isCurrent
+                                                        ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                }`}
+                                            >
+                                                <span className="flex min-w-0 items-center gap-2.5">
+                                                    <span className="flex shrink-0 items-center gap-0.5">
+                                                        <span
+                                                            className="h-3 w-3 rounded-full border border-black/20"
+                                                            style={{
+                                                                backgroundColor: t.palette.bgCanvas,
+                                                            }}
+                                                        />
+                                                        <span
+                                                            className="h-3 w-3 rounded-full border border-black/20"
+                                                            style={{
+                                                                backgroundColor: t.palette.accent,
+                                                            }}
+                                                        />
+                                                        <span
+                                                            className="h-3 w-3 rounded-full border border-black/20"
+                                                            style={{
+                                                                backgroundColor: t.palette.ok,
+                                                            }}
+                                                        />
+                                                    </span>
+                                                    <span className="truncate">{t.name}</span>
+                                                </span>
+                                                {isCurrent && <Check className="h-4 w-4 shrink-0" />}
+                                            </button>
+                                        );
+                                    })}
+                            </div>
+                            <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+                                <Link
+                                    to="/themes"
+                                    onClick={() => setThemeMenuOpen(false)}
+                                    className="flex min-h-[42px] w-full items-center justify-between rounded-xl px-3 py-2 text-[13.5px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                                >
+                                    <span>Skins & Theme Studio ({allSkins.length} skins)</span>
+                                    <span>→</span>
+                                </Link>
+                            </div>
+                        </div>
+                    </>
+                )}
+
+                {showWsBanner && wsStatus.state !== "connected" && (
+                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--status-warn-bg)] px-4 py-2 text-[13.5px] text-[var(--status-warn)]">
+                        <span>
+                            Live connection is <strong>{wsStatus.state}</strong>
+                            {wsStatus.reconnectAttempts > 0
+                                ? ` (attempt ${wsStatus.reconnectAttempts})`
+                                : ""}{" "}
+                            — updates will sync automatically once reconnected.
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => wsClient.reconnectNow()}
+                            className="cursor-pointer rounded-lg border border-[var(--status-warn)]/40 bg-[var(--bg-surface)]/60 px-3 py-1.5 text-xs font-medium text-[var(--status-warn)] hover:bg-[var(--bg-surface)]"
+                        >
+                            Reconnect
+                        </button>
+                    </div>
+                )}
+
+                <RoleInspectionBanner />
+                <PwaBanners />
+
+                <main
+                    data-skin-slot="main"
+                    className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 pt-3 pb-28 sm:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] lg:px-8 ${
+                        showDesktopDock ? "md:pb-24" : "md:pb-8"
+                    }`}
+                >
+                    {/* Truly Floating Glass Command Pill (shown when no full horizontal topbar replaces it) */}
+                    {!showTopNavBar && headerStyle !== "minimal" && (
+                        <div className="pointer-events-none sticky top-0 z-30 mb-3.5 hidden justify-end md:flex">
+                            <div className="sentinel-glass-bar pointer-events-auto relative flex items-center gap-1.5 rounded-full py-1.5 pr-2 pl-4">
+                                <div
+                                    title={`Live sync: ${wsStatus.state}${wsStatus.lastPongMs !== null ? ` (${wsStatus.lastPongMs}ms)` : ""}`}
+                                    className="flex items-center gap-2 pr-1 text-[13px] font-medium text-[var(--text-primary)]"
+                                >
+                                    <StatusDot tone={wsTone} />
+                                    <span className="font-mono tabular-nums">{clockText}</span>
+                                </div>
+
+                                <span className="h-4 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setThemeMenuOpen(false);
+                                        setWeatherOpen((o) => !o);
+                                    }}
+                                    title={
+                                        weatherConfigured
+                                            ? `Weather in ${weatherLoc.label} — click for forecast or change location`
+                                            : "Click to set your home city for weather & sunrise/sunset"
+                                    }
+                                    aria-label="Local weather and forecast"
+                                    className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-colors ${
+                                        weatherOpen
+                                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    }`}
+                                >
+                                    <WeatherIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    <span className="font-mono tabular-nums">
+                                        {weatherConfigured && weatherData
+                                            ? `${weatherData.current.temperature}°`
+                                            : "Set city"}
+                                    </span>
+                                </button>
+
+                                <span className="h-4 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+
+                                <button
+                                    type="button"
+                                    onClick={() => setPaletteOpen(true)}
+                                    aria-label="Search Sentinel"
+                                    title="Search (⌘K)"
+                                    className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                    <Search className="h-3.5 w-3.5" />
+                                    <kbd className="hidden font-mono text-[10.5px] text-[var(--text-muted)] lg:inline">
+                                        ⌘K
+                                    </kbd>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setGuestWifiOpen(true)}
+                                    title="Guest Wi-Fi QR Pass"
+                                    aria-label="Guest Wi-Fi QR Pass"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                                >
+                                    <QrCode className="h-3.5 w-3.5" />
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setWeatherOpen(false);
+                                        setThemeMenuOpen((o) => !o);
+                                    }}
+                                    title={`Theme: ${activeTheme.name}`}
+                                    aria-label="Switch theme"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--accent)] transition-colors hover:bg-[var(--bg-hover)]"
+                                >
+                                    <Palette className="h-3.5 w-3.5" />
+                                </button>
+
+                                {!pwa.isStandalone && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleInstallApp()}
+                                        title="Install Sentinel App"
+                                        aria-label="Install Sentinel App"
+                                        className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                    >
+                                        <Download className="h-3.5 w-3.5" />
+                                        <span className="hidden lg:inline">Install</span>
+                                    </button>
+                                )}
+
+                                <button
+                                    type="button"
+                                    onClick={handleToggleKiosk}
+                                    title={kioskMode ? "Exit Wall Mode" : "Wall Mode"}
+                                    aria-label={kioskMode ? "Exit Wall Mode" : "Enter Wall Mode"}
+                                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors ${
+                                        kioskMode
+                                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {kioskMode ? (
+                                        <Minimize2 className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <Maximize2 className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+
+                                {!kioskMode && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setShortcutsOpen(true)}
+                                        title="Keyboard Shortcuts (?)"
+                                        aria-label="Keyboard shortcuts"
+                                        className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] xl:flex"
+                                    >
+                                        <Keyboard className="h-3.5 w-3.5" />
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    <div data-skin-slot="main-inner">{children}</div>
+                </main>
+
+                {/* Desktop Floating Bottom Dock (for `dock-bottom` & Winamp `compact-strip` skins) */}
+                {showDesktopDock && !kioskMode && (
+                    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 hidden justify-center px-4 md:flex">
+                        <nav
+                            data-skin-slot="dock"
+                            aria-label="Desktop skin dock"
+                            className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl px-2.5 py-1.5 shadow-[var(--shadow-md)]"
+                        >
+                            {primaryItems.slice(0, 9).map((item) => {
+                                const Icon = item.id === "system" ? Users : item.icon;
+                                const active = isItemActive(item);
+                                return (
+                                    <Link
+                                        key={item.id}
+                                        to={item.path}
+                                        title={item.label}
+                                        className={`group flex flex-col items-center gap-0.5 rounded-xl px-3 py-1.5 text-[11px] font-medium transition-all duration-150 hover:-translate-y-0.5 ${
+                                            active
+                                                ? "sentinel-nav-pill-active font-semibold"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        <Icon className="h-4.5 w-4.5 shrink-0" />
+                                        <span className="max-w-[58px] truncate leading-none">
+                                            {item.shortLabel}
+                                        </span>
+                                    </Link>
+                                );
+                            })}
+                            <span className="mx-1 h-7 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+                            <button
+                                type="button"
+                                onClick={() => setPaletteOpen(true)}
+                                title="Search (⌘K)"
+                                className="flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] transition hover:-translate-y-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <Search className="h-4.5 w-4.5" />
+                                <span className="leading-none">Search</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setWeatherOpen(false);
+                                    setThemeMenuOpen((o) => !o);
+                                }}
+                                title="Switch Skin & Theme"
+                                className="flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[11px] text-[var(--accent)] transition hover:-translate-y-0.5 hover:bg-[var(--bg-hover)]"
+                            >
+                                <Palette className="h-4.5 w-4.5" />
+                                <span className="leading-none">Skins</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setProfileOpen(true)}
+                                title={session.display_name || session.username}
+                                className="ml-0.5 flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full hover:ring-2 hover:ring-[var(--accent)]/60"
+                            >
+                                <UserAvatar
+                                    username={session.username}
+                                    displayName={session.display_name}
+                                    avatarUrl={session.avatar_data_url}
+                                    size="sm"
+                                />
+                            </button>
+                        </nav>
+                    </div>
+                )}
+            </div>
+
+            {/* Mobile Floating Glass Dock + Swipe-Down Bottom Sheet */}
+            <MobileNavSheet
+                pathname={pathname}
+                open={mobileMenuOpen}
+                onOpenChange={setMobileMenuOpen}
+                session={session}
+                secondaryItems={secondaryItems}
+                showInstallButton={!pwa.isStandalone}
+                onOpenSearch={() => setPaletteOpen(true)}
+                onOpenGuestWifi={() => setGuestWifiOpen(true)}
+                onToggleWallView={handleToggleKiosk}
+                onInstallApp={() => void handleInstallApp()}
+                onOpenProfile={() => setProfileOpen(true)}
+                onLogout={onLogout}
+            />
+
+            <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+            <OnboardingWizard
+                open={showFirstRunWizard}
+                onOpenChange={(open) => {
+                    if (!open) setOnboardingDismissed(true);
+                }}
+                onNavigate={(path) => {
+                    void navigate({ to: path });
+                }}
+            />
+            <ToastViewport />
+            <PwaInstallSheet open={installSheetOpen} onOpenChange={setInstallSheetOpen} />
+            <GuestWifiPassModal open={guestWifiOpen} onOpenChange={setGuestWifiOpen} />
+            <ProfileEditorModal
+                open={profileOpen}
+                onOpenChange={setProfileOpen}
+                title="My Account"
+                allowDeviceSecurity
+                initialUsername={session.username}
+                initialDisplayName={session.display_name}
+                initialAvatarUrl={session.avatar_data_url}
+                onSave={updateMyProfile}
+            />
+            {kioskMode && (
+                <WallDashboardOverlay
+                    onExit={handleToggleKiosk}
+                    onNavigate={(path) => {
+                        handleToggleKiosk();
+                        void navigate({ to: path });
+                    }}
+                />
+            )}
+            <ShortcutsModal
+                open={shortcutsOpen}
+                onOpenChange={setShortcutsOpen}
+                overrides={overrides}
+                onUpdateOverrides={(next) => saveShortcutsMut.mutate(next)}
+            />
+        </div>
+    );
+}

@@ -1,0 +1,180 @@
+<div align="center">
+
+<img src="dashboard/public/logo.svg" alt="Sentinel Crest" width="96" height="96" />
+
+# **SENTINEL**
+
+### **Self-Hosted Household Control Plane, Smart-Home Hub & House Operations Registry**
+
+[![Rust 2024](https://img.shields.io/badge/Rust-Edition_2024-fe8019?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
+[![React 19](https://img.shields.io/badge/React-19_+_TanStack_+_Zustand-83a598?style=flat-square&logo=react&logoColor=1d2021)](dashboard/package.json)
+[![VoidZero](https://img.shields.io/badge/Toolchain-Vite_+_Vitest_+_Oxlint_+_Oxfmt-d3869b?style=flat-square)](dashboard/package.json)
+[![SQLite WAL](https://img.shields.io/badge/Storage-Diesel_+_SQLite_WAL-b8bb26?style=flat-square&logo=sqlite&logoColor=1d2021)](crates/storage)
+[![License](https://img.shields.io/badge/License-Apache_2.0-fabd2f?style=flat-square)](LICENSE)
+
+*Single-binary. Local-first. Zero mandatory clouds. Built to run a real house.*
+
+</div>
+
+---
+
+## What Is Sentinel?
+
+**Sentinel** is a single-binary Rust + React household operating system that brings together live smart-home control, zero-transcode security cameras and doorbell intercoms, local Wi-Fi presence & automations, Apple HomeKit bridging, a relational House Operations Registry, personal dashboards, and an AI/MCP server — designed to feel like a native app on iPhone, iPad, and desktop.
+
+---
+
+## Core Capabilities
+
+| Surface | Highlights |
+| :--- | :--- |
+| **Live Cameras & Full-Featured Doorbells** | Shared per-camera fMP4 live hub (`-c:v copy` H.264 + AAC over WebSocket) feeding Safari's hardware `ManagedMediaSource` / `MediaSource` decoder with dual-lens doorbell support, live audio, Picture-in-Picture, SWR RAM snapshot cache, and interactive timeline scrubbing + Range-streamed MP4 clips. Full **UniFi Protect Doorbell** control: OLED LCD screen messages with countdown timers & broadcast, **Neural TTS (`edge-tts`)** & **live HTTPS microphone two-way talkback** streamed via RTP, in-player intercom bar, speaker volume, scheduled screen/voice timers, and a filterable camera & intercom Event Log. |
+| **Smart Lighting, Climate & Appliances** | Local **Philips Hue** (CLIP v2 HTTPS + SSE) with zero-lag GPU brightness dimmers, color temperature, color scenes, and room groups; 100% local **Ecobee** thermostat control over HomeKit HAP-IP (no Ecobee cloud required); and in-app **Devices** onboarding for **Blueair** air purifiers, **Frigidaire** dehumidifiers, **Smart Life / Tuya**, **LG ThinQ**, **Bosch Home Connect**, and optional **Home Assistant**. |
+| **Local Wi-Fi Presence & Smart Automations** | **UniFi Network** integration with live gateway/AP telemetry, searchable active Wi-Fi client list, topology view, and local **Who's Home** Wi-Fi presence tracking with away grace delays. Includes **One-Tap Smart Home Recipes** (Nighttime Porch Light, Nightly Doorbell Quiet Hours, Doorbell Light Cue, Auto Away, Welcome Home After Sunset), built-in offline **NOAA sunrise/sunset** solar windows, per-device iOS-style **Timers**, and a deterministic rule engine + visual **Flow Studio** with dry-run testing, cooldowns, and loop prevention. |
+| **Winamp-Style Full-Layout Skins** | Go far beyond color palettes: switch between 6 full-layout skins (**Sentinel Studio**, **Winamp Classic 2.9** with 3D hardware bevels & recessed LCD marquee, **Command Deck HUD**, **Floating Studio Dock**, **Field Instrument OP-1**, and **Cyberdeck CRT**). Built-in zero-code **Skin Studio**, `.sentinel-skin.json` & share-code export/import, remote HTTPS community catalog installer, and server `<data_dir>/skins/` drop-in folder — no git push or code edits required. |
+| **Installable PWA, Mobile & Wall View** | Full Progressive Web App (installable on iPhone, iPad, Mac, Android, and desktop with maskable & full-bleed icons, offline fallback shell, automatic update prompts, Face ID passkeys, and opt-in doorbell ring notifications). Guided first-run onboarding wizard, multi-user **People & Settings**, 20+ IDE palettes, and a full-screen **iPad Wall-Tablet View**. |
+| **House Operations Registry** | Relational equipment registry across **Electrical, HVAC, Water, Septic, and Network** systems. Tracks assets, panel circuit directories (two-pole aware), typed verified/likely relationships, full-text indexed PDF manuals, NAS photo resolution with hash provenance, maintenance history & schedules, open verification questions, and lossless repeatable ZIP/JSON imports. |
+| **Apple HomeKit Bridge (Native Rust)** | Pure-Rust HAP-IP bridge exposing non-native devices (such as UniFi Protect cameras, motion sensors, and floodlights) straight into Apple Home while keeping native Matter/HomeKit devices untouched. |
+| **Personal Workspace, RSS, API, CLI & MCP** | Container-responsive personal home dashboard (apps, favorites, weather, notes, smart-home quick controls, live cameras), SSRF-guarded RSS/Atom reader with OPML import/export, canonical REST API + OpenAPI 3.1 contract, scoped revocable agent tokens, real-time WebSocket event bus, and full **Model Context Protocol (MCP)** server (stdio + Streamable HTTP). |
+
+---
+
+## Supported Integrations
+
+| Integration | Transport | Highlights |
+| :--- | :--- | :--- |
+| **UniFi Protect** | Local HTTPS + WebSocket + RTSPS + RTP | Live H.264+AAC video, dual-lens doorbells, timeline & clips, OLED LCD messages, Neural TTS & live mic talkback, chimes, sensors, floodlights |
+| **Philips Hue** | Local CLIP v2 HTTPS + SSE | Instant brightness dimming, color/CT control, rooms, zones, scenes |
+| **Ecobee** | Local HomeKit HAP-IP | Thermostats, target heat/cool temps, HVAC modes, humidity & sensors (zero cloud dependency) |
+| **UniFi Network** | Local Controller API | Gateways, switches, APs, live active Wi-Fi clients, topology, household Wi-Fi presence, and 1-tap **Guest Wi-Fi QR Pass** (toggle SSID & rotate password) |
+| **Apple HomeKit Bridge** | Local HAP-IP + mDNS | Publishes non-HomeKit Sentinel resources into Apple Home |
+| **Blueair & Frigidaire** | Native provider bridge | Air purifiers & dehumidifiers with in-app credential onboarding |
+| **Smart Life / LG ThinQ / Bosch / Home Assistant** | Optional connectors | In-app setup sheets under **Devices → + Add** |
+
+---
+
+## Architecture
+
+```
+sentinel (single Rust binary, embedded React 19 + Tailwind v4 SPA)
+├── crates/core                 Domain model, auth scopes, canonical events & errors
+├── crates/storage              Diesel + bundled SQLite (WAL, mmap, 32 MB cache), ChaCha20-Poly1305 secrets
+├── crates/integrations         Provider traits & local/device adapters (Hue, Ecobee HAP, UniFi Network, Appliances)
+├── crates/integration-protect  UniFi Protect local API, SWR snapshot cache, clips, timeline, LCD & RTP talkback
+├── crates/homekit              Pure-Rust HAP-IP bridge (SRP-6a, Ed25519, mDNS, HKSV pre-buffer)
+├── crates/automation           Deterministic rule engine, offline NOAA solar windows, cooldown & loop prevention
+├── crates/application          Use-case orchestration, House lossless importer, NAS & PDF indexing
+├── crates/runtime              Supervised background tasks, live event bus, presence tracker & snapshot warmer
+├── crates/api                  Axum HTTP/WS/SSE, zero-transcode fMP4 camera hub, Brotli/Gzip, ETag
+├── crates/mcp                  MCP server (stdio + Streamable HTTP) for House & smart-home operations
+├── crates/cli                  Operational CLI (config, OpenAPI export, backups, commands)
+├── crates/server               Binary entrypoint (`sentinel`) wiring runtime, API, HomeKit & CLI
+└── dashboard/                  React 19 + React Compiler + TanStack Router/Query/Table + Base UI
+```
+
+---
+
+## Quickstart (Self-Hosting in 2 Minutes)
+
+> Full walkthrough for Docker, Linux/Proxmox, macOS, Tailscale HTTPS, and iPhone PWA: **[docs/getting-started.md](docs/getting-started.md)**
+
+### Option A: Docker Compose (Recommended)
+
+```bash
+git clone https://github.com/thesandybridge/sentinel.git
+cd sentinel
+docker compose up -d --build
+```
+
+Open `http://<your-server-ip>:8443` — Sentinel walks you through creating your owner account, setting your household city/weather, scanning your LAN for devices, and picking a layout skin.
+
+### Option B: Linux Single Binary + systemd
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo bash
+```
+
+### Option C: Local Development (with Dev Seed)
+
+Prerequisites: Rust `1.88+`, Node.js `22+` & `pnpm`, plus `ffmpeg` for live camera streaming.
+
+```bash
+# 1. Install and build the embedded React dashboard
+pnpm --dir dashboard install
+pnpm --dir dashboard run build
+
+# 2. Launch Sentinel with deterministic seed data
+cargo run -p sentinel-server -- serve --dev-seed
+
+# 3. Open Sentinel
+#    http://127.0.0.1:8443
+```
+
+### Private Remote Access & HTTPS (Tailscale Serve)
+
+For zero-port-forward HTTPS access from iPhone, iPad, or away from home — which also unlocks browser live microphone talkback and iOS **Add to Home Screen** — expose Sentinel privately to your tailnet with Tailscale Serve:
+
+```bash
+# Enable MagicDNS + HTTPS Certificates in your Tailscale Admin DNS settings, then run:
+sudo tailscale serve --bg 8443
+```
+
+Sentinel automatically upgrades live event streams and H.264 camera feeds from `ws://` to `wss://` when opened over `https://<your-host>.ts.net`.
+
+### Verification Suite
+
+```bash
+# Rust formatting, strict clippy, and workspace tests
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Frontend formatting, typecheck, lint, unit tests, and production bundle
+pnpm --dir dashboard run format:check
+pnpm --dir dashboard run typecheck
+pnpm --dir dashboard run lint
+pnpm --dir dashboard run test
+pnpm --dir dashboard run build
+```
+
+---
+
+## CLI & MCP Examples
+
+```bash
+# Validate configuration
+sentinel config validate
+
+# Export OpenAPI 3.1 schema
+sentinel openapi --output dashboard/openapi.json
+
+# Run local MCP stdio server with a scoped agent token
+SENTINEL_AGENT_TOKEN=snt_tok_... sentinel mcp stdio
+
+# List resources or execute a canonical command
+sentinel resources list
+sentinel commands run floodlight.set_state --resource <id> --input '{"on":true,"brightness":80}'
+sentinel commands run camera.set_lcd_message --resource <id> --input '{"text":"Leave packages at door","duration_seconds":1800}'
+
+# Consistent online SQLite backup
+sentinel backup create --output ./backups/
+```
+
+---
+
+## Documentation
+
+- **[Getting Started Guide](docs/getting-started.md)** — 2-minute setup for Docker Compose, Linux/Proxmox, macOS, Tailscale HTTPS & iOS PWA
+- **[Skins & Community Layouts](skins/README.md)** — Zero-code Winamp-style layout schema, CSS slots & community skin catalog
+- [AGENTS.md](AGENTS.md) — Architectural invariants, coding standards & verification workflow
+- [House Operations Registry](docs/house-registry.md) — Schema, NAS media boundary, lossless import & MCP tools
+- [Architecture Decision Records](docs/adr/) — Key design tradeoffs
+- [UniFi Protect Parity Matrix](docs/unifi-protect-parity.md) — Supported Protect features & Apple Home boundaries
+- [Network Requirements](docs/network-requirements.md) — VLANs, mDNS, RTSPS, TLS & reverse proxies
+- [Operations & Deployment](docs/operations.md) — Systemd, Proxmox LXC, containers, backup & restore
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

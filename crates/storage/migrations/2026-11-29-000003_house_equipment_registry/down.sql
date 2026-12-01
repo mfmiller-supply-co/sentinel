@@ -1,0 +1,17 @@
+DROP TABLE IF EXISTS house_observations;
+DROP TABLE IF EXISTS house_verification_questions;
+DROP TABLE IF EXISTS house_maintenance_tasks;
+DROP TABLE IF EXISTS house_maintenance_entries;
+DROP TABLE IF EXISTS house_document_pages;
+DROP TABLE IF EXISTS house_asset_documents;
+DROP TABLE IF EXISTS house_documents;
+DROP TABLE IF EXISTS house_asset_attachments;
+DROP TABLE IF EXISTS house_attachments;
+DROP TABLE IF EXISTS house_relationships;
+DROP TABLE IF EXISTS house_circuits;
+DROP TABLE IF EXISTS house_asset_specifications;
+DROP TABLE IF EXISTS house_assets;
+DROP TABLE IF EXISTS house_import_runs;
+DROP TABLE IF EXISTS house_storage_roots;
+DROP TABLE IF EXISTS house_locations;
+DROP TABLE IF EXISTS house_systems;

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="theme-color" content="#282828" />
+        <title>Sentinel — Offline</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                --bg: #282828;
+                --surface: #32302f;
+                --border: #504945;
+                --fg: #ebdbb2;
+                --muted: #a89984;
+                --accent: #fe8019;
+                --accent-fg: #1d2021;
+            }
+            * {
+                box-sizing: border-box;
+            }
+            html,
+            body {
+                margin: 0;
+                min-height: 100dvh;
+                background: radial-gradient(ellipse 85% 45% at 50% -10%, rgba(254, 128, 25, 0.16), transparent 70%),
+                    var(--bg);
+                color: var(--fg);
+                font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: env(safe-area-inset-top, 20px) 20px env(safe-area-inset-bottom, 20px);
+            }
+            .card {
+                width: 100%;
+                max-width: 380px;
+                background: var(--surface);
+                border: 1px solid var(--border);
+                border-radius: 24px;
+                padding: 28px 24px;
+                text-align: center;
+                box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42);
+            }
+            .crest {
+                width: 68px;
+                height: 68px;
+                margin: 0 auto 16px;
+                display: block;
+            }
+            h1 {
+                margin: 0 0 8px;
+                font-size: 20px;
+                font-weight: 600;
+                letter-spacing: -0.02em;
+            }
+            p {
+                margin: 0 0 22px;
+                font-size: 14px;
+                line-height: 1.5;
+                color: var(--muted);
+            }
+            button {
+                appearance: none;
+                border: 0;
+                border-radius: 14px;
+                background: var(--accent);
+                color: var(--accent-fg);
+                font-size: 15px;
+                font-weight: 600;
+                padding: 13px 20px;
+                width: 100%;
+                cursor: pointer;
+                transition: transform 120ms ease, opacity 120ms ease;
+            }
+            button:active {
+                transform: scale(0.98);
+                opacity: 0.9;
+            }
+            .hint {
+                margin-top: 14px;
+                font-size: 12px;
+                color: var(--muted);
+                opacity: 0.85;
+            }
+        </style>
+    </head>
+    <body>
+        <main class="card">
+            <svg class="crest" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+                <defs>
+                    <linearGradient id="off-accent" x1="24" y1="16" x2="104" y2="112" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#fabd2f" />
+                        <stop offset="52%" stop-color="#fe8019" />
+                        <stop offset="100%" stop-color="#d65d0e" />
+                    </linearGradient>
+                </defs>
+                <path
+                    d="M64 10L108 28V65.5C108 92 89 109.8 64 118C39 109.8 20 92 20 65.5V28L64 10Z"
+                    fill="#282828"
+                    stroke="url(#off-accent)"
+                    stroke-width="6"
+                    stroke-linejoin="round"
+                />
+                <path
+                    d="M44 51L64 38L84 51"
+                    stroke="#ebdbb2"
+                    stroke-width="6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                />
+                <path
+                    d="M84 75L64 88L44 75"
+                    stroke="#ebdbb2"
+                    stroke-opacity="0.72"
+                    stroke-width="6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                />
+                <path d="M64 50L76 63L64 76L52 63L64 50Z" fill="url(#off-accent)" />
+                <circle cx="64" cy="63" r="3.6" fill="#1d2021" />
+            </svg>
+            <h1>Can&rsquo;t reach Sentinel</h1>
+            <p>Your device appears offline or unable to reach your home server right now.</p>
+            <a href="/" id="retry-btn" style="display:block;text-decoration:none;border-radius:14px;background:var(--accent);color:var(--accent-fg);font-size:15px;font-weight:600;padding:13px 20px;width:100%;">Try Again</a>
+            <div class="hint">Make sure you&rsquo;re on home Wi-Fi or connected to Tailscale.</div>
+        </main>
+        <script src="/offline.js"></script>
+    </body>
+</html>

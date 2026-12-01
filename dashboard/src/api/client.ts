@@ -1,0 +1,1298 @@
+import { queryOptions } from "@tanstack/react-query";
+import type { components } from "./generated";
+import type {
+    CameraTimelineEvent,
+    CreateMaintenanceEntryInput,
+    HouseAsset,
+    HouseAssetDetail,
+    HouseAssetSpecification,
+    HouseAttachment,
+    HouseCircuit,
+    HouseDocument,
+    HouseDocumentPageHit,
+    HouseImportRunSummary,
+    HouseMaintenanceEntry,
+    HouseMaintenanceTask,
+    HouseObservation,
+    HouseOverview,
+    HouseRelationship,
+    HouseSearchResult,
+    HouseVerificationQuestion,
+    ResolveQuestionInput,
+    StageImportPreview,
+    UpdateHouseAssetInput,
+    UpdateHouseCircuitInput,
+    UpsertHouseRelationshipInput,
+    UpsertHouseSpecInput,
+    UpsertMaintenanceTaskInput,
+} from "./houseTypes";
+
+export * from "./houseTypes";
+
+export type Resource = components["schemas"]["Resource"];
+export type ResourceKind =
+    | components["schemas"]["ResourceKind"]
+    | "thermostat"
+    | "light"
+    | "light_group"
+    | "appliance"
+    | "outlet"
+    | "network_device";
+export type ResourceHealth = components["schemas"]["ResourceHealth"];
+export type TrustState = components["schemas"]["TrustState"];
+export type AppleHomeMode = components["schemas"]["AppleHomeMode"];
+export type Capability = components["schemas"]["Capability"];
+export type CapabilityKind =
+    | components["schemas"]["CapabilityKind"]
+    | "climate_control"
+    | "color_control"
+    | "color_temp_control"
+    | "scene_activatable"
+    | "appliance_control"
+    | "air_quality_sensing";
+
+export interface DiscoveredNetworkDevice {
+    id: string;
+    provider_key: string;
+    display_name: string;
+    host: string;
+    port: number;
+    manufacturer?: string | null;
+    model?: string | null;
+    protocol: string;
+    mdns_type?: string | null;
+    category: string;
+    setup_flow: string;
+    setup_hint: string;
+    already_configured: boolean;
+    paired_in_homekit?: boolean | null;
+    txt_records: Record<string, string>;
+    first_seen_at: string;
+    last_seen_at: string;
+}
+export type Space = components["schemas"]["Space"];
+export type SpaceKind = components["schemas"]["SpaceKind"];
+export type Relationship = components["schemas"]["Relationship"];
+export type RelationshipKind = components["schemas"]["RelationshipKind"];
+export type IntegrationDescriptor = components["schemas"]["IntegrationDescriptor"];
+export type IntegrationInstance = components["schemas"]["IntegrationInstance"];
+export type CommandDescriptor = components["schemas"]["CommandDescriptor"];
+export type CommandRequest = components["schemas"]["CommandRequest"];
+export type CommandExecution = components["schemas"]["CommandExecution"];
+export type DomainEvent = components["schemas"]["DomainEvent"];
+export type AuditRecord = components["schemas"]["AuditRecordDto"];
+export type AutomationCompareOp = "eq" | "neq" | "gt" | "gte" | "lt" | "lte";
+export type AutomationCondition =
+    | components["schemas"]["AutomationCondition"]
+    | {
+          type: "resource_state_compare";
+          resource_id: string;
+          field: string;
+          op: AutomationCompareOp;
+          value: unknown;
+      };
+export type AutomationDefinition = Omit<components["schemas"]["AutomationDefinition"], "conditions"> & {
+    conditions: AutomationCondition[];
+};
+export type AutomationRun = components["schemas"]["AutomationRun"];
+export type DryRunResult = components["schemas"]["DryRunResult"];
+export type HomeKitStatus = components["schemas"]["HomeKitStatus"];
+export type HomeKitPairing = components["schemas"]["HomeKitPairingDto"];
+export type HomeKitPublished = components["schemas"]["HomeKitPublishedDto"];
+export type AccessTokenSummary = components["schemas"]["AccessTokenSummary"];
+export type CreatedToken = components["schemas"]["CreatedToken"];
+export type PermissionScope = components["schemas"]["PermissionScope"];
+export type SystemDiagnostics = components["schemas"]["SystemDiagnostics"];
+export type SecurityPosture = components["schemas"]["SecurityPosture"];
+export type RuntimeIntrospection = components["schemas"]["RuntimeIntrospection"];
+export type LiveResourceState = components["schemas"]["LiveResourceState"];
+export type RoleBadgeColor = "accent" | "ok" | "info" | "warn" | "neutral";
+
+export type RoleSectionKey =
+    | "home"
+    | "cameras"
+    | "doorbell_messages"
+    | "climate"
+    | "lights"
+    | "appliances"
+    | "automations"
+    | "house"
+    | "network"
+    | "homekit"
+    | "system"
+    | "themes";
+
+export interface AuthSessionInfo {
+    user_id: string;
+    username: string;
+    display_name?: string | null;
+    avatar_data_url?: string | null;
+    csrf_token: string;
+    scopes: PermissionScope[];
+    expires_at: string;
+    role_id: string;
+    role_name: string;
+    role_color: string;
+    allowed_sections: string[];
+    real_role_id: string;
+    real_role_name: string;
+    can_impersonate: boolean;
+    impersonating_role_id?: string | null;
+    impersonating_role_name?: string | null;
+}
+
+export interface AuthStatusResponse {
+    setup_required: boolean;
+    authenticated: boolean;
+    has_passkeys?: boolean;
+    session?: AuthSessionInfo | null;
+}
+
+export interface VapidPublicKeyResponse {
+    public_key: string;
+}
+
+export interface SubscribePushRequest {
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    device_label?: string;
+    notify_doorbell?: boolean;
+    notify_detections?: boolean;
+}
+
+export interface PushSubscriptionSummary {
+    id: string;
+    endpoint: string;
+    device_label: string;
+    notify_doorbell: boolean;
+    notify_detections: boolean;
+    created_at: string;
+    last_used_at?: string | null;
+}
+
+export interface PushDispatchReport {
+    attempted: number;
+    delivered: number;
+    pruned: number;
+}
+
+export interface PasskeySummary {
+    credential_id: string;
+    label: string;
+    transports: string[];
+    created_at: string;
+    last_used_at?: string | null;
+}
+
+export interface PasskeyChallengeResponse {
+    challenge_id: string;
+    options: Record<string, unknown>;
+}
+
+export interface FinishPasskeyRegisterRequest {
+    challenge_id: string;
+    credential_id: string;
+    client_data_json: string;
+    attestation_object: string;
+    label?: string;
+    transports?: string[];
+}
+
+export interface FinishPasskeyLoginRequest {
+    challenge_id: string;
+    credential_id: string;
+    client_data_json: string;
+    authenticator_data: string;
+    signature: string;
+}
+
+export interface UserAccountSummary {
+    id: string;
+    username: string;
+    display_name?: string | null;
+    avatar_data_url?: string | null;
+    role_id: string;
+    role_name: string;
+    role_color: string;
+    created_at: string;
+    updated_at: string;
+    active_sessions: number;
+    is_current_user: boolean;
+}
+
+export interface RoleSummary {
+    id: string;
+    name: string;
+    description: string;
+    color: string;
+    scopes: PermissionScope[];
+    allowed_sections: string[];
+    is_system: boolean;
+    user_count: number;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface SaveRoleRequest {
+    id?: string | null;
+    name: string;
+    description: string;
+    color: RoleBadgeColor;
+    scopes: PermissionScope[];
+    allowed_sections: string[];
+}
+
+export interface UpdateUserProfileRequest {
+    username?: string;
+    display_name?: string;
+    avatar_data_url?: string;
+}
+export type NasBackupMode = "synology_dsm" | "webdav" | "local_mount";
+export interface NasBackupConfigView {
+    configured: boolean;
+    enabled: boolean;
+    mode: NasBackupMode;
+    host_url: string;
+    username: string;
+    has_password: boolean;
+    folder_path: string;
+    accept_invalid_certs: boolean;
+    auto_daily: boolean;
+    keep_backups: number;
+    last_backup_at?: string | null;
+    last_backup_filename?: string | null;
+    last_backup_bytes?: number | null;
+    last_status?: string | null;
+    last_error?: string | null;
+}
+export interface SaveNasBackupRequest {
+    enabled: boolean;
+    mode: NasBackupMode;
+    host_url: string;
+    username: string;
+    password?: string;
+    folder_path: string;
+    accept_invalid_certs: boolean;
+    auto_daily: boolean;
+    keep_backups: number;
+}
+export interface NasBackupTestResult {
+    ok: boolean;
+    message: string;
+    shares: string[];
+}
+export interface NasBackupRunResult {
+    ok: boolean;
+    filename: string;
+    destination: string;
+    size_bytes: number;
+    completed_at: string;
+}
+export type ApiErrorEnvelope = components["schemas"]["ApiErrorEnvelope"];
+export type SubscriptionFilter = components["schemas"]["SubscriptionFilter"];
+export type WsClientMessage = components["schemas"]["WsClientMessage"];
+export type WsServerMessage = components["schemas"]["WsServerMessage"];
+
+// ── Personal Workspace, Launcher, Theme Engine & RSS Types ───────────────────
+
+export type IconRef =
+    | { kind: "catalog"; source: string; slug: string; variant?: string | null }
+    | { kind: "asset"; hash: string }
+    | { kind: "favicon"; site_url: string; cached_hash?: string | null }
+    | { kind: "monogram"; text: string; color?: string | null }
+    | { kind: "emoji"; value: string };
+
+export type AppOpenMode = "new_tab" | "same_tab" | "popup";
+export type HealthCheckKind = "http" | "tcp";
+export type AppHealthState = "unknown" | "online" | "degraded" | "offline";
+
+export interface AppHealthConfig {
+    enabled: boolean;
+    kind: HealthCheckKind;
+    target_url?: string | null;
+    interval_secs: number;
+    timeout_ms: number;
+    expected_status: number;
+    allow_local_lan: boolean;
+}
+
+export interface AppHealthStatus {
+    state: AppHealthState;
+    status_code?: number | null;
+    latency_ms?: number | null;
+    last_checked_at?: string | null;
+    last_ok_at?: string | null;
+    error?: string | null;
+}
+
+export interface AppHealthHistoryPoint {
+    app_id: string;
+    state: AppHealthState;
+    status_code?: number | null;
+    latency_ms?: number | null;
+    error?: string | null;
+    checked_at: string;
+}
+
+export interface LauncherApp {
+    id: string;
+    name: string;
+    description?: string | null;
+    url: string;
+    local_url?: string | null;
+    external_url?: string | null;
+    icon: IconRef;
+    categories: string[];
+    tags: string[];
+    group_name?: string | null;
+    favorite: boolean;
+    open_mode: AppOpenMode;
+    shortcut?: string | null;
+    resource_id?: string | null;
+    health_check?: AppHealthConfig | null;
+    health_status: AppHealthStatus;
+    launch_count: number;
+    last_launched_at?: string | null;
+    archived: boolean;
+    display_order: number;
+    display_prefs: Record<string, unknown>;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface WidgetInstance {
+    id: string;
+    widget_type: string;
+    title?: string | null;
+    schema_version: number;
+    col_span: number;
+    row_span: number;
+    order: number;
+    presentation: "compact" | "medium" | "expanded" | string;
+    config: Record<string, unknown>;
+    mobile_override?: Record<string, unknown> | null;
+}
+
+export interface WorkspaceSection {
+    id: string;
+    title: string;
+    collapsed: boolean;
+    columns: number;
+    order: number;
+    widgets: WidgetInstance[];
+}
+
+export interface Workspace {
+    id: string;
+    name: string;
+    slug: string;
+    icon: IconRef;
+    is_default: boolean;
+    theme_override?: string | null;
+    background: Record<string, unknown>;
+    density: string;
+    schema_version: number;
+    revision: number;
+    display_order: number;
+    sections: WorkspaceSection[];
+    created_at: string;
+    updated_at: string;
+}
+
+export interface CustomThemeRecord {
+    id: string;
+    name: string;
+    schema_version: number;
+    base_mode: string;
+    author?: string | null;
+    license?: string | null;
+    is_favorite: boolean;
+    palette: Record<string, string>;
+    tokens: Record<string, string>;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface CachedAssetRecord {
+    hash: string;
+    source_url?: string | null;
+    mime_type: string;
+    size_bytes: number;
+    etag?: string | null;
+    last_modified?: string | null;
+    created_at: string;
+    last_accessed_at: string;
+}
+
+export interface FeedSubscription {
+    id: string;
+    title: string;
+    feed_url: string;
+    site_url?: string | null;
+    category?: string | null;
+    collection?: string | null;
+    refresh_interval_secs: number;
+    etag?: string | null;
+    last_modified?: string | null;
+    last_fetched_at?: string | null;
+    last_error?: string | null;
+    consecutive_errors: number;
+    unread_count: number;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface FeedArticle {
+    id: string;
+    feed_id: string;
+    guid: string;
+    title: string;
+    url?: string | null;
+    author?: string | null;
+    summary?: string | null;
+    sanitized_html?: string | null;
+    published_at?: string | null;
+    is_read: boolean;
+    is_saved: boolean;
+    created_at: string;
+}
+
+export interface LauncherDiscoverySuggestion {
+    resource_id: string;
+    name: string;
+    kind: string;
+    suggested_url: string;
+    suggested_icon: IconRef;
+    already_registered: boolean;
+}
+
+export interface SentinelConfigBundle {
+    schema_version: number;
+    exported_at: string;
+    workspaces: Workspace[];
+    apps: LauncherApp[];
+    feeds: FeedSubscription[];
+    custom_themes: CustomThemeRecord[];
+    appearance: Record<string, unknown>;
+    shortcuts: Record<string, unknown>;
+}
+
+let csrfToken = "";
+
+export function setCsrfToken(token: string): void {
+    csrfToken = token;
+}
+
+export class SentinelApiError extends Error {
+    public readonly status: number;
+    public readonly code: string;
+    public readonly correlationId: string;
+    public readonly confirmationToken?: string;
+    public readonly reason?: string;
+
+    public constructor(status: number, envelope: Partial<ApiErrorEnvelope>) {
+        super(envelope.message ?? `Request failed with HTTP ${status}`);
+        this.name = "SentinelApiError";
+        this.status = status;
+        this.code = envelope.code ?? "request_failed";
+        this.correlationId = envelope.correlation_id ?? "";
+        this.confirmationToken = envelope.confirmation_token ?? undefined;
+        this.reason = envelope.reason ?? undefined;
+    }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (init.body !== undefined && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+        headers.set("Content-Type", "application/json");
+    }
+    const method = (init.method ?? "GET").toUpperCase();
+    if (csrfToken && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+        headers.set("X-CSRF-Token", csrfToken);
+    }
+
+    const resp = await fetch(path, {
+        ...init,
+        headers,
+        credentials: "same-origin",
+    });
+
+    if (resp.status === 204) {
+        return undefined as T;
+    }
+
+    const text = await resp.text();
+    let parsed: unknown = undefined;
+    if (text) {
+        try {
+            parsed = JSON.parse(text) as unknown;
+        } catch {
+            if (!resp.ok) {
+                throw new SentinelApiError(resp.status, {
+                    code: `http_${resp.status}`,
+                    message: text.slice(0, 260),
+                });
+            }
+            throw new SentinelApiError(resp.status, {
+                code: "invalid_response",
+                message: "Server returned a non-JSON response",
+            });
+        }
+    }
+
+    if (!resp.ok) {
+        throw new SentinelApiError(resp.status, (parsed ?? {}) as Partial<ApiErrorEnvelope>);
+    }
+
+    return parsed as T;
+}
+
+export const api = {
+    authStatus: () => apiFetch<AuthStatusResponse>("/api/v1/auth/status"),
+    authSetup: (username: string, password: string) =>
+        apiFetch<AuthSessionInfo>("/api/v1/auth/setup", {
+            method: "POST",
+            body: JSON.stringify({ username, password }),
+        }),
+    authLogin: (username: string, password: string) =>
+        apiFetch<AuthSessionInfo>("/api/v1/auth/login", {
+            method: "POST",
+            body: JSON.stringify({ username, password }),
+        }),
+    authLogout: () => apiFetch<void>("/api/v1/auth/logout", { method: "POST" }),
+
+    // ── PWA Web Push (RFC 8291/8292) & Face ID / WebAuthn Passkeys ──────────
+    vapidPublicKey: () => apiFetch<VapidPublicKeyResponse>("/api/v1/pwa/vapid-key"),
+    listPushSubscriptions: () => apiFetch<PushSubscriptionSummary[]>("/api/v1/pwa/push/subscriptions"),
+    subscribePush: (payload: SubscribePushRequest) =>
+        apiFetch<PushSubscriptionSummary>("/api/v1/pwa/push/subscribe", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    unsubscribePush: (endpoint: string) =>
+        apiFetch<{ unsubscribed: boolean }>("/api/v1/pwa/push/unsubscribe", {
+            method: "POST",
+            body: JSON.stringify({ endpoint }),
+        }),
+    sendTestPush: () => apiFetch<PushDispatchReport>("/api/v1/pwa/push/test", { method: "POST" }),
+
+    listPasskeys: () => apiFetch<PasskeySummary[]>("/api/v1/auth/passkeys"),
+    startPasskeyRegister: () =>
+        apiFetch<PasskeyChallengeResponse>("/api/v1/auth/passkeys/register/start", {
+            method: "POST",
+        }),
+    finishPasskeyRegister: (payload: FinishPasskeyRegisterRequest) =>
+        apiFetch<PasskeySummary>("/api/v1/auth/passkeys/register/finish", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    deletePasskey: (credentialId: string) =>
+        apiFetch<{ deleted: boolean }>(`/api/v1/auth/passkeys/${encodeURIComponent(credentialId)}`, {
+            method: "DELETE",
+        }),
+    startPasskeyLogin: (username?: string) =>
+        apiFetch<PasskeyChallengeResponse>("/api/v1/auth/passkey/login/start", {
+            method: "POST",
+            body: JSON.stringify({ username: username?.trim() || null }),
+        }),
+    finishPasskeyLogin: (payload: FinishPasskeyLoginRequest) =>
+        apiFetch<AuthSessionInfo>("/api/v1/auth/passkey/login/finish", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+
+    listResources: () => apiFetch<Resource[]>("/api/v1/resources"),
+    getResource: (id: string) => apiFetch<Resource>(`/api/v1/resources/${encodeURIComponent(id)}`),
+    cameraTimeline: (id: string, startMs: number, endMs: number) =>
+        apiFetch<CameraTimelineEvent[]>(
+            `/api/v1/resources/${encodeURIComponent(id)}/timeline?start=${Math.floor(startMs)}&end=${Math.floor(endMs)}`,
+        ),
+    warmCameras: (resource_ids?: string[]) =>
+        apiFetch<{ warming: number }>("/api/v1/cameras/warm", {
+            method: "POST",
+            body: JSON.stringify({ resource_ids: resource_ids ?? [] }),
+        }),
+    updateResourceTrust: (id: string, trust_state: TrustState) =>
+        apiFetch<Resource>(`/api/v1/resources/${encodeURIComponent(id)}/trust`, {
+            method: "POST",
+            body: JSON.stringify({ trust_state }),
+        }),
+
+    listSpaces: () => apiFetch<Space[]>("/api/v1/spaces"),
+    createSpace: (payload: {
+        name: string;
+        kind: SpaceKind;
+        parent_id?: string | null;
+        description?: string | null;
+    }) => apiFetch<Space>("/api/v1/spaces", { method: "POST", body: JSON.stringify(payload) }),
+    listRelationships: () => apiFetch<Relationship[]>("/api/v1/relationships"),
+    createRelationship: (payload: { source_id: string; target_id: string; kind: RelationshipKind }) =>
+        apiFetch<Relationship>("/api/v1/relationships", { method: "POST", body: JSON.stringify(payload) }),
+
+    listIntegrationDescriptors: () => apiFetch<IntegrationDescriptor[]>("/api/v1/integrations/descriptors"),
+    listIntegrations: () => apiFetch<IntegrationInstance[]>("/api/v1/integrations"),
+    createIntegration: (payload: {
+        provider_key: string;
+        name: string;
+        enabled: boolean;
+        config: Record<string, unknown>;
+    }) =>
+        apiFetch<IntegrationInstance>("/api/v1/integrations", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    toggleIntegration: (id: string, enabled: boolean) =>
+        apiFetch<{ id: string; enabled: boolean }>(`/api/v1/integrations/${encodeURIComponent(id)}/toggle`, {
+            method: "POST",
+            body: JSON.stringify({ enabled }),
+        }),
+    deleteIntegration: (id: string) =>
+        apiFetch<void>(`/api/v1/integrations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    restartIntegration: (id: string) =>
+        apiFetch<{ integration_id: string; restarted: boolean }>(
+            `/api/v1/runtime/integrations/${encodeURIComponent(id)}/restart`,
+            { method: "POST" },
+        ),
+
+    listCommands: () => apiFetch<CommandDescriptor[]>("/api/v1/commands"),
+    listCommandExecutions: (limit = 50) =>
+        apiFetch<CommandExecution[]>(`/api/v1/commands/executions?limit=${limit}`),
+    executeCommand: (req: Partial<CommandRequest> & { command_name: string }) =>
+        apiFetch<CommandExecution>("/api/v1/commands/execute", {
+            method: "POST",
+            body: JSON.stringify(req),
+        }),
+    cancelCommand: (id: string) =>
+        apiFetch<{ execution_id: string; cancelled: boolean }>(
+            `/api/v1/commands/${encodeURIComponent(id)}/cancel`,
+            { method: "POST" },
+        ),
+
+    listEvents: (params?: { resource_id?: string; correlation_id?: string; limit?: number }) => {
+        const q = new URLSearchParams();
+        if (params?.resource_id) q.set("resource_id", params.resource_id);
+        if (params?.correlation_id) q.set("correlation_id", params.correlation_id);
+        if (params?.limit) q.set("limit", String(params.limit));
+        const suffix = q.toString() ? `?${q.toString()}` : "";
+        return apiFetch<DomainEvent[]>(`/api/v1/events${suffix}`);
+    },
+    listAudit: (limit = 100) => apiFetch<AuditRecord[]>(`/api/v1/audit?limit=${limit}`),
+
+    listAutomations: () => apiFetch<AutomationDefinition[]>("/api/v1/automations"),
+    saveAutomation: (def: AutomationDefinition) =>
+        apiFetch<AutomationDefinition>("/api/v1/automations", {
+            method: "POST",
+            body: JSON.stringify(def),
+        }),
+    dryRunAutomation: (def: AutomationDefinition) =>
+        apiFetch<DryRunResult>("/api/v1/automations/dry-run", {
+            method: "POST",
+            body: JSON.stringify(def),
+        }),
+    deleteAutomation: (id: string) =>
+        apiFetch<void>(`/api/v1/automations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    listAutomationRuns: (limit = 50) => apiFetch<AutomationRun[]>(`/api/v1/automations/runs?limit=${limit}`),
+
+    homekitStatus: () => apiFetch<HomeKitStatus>("/api/v1/homekit/status"),
+    homekitPairings: () => apiFetch<HomeKitPairing[]>("/api/v1/homekit/pairings"),
+    removeHomekitPairing: (controllerId: string) =>
+        apiFetch<void>(`/api/v1/homekit/pairings/${encodeURIComponent(controllerId)}`, { method: "DELETE" }),
+    homekitPublished: () => apiFetch<HomeKitPublished[]>("/api/v1/homekit/published"),
+
+    listTokens: () => apiFetch<AccessTokenSummary[]>("/api/v1/tokens"),
+    createToken: (payload: {
+        name: string;
+        agent_type: string;
+        scopes: PermissionScope[];
+        expires_in_days?: number | null;
+    }) => apiFetch<CreatedToken>("/api/v1/tokens", { method: "POST", body: JSON.stringify(payload) }),
+    revokeToken: (id: string) =>
+        apiFetch<void>(`/api/v1/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+    impersonateRole: (roleId: string | null) =>
+        apiFetch<AuthSessionInfo>("/api/v1/auth/impersonate", {
+            method: "POST",
+            body: JSON.stringify({ role_id: roleId }),
+        }),
+    updateMyProfile: (payload: UpdateUserProfileRequest) =>
+        apiFetch<AuthSessionInfo>("/api/v1/auth/profile", {
+            method: "PUT",
+            body: JSON.stringify(payload),
+        }),
+
+    listRoles: () => apiFetch<RoleSummary[]>("/api/v1/roles"),
+    createRole: (payload: SaveRoleRequest) =>
+        apiFetch<RoleSummary>("/api/v1/roles", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    updateRole: (id: string, payload: SaveRoleRequest) =>
+        apiFetch<RoleSummary>(`/api/v1/roles/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
+        }),
+    deleteRole: (id: string) =>
+        apiFetch<{ deleted: boolean }>(`/api/v1/roles/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+
+    listUsers: () => apiFetch<UserAccountSummary[]>("/api/v1/users"),
+    createUser: (payload: { username: string; password: string; role_id?: string }) =>
+        apiFetch<UserAccountSummary>("/api/v1/users", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    updateUserRole: (id: string, roleId: string) =>
+        apiFetch<UserAccountSummary>(`/api/v1/users/${encodeURIComponent(id)}/role`, {
+            method: "PUT",
+            body: JSON.stringify({ role_id: roleId }),
+        }),
+    updateUserProfile: (id: string, payload: UpdateUserProfileRequest) =>
+        apiFetch<UserAccountSummary>(`/api/v1/users/${encodeURIComponent(id)}/profile`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
+        }),
+    resetUserPassword: (id: string, password: string) =>
+        apiFetch<{ updated: boolean }>(`/api/v1/users/${encodeURIComponent(id)}/password`, {
+            method: "POST",
+            body: JSON.stringify({ password }),
+        }),
+    revokeUserSessions: (id: string) =>
+        apiFetch<{ revoked: boolean }>(`/api/v1/users/${encodeURIComponent(id)}/revoke-sessions`, {
+            method: "POST",
+        }),
+    deleteUser: (id: string) =>
+        apiFetch<{ deleted: boolean }>(`/api/v1/users/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+
+    systemDiagnostics: () => apiFetch<SystemDiagnostics>("/api/v1/system/diagnostics"),
+    securityPosture: () => apiFetch<SecurityPosture>("/api/v1/security/posture"),
+    runtimeIntrospection: () => apiFetch<RuntimeIntrospection>("/api/v1/runtime/introspection"),
+    listLiveState: () => apiFetch<LiveResourceState[]>("/api/v1/runtime/live-state"),
+    createBackup: () =>
+        apiFetch<{ path: string; size_bytes: number }>("/api/v1/system/backup", { method: "POST" }),
+    getNasBackup: () => apiFetch<NasBackupConfigView>("/api/v1/system/nas-backup"),
+    saveNasBackup: (payload: SaveNasBackupRequest) =>
+        apiFetch<NasBackupConfigView>("/api/v1/system/nas-backup", {
+            method: "PUT",
+            body: JSON.stringify(payload),
+        }),
+    deleteNasBackup: () => apiFetch<{ deleted: boolean }>("/api/v1/system/nas-backup", { method: "DELETE" }),
+    testNasBackup: (payload?: SaveNasBackupRequest) =>
+        apiFetch<NasBackupTestResult>("/api/v1/system/nas-backup/test", {
+            method: "POST",
+            body: payload ? JSON.stringify(payload) : undefined,
+        }),
+    runNasBackupNow: () => apiFetch<NasBackupRunResult>("/api/v1/system/nas-backup/run", { method: "POST" }),
+
+    // ── Personal Workspace & Launcher APIs ───────────────────────────────────
+    listLauncherApps: (includeArchived = false) =>
+        apiFetch<LauncherApp[]>(`/api/v1/launcher/apps${includeArchived ? "?include_archived=true" : ""}`),
+    upsertLauncherApp: (app: LauncherApp) =>
+        apiFetch<LauncherApp>("/api/v1/launcher/apps", {
+            method: "POST",
+            body: JSON.stringify(app),
+        }),
+    deleteLauncherApp: (id: string) =>
+        apiFetch<void>(`/api/v1/launcher/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    reorderLauncherApps: (items: Array<{ id: string; group_name?: string | null; display_order: number }>) =>
+        apiFetch<{ reordered: boolean }>("/api/v1/launcher/apps/reorder", {
+            method: "POST",
+            body: JSON.stringify({ items }),
+        }),
+    recordAppLaunch: (id: string) =>
+        apiFetch<LauncherApp>(`/api/v1/launcher/apps/${encodeURIComponent(id)}/launch`, {
+            method: "POST",
+        }),
+    listAppHealthHistory: (id: string) =>
+        apiFetch<AppHealthHistoryPoint[]>(`/api/v1/launcher/apps/${encodeURIComponent(id)}/health`),
+    checkAppHealthNow: (id: string) =>
+        apiFetch<AppHealthStatus>(`/api/v1/launcher/apps/${encodeURIComponent(id)}/health`, {
+            method: "POST",
+        }),
+    listDiscoverySuggestions: () => apiFetch<LauncherDiscoverySuggestion[]>("/api/v1/launcher/suggestions"),
+
+    // ── Workspaces ───────────────────────────────────────────────────────────
+    listWorkspaces: () => apiFetch<Workspace[]>("/api/v1/workspaces"),
+    getWorkspace: (id: string) => apiFetch<Workspace>(`/api/v1/workspaces/${encodeURIComponent(id)}`),
+    upsertWorkspace: (workspace: Workspace, expectedRevision?: number) =>
+        apiFetch<Workspace>("/api/v1/workspaces", {
+            method: "POST",
+            body: JSON.stringify({
+                ...workspace,
+                expected_revision: expectedRevision ?? null,
+            }),
+        }),
+    deleteWorkspace: (id: string) =>
+        apiFetch<void>(`/api/v1/workspaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+    // ── IDE Themes & Preferences ─────────────────────────────────────────────
+    listCustomThemes: () => apiFetch<CustomThemeRecord[]>("/api/v1/themes"),
+    upsertCustomTheme: (theme: CustomThemeRecord) =>
+        apiFetch<CustomThemeRecord>("/api/v1/themes", {
+            method: "POST",
+            body: JSON.stringify(theme),
+        }),
+    deleteCustomTheme: (id: string) =>
+        apiFetch<void>(`/api/v1/themes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    getPreference: (key: string) =>
+        apiFetch<Record<string, unknown>>(`/api/v1/preferences/${encodeURIComponent(key)}`),
+    putPreference: (key: string, value: unknown) =>
+        apiFetch<{ key: string; value: unknown }>(`/api/v1/preferences/${encodeURIComponent(key)}`, {
+            method: "PUT",
+            body: JSON.stringify({ value }),
+        }),
+
+    // ── Local Content-Addressed Icon & Asset Pipeline ────────────────────────
+    uploadAsset: (mime_type: string, data_base64: string) =>
+        apiFetch<CachedAssetRecord>("/api/v1/assets/upload", {
+            method: "POST",
+            body: JSON.stringify({ mime_type, data_base64 }),
+        }),
+    fetchRemoteIcon: (url: string, allow_local_lan = false) =>
+        apiFetch<CachedAssetRecord>("/api/v1/assets/fetch", {
+            method: "POST",
+            body: JSON.stringify({ url, allow_local_lan }),
+        }),
+
+    // ── Native RSS / Atom Aggregation ────────────────────────────────────────
+    listFeeds: () => apiFetch<FeedSubscription[]>("/api/v1/feeds"),
+    subscribeFeed: (payload: {
+        url: string;
+        title?: string | null;
+        category?: string | null;
+        collection?: string | null;
+        refresh_interval_secs?: number | null;
+    }) =>
+        apiFetch<FeedSubscription>("/api/v1/feeds", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    deleteFeed: (id: string) =>
+        apiFetch<void>(`/api/v1/feeds/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    refreshFeed: (id: string) =>
+        apiFetch<{ feed_id: string; inserted: number }>(`/api/v1/feeds/${encodeURIComponent(id)}/refresh`, {
+            method: "POST",
+        }),
+    refreshAllFeeds: () => apiFetch<{ inserted: number }>("/api/v1/feeds/refresh-all", { method: "POST" }),
+    listFeedArticles: (params?: {
+        feed_id?: string | null;
+        unread_only?: boolean;
+        saved_only?: boolean;
+        q?: string;
+        limit?: number;
+    }) => {
+        const q = new URLSearchParams();
+        if (params?.feed_id) q.set("feed_id", params.feed_id);
+        if (params?.unread_only) q.set("unread_only", "true");
+        if (params?.saved_only) q.set("saved_only", "true");
+        if (params?.q) q.set("q", params.q);
+        if (params?.limit) q.set("limit", String(params.limit));
+        const suffix = q.toString() ? `?${q.toString()}` : "";
+        return apiFetch<FeedArticle[]>(`/api/v1/feeds/articles${suffix}`);
+    },
+    markArticleState: (id: string, patch: { is_read?: boolean; is_saved?: boolean }) =>
+        apiFetch<void>(`/api/v1/feeds/articles/${encodeURIComponent(id)}`, {
+            method: "POST",
+            body: JSON.stringify(patch),
+        }),
+    markAllFeedsRead: (feed_id?: string | null) =>
+        apiFetch<{ marked_read: number }>("/api/v1/feeds/mark-all-read", {
+            method: "POST",
+            body: JSON.stringify({ feed_id: feed_id ?? null }),
+        }),
+    importOpml: (opml_xml: string) =>
+        apiFetch<{ imported_feeds: number }>("/api/v1/feeds/opml", {
+            method: "POST",
+            body: JSON.stringify({ opml_xml }),
+        }),
+
+    // ── Configuration Portability ────────────────────────────────────────────
+    exportConfigBundle: () => apiFetch<SentinelConfigBundle>("/api/v1/config/export"),
+    importConfigBundle: (bundle: SentinelConfigBundle) =>
+        apiFetch<Record<string, number>>("/api/v1/config/import", {
+            method: "POST",
+            body: JSON.stringify(bundle),
+        }),
+    importBrowserBookmarks: (html: string, group_name?: string | null) =>
+        apiFetch<{ imported_bookmarks: number }>("/api/v1/config/import-bookmarks", {
+            method: "POST",
+            body: JSON.stringify({ html, group_name: group_name ?? null }),
+        }),
+
+    // ── House Equipment Registry, Circuits, Manuals & Maintenance ────────────
+    houseOverview: () => apiFetch<HouseOverview>("/api/v1/house/overview"),
+    houseSearch: (q: string) =>
+        apiFetch<HouseSearchResult>(`/api/v1/house/search?q=${encodeURIComponent(q)}`),
+    houseListAssets: (systemId?: string | null) => {
+        const qs = systemId ? `?system=${encodeURIComponent(systemId)}` : "";
+        return apiFetch<HouseAsset[]>(`/api/v1/house/assets${qs}`);
+    },
+    houseGetAssetDetail: (assetId: string) =>
+        apiFetch<HouseAssetDetail>(`/api/v1/house/assets/${encodeURIComponent(assetId)}`),
+    houseUpdateAsset: (assetId: string, input: UpdateHouseAssetInput) =>
+        apiFetch<HouseAsset>(`/api/v1/house/assets/${encodeURIComponent(assetId)}`, {
+            method: "PATCH",
+            body: JSON.stringify(input),
+        }),
+    houseUpsertAssetSpec: (assetId: string, input: UpsertHouseSpecInput) =>
+        apiFetch<HouseAssetSpecification>(
+            `/api/v1/house/assets/${encodeURIComponent(assetId)}/specifications`,
+            {
+                method: "PUT",
+                body: JSON.stringify(input),
+            },
+        ),
+    houseRecordObservation: (
+        assetId: string,
+        input: {
+            metric: string;
+            value: unknown;
+            unit?: string | null;
+            source: string;
+            quality?: string | null;
+            metadata?: Record<string, unknown> | null;
+        },
+    ) =>
+        apiFetch<HouseObservation>(`/api/v1/house/assets/${encodeURIComponent(assetId)}/observations`, {
+            method: "POST",
+            body: JSON.stringify(input),
+        }),
+    houseListCircuits: (panelAssetId?: string | null) => {
+        const qs = panelAssetId ? `?panel_asset_id=${encodeURIComponent(panelAssetId)}` : "";
+        return apiFetch<HouseCircuit[]>(`/api/v1/house/circuits${qs}`);
+    },
+    houseUpdateCircuit: (circuitId: string, input: UpdateHouseCircuitInput) =>
+        apiFetch<HouseCircuit>(`/api/v1/house/circuits/${encodeURIComponent(circuitId)}`, {
+            method: "PATCH",
+            body: JSON.stringify(input),
+        }),
+    houseListRelationships: (assetId?: string | null) => {
+        const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : "";
+        return apiFetch<HouseRelationship[]>(`/api/v1/house/relationships${qs}`);
+    },
+    houseUpsertRelationship: (input: UpsertHouseRelationshipInput) =>
+        apiFetch<HouseRelationship>("/api/v1/house/relationships", {
+            method: "POST",
+            body: JSON.stringify(input),
+        }),
+    houseDeleteRelationship: (id: string) =>
+        apiFetch<{ deleted: string }>(`/api/v1/house/relationships/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    houseListDocuments: () => apiFetch<HouseDocument[]>("/api/v1/house/documents"),
+    houseSearchManualPages: (q: string, documentId?: string | null) => {
+        const params = new URLSearchParams({ q });
+        if (documentId) params.set("document_id", documentId);
+        return apiFetch<HouseDocumentPageHit[]>(`/api/v1/house/documents/search?${params.toString()}`);
+    },
+    houseImportManualUrl: (input: {
+        url: string;
+        title?: string | null;
+        asset_id?: string | null;
+        description?: string | null;
+        document_id?: string | null;
+        download_pdf?: boolean;
+    }) =>
+        apiFetch<HouseDocument>("/api/v1/house/documents/import-url", {
+            method: "POST",
+            body: JSON.stringify(input),
+        }),
+    houseGetDocumentPages: (documentId: string, startPage?: number, endPage?: number) => {
+        const params = new URLSearchParams();
+        if (startPage !== undefined) params.set("start_page", String(startPage));
+        if (endPage !== undefined) params.set("end_page", String(endPage));
+        const qs = params.toString() ? `?${params.toString()}` : "";
+        return apiFetch<{
+            document: HouseDocument;
+            returned_pages: number;
+            pages: Array<{ page_number: number; text_content: string }>;
+            markdown: string;
+        }>(`/api/v1/house/documents/${encodeURIComponent(documentId)}/pages${qs}`);
+    },
+    houseReindexDocument: (documentId: string) =>
+        apiFetch<HouseDocument>(`/api/v1/house/documents/${encodeURIComponent(documentId)}/reindex`, {
+            method: "POST",
+        }),
+    houseDeleteDocument: (documentId: string) =>
+        apiFetch<void>(`/api/v1/house/documents/${encodeURIComponent(documentId)}`, {
+            method: "DELETE",
+        }),
+    houseExportManualsAiIndex: (documentId?: string | null) => {
+        const qs = documentId ? `?document_id=${encodeURIComponent(documentId)}` : "";
+        return apiFetch<{
+            total_documents: number;
+            indexed_documents: number;
+            total_indexed_pages: number;
+            mcp_tools: string[];
+            documents: Array<{
+                id: string;
+                title: string;
+                archive_status: string;
+                extracted_text_status: string;
+                page_count: number | null;
+                indexed_page_count: number;
+                linked_equipment: string[];
+                covered_models: string[];
+                url: string | null;
+            }>;
+            markdown: string;
+        }>(`/api/v1/house/documents/ai-index${qs}`);
+    },
+    houseListAttachments: () => apiFetch<HouseAttachment[]>("/api/v1/house/attachments"),
+    houseResolveAttachment: (
+        attachmentId: string,
+        input: { storage_root_id: string; root_relative_path: string },
+    ) =>
+        apiFetch<HouseAttachment>(`/api/v1/house/attachments/${encodeURIComponent(attachmentId)}/resolve`, {
+            method: "POST",
+            body: JSON.stringify(input),
+        }),
+    houseUploadAttachment: (form: FormData) =>
+        apiFetch<HouseAttachment>("/api/v1/house/attachments/upload", {
+            method: "POST",
+            body: form,
+        }),
+    houseListMaintenanceEntries: (assetId?: string | null) => {
+        const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : "";
+        return apiFetch<HouseMaintenanceEntry[]>(`/api/v1/house/maintenance/entries${qs}`);
+    },
+    houseCreateMaintenanceEntry: (input: CreateMaintenanceEntryInput) =>
+        apiFetch<HouseMaintenanceEntry>("/api/v1/house/maintenance/entries", {
+            method: "POST",
+            body: JSON.stringify(input),
+        }),
+    houseListMaintenanceTasks: (assetId?: string | null) => {
+        const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : "";
+        return apiFetch<HouseMaintenanceTask[]>(`/api/v1/house/maintenance/tasks${qs}`);
+    },
+    houseUpsertMaintenanceTask: (input: UpsertMaintenanceTaskInput) =>
+        apiFetch<HouseMaintenanceTask>("/api/v1/house/maintenance/tasks", {
+            method: "POST",
+            body: JSON.stringify(input),
+        }),
+    houseListQuestions: (params?: { status?: string | null; asset_id?: string | null }) => {
+        const qs = new URLSearchParams();
+        if (params?.status) qs.set("status", params.status);
+        if (params?.asset_id) qs.set("asset_id", params.asset_id);
+        const s = qs.toString();
+        return apiFetch<HouseVerificationQuestion[]>(`/api/v1/house/questions${s ? `?${s}` : ""}`);
+    },
+    houseResolveQuestion: (questionId: string, input: ResolveQuestionInput) =>
+        apiFetch<HouseVerificationQuestion>(
+            `/api/v1/house/questions/${encodeURIComponent(questionId)}/resolve`,
+            {
+                method: "POST",
+                body: JSON.stringify(input),
+            },
+        ),
+    houseListImports: () => apiFetch<HouseImportRunSummary[]>("/api/v1/house/imports"),
+    houseStageImport: (rawJson: string, filename?: string | null) =>
+        apiFetch<StageImportPreview>("/api/v1/house/import/stage", {
+            method: "POST",
+            body: JSON.stringify({ raw_json: rawJson, filename: filename ?? null }),
+        }),
+    houseCommitImport: (importRunId: string) =>
+        apiFetch<HouseImportRunSummary>(`/api/v1/house/import/${encodeURIComponent(importRunId)}/commit`, {
+            method: "POST",
+        }),
+    houseImportZipBundle: (file: File, commit = true) => {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("commit", commit ? "true" : "false");
+        return apiFetch<HouseImportRunSummary>("/api/v1/house/import/bundle", {
+            method: "POST",
+            body: form,
+        });
+    },
+    houseRescanNas: () =>
+        apiFetch<Record<string, unknown>>("/api/v1/house/nas/rescan", {
+            method: "POST",
+        }),
+
+    // ── Intelligent LAN Auto-Discovery & Guided Pairing ──
+    listDiscoveredDevices: () => apiFetch<DiscoveredNetworkDevice[]>("/api/v1/discovery/devices"),
+    triggerDiscoveryScan: () =>
+        apiFetch<DiscoveredNetworkDevice[]>("/api/v1/discovery/scan", {
+            method: "POST",
+        }),
+    pairHapIntegration: (body: {
+        host: string;
+        port: number;
+        setup_code: string;
+        name?: string;
+        provider_key?: string;
+    }) =>
+        apiFetch<IntegrationInstance>("/api/v1/integrations/hap/pair", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    pairHueIntegration: (body: { host: string; name?: string }) =>
+        apiFetch<IntegrationInstance>("/api/v1/integrations/hue/pair", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    connectUniFiNetworkFromProtect: (body?: { name?: string; site?: string }) =>
+        apiFetch<IntegrationInstance>("/api/v1/integrations/unifi-network/from-protect", {
+            method: "POST",
+            body: JSON.stringify(body ?? {}),
+        }),
+    // Winamp-Style Full-Layout Community Skins
+    listCustomSkins: () => apiFetch<unknown[]>("/api/v1/skins"),
+    saveCustomSkin: (skin: unknown) =>
+        apiFetch<unknown>("/api/v1/skins", {
+            method: "POST",
+            body: JSON.stringify(skin),
+        }),
+    deleteCustomSkin: (id: string) =>
+        apiFetch<{ deleted: boolean; id: string }>(`/api/v1/skins/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    importSkinFromUrl: (url: string) =>
+        apiFetch<
+            | { kind: "skin"; source_url: string; skin: unknown }
+            | { kind: "directory"; source_url: string; skins: unknown[] }
+        >("/api/v1/skins/import-url", {
+            method: "POST",
+            body: JSON.stringify({ url }),
+        }),
+};
+
+// ── Shared TanStack Query Option Factories ───────────────────────────────────
+
+export const sentinelQueries = {
+    workspaces: () =>
+        queryOptions({
+            queryKey: ["workspaces"] as const,
+            queryFn: api.listWorkspaces,
+            staleTime: 30_000,
+        }),
+    launcherApps: (includeArchived = false) =>
+        queryOptions({
+            queryKey: ["launcher-apps", includeArchived] as const,
+            queryFn: () => api.listLauncherApps(includeArchived),
+            staleTime: 30_000,
+        }),
+    discoverySuggestions: () =>
+        queryOptions({
+            queryKey: ["launcher-suggestions"] as const,
+            queryFn: api.listDiscoverySuggestions,
+            staleTime: 60_000,
+        }),
+    feeds: () =>
+        queryOptions({
+            queryKey: ["feeds"] as const,
+            queryFn: api.listFeeds,
+            staleTime: 30_000,
+        }),
+    feedArticles: (params: {
+        feed_id?: string | null;
+        unread_only?: boolean;
+        saved_only?: boolean;
+        q?: string;
+        limit?: number;
+    }) =>
+        queryOptions({
+            queryKey: ["feed-articles", params] as const,
+            queryFn: () => api.listFeedArticles(params),
+            staleTime: 20_000,
+        }),
+    resources: () =>
+        queryOptions({
+            queryKey: ["resources"] as const,
+            queryFn: api.listResources,
+            staleTime: 15_000,
+        }),
+    discoveredDevices: () =>
+        queryOptions({
+            queryKey: ["discovered-devices"] as const,
+            queryFn: api.listDiscoveredDevices,
+            staleTime: 20_000,
+        }),
+    commands: () =>
+        queryOptions({
+            queryKey: ["commands"] as const,
+            queryFn: api.listCommands,
+            staleTime: 60_000,
+        }),
+    automations: () =>
+        queryOptions({
+            queryKey: ["automations"] as const,
+            queryFn: api.listAutomations,
+            staleTime: 30_000,
+        }),
+    events: (limit = 40) =>
+        queryOptions({
+            queryKey: ["events"] as const,
+            queryFn: () => api.listEvents({ limit }),
+            staleTime: 15_000,
+        }),
+    runtimeIntrospection: () =>
+        queryOptions({
+            queryKey: ["runtime-introspection"] as const,
+            queryFn: api.runtimeIntrospection,
+            staleTime: 15_000,
+        }),
+    searchEngines: () =>
+        queryOptions({
+            queryKey: ["preference", "search_engines"] as const,
+            queryFn: () => api.getPreference("search_engines"),
+            staleTime: 60_000,
+        }),
+    houseOverview: () =>
+        queryOptions({
+            queryKey: ["house-overview"] as const,
+            queryFn: api.houseOverview,
+            staleTime: 20_000,
+        }),
+    houseAssets: (systemId?: string | null) =>
+        queryOptions({
+            queryKey: ["house-assets", systemId ?? "all"] as const,
+            queryFn: () => api.houseListAssets(systemId),
+            staleTime: 20_000,
+        }),
+    houseAssetDetail: (assetId: string) =>
+        queryOptions({
+            queryKey: ["house-asset", assetId] as const,
+            queryFn: () => api.houseGetAssetDetail(assetId),
+            staleTime: 15_000,
+        }),
+    houseCircuits: (panelAssetId?: string | null) =>
+        queryOptions({
+            queryKey: ["house-circuits", panelAssetId ?? "all"] as const,
+            queryFn: () => api.houseListCircuits(panelAssetId),
+            staleTime: 20_000,
+        }),
+    houseRelationships: (assetId?: string | null) =>
+        queryOptions({
+            queryKey: ["house-relationships", assetId ?? "all"] as const,
+            queryFn: () => api.houseListRelationships(assetId),
+            staleTime: 20_000,
+        }),
+    houseDocuments: () =>
+        queryOptions({
+            queryKey: ["house-documents"] as const,
+            queryFn: api.houseListDocuments,
+            staleTime: 20_000,
+        }),
+    houseMaintenanceEntries: (assetId?: string | null) =>
+        queryOptions({
+            queryKey: ["house-maintenance-entries", assetId ?? "all"] as const,
+            queryFn: () => api.houseListMaintenanceEntries(assetId),
+            staleTime: 20_000,
+        }),
+    houseMaintenanceTasks: (assetId?: string | null) =>
+        queryOptions({
+            queryKey: ["house-maintenance-tasks", assetId ?? "all"] as const,
+            queryFn: () => api.houseListMaintenanceTasks(assetId),
+            staleTime: 20_000,
+        }),
+    houseQuestions: (status?: string | null) =>
+        queryOptions({
+            queryKey: ["house-questions", status ?? "all"] as const,
+            queryFn: () => api.houseListQuestions({ status }),
+            staleTime: 20_000,
+        }),
+};

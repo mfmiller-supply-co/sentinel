@@ -1,0 +1,525 @@
+import {
+    Component,
+    Suspense,
+    lazy,
+    useCallback,
+    useEffect,
+    useMemo,
+    useState,
+    type ComponentType,
+    type ErrorInfo,
+    type ReactNode,
+} from "react";
+import { HotkeysProvider } from "@tanstack/react-hotkeys";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+    Outlet,
+    RouterProvider,
+    createRootRoute,
+    createRoute,
+    createRouter,
+    useRouterState,
+} from "@tanstack/react-router";
+import { api, setCsrfToken, type AuthSessionInfo } from "./api/client";
+import { SentinelWsClient } from "./api/wsClient";
+import { SessionProvider, routeRequirement, useSession } from "./auth/useSession";
+import { AppShell } from "./components/AppShell";
+import { PwaUpdateOverlay } from "./components/PwaManager";
+import { RestrictedAccessScreen } from "./components/RoleInspectionBanner";
+import { BootLoadingScreen, ErrorSurface, NotFoundScreen, RouteSkeleton } from "./components/StateScreens";
+import { AuthPage } from "./pages/AuthPage";
+import { WorkspacePage } from "./pages/WorkspacePage";
+import { saveOfflineAssets, saveOfflineCircuits, saveOfflineDocuments } from "./pwa/offlineVault";
+import { usePwa } from "./pwa/usePwa";
+import { ThemeProvider } from "./theme/useTheme";
+
+const CHUNK_RELOAD_KEY = "sentinel.chunk-reload.v1";
+
+function triggerSingleChunkReload(): boolean {
+    if (typeof window === "undefined") return false;
+    try {
+        const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? "0");
+        if (Date.now() - last < 15_000) {
+            return false;
+        }
+        window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+    } catch {
+        // ignore storage errors
+    }
+    window.location.reload();
+    return true;
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("vite:preloadError", (event) => {
+        event.preventDefault();
+        triggerSingleChunkReload();
+    });
+}
+
+function lazyRoute<T extends ComponentType<any>>(loader: () => Promise<{ default: T }>) {
+    return lazy(() =>
+        loader().catch((err) => {
+            if (triggerSingleChunkReload()) {
+                return new Promise<{ default: T }>(() => {});
+            }
+            throw err;
+        }),
+    );
+}
+
+// Route-level code splitting with automatic stale-chunk recovery across deploys
+const LauncherAppsPage = lazyRoute(() =>
+    import("./pages/LauncherAppsPage").then((m) => ({ default: m.LauncherAppsPage })),
+);
+const ReaderPage = lazyRoute(() => import("./pages/ReaderPage").then((m) => ({ default: m.ReaderPage })));
+const ThemesPage = lazyRoute(() => import("./pages/ThemesPage").then((m) => ({ default: m.ThemesPage })));
+const OverviewPage = lazyRoute(() =>
+    import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
+);
+const ResourcesPage = lazyRoute(() =>
+    import("./pages/ResourcesPage").then((m) => ({ default: m.ResourcesPage })),
+);
+const ResourceDetailPage = lazyRoute(() =>
+    import("./pages/ResourceDetailPage").then((m) => ({ default: m.ResourceDetailPage })),
+);
+const SpacesPage = lazyRoute(() => import("./pages/SpacesPage").then((m) => ({ default: m.SpacesPage })));
+const SecurityPage = lazyRoute(() =>
+    import("./pages/SecurityPage").then((m) => ({ default: m.SecurityPage })),
+);
+const ClimatePage = lazyRoute(() => import("./pages/ClimatePage").then((m) => ({ default: m.ClimatePage })));
+const LightsPage = lazyRoute(() => import("./pages/LightsPage").then((m) => ({ default: m.LightsPage })));
+const AppliancesPage = lazyRoute(() =>
+    import("./pages/AppliancesPage").then((m) => ({ default: m.AppliancesPage })),
+);
+const NetworkPage = lazyRoute(() => import("./pages/NetworkPage").then((m) => ({ default: m.NetworkPage })));
+const ActivityPage = lazyRoute(() =>
+    import("./pages/ActivityPage").then((m) => ({ default: m.ActivityPage })),
+);
+const IntegrationsPage = lazyRoute(() =>
+    import("./pages/IntegrationsPage").then((m) => ({ default: m.IntegrationsPage })),
+);
+const HomeKitPage = lazyRoute(() => import("./pages/HomeKitPage").then((m) => ({ default: m.HomeKitPage })));
+const AutomationsPage = lazyRoute(() =>
+    import("./pages/AutomationsPage").then((m) => ({ default: m.AutomationsPage })),
+);
+const RuntimePage = lazyRoute(() => import("./pages/RuntimePage").then((m) => ({ default: m.RuntimePage })));
+const TrustPage = lazyRoute(() => import("./pages/TrustPage").then((m) => ({ default: m.TrustPage })));
+const AiApiPage = lazyRoute(() => import("./pages/AiApiPage").then((m) => ({ default: m.AiApiPage })));
+const SystemPage = lazyRoute(() => import("./pages/SystemPage").then((m) => ({ default: m.SystemPage })));
+const LabPage = lazyRoute(() => import("./pages/LabPage").then((m) => ({ default: m.LabPage })));
+const HouseOverviewPage = lazyRoute(() =>
+    import("./pages/HouseOverviewPage").then((m) => ({ default: m.HouseOverviewPage })),
+);
+const HouseAssetDetailPage = lazyRoute(() =>
+    import("./pages/HouseAssetDetailPage").then((m) => ({ default: m.HouseAssetDetailPage })),
+);
+const HouseElectricalPage = lazyRoute(() =>
+    import("./pages/HouseElectricalPage").then((m) => ({ default: m.HouseElectricalPage })),
+);
+const HouseRelationshipsPage = lazyRoute(() =>
+    import("./pages/HouseRelationshipsPage").then((m) => ({ default: m.HouseRelationshipsPage })),
+);
+const HouseManualsPage = lazyRoute(() =>
+    import("./pages/HouseManualsPage").then((m) => ({ default: m.HouseManualsPage })),
+);
+
+class RouteErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+    public constructor(props: { children: ReactNode }) {
+        super(props);
+        this.state = { error: null };
+    }
+
+    public static getDerivedStateFromError(error: Error): { error: Error } {
+        return { error };
+    }
+
+    public componentDidCatch(error: Error, info: ErrorInfo): void {
+        console.error("Sentinel route error:", error, info);
+    }
+
+    public render(): ReactNode {
+        if (this.state.error) {
+            return (
+                <ErrorSurface
+                    kind="surface"
+                    error={this.state.error}
+                    onRetry={() => this.setState({ error: null })}
+                    onGoHome={() => {
+                        this.setState({ error: null });
+                        window.location.assign("/");
+                    }}
+                />
+            );
+        }
+        return this.props.children;
+    }
+}
+
+const queryClient = new QueryClient({
+    defaultOptions: {
+        queries: {
+            staleTime: 15_000,
+            retry: 1,
+            refetchOnWindowFocus: false,
+        },
+    },
+});
+
+const wsClient = new SentinelWsClient(queryClient);
+
+function AuthenticatedShell({ onLogout }: { onLogout: () => void }) {
+    const { session, canAccessPath } = useSession();
+    const pathname = useRouterState({ select: (s) => s.location.pathname });
+
+    useEffect(() => {
+        wsClient.connect();
+        const unsub = wsClient.subscribe("dashboard-primary", {
+            resource_ids: [],
+            capabilities: [],
+            integration_ids: [],
+            event_types: [],
+            space_ids: [],
+            include_runtime_health: true,
+            include_command_progress: true,
+            include_automations: true,
+        });
+        return () => {
+            unsub();
+            wsClient.disconnect();
+        };
+    }, []);
+
+    const allowed = canAccessPath(pathname);
+    const req = routeRequirement(pathname);
+
+    return (
+        <AppShell session={session} wsClient={wsClient} onLogout={onLogout}>
+            <RouteErrorBoundary>
+                {allowed ? (
+                    <Suspense fallback={<RouteSkeleton />}>
+                        <Outlet />
+                    </Suspense>
+                ) : (
+                    <RestrictedAccessScreen areaLabel={req.label} requiredScope={req.scope} />
+                )}
+            </RouteErrorBoundary>
+        </AppShell>
+    );
+}
+
+function buildRouter(onLogout: () => void) {
+    const rootRoute = createRootRoute({
+        component: () => <AuthenticatedShell onLogout={onLogout} />,
+    });
+
+    const workspaceRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/",
+        validateSearch: (search: Record<string, unknown>): { ws?: string } => ({
+            ws: typeof search.ws === "string" ? search.ws : undefined,
+        }),
+        component: WorkspacePage,
+    });
+    const appsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/apps",
+        component: LauncherAppsPage,
+    });
+    const readerRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/reader",
+        component: ReaderPage,
+    });
+    const themesRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/themes",
+        component: ThemesPage,
+    });
+    const overviewRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/overview",
+        component: OverviewPage,
+    });
+    const resourcesRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/resources",
+        component: ResourcesPage,
+    });
+    const resourceDetailRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/resources/$resourceId",
+        component: () => {
+            const { resourceId } = resourceDetailRoute.useParams();
+            return <ResourceDetailPage resourceId={resourceId} />;
+        },
+    });
+    const spacesRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/spaces",
+        component: SpacesPage,
+    });
+    const securityRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/security",
+        component: SecurityPage,
+    });
+    const climateRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/climate",
+        component: ClimatePage,
+    });
+    const lightsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/lights",
+        component: LightsPage,
+    });
+    const appliancesRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/appliances",
+        component: AppliancesPage,
+    });
+    const networkRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/network",
+        component: NetworkPage,
+    });
+    const activityRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/activity",
+        component: ActivityPage,
+    });
+    const integrationsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/integrations",
+        component: IntegrationsPage,
+    });
+    const homekitRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/homekit",
+        component: HomeKitPage,
+    });
+    const automationsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/automations",
+        component: AutomationsPage,
+    });
+    const runtimeRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/runtime",
+        component: RuntimePage,
+    });
+    const trustRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/trust",
+        component: TrustPage,
+    });
+    const aiApiRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/ai-api",
+        component: AiApiPage,
+    });
+    const systemRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/system",
+        component: SystemPage,
+    });
+    const houseRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/house",
+        component: HouseOverviewPage,
+    });
+    const houseAssetDetailRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/house/assets/$assetId",
+        component: () => {
+            const { assetId } = houseAssetDetailRoute.useParams();
+            return <HouseAssetDetailPage assetId={assetId} />;
+        },
+    });
+    const houseElectricalRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/house/electrical",
+        component: HouseElectricalPage,
+    });
+    const houseRelationshipsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/house/relationships",
+        component: HouseRelationshipsPage,
+    });
+    const houseManualsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/house/manuals",
+        component: HouseManualsPage,
+    });
+    const labRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/lab",
+        component: LabPage,
+    });
+
+    const children = [
+        workspaceRoute,
+        appsRoute,
+        readerRoute,
+        themesRoute,
+        houseRoute,
+        houseAssetDetailRoute,
+        houseElectricalRoute,
+        houseRelationshipsRoute,
+        houseManualsRoute,
+        overviewRoute,
+        resourcesRoute,
+        resourceDetailRoute,
+        spacesRoute,
+        securityRoute,
+        climateRoute,
+        lightsRoute,
+        appliancesRoute,
+        networkRoute,
+        activityRoute,
+        integrationsRoute,
+        homekitRoute,
+        automationsRoute,
+        runtimeRoute,
+        trustRoute,
+        aiApiRoute,
+        systemRoute,
+        ...(import.meta.env.DEV ? [labRoute] : []),
+    ];
+
+    return createRouter({
+        routeTree: rootRoute.addChildren(children),
+        defaultPreload: "intent",
+        defaultPendingComponent: RouteSkeleton,
+        defaultNotFoundComponent: NotFoundScreen,
+        defaultErrorComponent: ({ error, reset }) => (
+            <ErrorSurface
+                kind="surface"
+                error={error}
+                onRetry={reset}
+                onGoHome={() => window.location.assign("/")}
+            />
+        ),
+    });
+}
+
+function SentinelBootstrap() {
+    const [manualSession, setManualSession] = useState<AuthSessionInfo | null>(null);
+    const pwa = usePwa();
+
+    const {
+        data: authStatus,
+        isLoading,
+        isError,
+        error,
+        refetch,
+    } = useQuery({
+        queryKey: ["auth-status"],
+        queryFn: api.authStatus,
+        retry: false,
+    });
+
+    const activeSession = manualSession ?? authStatus?.session ?? null;
+
+    // Smoothly dissolve the frame-0 branded Sentinel launch splash once auth settles & React has painted
+    useEffect(() => {
+        if (isLoading || pwa.isApplyingUpdate) return;
+        const splash = document.getElementById("sentinel-splash");
+        if (!splash) return;
+        const elapsed = typeof performance !== "undefined" ? performance.now() : 400;
+        const minHoldMs = Math.max(0, 360 - elapsed);
+        let removeTimer: number | null = null;
+        let raf1 = 0;
+        let raf2 = 0;
+        const fadeTimer = window.setTimeout(() => {
+            raf1 = window.requestAnimationFrame(() => {
+                raf2 = window.requestAnimationFrame(() => {
+                    splash.dataset.state = "hidden";
+                    removeTimer = window.setTimeout(() => {
+                        splash.remove();
+                    }, 340);
+                });
+            });
+        }, minHoldMs);
+        return () => {
+            window.clearTimeout(fadeTimer);
+            if (raf1) window.cancelAnimationFrame(raf1);
+            if (raf2) window.cancelAnimationFrame(raf2);
+            if (removeTimer !== null) {
+                window.clearTimeout(removeTimer);
+            }
+        };
+    }, [isLoading, pwa.isApplyingUpdate]);
+
+    useEffect(() => {
+        if (activeSession) {
+            setCsrfToken(activeSession.csrf_token);
+        }
+    }, [activeSession]);
+
+    // Quietly refresh the local Offline Emergency & Breaker Vault once signed in and online
+    useEffect(() => {
+        if (!activeSession || !pwa.isOnline) return;
+        const timer = window.setTimeout(() => {
+            void Promise.allSettled([
+                api.houseListCircuits(null).then((rows) => saveOfflineCircuits(rows)),
+                api.houseListAssets(null).then((rows) => saveOfflineAssets(rows)),
+                api.houseListDocuments().then((rows) => saveOfflineDocuments(rows)),
+            ]);
+        }, 2500);
+        return () => window.clearTimeout(timer);
+    }, [activeSession, pwa.isOnline]);
+
+    const handleLogout = useCallback(() => {
+        void api.authLogout().finally(() => {
+            setCsrfToken("");
+            setManualSession(null);
+            queryClient.clear();
+            if ("caches" in window) {
+                void caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))));
+            }
+            void refetch();
+        });
+    }, [refetch]);
+
+    const router = useMemo(() => buildRouter(handleLogout), [handleLogout]);
+
+    return (
+        <ThemeProvider authenticated={Boolean(activeSession)} userId={activeSession?.user_id ?? null}>
+            <PwaUpdateOverlay />
+            {isLoading ? (
+                <BootLoadingScreen />
+            ) : isError && !activeSession ? (
+                <ErrorSurface
+                    kind="offline"
+                    fullScreen
+                    error={error}
+                    onRetry={() => {
+                        void refetch();
+                    }}
+                />
+            ) : !activeSession ? (
+                <AuthPage
+                    setupRequired={Boolean(authStatus?.setup_required)}
+                    hasPasskeys={Boolean(authStatus?.has_passkeys)}
+                    onAuthenticated={(sess) => setManualSession(sess)}
+                />
+            ) : (
+                <SessionProvider session={activeSession} onSessionChange={setManualSession}>
+                    <RouterProvider router={router} />
+                </SessionProvider>
+            )}
+        </ThemeProvider>
+    );
+}
+
+export function App() {
+    return (
+        <QueryClientProvider client={queryClient}>
+            <HotkeysProvider>
+                <SentinelBootstrap />
+            </HotkeysProvider>
+        </QueryClientProvider>
+    );
+}

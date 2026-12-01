@@ -1,0 +1,1121 @@
+//! First-class native Philips Hue Bridge API v2 provider (100% local LAN + real-time SSE).
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use sentinel_core::{
+    AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
+    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
+    ResourceKind,
+};
+
+use crate::contract::{
+    DiscoveredResource, IntegrationError, IntegrationProvider, IntegrationResult,
+    ProviderCommandResult, ProviderEvent,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HueConfig {
+    host: String,
+    api_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HuePairingResult {
+    pub host: String,
+    pub api_key: String,
+    pub client_key: Option<String>,
+}
+
+fn build_hue_client() -> IntegrationResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))
+}
+
+fn normalize_bridge_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Performs 1-tap Philips Hue Bridge Link-Button pairing (`POST https://{host}/api`).
+pub async fn pair_hue_bridge(host: &str) -> IntegrationResult<HuePairingResult> {
+    let clean_host = normalize_bridge_host(host);
+    if clean_host.is_empty() {
+        return Err(IntegrationError::InvalidConfig(
+            "Hue Bridge IP/hostname is required".into(),
+        ));
+    }
+    let client = build_hue_client()?;
+    let resp = client
+        .post(format!("https://{clean_host}/api"))
+        .json(&json!({
+            "devicetype": "sentinel#control-plane",
+            "generateclientkey": true
+        }))
+        .send()
+        .await
+        .map_err(|e| {
+            IntegrationError::ConnectionFailed(format!(
+                "Cannot reach Hue Bridge at {clean_host}: {e}"
+            ))
+        })?;
+
+    let items: Vec<Value> = resp
+        .json()
+        .await
+        .map_err(|e| IntegrationError::Upstream(format!("Invalid Hue pairing response: {e}")))?;
+
+    for item in items {
+        if let Some(success) = item.get("success")
+            && let Some(username) = success.get("username").and_then(Value::as_str)
+        {
+            return Ok(HuePairingResult {
+                host: clean_host,
+                api_key: username.to_string(),
+                client_key: success
+                    .get("clientkey")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            });
+        }
+        if let Some(err) = item.get("error") {
+            let code = err.get("type").and_then(Value::as_i64).unwrap_or(0);
+            if code == 101 {
+                return Err(IntegrationError::AuthFailed(
+                    "Link button not pressed yet — press the physical round button on top of your Philips Hue Bridge, then tap Pair within 30 seconds.".into(),
+                ));
+            }
+            let desc = err
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("Hue pairing rejected");
+            return Err(IntegrationError::AuthFailed(desc.to_string()));
+        }
+    }
+
+    Err(IntegrationError::Upstream(
+        "Unexpected empty response from Hue Bridge".into(),
+    ))
+}
+
+/// Converts HSV hue (0..360) and saturation (0..100) into CIE 1931 xy color coordinates for Hue v2.
+fn hsv_to_cie_xy(hue_deg: f64, sat_pct: f64) -> (f64, f64) {
+    let h = (hue_deg.rem_euclid(360.0)) / 60.0;
+    let s = (sat_pct / 100.0).clamp(0.0, 1.0);
+    let c = s;
+    let x_c = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let m = 1.0 - c;
+    let (r1, g1, b1) = match h as u32 {
+        0 => (c, x_c, 0.0),
+        1 => (x_c, c, 0.0),
+        2 => (0.0, c, x_c),
+        3 => (0.0, x_c, c),
+        4 => (x_c, 0.0, c),
+        _ => (c, 0.0, x_c),
+    };
+    let gamma = |v: f64| {
+        if v > 0.04045 {
+            ((v + 0.055) / 1.055).powf(2.4)
+        } else {
+            v / 12.92
+        }
+    };
+    let r = gamma(r1 + m);
+    let g = gamma(g1 + m);
+    let b = gamma(b1 + m);
+    let big_x = r * 0.664511 + g * 0.154324 + b * 0.162028;
+    let big_y = r * 0.283881 + g * 0.668433 + b * 0.047685;
+    let big_z = r * 0.000088 + g * 0.072310 + b * 0.986039;
+    let sum = big_x + big_y + big_z;
+    if sum <= 1e-6 {
+        (0.3127, 0.3290)
+    } else {
+        (
+            ((big_x / sum) * 10000.0).round() / 10000.0,
+            ((big_y / sum) * 10000.0).round() / 10000.0,
+        )
+    }
+}
+
+/// Converts CIE 1931 xy coordinates into a display sRGB `#rrggbb` hex swatch.
+fn cie_xy_to_hex(x: f64, y: f64) -> String {
+    let y_safe = y.max(0.001);
+    let big_y = 1.0;
+    let big_x = (big_y / y_safe) * x;
+    let big_z = (big_y / y_safe) * (1.0 - x - y_safe).max(0.0);
+
+    let r_lin = big_x * 1.656492 - big_y * 0.354851 - big_z * 0.255038;
+    let g_lin = -big_x * 0.707196 + big_y * 1.655397 + big_z * 0.036152;
+    let b_lin = big_x * 0.051713 - big_y * 0.121364 + big_z * 1.011530;
+
+    let max_c = r_lin.max(g_lin).max(b_lin).max(1.0);
+    let to_srgb = |c: f64| -> u8 {
+        let v = (c / max_c).clamp(0.0, 1.0);
+        let g = if v <= 0.0031308 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (g.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        to_srgb(r_lin),
+        to_srgb(g_lin),
+        to_srgb(b_lin)
+    )
+}
+
+/// Approximates a color temperature in mirek (153..500) to a warm/cool `#rrggbb` hex swatch.
+fn mirek_to_hex(mirek: i64) -> String {
+    let k = (1_000_000 / mirek.clamp(153, 500)) as f64;
+    if k <= 2300.0 {
+        "#ff9b42".into()
+    } else if k <= 2900.0 {
+        "#ffbe73".into()
+    } else if k <= 3800.0 {
+        "#ffdfb0".into()
+    } else if k <= 4800.0 {
+        "#fff3dc".into()
+    } else {
+        "#dceeff".into()
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct PhilipsHueProvider;
+
+impl PhilipsHueProvider {
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+
+    async fn get_v2(
+        client: &reqwest::Client,
+        host: &str,
+        api_key: &str,
+        resource: &str,
+    ) -> IntegrationResult<Vec<Value>> {
+        let url = format!("https://{host}/clip/v2/resource/{resource}");
+        let resp = client
+            .get(&url)
+            .header("hue-application-key", api_key)
+            .send()
+            .await
+            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+        if resp.status().as_u16() == 403 || resp.status().as_u16() == 401 {
+            return Err(IntegrationError::AuthFailed(
+                "Hue Bridge rejected application key — re-pair with Link button".into(),
+            ));
+        }
+        if !resp.status().is_success() {
+            return Err(IntegrationError::Upstream(format!(
+                "Hue v2 GET /{resource} returned HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| IntegrationError::Upstream(e.to_string()))?;
+        Ok(body
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+#[async_trait]
+impl IntegrationProvider for PhilipsHueProvider {
+    fn descriptor(&self) -> IntegrationDescriptor {
+        IntegrationDescriptor {
+            provider_key: "philips_hue".into(),
+            display_name: "Philips Hue Bridge (Local v2)".into(),
+            description: "100% local Philips Hue Bridge CLIP API v2 integration with 1-tap Link button pairing, real-time SSE state updates, rooms, scenes, color & color-temperature control.".into(),
+            config_schema: json!({
+                "type": "object",
+                "required": ["host", "api_key"],
+                "properties": {
+                    "host": {"type": "string", "title": "Hue Bridge IP"},
+                    "api_key": {"type": "string", "format": "password", "title": "Hue Application Key (auto-filled by Link Button Pair)"}
+                }
+            }),
+            supported_capabilities: vec![
+                CapabilityKind::Switchable,
+                CapabilityKind::Dimmable,
+                CapabilityKind::ColorControl,
+                CapabilityKind::ColorTempControl,
+                CapabilityKind::SceneActivatable,
+                CapabilityKind::MotionSensing,
+                CapabilityKind::TemperatureSensing,
+            ],
+            available_commands: vec![
+                "switch.set_state".into(),
+                "light.set_brightness".into(),
+                "light.set_color".into(),
+                "light.set_color_temp".into(),
+                "scene.activate".into(),
+            ],
+            native_apple_home_compatibility: NativeAppleHomeSupport::Full,
+            capabilities_exposed_by_sentinel: vec![
+                "Individual lights, rooms & zones".into(),
+                "Smooth brightness, color temperature (K), and full RGB/CIE color".into(),
+                "1-tap Hue scene activation".into(),
+                "Real-time Server-Sent Events (/eventstream/clip/v2)".into(),
+            ],
+            capabilities_published_to_apple_home: vec![
+                "Hue Bridge already exposes native Apple Home & Matter directly".into(),
+            ],
+            vendor_app_dependencies: vec![
+                "None for daily operation (100% local LAN). Use Hue app only for initial Zigbee bulb adoption.".into(),
+            ],
+            execution_locality: ExecutionLocality::FullyLocal,
+            parity_and_limitations: vec![
+                "Communicates directly with the Hue Bridge over local HTTPS CLIP v2 with zero cloud roundtrips.".into(),
+            ],
+            network_requirements: vec![
+                NetworkRequirement {
+                    direction: "inbound".into(),
+                    protocol: "UDP".into(),
+                    port: "5353".into(),
+                    multicast: true,
+                    target: "LAN (_hue._tcp.local.)".into(),
+                    purpose: "Automatic mDNS discovery of Philips Hue Bridges".into(),
+                },
+                NetworkRequirement {
+                    direction: "outbound".into(),
+                    protocol: "TCP".into(),
+                    port: "443".into(),
+                    multicast: false,
+                    target: "Philips Hue Bridge LAN IP".into(),
+                    purpose: "Local CLIP v2 REST control and SSE eventstream".into(),
+                },
+            ],
+        }
+    }
+
+    fn validate_config(&self, config: &Value) -> IntegrationResult<()> {
+        let cfg: HueConfig = serde_json::from_value(config.clone())
+            .map_err(|e| IntegrationError::InvalidConfig(e.to_string()))?;
+        if normalize_bridge_host(&cfg.host).is_empty() || cfg.api_key.trim().is_empty() {
+            return Err(IntegrationError::InvalidConfig(
+                "Hue Bridge host and api_key are required (use Pair with Link Button)".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn discover_and_sync(
+        &self,
+        _instance_id: IntegrationInstanceId,
+        config: &Value,
+    ) -> IntegrationResult<Vec<DiscoveredResource>> {
+        let cfg: HueConfig = serde_json::from_value(config.clone())
+            .map_err(|e| IntegrationError::InvalidConfig(e.to_string()))?;
+        let host = normalize_bridge_host(&cfg.host);
+        let client = build_hue_client()?;
+
+        let lights = Self::get_v2(&client, &host, &cfg.api_key, "light").await?;
+        let rooms = Self::get_v2(&client, &host, &cfg.api_key, "room")
+            .await
+            .unwrap_or_default();
+        let zones = Self::get_v2(&client, &host, &cfg.api_key, "zone")
+            .await
+            .unwrap_or_default();
+        let grouped_lights = Self::get_v2(&client, &host, &cfg.api_key, "grouped_light")
+            .await
+            .unwrap_or_default();
+        let scenes = Self::get_v2(&client, &host, &cfg.api_key, "scene")
+            .await
+            .unwrap_or_default();
+        let devices = Self::get_v2(&client, &host, &cfg.api_key, "device")
+            .await
+            .unwrap_or_default();
+        let zigbee_conns = Self::get_v2(&client, &host, &cfg.api_key, "zigbee_connectivity")
+            .await
+            .unwrap_or_default();
+
+        // Map owning device_id -> zigbee_connectivity status ("connected", "connectivity_issue", "disconnected", ...)
+        let mut device_zigbee_status: BTreeMap<String, String> = BTreeMap::new();
+        for zc in &zigbee_conns {
+            if let (Some(owner), Some(status)) = (
+                zc.pointer("/owner/rid").and_then(Value::as_str),
+                zc.get("status").and_then(Value::as_str),
+            ) {
+                device_zigbee_status.insert(owner.to_string(), status.to_string());
+            }
+        }
+
+        // Map device_id -> (model, product_name)
+        let mut device_info: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+        for d in &devices {
+            if let Some(id) = d.get("id").and_then(Value::as_str) {
+                let model = d
+                    .pointer("/product_data/product_name")
+                    .and_then(Value::as_str)
+                    .or_else(|| d.pointer("/product_data/model_id").and_then(Value::as_str))
+                    .map(str::to_string);
+                let fw = d
+                    .pointer("/product_data/software_version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                device_info.insert(id.to_string(), (model, fw));
+            }
+        }
+
+        // Map grouped_light_id -> grouped_light JSON
+        let mut gl_map: BTreeMap<String, &Value> = BTreeMap::new();
+        for gl in &grouped_lights {
+            if let Some(id) = gl.get("id").and_then(Value::as_str) {
+                gl_map.insert(id.to_string(), gl);
+            }
+        }
+
+        // Map group_id (room or zone id) -> Vec<{id, name, colors}> and active scene_id
+        let mut scenes_by_group: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut active_scene_by_group: BTreeMap<String, String> = BTreeMap::new();
+        for sc in &scenes {
+            if let (Some(sid), Some(gid), Some(sname)) = (
+                sc.get("id").and_then(Value::as_str),
+                sc.pointer("/group/rid").and_then(Value::as_str),
+                sc.pointer("/metadata/name").and_then(Value::as_str),
+            ) {
+                if let Some(active_state) = sc.pointer("/status/active").and_then(Value::as_str)
+                    && (active_state == "static" || active_state == "dynamic_palette")
+                {
+                    active_scene_by_group.insert(gid.to_string(), sid.to_string());
+                }
+                let mut palette_hex: Vec<String> = Vec::new();
+                if let Some(pcols) = sc.pointer("/palette/color").and_then(Value::as_array) {
+                    for pc in pcols.iter().take(4) {
+                        if let (Some(x), Some(y)) = (
+                            pc.pointer("/color/xy/x").and_then(Value::as_f64),
+                            pc.pointer("/color/xy/y").and_then(Value::as_f64),
+                        ) {
+                            palette_hex.push(cie_xy_to_hex(x, y));
+                        }
+                    }
+                }
+                if palette_hex.is_empty()
+                    && let Some(actions) = sc.get("actions").and_then(Value::as_array)
+                {
+                    for act in actions.iter().take(4) {
+                        if let (Some(x), Some(y)) = (
+                            act.pointer("/action/color/xy/x").and_then(Value::as_f64),
+                            act.pointer("/action/color/xy/y").and_then(Value::as_f64),
+                        ) {
+                            palette_hex.push(cie_xy_to_hex(x, y));
+                        } else if let Some(m) = act
+                            .pointer("/action/color_temperature/mirek")
+                            .and_then(Value::as_i64)
+                        {
+                            palette_hex.push(mirek_to_hex(m));
+                        }
+                    }
+                }
+                if palette_hex.is_empty()
+                    && let Some(pcts) = sc
+                        .pointer("/palette/color_temperature")
+                        .and_then(Value::as_array)
+                {
+                    for pc in pcts.iter().take(3) {
+                        if let Some(m) = pc
+                            .pointer("/color_temperature/mirek")
+                            .and_then(Value::as_i64)
+                        {
+                            palette_hex.push(mirek_to_hex(m));
+                        }
+                    }
+                }
+                scenes_by_group
+                    .entry(gid.to_string())
+                    .or_default()
+                    .push(json!({"id": sid, "name": sname, "colors": palette_hex}));
+            }
+        }
+
+        // Index lights by owning device_id + record light capability flags for accurate room capabilities
+        let mut lights_by_device: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut light_has_color: BTreeMap<String, bool> = BTreeMap::new();
+        let mut light_has_ct: BTreeMap<String, bool> = BTreeMap::new();
+        for l in &lights {
+            if let Some(lid) = l.get("id").and_then(Value::as_str) {
+                let ext = format!("light:{lid}");
+                light_has_color.insert(ext.clone(), l.get("color").is_some());
+                light_has_ct.insert(ext.clone(), l.get("color_temperature").is_some());
+                if let Some(owner) = l.pointer("/owner/rid").and_then(Value::as_str) {
+                    lights_by_device
+                        .entry(owner.to_string())
+                        .or_default()
+                        .push(ext);
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+
+        // 1. Rooms & Zones (LightGroups)
+        for (group_kind, list) in [("room", rooms), ("zone", zones)] {
+            for grp in list {
+                let Some(gid) = grp.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let name = grp
+                    .pointer("/metadata/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Hue Room")
+                    .to_string();
+                let gl_id = grp
+                    .get("services")
+                    .and_then(Value::as_array)
+                    .and_then(|svcs| {
+                        svcs.iter().find_map(|s| {
+                            if s.get("rtype").and_then(Value::as_str) == Some("grouped_light") {
+                                s.get("rid").and_then(Value::as_str)
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                let Some(gl_id) = gl_id else {
+                    continue;
+                };
+
+                // Resolve member light external IDs belonging to this room/zone
+                let mut member_light_ids: Vec<String> = Vec::new();
+                if let Some(children) = grp.get("children").and_then(Value::as_array) {
+                    for ch in children {
+                        let rtype = ch.get("rtype").and_then(Value::as_str).unwrap_or("");
+                        let rid = ch.get("rid").and_then(Value::as_str).unwrap_or("");
+                        if rtype == "device" {
+                            if let Some(lids) = lights_by_device.get(rid) {
+                                member_light_ids.extend(lids.iter().cloned());
+                            }
+                        } else if rtype == "light" && !rid.is_empty() {
+                            member_light_ids.push(format!("light:{rid}"));
+                        }
+                    }
+                }
+                let any_color = member_light_ids
+                    .iter()
+                    .any(|id| light_has_color.get(id).copied().unwrap_or(false));
+                let any_ct = member_light_ids
+                    .iter()
+                    .any(|id| light_has_ct.get(id).copied().unwrap_or(false));
+
+                let gl = gl_map.get(gl_id).copied();
+                let on = gl
+                    .and_then(|v| v.pointer("/on/on"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let brightness = gl
+                    .and_then(|v| v.pointer("/dimming/brightness"))
+                    .and_then(Value::as_f64)
+                    .map(|b| b.round() as i64)
+                    .unwrap_or(if on { 100 } else { 0 });
+                let grp_scenes = scenes_by_group.get(gid).cloned().unwrap_or_default();
+                let active_scene = active_scene_by_group.get(gid).cloned();
+
+                let mut caps = vec![
+                    Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
+                    Capability::new(CapabilityKind::Dimmable)
+                        .with_commands(["light.set_brightness"]),
+                ];
+                if any_ct {
+                    caps.push(
+                        Capability::new(CapabilityKind::ColorTempControl)
+                            .with_commands(["light.set_color_temp"]),
+                    );
+                }
+                if any_color {
+                    caps.push(
+                        Capability::new(CapabilityKind::ColorControl)
+                            .with_commands(["light.set_color"]),
+                    );
+                }
+                if !grp_scenes.is_empty() {
+                    caps.push(
+                        Capability::new(CapabilityKind::SceneActivatable)
+                            .with_commands(["scene.activate"]),
+                    );
+                }
+
+                let mut metadata = BTreeMap::new();
+                metadata.insert("hue_rtype".into(), json!("grouped_light"));
+                metadata.insert("hue_group_kind".into(), json!(group_kind));
+                metadata.insert("hue_group_id".into(), json!(gid));
+                metadata.insert("member_light_external_ids".into(), json!(member_light_ids));
+
+                out.push(DiscoveredResource {
+                    external_id: format!("grouped_light:{gl_id}"),
+                    name,
+                    kind: ResourceKind::LightGroup,
+                    manufacturer: Some("Signify / Philips Hue".into()),
+                    model: Some(if group_kind == "room" {
+                        "Hue Room".into()
+                    } else {
+                        "Hue Zone".into()
+                    }),
+                    firmware_version: None,
+                    health: ResourceHealth::Healthy,
+                    default_apple_home_mode: AppleHomeMode::NativeDirect,
+                    capabilities: caps,
+                    state: json!({
+                        "on": on,
+                        "brightness": brightness,
+                        "group_kind": group_kind,
+                        "scenes": grp_scenes,
+                        "active_scene": active_scene,
+                    }),
+                    metadata,
+                });
+            }
+        }
+
+        // 2. Individual Lights
+        for l in lights {
+            let Some(lid) = l.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = l
+                .pointer("/metadata/name")
+                .and_then(Value::as_str)
+                .unwrap_or("Hue Light")
+                .to_string();
+            let on = l
+                .pointer("/on/on")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let brightness = l
+                .pointer("/dimming/brightness")
+                .and_then(Value::as_f64)
+                .map(|b| b.round() as i64);
+            let mirek = l
+                .pointer("/color_temperature/mirek")
+                .and_then(Value::as_i64);
+            let mirek_valid = l
+                .pointer("/color_temperature/mirek_valid")
+                .and_then(Value::as_bool);
+            let color_temp_k = mirek.filter(|&m| m > 0).map(|m| 1_000_000 / m);
+            let has_color = l.get("color").is_some();
+            let has_ct = l.get("color_temperature").is_some();
+            let color_mode = if mirek_valid == Some(true) && mirek.is_some_and(|m| m > 0) {
+                "ct"
+            } else if l.pointer("/color/xy").is_some() {
+                "xy"
+            } else if mirek.is_some_and(|m| m > 0) {
+                "ct"
+            } else {
+                "dim"
+            };
+            let owner_dev = l.pointer("/owner/rid").and_then(Value::as_str);
+            let (model, firmware) = owner_dev
+                .and_then(|id| device_info.get(id).cloned())
+                .unwrap_or((Some("Hue Light".into()), None));
+            let zigbee_status = owner_dev
+                .and_then(|id| device_zigbee_status.get(id))
+                .map(String::as_str);
+            let reachable = zigbee_status.is_none_or(|s| s == "connected");
+            let health = if reachable {
+                ResourceHealth::Healthy
+            } else {
+                ResourceHealth::Unreachable
+            };
+
+            let mut caps = vec![
+                Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
+            ];
+            if brightness.is_some() {
+                caps.push(
+                    Capability::new(CapabilityKind::Dimmable)
+                        .with_commands(["light.set_brightness"]),
+                );
+            }
+            if has_ct {
+                caps.push(
+                    Capability::new(CapabilityKind::ColorTempControl)
+                        .with_commands(["light.set_color_temp"]),
+                );
+            }
+            if has_color {
+                caps.push(
+                    Capability::new(CapabilityKind::ColorControl)
+                        .with_commands(["light.set_color"]),
+                );
+            }
+
+            let mut state_map = serde_json::Map::new();
+            state_map.insert("on".into(), json!(on));
+            state_map.insert("reachable".into(), json!(reachable));
+            state_map.insert("color_mode".into(), json!(color_mode));
+            if let Some(status) = zigbee_status {
+                state_map.insert("zigbee_status".into(), json!(status));
+            }
+            if let Some(b) = brightness {
+                state_map.insert("brightness".into(), json!(b));
+            }
+            if let Some(m) = mirek {
+                state_map.insert("mirek".into(), json!(m));
+            }
+            if let Some(k) = color_temp_k {
+                state_map.insert("color_temp_k".into(), json!(k));
+            }
+            if let Some(xy) = l.pointer("/color/xy") {
+                state_map.insert("xy".into(), xy.clone());
+            }
+
+            let mut metadata = BTreeMap::new();
+            metadata.insert("hue_rtype".into(), json!("light"));
+
+            out.push(DiscoveredResource {
+                external_id: format!("light:{lid}"),
+                name,
+                kind: ResourceKind::Light,
+                manufacturer: Some("Signify / Philips Hue".into()),
+                model,
+                firmware_version: firmware,
+                health,
+                default_apple_home_mode: AppleHomeMode::NativeDirect,
+                capabilities: caps,
+                state: Value::Object(state_map),
+                metadata,
+            });
+        }
+
+        Ok(out)
+    }
+
+    async fn subscribe_events(
+        &self,
+        _instance_id: IntegrationInstanceId,
+        config: &Value,
+        tx: mpsc::Sender<ProviderEvent>,
+        cancel: CancellationToken,
+    ) -> IntegrationResult<()> {
+        let cfg: HueConfig = serde_json::from_value(config.clone())
+            .map_err(|e| IntegrationError::InvalidConfig(e.to_string()))?;
+        let host = normalize_bridge_host(&cfg.host);
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+
+        // Build zigbee_connectivity_id / device_id -> light external_ids index so real-time
+        // Zigbee reachability SSE events immediately flag physically switched-off bulbs.
+        let mut lights_by_device: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut lights_by_zc: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut group_ext_by_scene: BTreeMap<String, String> = BTreeMap::new();
+        let refresh_connectivity_index =
+            |lights: &[Value],
+             zcs: &[Value],
+             by_dev: &mut BTreeMap<String, Vec<String>>,
+             by_zc: &mut BTreeMap<String, Vec<String>>| {
+                by_dev.clear();
+                by_zc.clear();
+                for l in lights {
+                    if let (Some(lid), Some(dev)) = (
+                        l.get("id").and_then(Value::as_str),
+                        l.pointer("/owner/rid").and_then(Value::as_str),
+                    ) {
+                        by_dev
+                            .entry(dev.to_string())
+                            .or_default()
+                            .push(format!("light:{lid}"));
+                    }
+                }
+                for zc in zcs {
+                    if let (Some(zc_id), Some(dev)) = (
+                        zc.get("id").and_then(Value::as_str),
+                        zc.pointer("/owner/rid").and_then(Value::as_str),
+                    ) && let Some(ext_ids) = by_dev.get(dev)
+                    {
+                        by_zc.insert(zc_id.to_string(), ext_ids.clone());
+                    }
+                }
+            };
+        if let Ok(rest_client) = build_hue_client() {
+            let init_lights = Self::get_v2(&rest_client, &host, &cfg.api_key, "light")
+                .await
+                .unwrap_or_default();
+            let init_zcs = Self::get_v2(&rest_client, &host, &cfg.api_key, "zigbee_connectivity")
+                .await
+                .unwrap_or_default();
+            refresh_connectivity_index(
+                &init_lights,
+                &init_zcs,
+                &mut lights_by_device,
+                &mut lights_by_zc,
+            );
+            let init_rooms = Self::get_v2(&rest_client, &host, &cfg.api_key, "room")
+                .await
+                .unwrap_or_default();
+            let init_zones = Self::get_v2(&rest_client, &host, &cfg.api_key, "zone")
+                .await
+                .unwrap_or_default();
+            let init_scenes = Self::get_v2(&rest_client, &host, &cfg.api_key, "scene")
+                .await
+                .unwrap_or_default();
+            let mut gl_by_group: BTreeMap<String, String> = BTreeMap::new();
+            for grp in init_rooms.iter().chain(init_zones.iter()) {
+                if let Some(gid) = grp.get("id").and_then(Value::as_str)
+                    && let Some(gl_id) =
+                        grp.get("services")
+                            .and_then(Value::as_array)
+                            .and_then(|svcs| {
+                                svcs.iter().find_map(|s| {
+                                    if s.get("rtype").and_then(Value::as_str)
+                                        == Some("grouped_light")
+                                    {
+                                        s.get("rid").and_then(Value::as_str)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                {
+                    gl_by_group.insert(gid.to_string(), format!("grouped_light:{gl_id}"));
+                }
+            }
+            for sc in &init_scenes {
+                if let (Some(sid), Some(gid)) = (
+                    sc.get("id").and_then(Value::as_str),
+                    sc.pointer("/group/rid").and_then(Value::as_str),
+                ) && let Some(gl_ext) = gl_by_group.get(gid)
+                {
+                    group_ext_by_scene.insert(sid.to_string(), gl_ext.clone());
+                }
+            }
+        }
+
+        let resp = client
+            .get(format!("https://{host}/eventstream/clip/v2"))
+            .header("hue-application-key", &cfg.api_key)
+            .header("Accept", "text/event-stream")
+            .send()
+            .await
+            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(IntegrationError::Upstream(format!(
+                "Hue SSE stream returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                chunk = stream.next() => {
+                    let Some(res) = chunk else { break };
+                    let bytes = res.map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+                    buf.push_str(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"));
+                    while let Some(pos) = buf.find("\n\n") {
+                        let frame = buf[..pos].to_string();
+                        buf.drain(..pos + 2);
+                        for line in frame.lines() {
+                            if let Some(json_str) = line.strip_prefix("data:")
+                                && let Ok(events) = serde_json::from_str::<Vec<Value>>(json_str.trim())
+                            {
+                                for ev in events {
+                                    if let Some(data_arr) = ev.get("data").and_then(Value::as_array) {
+                                        for item in data_arr {
+                                            let rtype = item.get("type").and_then(Value::as_str).unwrap_or("");
+                                            let rid = item.get("id").and_then(Value::as_str).unwrap_or("");
+                                            if (rtype == "light" || rtype == "grouped_light") && !rid.is_empty() {
+                                                let mut patch = serde_json::Map::new();
+                                                if let Some(on) = item.pointer("/on/on").and_then(Value::as_bool) {
+                                                    patch.insert("on".into(), json!(on));
+                                                }
+                                                if let Some(b) = item.pointer("/dimming/brightness").and_then(Value::as_f64) {
+                                                    patch.insert("brightness".into(), json!(b.round() as i64));
+                                                }
+                                                let mirek_valid = item
+                                                    .pointer("/color_temperature/mirek_valid")
+                                                    .and_then(Value::as_bool);
+                                                let mirek_val = item
+                                                    .pointer("/color_temperature/mirek")
+                                                    .and_then(Value::as_i64);
+                                                let xy_val = item.pointer("/color/xy");
+                                                if let Some(m) = mirek_val {
+                                                    patch.insert("mirek".into(), json!(m));
+                                                    if m > 0 {
+                                                        patch.insert("color_temp_k".into(), json!(1_000_000 / m));
+                                                    }
+                                                }
+                                                if let Some(xy) = xy_val {
+                                                    patch.insert("xy".into(), xy.clone());
+                                                }
+                                                if mirek_valid == Some(true)
+                                                    || (mirek_val.is_some_and(|m| m > 0)
+                                                        && mirek_valid != Some(false)
+                                                        && xy_val.is_none())
+                                                {
+                                                    patch.insert("color_mode".into(), json!("ct"));
+                                                    if xy_val.is_none() {
+                                                        patch.insert("xy".into(), Value::Null);
+                                                    }
+                                                } else if mirek_valid == Some(false) || xy_val.is_some() {
+                                                    patch.insert("color_mode".into(), json!("xy"));
+                                                }
+                                                if !patch.is_empty() {
+                                                    let _ = tx.send(ProviderEvent {
+                                                        external_resource_id: Some(format!("{rtype}:{rid}")),
+                                                        event_type: "light.updated".into(),
+                                                        state_patch: Some(Value::Object(patch)),
+                                                        health: None,
+                                                        payload: item.clone(),
+                                                    }).await;
+                                                }
+                                            } else if rtype == "scene"
+                                                && !rid.is_empty()
+                                                && let Some(active_state) =
+                                                    item.pointer("/status/active").and_then(Value::as_str)
+                                                && let Some(gl_ext) = group_ext_by_scene.get(rid)
+                                            {
+                                                let is_active = active_state == "static"
+                                                    || active_state == "dynamic_palette";
+                                                let _ = tx.send(ProviderEvent {
+                                                    external_resource_id: Some(gl_ext.clone()),
+                                                    event_type: if is_active {
+                                                        "scene.activated".into()
+                                                    } else {
+                                                        "scene.deactivated".into()
+                                                    },
+                                                    state_patch: Some(json!({
+                                                        "active_scene": if is_active { Value::String(rid.to_string()) } else { Value::Null },
+                                                    })),
+                                                    health: None,
+                                                    payload: item.clone(),
+                                                }).await;
+                                            } else if rtype == "zigbee_connectivity"
+                                                && !rid.is_empty()
+                                                && let Some(status) = item.get("status").and_then(Value::as_str)
+                                            {
+                                                let mut targets = lights_by_zc
+                                                    .get(rid)
+                                                    .or_else(|| {
+                                                        item.pointer("/owner/rid")
+                                                            .and_then(Value::as_str)
+                                                            .and_then(|dev| lights_by_device.get(dev))
+                                                    })
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                if targets.is_empty()
+                                                    && let Ok(rest_client) = build_hue_client()
+                                                {
+                                                    let fresh_lights = Self::get_v2(&rest_client, &host, &cfg.api_key, "light")
+                                                        .await
+                                                        .unwrap_or_default();
+                                                    let fresh_zcs = Self::get_v2(&rest_client, &host, &cfg.api_key, "zigbee_connectivity")
+                                                        .await
+                                                        .unwrap_or_default();
+                                                    refresh_connectivity_index(
+                                                        &fresh_lights,
+                                                        &fresh_zcs,
+                                                        &mut lights_by_device,
+                                                        &mut lights_by_zc,
+                                                    );
+                                                    targets = lights_by_zc
+                                                        .get(rid)
+                                                        .or_else(|| {
+                                                            item.pointer("/owner/rid")
+                                                                .and_then(Value::as_str)
+                                                                .and_then(|dev| lights_by_device.get(dev))
+                                                        })
+                                                        .cloned()
+                                                        .unwrap_or_default();
+                                                }
+                                                let reachable = status == "connected";
+                                                let health = if reachable {
+                                                    ResourceHealth::Healthy
+                                                } else {
+                                                    ResourceHealth::Unreachable
+                                                };
+                                                for ext_id in targets {
+                                                    let _ = tx.send(ProviderEvent {
+                                                        external_resource_id: Some(ext_id),
+                                                        event_type: if reachable {
+                                                            "light.reachable".into()
+                                                        } else {
+                                                            "light.unreachable".into()
+                                                        },
+                                                        state_patch: Some(json!({
+                                                            "reachable": reachable,
+                                                            "zigbee_status": status,
+                                                        })),
+                                                        health: Some(health),
+                                                        payload: item.clone(),
+                                                    }).await;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn execute_command(
+        &self,
+        _instance_id: IntegrationInstanceId,
+        config: &Value,
+        external_resource_id: &str,
+        command_name: &str,
+        input: &Value,
+    ) -> IntegrationResult<ProviderCommandResult> {
+        let cfg: HueConfig = serde_json::from_value(config.clone())
+            .map_err(|e| IntegrationError::InvalidConfig(e.to_string()))?;
+        let host = normalize_bridge_host(&cfg.host);
+        let client = build_hue_client()?;
+
+        let (rtype, rid) = external_resource_id
+            .split_once(':')
+            .ok_or_else(|| IntegrationError::InvalidConfig("invalid Hue resource ID".into()))?;
+
+        if command_name == "scene.activate" {
+            let scene_id = input
+                .get("scene_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| IntegrationError::InvalidConfig("missing 'scene_id'".into()))?;
+            let resp = client
+                .put(format!("https://{host}/clip/v2/resource/scene/{scene_id}"))
+                .header("hue-application-key", &cfg.api_key)
+                .json(&json!({"recall": {"action": "active"}}))
+                .send()
+                .await
+                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+            if !resp.status().is_success() {
+                return Err(IntegrationError::Upstream(format!(
+                    "Hue scene recall returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            return Ok(ProviderCommandResult {
+                confirmed: true,
+                state_patch: Some(json!({"on": true, "active_scene": scene_id})),
+                output: json!({"scene_id": scene_id, "activated": true}),
+            });
+        }
+
+        let mut body = serde_json::Map::new();
+        let mut patch = serde_json::Map::new();
+
+        match command_name {
+            "switch.set_state" => {
+                let on = input
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| IntegrationError::InvalidConfig("missing 'on'".into()))?;
+                body.insert("on".into(), json!({"on": on}));
+                patch.insert("on".into(), json!(on));
+            }
+            "light.set_brightness" => {
+                let brightness = input
+                    .get("brightness")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| IntegrationError::InvalidConfig("missing 'brightness'".into()))?
+                    .clamp(0, 100);
+                body.insert("on".into(), json!({"on": brightness > 0}));
+                if brightness > 0 {
+                    body.insert("dimming".into(), json!({"brightness": brightness as f64}));
+                }
+                patch.insert("on".into(), json!(brightness > 0));
+                patch.insert("brightness".into(), json!(brightness));
+            }
+            "light.set_color_temp" => {
+                let mirek = if let Some(m) = input.get("mirek").and_then(Value::as_i64) {
+                    m.clamp(153, 500)
+                } else if let Some(k) = input.get("color_temp_k").and_then(Value::as_i64) {
+                    (1_000_000 / k.clamp(2000, 6500)).clamp(153, 500)
+                } else {
+                    return Err(IntegrationError::InvalidConfig(
+                        "provide color_temp_k or mirek".into(),
+                    ));
+                };
+                body.insert("on".into(), json!({"on": true}));
+                body.insert("color_temperature".into(), json!({"mirek": mirek}));
+                if let Some(b) = input.get("brightness").and_then(Value::as_i64) {
+                    let b = b.clamp(1, 100);
+                    body.insert("dimming".into(), json!({"brightness": b as f64}));
+                    patch.insert("brightness".into(), json!(b));
+                }
+                patch.insert("on".into(), json!(true));
+                patch.insert("color_mode".into(), json!("ct"));
+                patch.insert("mirek".into(), json!(mirek));
+                patch.insert("color_temp_k".into(), json!(1_000_000 / mirek));
+                patch.insert("xy".into(), Value::Null);
+            }
+            "light.set_color" => {
+                let (x, y) = if let (Some(x), Some(y)) = (
+                    input.get("x").and_then(Value::as_f64),
+                    input.get("y").and_then(Value::as_f64),
+                ) {
+                    (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
+                } else {
+                    let h = input.get("hue").and_then(Value::as_f64).unwrap_or(30.0);
+                    let s = input
+                        .get("saturation")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(80.0);
+                    hsv_to_cie_xy(h, s)
+                };
+                body.insert("on".into(), json!({"on": true}));
+                body.insert("color".into(), json!({"xy": {"x": x, "y": y}}));
+                if let Some(b) = input.get("brightness").and_then(Value::as_i64) {
+                    let b = b.clamp(1, 100);
+                    body.insert("dimming".into(), json!({"brightness": b as f64}));
+                    patch.insert("brightness".into(), json!(b));
+                }
+                patch.insert("on".into(), json!(true));
+                patch.insert("color_mode".into(), json!("xy"));
+                patch.insert("xy".into(), json!({"x": x, "y": y}));
+            }
+            other => return Err(IntegrationError::UnsupportedCommand(other.to_string())),
+        }
+
+        let resp = client
+            .put(format!("https://{host}/clip/v2/resource/{rtype}/{rid}"))
+            .header("hue-application-key", &cfg.api_key)
+            .json(&Value::Object(body))
+            .send()
+            .await
+            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(IntegrationError::Upstream(format!(
+                "Hue v2 PUT /{rtype}/{rid} returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let patch_val = Value::Object(patch);
+        Ok(ProviderCommandResult {
+            confirmed: true,
+            state_patch: Some(patch_val.clone()),
+            output: json!({"applied": patch_val}),
+        })
+    }
+}

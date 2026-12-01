@@ -1,0 +1,390 @@
+<!doctype html>
+<html
+    lang="en"
+    data-theme="dark"
+    data-theme-id="gruvbox-dark-medium"
+    data-bg-pattern="dot-matrix"
+    style="background-color: #282828; color-scheme: dark"
+>
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="theme-color" content="#282828" id="sentinel-theme-color" />
+        <meta name="application-name" content="Sentinel" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+        <meta name="apple-mobile-web-app-title" content="Sentinel" />
+        <meta name="format-detection" content="telephone=no" />
+        <link rel="preload" href="/theme-init.js" as="script" />
+        <link rel="manifest" href="/manifest.webmanifest" />
+        <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+        <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+        <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+        <!-- Native iOS & iPadOS Home Screen launch splash images (frame-0 OS launch cover) -->
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-16-pro-max.png"
+            media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-17-air.png"
+            media="(device-width: 420px) and (device-height: 912px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-16-pro.png"
+            media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-15-pro-max.png"
+            media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-15-pro.png"
+            media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-14-plus.png"
+            media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-14.png"
+            media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-mini.png"
+            media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/iphone-se.png"
+            media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-pro-13-portrait.png"
+            media="(device-width: 1032px) and (device-height: 1376px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-pro-13-landscape.png"
+            media="(device-width: 1032px) and (device-height: 1376px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-pro-12-portrait.png"
+            media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-pro-12-landscape.png"
+            media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-pro-11-portrait.png"
+            media="(device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-pro-11-landscape.png"
+            media="(device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-air-11-portrait.png"
+            media="(device-width: 820px) and (device-height: 1180px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-air-11-landscape.png"
+            media="(device-width: 820px) and (device-height: 1180px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-mini-portrait.png"
+            media="(device-width: 744px) and (device-height: 1133px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+        />
+        <link
+            rel="apple-touch-startup-image"
+            href="/splash/ipad-mini-landscape.png"
+            media="(device-width: 744px) and (device-height: 1133px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+        />
+        <title>Sentinel — Smart Home & Household Command Center</title>
+        <!-- Inline critical splash & canvas styles BEFORE any external script so WebKit NEVER paints a blank black frame -->
+        <style>
+            html,
+            body {
+                margin: 0;
+                background-color: var(--bg-canvas, #282828);
+                color: var(--text-primary, #ebdbb2);
+            }
+            #sentinel-splash {
+                position: fixed;
+                inset: 0;
+                z-index: 9999;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                background-color: var(--bg-canvas, #282828);
+                background-image:
+                    radial-gradient(
+                        ellipse 76% 42% at 50% -8%,
+                        color-mix(in srgb, var(--accent, #fe8019) 14%, transparent) 0%,
+                        transparent 74%
+                    ),
+                    radial-gradient(
+                        circle at 50% 48%,
+                        color-mix(in srgb, var(--accent, #fe8019) 16%, transparent) 0%,
+                        transparent 52%
+                    );
+                color: var(--text-primary, #ebdbb2);
+                font-family:
+                    "Inter",
+                    -apple-system,
+                    BlinkMacSystemFont,
+                    "SF Pro Text",
+                    "Segoe UI",
+                    sans-serif;
+                padding: env(safe-area-inset-top, 0px) 24px env(safe-area-inset-bottom, 0px);
+                overflow: hidden;
+                opacity: 1;
+                transform: scale(1);
+                transition:
+                    opacity 320ms cubic-bezier(0.32, 0.72, 0, 1),
+                    transform 320ms cubic-bezier(0.32, 0.72, 0, 1);
+                will-change: opacity, transform;
+            }
+            #sentinel-splash[data-state="hidden"] {
+                opacity: 0;
+                transform: scale(1.02);
+                pointer-events: none;
+            }
+            .ss-dots,
+            .ss-dots-glow {
+                position: absolute;
+                inset: 0;
+                pointer-events: none;
+                -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='1.1' fill='black'/%3E%3C/svg%3E");
+                mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='1.1' fill='black'/%3E%3C/svg%3E");
+                -webkit-mask-size: 22px 22px;
+                mask-size: 22px 22px;
+                -webkit-mask-position: center center;
+                mask-position: center center;
+                -webkit-mask-repeat: repeat;
+                mask-repeat: repeat;
+            }
+            .ss-dots {
+                background-image: radial-gradient(
+                    circle at 50% 48%,
+                    color-mix(in srgb, var(--text-muted, #a89984) 30%, transparent) 0%,
+                    color-mix(in srgb, var(--text-muted, #a89984) 16%, transparent) 58%,
+                    color-mix(in srgb, var(--text-muted, #a89984) 5%, transparent) 100%
+                );
+            }
+            .ss-dots-glow {
+                background-image: radial-gradient(
+                    circle at 50% 48%,
+                    color-mix(in srgb, var(--accent, #fe8019) 95%, transparent) 0%,
+                    color-mix(in srgb, var(--accent, #fe8019) 42%, transparent) 34%,
+                    transparent 66%
+                );
+                animation: ss-breathe 3.8s ease-in-out infinite;
+            }
+            .ss-glow {
+                position: absolute;
+                width: 400px;
+                height: 400px;
+                border-radius: 9999px;
+                background: var(--accent, #fe8019);
+                opacity: 0.14;
+                filter: blur(110px);
+                pointer-events: none;
+            }
+            .ss-inner {
+                position: relative;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                text-align: center;
+            }
+            .ss-orbit {
+                transform-origin: 64px 64px;
+                animation: ss-spin 6.5s linear infinite;
+            }
+            .ss-beacon {
+                transform-origin: 64px 64px;
+                animation: ss-pulse 2.2s ease-in-out infinite;
+            }
+            .ss-title {
+                margin: 20px 0 0;
+                font-size: 24px;
+                font-weight: 600;
+                letter-spacing: -0.02em;
+                color: var(--text-primary, #ebdbb2);
+            }
+            .ss-sub {
+                margin: 5px 0 0;
+                font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+                font-size: 11px;
+                letter-spacing: 0.2em;
+                text-transform: uppercase;
+                color: var(--text-muted, #a89984);
+            }
+            .ss-track {
+                margin-top: 28px;
+                width: 192px;
+                height: 4px;
+                border-radius: 9999px;
+                background: var(--bg-subtle, #3c3836);
+                overflow: hidden;
+            }
+            .ss-bar {
+                height: 100%;
+                width: 50%;
+                border-radius: 9999px;
+                background: var(--accent, #fe8019);
+                animation: ss-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+            }
+            .ss-status {
+                margin: 14px 0 0;
+                font-size: 13px;
+                color: var(--text-secondary, #d5c4a1);
+            }
+            @keyframes ss-spin {
+                from {
+                    transform: rotate(0deg);
+                }
+                to {
+                    transform: rotate(360deg);
+                }
+            }
+            @keyframes ss-pulse {
+                0%,
+                100% {
+                    opacity: 1;
+                    transform: scale(1);
+                }
+                50% {
+                    opacity: 0.72;
+                    transform: scale(0.92);
+                }
+            }
+            @keyframes ss-breathe {
+                0%,
+                100% {
+                    opacity: 0.88;
+                }
+                50% {
+                    opacity: 0.52;
+                }
+            }
+            @keyframes ss-slide {
+                0% {
+                    transform: translateX(-100%);
+                }
+                50% {
+                    transform: translateX(70%);
+                }
+                100% {
+                    transform: translateX(220%);
+                }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                .ss-orbit,
+                .ss-beacon,
+                .ss-dots-glow,
+                .ss-bar {
+                    animation: none;
+                }
+            }
+        </style>
+        <script src="/theme-init.js"></script>
+    </head>
+    <body style="background-color: var(--bg-canvas, #282828)">
+        <div id="sentinel-splash" role="status" aria-label="Loading Sentinel">
+            <div class="ss-dots" aria-hidden="true"></div>
+            <div class="ss-dots-glow" aria-hidden="true"></div>
+            <div class="ss-glow" aria-hidden="true"></div>
+            <div class="ss-inner">
+                <svg width="78" height="78" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+                    <defs>
+                        <linearGradient
+                            id="ss-grad"
+                            x1="20"
+                            y1="12"
+                            x2="108"
+                            y2="116"
+                            gradientUnits="userSpaceOnUse"
+                        >
+                            <stop offset="0%" stop-color="var(--status-warn, #fabd2f)" />
+                            <stop offset="55%" stop-color="var(--accent, #fe8019)" />
+                            <stop offset="100%" stop-color="var(--accent-hover, #d65d0e)" />
+                        </linearGradient>
+                    </defs>
+                    <circle
+                        cx="64"
+                        cy="64"
+                        r="58"
+                        stroke="url(#ss-grad)"
+                        stroke-width="2.5"
+                        stroke-dasharray="64 28 14 28"
+                        stroke-linecap="round"
+                        opacity="0.68"
+                        class="ss-orbit"
+                    />
+                    <path
+                        d="M64 14L104 30.5V65.5C104 89.5 87 106 64 113.5C41 106 24 89.5 24 65.5V30.5L64 14Z"
+                        fill="var(--bg-surface-solid, #32302f)"
+                        stroke="url(#ss-grad)"
+                        stroke-width="5.5"
+                        stroke-linejoin="round"
+                    />
+                    <path
+                        d="M64 24L94.5 36.5V64.5C94.5 83.2 81.2 96 64 102.5C46.8 96 33.5 83.2 33.5 64.5V36.5L64 24Z"
+                        stroke="var(--text-primary, #ebdbb2)"
+                        stroke-opacity="0.16"
+                        stroke-width="1.75"
+                        stroke-linejoin="round"
+                    />
+                    <path
+                        d="M45 52L64 39.5L83 52"
+                        stroke="var(--text-primary, #ebdbb2)"
+                        stroke-width="5.5"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    />
+                    <path
+                        d="M83 74L64 86.5L45 74"
+                        stroke="var(--text-secondary, #d5c4a1)"
+                        stroke-opacity="0.72"
+                        stroke-width="5.5"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    />
+                    <path
+                        d="M64 51L75.5 63L64 75L52.5 63L64 51Z"
+                        fill="url(#ss-grad)"
+                        class="ss-beacon"
+                    />
+                    <circle cx="64" cy="63" r="3.4" fill="var(--bg-canvas, #282828)" />
+                </svg>
+                <div class="ss-title">Sentinel</div>
+                <div class="ss-sub">Household Control Plane</div>
+                <div class="ss-track" aria-hidden="true"><div class="ss-bar"></div></div>
+                <div class="ss-status" id="sentinel-splash-status">Connecting to local control plane…</div>
+            </div>
+        </div>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

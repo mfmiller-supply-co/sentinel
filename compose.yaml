@@ -1,0 +1,40 @@
+services:
+  sentinel:
+    # Pull prebuilt multi-arch image from GHCR, OR run `docker compose up -d --build` to build locally.
+    image: ghcr.io/thesandybridge/sentinel:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sentinel
+    restart: unless-stopped
+
+    # Host networking enables local mDNS/SSDP auto-discovery (Hue, Ecobee, UniFi, Smart Plugs)
+    # and the built-in Apple HomeKit HAP-IP bridge on Linux, Proxmox, Raspberry Pi, and Synology.
+    #
+    # Running on macOS / Windows Docker Desktop? Comment out `network_mode: host` and uncomment `ports:` below.
+    network_mode: host
+    # ports:
+    #   - "8443:8443"
+    #   - "51827:51827"
+
+    environment:
+      SENTINEL_BIND: "0.0.0.0:8443"
+      SENTINEL_DATA_DIR: "/data"
+      SENTINEL_LOG_LEVEL: "info"
+      SENTINEL_HOMEKIT_ENABLED: "true"
+      SENTINEL_HOMEKIT_BRIDGE_NAME: "Sentinel Bridge"
+      SENTINEL_HOMEKIT_PORT: "51827"
+      # Set your local timezone (e.g. America/New_York, America/Chicago, America/Los_Angeles, Europe/London)
+      TZ: "${TZ:-UTC}"
+      # Optional: mount a read-only folder of house equipment photos
+      # SENTINEL_HOUSE_NAS_PHOTO_ROOT: "/nas-photos"
+      # Optional: contact mailto/https URI for Web Push VAPID notifications
+      # SENTINEL_VAPID_SUBJECT: "mailto:you@example.com"
+
+    volumes:
+      - sentinel_data:/data
+      # Optional: drop community `.sentinel-skin.json` files straight into ./my-skins
+      # - ./my-skins:/data/skins:ro
+
+volumes:
+  sentinel_data:

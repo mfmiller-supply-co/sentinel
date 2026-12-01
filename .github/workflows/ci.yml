@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust Format, Clippy, Tests & Migrations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (unit, storage migrations, integrations, HomeKit, API, MCP)
+        run: cargo test --workspace
+
+  frontend-and-contracts:
+    name: Contracts, Frontend Lint, Tests & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: dashboard/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: dashboard
+        run: pnpm install --frozen-lockfile || pnpm install
+      - name: Verify OpenAPI contract freshness
+        run: |
+          cargo run -p sentinel-server -- openapi --output dashboard/openapi.json
+          pnpm --dir dashboard run generate:api
+          git diff --exit-code dashboard/src/api/generated.ts
+      - name: Frontend format, lint, typecheck, unit tests, build
+        working-directory: dashboard
+        run: |
+          pnpm run format:check
+          pnpm run lint
+          pnpm run typecheck
+          pnpm run test
+          pnpm run build
+      - name: Verify embedded release build
+        run: cargo build --release -p sentinel-server

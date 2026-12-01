@@ -1,0 +1,760 @@
+// Diesel table definitions synchronized with migrations/2026-11-27-000001_initial_schema/up.sql
+
+diesel::table! {
+    integrations (id) {
+        id -> Text,
+        provider_key -> Text,
+        name -> Text,
+        enabled -> Integer,
+        status -> Text,
+        encrypted_config -> Text,
+        last_sync_at -> Nullable<Text>,
+        last_error -> Nullable<Text>,
+        reconnect_attempts -> Integer,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    resources (id) {
+        id -> Text,
+        integration_instance_id -> Text,
+        external_id -> Text,
+        name -> Text,
+        kind -> Text,
+        manufacturer -> Nullable<Text>,
+        model -> Nullable<Text>,
+        firmware_version -> Nullable<Text>,
+        health -> Text,
+        trust_state -> Text,
+        apple_home_mode -> Text,
+        capabilities_json -> Text,
+        state_json -> Text,
+        metadata_json -> Text,
+        last_seen_at -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    spaces (id) {
+        id -> Text,
+        name -> Text,
+        kind -> Text,
+        parent_id -> Nullable<Text>,
+        description -> Nullable<Text>,
+        metadata_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    relationships (id) {
+        id -> Text,
+        source_id -> Text,
+        target_id -> Text,
+        kind -> Text,
+        metadata_json -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    command_executions (id) {
+        id -> Text,
+        command_name -> Text,
+        resource_id -> Nullable<Text>,
+        actor_id -> Text,
+        actor_label -> Text,
+        transport -> Text,
+        correlation_id -> Text,
+        idempotency_key -> Nullable<Text>,
+        status -> Text,
+        input_redacted_json -> Text,
+        output_json -> Nullable<Text>,
+        error_message -> Nullable<Text>,
+        created_at -> Text,
+        completed_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    domain_events (id) {
+        id -> Text,
+        event_type -> Text,
+        schema_version -> Integer,
+        source -> Text,
+        resource_id -> Nullable<Text>,
+        timestamp -> Text,
+        correlation_id -> Nullable<Text>,
+        causation_id -> Nullable<Text>,
+        severity -> Text,
+        payload_json -> Text,
+    }
+}
+
+diesel::table! {
+    audit_records (id) {
+        id -> Text,
+        actor_id -> Text,
+        actor_label -> Text,
+        transport -> Text,
+        action -> Text,
+        target_type -> Text,
+        target_id -> Nullable<Text>,
+        outcome -> Text,
+        correlation_id -> Text,
+        detail_json -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    automations (id) {
+        id -> Text,
+        name -> Text,
+        description -> Nullable<Text>,
+        enabled -> Integer,
+        triggers_json -> Text,
+        conditions_json -> Text,
+        actions_json -> Text,
+        policy_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    automation_runs (id) {
+        id -> Text,
+        automation_id -> Text,
+        automation_name -> Text,
+        trigger_event_id -> Nullable<Text>,
+        correlation_id -> Text,
+        status -> Text,
+        invoked_commands_json -> Text,
+        summary -> Text,
+        started_at -> Text,
+        completed_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    roles (id) {
+        id -> Text,
+        name -> Text,
+        description -> Text,
+        color -> Text,
+        scopes_json -> Text,
+        allowed_sections_json -> Text,
+        is_system -> Integer,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    admin_users (id) {
+        id -> Text,
+        username -> Text,
+        password_hash -> Text,
+        role_id -> Text,
+        display_name -> Nullable<Text>,
+        avatar_data_url -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    sessions (token_hash) {
+        token_hash -> Text,
+        user_id -> Text,
+        csrf_token -> Text,
+        impersonating_role_id -> Nullable<Text>,
+        expires_at -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    push_subscriptions (id) {
+        id -> Text,
+        user_id -> Text,
+        endpoint -> Text,
+        p256dh -> Text,
+        auth_secret -> Text,
+        device_label -> Text,
+        notify_doorbell -> Integer,
+        notify_detections -> Integer,
+        created_at -> Text,
+        last_used_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    user_passkeys (credential_id) {
+        credential_id -> Text,
+        user_id -> Text,
+        public_key_hex -> Text,
+        sign_count -> Integer,
+        label -> Text,
+        transports_json -> Text,
+        created_at -> Text,
+        last_used_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    access_tokens (id) {
+        id -> Text,
+        name -> Text,
+        prefix -> Text,
+        token_hash -> Text,
+        agent_type -> Text,
+        scopes_json -> Text,
+        revoked -> Integer,
+        last_used_at -> Nullable<Text>,
+        expires_at -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    homekit_bridge_state (id) {
+        id -> Integer,
+        bridge_name -> Text,
+        device_id -> Text,
+        setup_code -> Text,
+        setup_id -> Text,
+        config_number -> Integer,
+        port -> Integer,
+        encrypted_ed25519_seed -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    homekit_pairings (controller_id) {
+        controller_id -> Text,
+        public_key_hex -> Text,
+        permissions -> Integer,
+        paired_at -> Text,
+    }
+}
+
+diesel::table! {
+    homekit_published_accessories (resource_id) {
+        resource_id -> Text,
+        aid -> Integer,
+        category -> Integer,
+        published -> Integer,
+        metadata_json -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    user_preferences (pref_key) {
+        pref_key -> Text,
+        value_json -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    launcher_apps (id) {
+        id -> Text,
+        name -> Text,
+        description -> Nullable<Text>,
+        url -> Text,
+        local_url -> Nullable<Text>,
+        external_url -> Nullable<Text>,
+        icon_json -> Text,
+        categories_json -> Text,
+        tags_json -> Text,
+        group_name -> Nullable<Text>,
+        favorite -> Integer,
+        open_mode -> Text,
+        shortcut -> Nullable<Text>,
+        resource_id -> Nullable<Text>,
+        health_check_json -> Nullable<Text>,
+        health_status_json -> Text,
+        launch_count -> BigInt,
+        last_launched_at -> Nullable<Text>,
+        archived -> Integer,
+        display_order -> Integer,
+        display_prefs_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    launcher_workspaces (id) {
+        id -> Text,
+        name -> Text,
+        slug -> Text,
+        icon_json -> Text,
+        is_default -> Integer,
+        theme_override -> Nullable<Text>,
+        background_json -> Text,
+        density -> Text,
+        schema_version -> Integer,
+        revision -> BigInt,
+        display_order -> Integer,
+        sections_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    cached_assets (hash) {
+        hash -> Text,
+        source_url -> Nullable<Text>,
+        mime_type -> Text,
+        size_bytes -> BigInt,
+        etag -> Nullable<Text>,
+        last_modified -> Nullable<Text>,
+        created_at -> Text,
+        last_accessed_at -> Text,
+    }
+}
+
+diesel::table! {
+    custom_themes (id) {
+        id -> Text,
+        name -> Text,
+        schema_version -> Integer,
+        base_mode -> Text,
+        author -> Nullable<Text>,
+        license -> Nullable<Text>,
+        is_favorite -> Integer,
+        palette_json -> Text,
+        tokens_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    feed_subscriptions (id) {
+        id -> Text,
+        title -> Text,
+        feed_url -> Text,
+        site_url -> Nullable<Text>,
+        category -> Nullable<Text>,
+        collection -> Nullable<Text>,
+        refresh_interval_secs -> BigInt,
+        etag -> Nullable<Text>,
+        last_modified -> Nullable<Text>,
+        last_fetched_at -> Nullable<Text>,
+        last_error -> Nullable<Text>,
+        consecutive_errors -> Integer,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    feed_articles (id) {
+        id -> Text,
+        feed_id -> Text,
+        guid -> Text,
+        title -> Text,
+        url -> Text,
+        author -> Nullable<Text>,
+        summary -> Nullable<Text>,
+        sanitized_html -> Nullable<Text>,
+        published_at -> Nullable<Text>,
+        is_read -> Integer,
+        is_saved -> Integer,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    app_health_history (id) {
+        id -> Text,
+        app_id -> Text,
+        state -> Text,
+        status_code -> Nullable<Integer>,
+        latency_ms -> Nullable<BigInt>,
+        error -> Nullable<Text>,
+        checked_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_systems (id) {
+        id -> Text,
+        slug -> Text,
+        name -> Text,
+        description -> Text,
+        display_order -> Integer,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_locations (id) {
+        id -> Text,
+        name -> Text,
+        parent_id -> Nullable<Text>,
+        description -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_storage_roots (id) {
+        id -> Text,
+        label -> Text,
+        kind -> Text,
+        read_only -> Integer,
+        configured_path -> Nullable<Text>,
+        description -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_import_runs (id) {
+        id -> Text,
+        source_record_id -> Text,
+        schema_version -> Text,
+        revision -> Integer,
+        reviewed_on -> Nullable<Text>,
+        title -> Text,
+        scope -> Nullable<Text>,
+        bundle_filename -> Nullable<Text>,
+        status -> Text,
+        raw_snapshot_json -> Text,
+        property_context_json -> Text,
+        evidence_rules_json -> Text,
+        calculations_json -> Text,
+        integration_plan_json -> Text,
+        summary_json -> Text,
+        conflicts_json -> Text,
+        unresolved_refs_json -> Text,
+        created_at -> Text,
+        committed_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    house_assets (id) {
+        id -> Text,
+        source_record_id -> Nullable<Text>,
+        source_id -> Nullable<Text>,
+        system_id -> Text,
+        category -> Text,
+        location_id -> Nullable<Text>,
+        location_text -> Nullable<Text>,
+        name -> Text,
+        purpose -> Nullable<Text>,
+        manufacturer -> Nullable<Text>,
+        model -> Nullable<Text>,
+        candidate_model -> Nullable<Text>,
+        serial -> Nullable<Text>,
+        identification_status -> Text,
+        equipment_status -> Text,
+        connectivity_status -> Text,
+        linked_resource_id -> Nullable<Text>,
+        install_date -> Nullable<Text>,
+        sentinel_notes_json -> Text,
+        configuration_notes_json -> Text,
+        extra_fields_json -> Text,
+        field_provenance_json -> Text,
+        import_conflicts_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_asset_specifications (id) {
+        id -> Text,
+        asset_id -> Text,
+        spec_key -> Text,
+        value_json -> Text,
+        unit -> Nullable<Text>,
+        evidence_status -> Text,
+        source_ref -> Nullable<Text>,
+        provenance_kind -> Text,
+        user_modified -> Integer,
+        import_conflict_json -> Nullable<Text>,
+        display_order -> Integer,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_circuits (id) {
+        id -> Text,
+        source_record_id -> Nullable<Text>,
+        stable_key -> Text,
+        panel_asset_id -> Text,
+        positions_json -> Text,
+        pole_count -> Integer,
+        label_verbatim -> Text,
+        amperes -> Nullable<Integer>,
+        evidence_file -> Nullable<Text>,
+        verification_status -> Text,
+        note -> Nullable<Text>,
+        load_notes -> Nullable<Text>,
+        user_modified -> Integer,
+        import_conflict_json -> Nullable<Text>,
+        extra_fields_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_relationships (id) {
+        id -> Text,
+        source_kind -> Text,
+        source_id -> Text,
+        target_kind -> Text,
+        target_id -> Text,
+        relationship_type -> Text,
+        verification_status -> Text,
+        provenance -> Text,
+        evidence_ref -> Nullable<Text>,
+        notes -> Nullable<Text>,
+        user_modified -> Integer,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_attachments (id) {
+        id -> Text,
+        source_record_id -> Nullable<Text>,
+        source_id -> Nullable<Text>,
+        kind -> Text,
+        title -> Text,
+        filename -> Text,
+        storage_root_id -> Nullable<Text>,
+        root_relative_path -> Nullable<Text>,
+        fallback_root_id -> Nullable<Text>,
+        fallback_relative_path -> Nullable<Text>,
+        mime_type -> Text,
+        byte_size -> Nullable<BigInt>,
+        source_sha256 -> Nullable<Text>,
+        discovered_sha256 -> Nullable<Text>,
+        resolution_status -> Text,
+        candidate_matches_json -> Text,
+        description -> Nullable<Text>,
+        captured_at -> Nullable<Text>,
+        reviewed_on -> Nullable<Text>,
+        source_type -> Nullable<Text>,
+        thumbnail_cache_path -> Nullable<Text>,
+        extra_fields_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_asset_attachments (asset_id, attachment_id, role) {
+        asset_id -> Text,
+        attachment_id -> Text,
+        role -> Text,
+        page_ref -> Nullable<Integer>,
+        note -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_documents (id) {
+        id -> Text,
+        source_record_id -> Nullable<Text>,
+        source_id -> Nullable<Text>,
+        title -> Text,
+        document_number -> Nullable<Text>,
+        publication_month -> Nullable<Text>,
+        url -> Nullable<Text>,
+        archive_status -> Text,
+        match_scope -> Text,
+        applicability -> Nullable<Text>,
+        archived_revision -> Nullable<Text>,
+        owner_paperwork_revision -> Nullable<Text>,
+        revision_match_to_owner_paperwork -> Nullable<Integer>,
+        covered_models_json -> Text,
+        host_type -> Nullable<Text>,
+        checked_on -> Nullable<Text>,
+        attachment_id -> Nullable<Text>,
+        photo_evidence_ids_json -> Text,
+        page_count -> Nullable<Integer>,
+        extracted_text_status -> Text,
+        extra_fields_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_asset_documents (asset_id, document_id) {
+        asset_id -> Text,
+        document_id -> Text,
+        applicability_note -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_document_pages (id) {
+        id -> Text,
+        document_id -> Text,
+        page_number -> Integer,
+        text_content -> Text,
+        extracted_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_maintenance_entries (id) {
+        id -> Text,
+        asset_id -> Text,
+        service_date -> Nullable<Text>,
+        work_performed -> Text,
+        provider -> Nullable<Text>,
+        cost_cents -> Nullable<BigInt>,
+        notes -> Nullable<Text>,
+        attachment_ids_json -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_maintenance_tasks (id) {
+        id -> Text,
+        asset_id -> Text,
+        title -> Text,
+        description -> Nullable<Text>,
+        recurrence_days -> Nullable<Integer>,
+        recurrence_rule -> Nullable<Text>,
+        last_completed_at -> Nullable<Text>,
+        next_due_at -> Nullable<Text>,
+        status -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_verification_questions (id) {
+        id -> Text,
+        source_record_id -> Nullable<Text>,
+        source_key -> Nullable<Text>,
+        asset_id -> Nullable<Text>,
+        system_id -> Nullable<Text>,
+        question -> Text,
+        status -> Text,
+        resolution_answer -> Nullable<Text>,
+        resolution_evidence_ref -> Nullable<Text>,
+        resolved_at -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    house_observations (id) {
+        id -> Text,
+        asset_id -> Text,
+        metric -> Text,
+        value_json -> Text,
+        unit -> Nullable<Text>,
+        source -> Text,
+        quality -> Text,
+        observed_at -> Text,
+        metadata_json -> Text,
+    }
+}
+
+diesel::joinable!(resources -> integrations (integration_instance_id));
+diesel::joinable!(automation_runs -> automations (automation_id));
+diesel::joinable!(sessions -> admin_users (user_id));
+diesel::joinable!(push_subscriptions -> admin_users (user_id));
+diesel::joinable!(user_passkeys -> admin_users (user_id));
+diesel::joinable!(homekit_published_accessories -> resources (resource_id));
+diesel::joinable!(launcher_apps -> resources (resource_id));
+diesel::joinable!(feed_articles -> feed_subscriptions (feed_id));
+diesel::joinable!(app_health_history -> launcher_apps (app_id));
+diesel::joinable!(house_assets -> house_systems (system_id));
+diesel::joinable!(house_assets -> house_locations (location_id));
+diesel::joinable!(house_assets -> resources (linked_resource_id));
+diesel::joinable!(house_asset_specifications -> house_assets (asset_id));
+diesel::joinable!(house_circuits -> house_assets (panel_asset_id));
+diesel::joinable!(house_asset_attachments -> house_assets (asset_id));
+diesel::joinable!(house_asset_attachments -> house_attachments (attachment_id));
+diesel::joinable!(house_documents -> house_attachments (attachment_id));
+diesel::joinable!(house_asset_documents -> house_assets (asset_id));
+diesel::joinable!(house_asset_documents -> house_documents (document_id));
+diesel::joinable!(house_document_pages -> house_documents (document_id));
+diesel::joinable!(house_maintenance_entries -> house_assets (asset_id));
+diesel::joinable!(house_maintenance_tasks -> house_assets (asset_id));
+diesel::joinable!(house_verification_questions -> house_assets (asset_id));
+diesel::joinable!(house_verification_questions -> house_systems (system_id));
+diesel::joinable!(house_observations -> house_assets (asset_id));
+
+diesel::allow_tables_to_appear_in_same_query!(
+    integrations,
+    resources,
+    spaces,
+    relationships,
+    command_executions,
+    domain_events,
+    audit_records,
+    automations,
+    automation_runs,
+    roles,
+    admin_users,
+    sessions,
+    push_subscriptions,
+    user_passkeys,
+    access_tokens,
+    homekit_bridge_state,
+    homekit_pairings,
+    homekit_published_accessories,
+    user_preferences,
+    launcher_apps,
+    launcher_workspaces,
+    cached_assets,
+    custom_themes,
+    feed_subscriptions,
+    feed_articles,
+    app_health_history,
+    house_systems,
+    house_locations,
+    house_storage_roots,
+    house_import_runs,
+    house_assets,
+    house_asset_specifications,
+    house_circuits,
+    house_relationships,
+    house_attachments,
+    house_asset_attachments,
+    house_documents,
+    house_asset_documents,
+    house_document_pages,
+    house_maintenance_entries,
+    house_maintenance_tasks,
+    house_verification_questions,
+    house_observations,
+);

@@ -1,0 +1,8 @@
+{
+    "tabWidth": 4,
+    "useTabs": false,
+    "semi": true,
+    "singleQuote": false,
+    "printWidth": 110,
+    "ignorePatterns": ["dist", "node_modules", "src/api/generated.ts", "openapi.json"]
+}

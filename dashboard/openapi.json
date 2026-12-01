@@ -1,0 +1,3732 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Sentinel Household Control Plane API",
+    "description": "Versioned canonical API for Sentinel — unifying household infrastructure, UniFi Protect, native Apple HomeKit bridge, automation, and scoped MCP agent governance.",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/audit": {
+      "get": {
+        "tags": [],
+        "operationId": "list_audit",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditRecordDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [],
+        "operationId": "post_auth_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthCredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSessionInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [],
+        "operationId": "post_auth_logout",
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/api/v1/auth/setup": {
+      "post": {
+        "tags": [],
+        "operationId": "post_auth_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthCredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSessionInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/status": {
+      "get": {
+        "tags": [],
+        "operationId": "get_auth_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automations": {
+      "get": {
+        "tags": [],
+        "operationId": "list_automations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutomationDefinition"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "save_automation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationDefinition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationDefinition"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automations/dry-run": {
+      "post": {
+        "tags": [],
+        "operationId": "dry_run_automation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationDefinition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DryRunResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automations/runs": {
+      "get": {
+        "tags": [],
+        "operationId": "list_automation_runs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutomationRun"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automations/{id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "delete_automation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AutomationId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/commands": {
+      "get": {
+        "tags": [],
+        "operationId": "list_commands",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandDescriptor"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commands/execute": {
+      "post": {
+        "tags": [],
+        "operationId": "execute_command",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandExecution"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commands/executions": {
+      "get": {
+        "tags": [],
+        "operationId": "list_command_executions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandExecution"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commands/{id}/cancel": {
+      "post": {
+        "tags": [],
+        "operationId": "cancel_command",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CommandExecutionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [],
+        "operationId": "list_events",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DomainEvent"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "tags": [],
+        "operationId": "get_health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/homekit/pairings": {
+      "get": {
+        "tags": [],
+        "operationId": "list_homekit_pairings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HomeKitPairingDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/homekit/pairings/{controller_id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "remove_homekit_pairing",
+        "parameters": [
+          {
+            "name": "controller_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/homekit/published": {
+      "get": {
+        "tags": [],
+        "operationId": "list_homekit_published",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HomeKitPublishedDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/homekit/status": {
+      "get": {
+        "tags": [],
+        "operationId": "get_homekit_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeKitStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations": {
+      "get": {
+        "tags": [],
+        "operationId": "list_integrations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IntegrationInstance"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_integration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateIntegrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationInstance"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/descriptors": {
+      "get": {
+        "tags": [],
+        "operationId": "list_integration_descriptors",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IntegrationDescriptor"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/{id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "delete_integration",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntegrationInstanceId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/integrations/{id}/toggle": {
+      "post": {
+        "tags": [],
+        "operationId": "toggle_integration",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntegrationInstanceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToggleIntegrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/api/v1/preferences": {
+      "get": {
+        "tags": [],
+        "operationId": "list_preferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {},
+                  "propertyNames": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/preferences/{key}": {
+      "put": {
+        "tags": [],
+        "operationId": "put_preference",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPreferenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/api/v1/ready": {
+      "get": {
+        "tags": [],
+        "operationId": "get_ready",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/relationships": {
+      "get": {
+        "tags": [],
+        "operationId": "list_relationships",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Relationship"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_relationship",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRelationshipRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Relationship"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/resources": {
+      "get": {
+        "tags": [],
+        "operationId": "list_resources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Resource"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/resources/{id}": {
+      "get": {
+        "tags": [],
+        "operationId": "get_resource",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Resource"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/resources/{id}/trust": {
+      "post": {
+        "tags": [],
+        "operationId": "update_resource_trust_state",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTrustStateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Resource"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runtime/integrations/{id}/restart": {
+      "post": {
+        "tags": [],
+        "operationId": "restart_integration_runtime",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntegrationInstanceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/api/v1/runtime/introspection": {
+      "get": {
+        "tags": [],
+        "operationId": "get_runtime_introspection",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeIntrospection"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runtime/live-state": {
+      "get": {
+        "tags": [],
+        "operationId": "list_live_state",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LiveResourceState"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/posture": {
+      "get": {
+        "tags": [],
+        "operationId": "get_security_posture",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityPosture"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces": {
+      "get": {
+        "tags": [],
+        "operationId": "list_spaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Space"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_space",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSpaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/backup": {
+      "post": {
+        "tags": [],
+        "operationId": "post_system_backup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/diagnostics": {
+      "get": {
+        "tags": [],
+        "operationId": "get_system_diagnostics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemDiagnostics"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens": {
+      "get": {
+        "tags": [],
+        "operationId": "list_tokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AccessTokenSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedToken"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens/{id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "revoke_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TokenId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccessTokenSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "prefix",
+          "agent_type",
+          "scopes",
+          "revoked",
+          "created_at"
+        ],
+        "properties": {
+          "agent_type": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/TokenId"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionScope"
+            }
+          }
+        }
+      },
+      "ActorId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of an authenticated user, agent, or subsystem actor."
+      },
+      "ApiErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "correlation_id"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "confirmation_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "correlation_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AppleHomeMode": {
+        "type": "string",
+        "description": "How this resource relates to Apple Home, reinforcing Sentinel's positioning:\nprefer native Apple Home / Matter integrations and only bridge what lacks native support.",
+        "enum": [
+          "not_applicable",
+          "native_direct",
+          "bridged_by_sentinel",
+          "eligible_not_published"
+        ]
+      },
+      "AuditRecordDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "actor_label",
+          "transport",
+          "action",
+          "target_type",
+          "outcome",
+          "correlation_id",
+          "detail",
+          "created_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_label": {
+            "type": "string"
+          },
+          "correlation_id": {
+            "$ref": "#/components/schemas/CorrelationId"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "detail": {},
+          "id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_type": {
+            "type": "string"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportKind"
+          }
+        }
+      },
+      "AuthCredentialsRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthSessionInfo": {
+        "type": "object",
+        "required": [
+          "username",
+          "csrf_token",
+          "scopes",
+          "expires_at"
+        ],
+        "properties": {
+          "csrf_token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionScope"
+            }
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthStatusResponse": {
+        "type": "object",
+        "required": [
+          "setup_required",
+          "authenticated"
+        ],
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "session": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AuthSessionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "setup_required": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AutomationAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "command_name",
+              "type"
+            ],
+            "properties": {
+              "command_name": {
+                "type": "string"
+              },
+              "input": {},
+              "resource_id": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ResourceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "invoke_command"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "duration_ms",
+              "type"
+            ],
+            "properties": {
+              "duration_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "delay"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AutomationCondition": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "resource_id",
+              "field",
+              "expected",
+              "type"
+            ],
+            "properties": {
+              "expected": {},
+              "field": {
+                "type": "string"
+              },
+              "resource_id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "resource_state_equals"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "start_hhmm",
+              "end_hhmm",
+              "type"
+            ],
+            "properties": {
+              "end_hhmm": {
+                "type": "string",
+                "description": "24-hour UTC or local HH:MM window end."
+              },
+              "start_hhmm": {
+                "type": "string",
+                "description": "24-hour UTC or local HH:MM window start."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "time_window"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AutomationDefinition": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "triggers",
+          "conditions",
+          "actions",
+          "policy",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationAction"
+            }
+          },
+          "conditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationCondition"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/AutomationId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/ExecutionPolicy"
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationTrigger"
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AutomationId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of an automation definition."
+      },
+      "AutomationRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "automation_id",
+          "automation_name",
+          "correlation_id",
+          "status",
+          "invoked_commands",
+          "summary",
+          "started_at"
+        ],
+        "properties": {
+          "automation_id": {
+            "$ref": "#/components/schemas/AutomationId"
+          },
+          "automation_name": {
+            "type": "string"
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "correlation_id": {
+            "$ref": "#/components/schemas/CorrelationId"
+          },
+          "id": {
+            "type": "string"
+          },
+          "invoked_commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandExecutionId"
+            }
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AutomationRunStatus"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "trigger_event_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EventId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AutomationRunStatus": {
+        "type": "string",
+        "enum": [
+          "running",
+          "succeeded",
+          "skipped",
+          "failed",
+          "dry_run"
+        ]
+      },
+      "AutomationStatsSummary": {
+        "type": "object",
+        "required": [
+          "total_defined",
+          "enabled",
+          "recent_succeeded",
+          "recent_failed",
+          "recent_skipped"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recent_failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recent_skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recent_succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_defined": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AutomationTrigger": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "event_type",
+              "type"
+            ],
+            "properties": {
+              "event_type": {
+                "type": "string"
+              },
+              "resource_id": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ResourceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "event"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "resource_id",
+              "field",
+              "to",
+              "type"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "from": {},
+              "resource_id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "to": {},
+              "type": {
+                "type": "string",
+                "enum": [
+                  "state_transition"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "expression",
+              "type"
+            ],
+            "properties": {
+              "expression": {
+                "type": "string",
+                "description": "Standard cron-like or interval specification (e.g., \"every:300s\" or \"daily:22:00\")."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "schedule"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "BackupResponse": {
+        "type": "object",
+        "required": [
+          "path",
+          "size_bytes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Capability": {
+        "type": "object",
+        "required": [
+          "kind",
+          "supported_commands",
+          "supported_events"
+        ],
+        "properties": {
+          "constraints": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CapabilityKind"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "supported_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "supported_events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CapabilityKind": {
+        "type": "string",
+        "enum": [
+          "switchable",
+          "dimmable",
+          "streamable",
+          "recordable",
+          "motion_sensing",
+          "occupancy_sensing",
+          "temperature_sensing",
+          "humidity_sensing",
+          "light_sensing",
+          "contact_sensing",
+          "doorbell",
+          "two_way_audio",
+          "energy_monitoring",
+          "restartable",
+          "health_reporting",
+          "network_connectivity",
+          "battery_monitoring",
+          "storage_monitoring",
+          "floodlight",
+          "chime"
+        ]
+      },
+      "CommandDescriptor": {
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "description",
+          "required_scope",
+          "input_schema",
+          "output_schema",
+          "requires_confirmation",
+          "idempotent",
+          "default_timeout_ms"
+        ],
+        "properties": {
+          "default_timeout_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string"
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "input_schema": {},
+          "name": {
+            "type": "string"
+          },
+          "output_schema": {},
+          "required_capability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CapabilityKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required_scope": {
+            "$ref": "#/components/schemas/PermissionScope"
+          },
+          "requires_confirmation": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CommandExecution": {
+        "type": "object",
+        "required": [
+          "id",
+          "command_name",
+          "actor_id",
+          "actor_label",
+          "transport",
+          "correlation_id",
+          "status",
+          "input_redacted",
+          "created_at"
+        ],
+        "properties": {
+          "actor_id": {
+            "$ref": "#/components/schemas/ActorId"
+          },
+          "actor_label": {
+            "type": "string"
+          },
+          "command_name": {
+            "type": "string"
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "correlation_id": {
+            "$ref": "#/components/schemas/CorrelationId"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/CommandExecutionId"
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "input_redacted": {},
+          "output": {},
+          "resource_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/CommandStatus"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/TransportKind"
+          }
+        }
+      },
+      "CommandExecutionId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of a canonical command execution record."
+      },
+      "CommandRequest": {
+        "type": "object",
+        "required": [
+          "command_name"
+        ],
+        "properties": {
+          "command_name": {
+            "type": "string"
+          },
+          "confirmation_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "correlation_id": {
+            "$ref": "#/components/schemas/CorrelationId"
+          },
+          "deadline_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "input": {},
+          "resource_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CommandStatus": {
+        "type": "string",
+        "enum": [
+          "accepted",
+          "queued",
+          "executing",
+          "awaiting_confirmation",
+          "succeeded",
+          "confirmed",
+          "failed",
+          "cancelled",
+          "timed_out",
+          "confirmation_required"
+        ]
+      },
+      "CorrelationId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Correlation identifier linking requests, commands, and events."
+      },
+      "CreateIntegrationRequest": {
+        "type": "object",
+        "required": [
+          "provider_key",
+          "name"
+        ],
+        "properties": {
+          "config": {},
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider_key": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateRelationshipRequest": {
+        "type": "object",
+        "required": [
+          "source_id",
+          "target_id",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/RelationshipKind"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateSpaceRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SpaceKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CreateTokenRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "agent_type",
+          "scopes"
+        ],
+        "properties": {
+          "agent_type": {
+            "type": "string"
+          },
+          "expires_in_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionScope"
+            }
+          }
+        }
+      },
+      "CreatedToken": {
+        "type": "object",
+        "required": [
+          "summary",
+          "plaintext_token"
+        ],
+        "properties": {
+          "plaintext_token": {
+            "type": "string",
+            "description": "Returned only once at creation time."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/AccessTokenSummary"
+          }
+        }
+      },
+      "DatabaseHealthSummary": {
+        "type": "object",
+        "required": [
+          "path",
+          "journal_mode",
+          "integrity",
+          "file_size_bytes"
+        ],
+        "properties": {
+          "file_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "integrity": {
+            "type": "string"
+          },
+          "journal_mode": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "DomainEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "event_type",
+          "schema_version",
+          "source",
+          "timestamp",
+          "severity",
+          "payload",
+          "persist"
+        ],
+        "properties": {
+          "causation_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EventId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "correlation_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CorrelationId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/EventId"
+          },
+          "payload": {},
+          "persist": {
+            "type": "boolean"
+          },
+          "resource_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "severity": {
+            "$ref": "#/components/schemas/EventSeverity"
+          },
+          "source": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DryRunIssue": {
+        "type": "object",
+        "required": [
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        }
+      },
+      "DryRunResult": {
+        "type": "object",
+        "required": [
+          "valid",
+          "would_execute",
+          "planned_actions",
+          "issues"
+        ],
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DryRunIssue"
+            }
+          },
+          "planned_actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "would_execute": {
+            "type": "boolean"
+          }
+        }
+      },
+      "EventId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of a domain event."
+      },
+      "EventSeverity": {
+        "type": "string",
+        "enum": [
+          "info",
+          "notice",
+          "warning",
+          "critical"
+        ]
+      },
+      "ExecutionLocality": {
+        "type": "string",
+        "enum": [
+          "fully_local",
+          "local_preferred_cloud_optional",
+          "cloud_required"
+        ]
+      },
+      "ExecutionPolicy": {
+        "type": "object",
+        "required": [
+          "max_concurrency",
+          "cooldown_seconds",
+          "debounce_seconds",
+          "max_chain_depth",
+          "on_failure"
+        ],
+        "properties": {
+          "cooldown_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "debounce_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_chain_depth": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "on_failure": {
+            "$ref": "#/components/schemas/FailurePolicy"
+          }
+        }
+      },
+      "FailurePolicy": {
+        "type": "string",
+        "enum": [
+          "stop",
+          "continue"
+        ]
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "timestamp"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "HomeKitPairingDto": {
+        "type": "object",
+        "required": [
+          "controller_id",
+          "permissions",
+          "paired_at"
+        ],
+        "properties": {
+          "controller_id": {
+            "type": "string"
+          },
+          "paired_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "permissions": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "HomeKitPublishedDto": {
+        "type": "object",
+        "required": [
+          "resource_id",
+          "aid",
+          "category",
+          "published",
+          "created_at"
+        ],
+        "properties": {
+          "aid": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "category": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "resource_id": {
+            "$ref": "#/components/schemas/ResourceId"
+          }
+        }
+      },
+      "HomeKitStatus": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "running",
+          "bridge_name",
+          "device_id",
+          "setup_code",
+          "setup_uri",
+          "setup_hash",
+          "config_number",
+          "port",
+          "mdns_active",
+          "ffmpeg_available",
+          "paired_controllers",
+          "published_accessories"
+        ],
+        "properties": {
+          "bridge_name": {
+            "type": "string"
+          },
+          "config_number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "ffmpeg_available": {
+            "type": "boolean"
+          },
+          "mdns_active": {
+            "type": "boolean"
+          },
+          "paired_controllers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "published_accessories": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "setup_code": {
+            "type": "string"
+          },
+          "setup_hash": {
+            "type": "string"
+          },
+          "setup_uri": {
+            "type": "string"
+          }
+        }
+      },
+      "IntegrationDescriptor": {
+        "type": "object",
+        "description": "Self-describing metadata for an integration provider, including Sentinel's\nApple Home positioning, network connectivity requirements, and vendor-app disclosures.",
+        "required": [
+          "provider_key",
+          "display_name",
+          "description",
+          "config_schema",
+          "supported_capabilities",
+          "available_commands",
+          "native_apple_home_compatibility",
+          "capabilities_exposed_by_sentinel",
+          "capabilities_published_to_apple_home",
+          "vendor_app_dependencies",
+          "execution_locality",
+          "parity_and_limitations"
+        ],
+        "properties": {
+          "available_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities_exposed_by_sentinel": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities_published_to_apple_home": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "config_schema": {},
+          "description": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "execution_locality": {
+            "$ref": "#/components/schemas/ExecutionLocality"
+          },
+          "native_apple_home_compatibility": {
+            "$ref": "#/components/schemas/NativeAppleHomeSupport"
+          },
+          "network_requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkRequirement"
+            }
+          },
+          "parity_and_limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "provider_key": {
+            "type": "string"
+          },
+          "supported_capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CapabilityKind"
+            }
+          },
+          "vendor_app_dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "IntegrationHealthStatus": {
+        "type": "string",
+        "enum": [
+          "initializing",
+          "healthy",
+          "degraded",
+          "reconnecting",
+          "disconnected",
+          "disabled"
+        ]
+      },
+      "IntegrationInstance": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider_key",
+          "name",
+          "enabled",
+          "status",
+          "reconnect_attempts",
+          "config_redacted",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "config_redacted": {},
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/IntegrationInstanceId"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_sync_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider_key": {
+            "type": "string"
+          },
+          "reconnect_attempts": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/IntegrationHealthStatus"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "IntegrationInstanceId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of a configured integration instance."
+      },
+      "LatencyDistribution": {
+        "type": "object",
+        "required": [
+          "p50_ms",
+          "p95_ms",
+          "p99_ms",
+          "sample_count"
+        ],
+        "properties": {
+          "p50_ms": {
+            "type": "number",
+            "format": "double"
+          },
+          "p95_ms": {
+            "type": "number",
+            "format": "double"
+          },
+          "p99_ms": {
+            "type": "number",
+            "format": "double"
+          },
+          "sample_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "LiveResourceState": {
+        "type": "object",
+        "description": "Authoritative in-memory state representation distinguishing desired intent,\nobserved physical state, pending commands, and observation freshness.",
+        "required": [
+          "resource_id",
+          "integration_instance_id",
+          "observed_state",
+          "pending_commands",
+          "availability",
+          "freshness",
+          "state_version"
+        ],
+        "properties": {
+          "availability": {
+            "$ref": "#/components/schemas/ResourceHealth"
+          },
+          "desired_state": {},
+          "freshness": {
+            "$ref": "#/components/schemas/StateFreshness"
+          },
+          "integration_instance_id": {
+            "$ref": "#/components/schemas/IntegrationInstanceId"
+          },
+          "last_confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_observed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "observed_state": {},
+          "pending_commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandExecutionId"
+            }
+          },
+          "resource_id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "state_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "NativeAppleHomeSupport": {
+        "type": "string",
+        "enum": [
+          "none",
+          "partial",
+          "full",
+          "matter_native"
+        ]
+      },
+      "NetworkRequirement": {
+        "type": "object",
+        "required": [
+          "direction",
+          "protocol",
+          "port",
+          "multicast",
+          "target",
+          "purpose"
+        ],
+        "properties": {
+          "direction": {
+            "type": "string"
+          },
+          "multicast": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      },
+      "PermissionScope": {
+        "type": "string",
+        "enum": [
+          "observe",
+          "control",
+          "security",
+          "admin"
+        ]
+      },
+      "Relationship": {
+        "type": "object",
+        "required": [
+          "id",
+          "source_id",
+          "target_id",
+          "kind",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/RelationshipId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RelationshipKind"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RelationshipId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of a directed relationship between resources or spaces."
+      },
+      "RelationshipKind": {
+        "type": "string",
+        "enum": [
+          "located_in",
+          "connected_to",
+          "depends_on",
+          "managed_by",
+          "powered_by",
+          "member_of"
+        ]
+      },
+      "Resource": {
+        "type": "object",
+        "required": [
+          "id",
+          "integration_instance_id",
+          "external_id",
+          "name",
+          "kind",
+          "health",
+          "trust_state",
+          "apple_home_mode",
+          "capabilities",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "apple_home_mode": {
+            "$ref": "#/components/schemas/AppleHomeMode"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "firmware_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "health": {
+            "$ref": "#/components/schemas/ResourceHealth"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "integration_instance_id": {
+            "$ref": "#/components/schemas/IntegrationInstanceId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "manufacturer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {},
+          "trust_state": {
+            "$ref": "#/components/schemas/TrustState"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ResourceFreshnessSummary": {
+        "type": "object",
+        "required": [
+          "fresh",
+          "stale",
+          "unknown",
+          "offline"
+        ],
+        "properties": {
+          "fresh": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offline": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stale": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ResourceHealth": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "degraded",
+          "unreachable",
+          "unknown"
+        ]
+      },
+      "ResourceId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Stable internal identity for any household resource."
+      },
+      "ResourceKind": {
+        "type": "string",
+        "enum": [
+          "physical_device",
+          "camera",
+          "doorbell",
+          "sensor",
+          "floodlight",
+          "chime",
+          "switch",
+          "network_interface",
+          "virtual_machine",
+          "storage_volume",
+          "household_service",
+          "automation",
+          "logical_group",
+          "software_resource"
+        ]
+      },
+      "RuntimeErrorEntry": {
+        "type": "object",
+        "required": [
+          "timestamp",
+          "source",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RuntimeIntrospection": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "version",
+          "uptime_seconds",
+          "current_sequence",
+          "active_ws_connections",
+          "active_subscriptions",
+          "event_throughput_total",
+          "command_throughput_total",
+          "dropped_messages_total",
+          "outbound_queue_depth",
+          "command_latency",
+          "memory_rss_bytes",
+          "supervised_tasks",
+          "resource_freshness",
+          "automation_stats",
+          "recent_errors"
+        ],
+        "properties": {
+          "active_subscriptions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active_ws_connections": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "automation_stats": {
+            "$ref": "#/components/schemas/AutomationStatsSummary"
+          },
+          "command_latency": {
+            "$ref": "#/components/schemas/LatencyDistribution"
+          },
+          "command_throughput_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "current_sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "dropped_messages_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "event_throughput_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "memory_rss_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outbound_queue_depth": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recent_errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuntimeErrorEntry"
+            }
+          },
+          "resource_freshness": {
+            "$ref": "#/components/schemas/ResourceFreshnessSummary"
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "supervised_tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SupervisedTaskInfo"
+            }
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "SecurityPosture": {
+        "type": "object",
+        "required": [
+          "default_deny_enforced",
+          "vault_encrypted_at_rest",
+          "resources_by_trust",
+          "active_tokens",
+          "revoked_tokens",
+          "policy_violations_recent",
+          "quarantined_resources",
+          "privileged_commands_recent"
+        ],
+        "properties": {
+          "active_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "default_deny_enforced": {
+            "type": "boolean"
+          },
+          "policy_violations_recent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "privileged_commands_recent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "quarantined_resources": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resources_by_trust": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "revoked_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "vault_encrypted_at_rest": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SetPreferenceRequest": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {}
+        }
+      },
+      "SetTrustStateRequest": {
+        "type": "object",
+        "required": [
+          "trust_state"
+        ],
+        "properties": {
+          "trust_state": {
+            "$ref": "#/components/schemas/TrustState"
+          }
+        }
+      },
+      "Space": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SpaceKind"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SpaceId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of a room, floor, building, network, or logical group."
+      },
+      "SpaceKind": {
+        "type": "string",
+        "enum": [
+          "building",
+          "floor",
+          "room",
+          "network",
+          "logical_group"
+        ]
+      },
+      "StateFreshness": {
+        "type": "string",
+        "enum": [
+          "fresh",
+          "stale",
+          "unknown",
+          "offline"
+        ]
+      },
+      "SubscriptionFilter": {
+        "type": "object",
+        "description": "Selective subscription filter so clients never receive unrelated household noise.",
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CapabilityKind"
+            }
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_automations": {
+            "type": "boolean"
+          },
+          "include_command_progress": {
+            "type": "boolean"
+          },
+          "include_runtime_health": {
+            "type": "boolean"
+          },
+          "integration_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IntegrationInstanceId"
+            }
+          },
+          "resource_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceId"
+            }
+          },
+          "space_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        }
+      },
+      "SupervisedTaskInfo": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "state",
+          "restart_count",
+          "dependencies",
+          "started_at",
+          "last_transition_at"
+        ],
+        "properties": {
+          "dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_transition_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "restart_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskLifecycleState"
+          }
+        }
+      },
+      "SystemDiagnostics": {
+        "type": "object",
+        "required": [
+          "version",
+          "uptime_seconds",
+          "database",
+          "event_bus_subscribers",
+          "integrations_total",
+          "integrations_healthy",
+          "resources_total",
+          "homekit_bridged_count",
+          "apple_home_native_count"
+        ],
+        "properties": {
+          "apple_home_native_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "database": {
+            "$ref": "#/components/schemas/DatabaseHealthSummary"
+          },
+          "event_bus_subscribers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "homekit_bridged_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "integrations_healthy": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "integrations_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resources_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "TaskLifecycleState": {
+        "type": "string",
+        "enum": [
+          "starting",
+          "running",
+          "degraded",
+          "restarting",
+          "stopped",
+          "failed"
+        ]
+      },
+      "ToggleIntegrationRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TokenId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Identity of a revocable API or MCP access token."
+      },
+      "TransportKind": {
+        "type": "string",
+        "enum": [
+          "dashboard",
+          "http_api",
+          "cli",
+          "mcp_stdio",
+          "mcp_http",
+          "home_kit",
+          "automation",
+          "system"
+        ]
+      },
+      "TrustState": {
+        "type": "string",
+        "description": "Explicit trust lifecycle for every household resource (default-deny).\nDiscovery never implies control authorization.",
+        "enum": [
+          "discovered",
+          "identified",
+          "enrolled",
+          "authorized",
+          "restricted",
+          "quarantined",
+          "revoked"
+        ]
+      },
+      "WsClientMessage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "ts",
+              "type"
+            ],
+            "properties": {
+              "ts": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ping"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "subscription_id",
+              "type"
+            ],
+            "properties": {
+              "filter": {
+                "$ref": "#/components/schemas/SubscriptionFilter"
+              },
+              "last_sequence": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "subscription_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "subscribe"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "subscription_id",
+              "type"
+            ],
+            "properties": {
+              "subscription_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unsubscribe"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "request_id",
+              "command",
+              "type"
+            ],
+            "properties": {
+              "command": {
+                "$ref": "#/components/schemas/CommandRequest"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "execute_command"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "request_id",
+              "execution_id",
+              "type"
+            ],
+            "properties": {
+              "execution_id": {
+                "$ref": "#/components/schemas/CommandExecutionId"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "cancel_command"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "request_id",
+              "type"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "resource_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ResourceId"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "request_snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "request_id",
+              "type"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "request_runtime_introspection"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Versioned bidirectional WebSocket protocol: Client -> Sentinel Runtime."
+      },
+      "WsServerMessage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "protocol_version",
+              "server_version",
+              "current_sequence",
+              "actor_label",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "actor_label": {
+                "type": "string"
+              },
+              "current_sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "protocol_version": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "server_version": {
+                "type": "string"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "hello"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ts",
+              "server_ts",
+              "type"
+            ],
+            "properties": {
+              "server_ts": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "ts": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pong"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "subscription_id",
+              "current_sequence",
+              "replayed_count",
+              "reconciliation_required",
+              "type"
+            ],
+            "properties": {
+              "current_sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "reconciliation_required": {
+                "type": "boolean"
+              },
+              "replayed_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "subscription_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "subscribed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "subscription_id",
+              "type"
+            ],
+            "properties": {
+              "subscription_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unsubscribed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "current_sequence",
+              "live_states",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "current_sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "live_states": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LiveResourceState"
+                }
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "sequence",
+              "resource_id",
+              "live_state",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "correlation_id": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CorrelationId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "live_state": {
+                "$ref": "#/components/schemas/LiveResourceState"
+              },
+              "resource_id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "state_update"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "sequence",
+              "event",
+              "type"
+            ],
+            "properties": {
+              "event": {
+                "$ref": "#/components/schemas/DomainEvent"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "event"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "sequence",
+              "execution",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "execution": {
+                "$ref": "#/components/schemas/CommandExecution"
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "command_progress"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "sequence",
+              "integration_id",
+              "status",
+              "reconnect_attempts",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "integration_id": {
+                "$ref": "#/components/schemas/IntegrationInstanceId"
+              },
+              "last_error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reconnect_attempts": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "status": {
+                "$ref": "#/components/schemas/IntegrationHealthStatus"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "integration_lifecycle"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "sequence",
+              "introspection",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "introspection": {
+                "$ref": "#/components/schemas/RuntimeIntrospection"
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "runtime_health"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code",
+              "message",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "confirmation_token": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "error"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Versioned bidirectional WebSocket protocol: Sentinel Runtime -> Client."
+      }
+    }
+  }
+}

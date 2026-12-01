@@ -1,0 +1,1146 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, Timelike};
+use rand::Rng;
+use serde_json::json;
+use tokio::sync::{Mutex, mpsc};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use sentinel_application::AppService;
+use sentinel_automation::{
+    AutomationEngine, ParsedSchedule, parse_schedule_expression, solar_event_local,
+};
+use sentinel_core::{
+    ActorContext, AutomationTrigger, CapabilityKind, CommandRequest, CorrelationId, DomainEvent,
+    IntegrationHealthStatus, IntegrationInstanceId, ResourceId, TaskLifecycleState,
+};
+
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    pub homekit_enabled: bool,
+    pub homekit_bridge_name: String,
+    pub homekit_port: u16,
+    pub event_retention_days: i64,
+    pub audit_retention_days: i64,
+}
+
+/// First-class asynchronous household operating environment.
+/// Owns task supervision, per-integration restart isolation, live state hydration,
+/// automation execution, HomeKit bridging, retention pruning, and graceful shutdown.
+pub struct RuntimeSupervisor {
+    app: AppService,
+    config: RuntimeConfig,
+    cancel: CancellationToken,
+    tasks: JoinSet<()>,
+    integration_tokens: Arc<Mutex<HashMap<IntegrationInstanceId, CancellationToken>>>,
+}
+
+impl RuntimeSupervisor {
+    #[must_use]
+    pub fn new(app: AppService, config: RuntimeConfig, cancel: CancellationToken) -> Self {
+        Self {
+            app,
+            config,
+            cancel,
+            tasks: JoinSet::new(),
+            integration_tokens: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn start(&mut self) -> anyhow::Result<()> {
+        self.app.hydrate_live_state().await?;
+
+        // 1. Spawn supervised integration workers for all enabled integrations
+        let integrations = self.app.store().list_integrations().await?;
+        for inst in integrations.into_iter().filter(|i| i.enabled) {
+            self.spawn_integration_worker(inst.id).await;
+        }
+
+        // 2. Spawn per-integration restart coordinator so integrations restart without restarting the runtime
+        let app_rst = self.app.clone();
+        let cancel_rst = self.cancel.clone();
+        let tokens_rst = self.integration_tokens.clone();
+        self.tasks.spawn(async move {
+            app_rst
+                .runtime()
+                .upsert_task(
+                    "integration-supervisor",
+                    "coordinator",
+                    TaskLifecycleState::Running,
+                    vec!["storage".into()],
+                    None,
+                    false,
+                )
+                .await;
+            let mut rx = app_rst.runtime().subscribe_restarts();
+            loop {
+                tokio::select! {
+                    _ = cancel_rst.cancelled() => break,
+                    res = rx.recv() => {
+                        if let Ok(inst_id) = res {
+                            if let Some(prev) = tokens_rst.lock().await.remove(&inst_id) {
+                                prev.cancel();
+                            }
+                            if let Ok((inst, _)) = app_rst.store().get_integration_decrypted_config(inst_id).await
+                                && inst.enabled
+                            {
+                                let child = cancel_rst.child_token();
+                                tokens_rst.lock().await.insert(inst_id, child.clone());
+                                let app_c = app_rst.clone();
+                                tokio::spawn(async move {
+                                    supervise_integration(app_c, inst_id, child).await;
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            app_rst
+                .runtime()
+                .upsert_task(
+                    "integration-supervisor",
+                    "coordinator",
+                    TaskLifecycleState::Stopped,
+                    vec![],
+                    None,
+                    false,
+                )
+                .await;
+        });
+
+        // 3. Spawn automation event + schedule evaluator
+        let app_auto = self.app.clone();
+        let cancel_auto = self.cancel.clone();
+        self.tasks.spawn(async move {
+            run_automation_loop(app_auto, cancel_auto).await;
+        });
+
+        // 4. Spawn HomeKit HAP-IP bridge if enabled
+        if self.config.homekit_enabled {
+            let app_hk = self.app.clone();
+            let hk = self.app.homekit().clone();
+            hk.set_media_delegate(Arc::new(self.app.clone())).await;
+            let hk_warm = hk.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                hk_warm.warm_camera_probes().await;
+            });
+            let name = self.config.homekit_bridge_name.clone();
+            let port = self.config.homekit_port;
+            let cancel_hk = self.cancel.clone();
+            self.tasks.spawn(async move {
+                app_hk
+                    .runtime()
+                    .upsert_task(
+                        "homekit-bridge",
+                        "protocol",
+                        TaskLifecycleState::Running,
+                        vec!["storage".into(), "mdns".into()],
+                        None,
+                        false,
+                    )
+                    .await;
+                if let Err(err) = hk.run(name, port, cancel_hk).await {
+                    tracing::error!(error = %err, "HomeKit bridge supervisor exited with error");
+                    app_hk
+                        .runtime()
+                        .upsert_task(
+                            "homekit-bridge",
+                            "protocol",
+                            TaskLifecycleState::Failed,
+                            vec![],
+                            Some(err.to_string()),
+                            false,
+                        )
+                        .await;
+                } else {
+                    app_hk
+                        .runtime()
+                        .upsert_task(
+                            "homekit-bridge",
+                            "protocol",
+                            TaskLifecycleState::Stopped,
+                            vec![],
+                            None,
+                            false,
+                        )
+                        .await;
+                }
+            });
+        }
+
+        // 5. Spawn camera snapshot pre-warmer so camera wall thumbnails serve from RAM in <5ms
+        let app_warm = self.app.clone();
+        let cancel_warm = self.cancel.clone();
+        self.tasks.spawn(async move {
+            app_warm
+                .runtime()
+                .upsert_task(
+                    "camera-snapshot-warmer",
+                    "media",
+                    TaskLifecycleState::Running,
+                    vec!["integrations".into()],
+                    None,
+                    false,
+                )
+                .await;
+            let sys_actor = ActorContext::system("snapshot-warmer");
+            let mut interval = tokio::time::interval(Duration::from_secs(6));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Brief startup delay so integrations finish initial discovery
+            tokio::select! {
+                _ = cancel_warm.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+            loop {
+                tokio::select! {
+                    _ = cancel_warm.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Ok(resources) = app_warm.store().list_resources().await {
+                            let mut set = JoinSet::new();
+                            for r in resources
+                                .into_iter()
+                                .filter(|r| r.has_capability(CapabilityKind::Streamable))
+                            {
+                                let has_pkg = r
+                                    .metadata
+                                    .get("has_package_camera")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                                    || r.model
+                                        .as_deref()
+                                        .is_some_and(|m| m.to_ascii_lowercase().contains("doorbell pro"));
+                                let app_c = app_warm.clone();
+                                let actor_c = sys_actor.clone();
+                                set.spawn(async move {
+                                    let _ = app_c.fetch_resource_snapshot(&actor_c, r.id).await;
+                                    if has_pkg {
+                                        let _ = app_c
+                                            .fetch_resource_snapshot_lens(&actor_c, r.id, true)
+                                            .await;
+                                    }
+                                });
+                            }
+                            while set.join_next().await.is_some() {}
+                        }
+                    }
+                }
+            }
+            app_warm
+                .runtime()
+                .upsert_task(
+                    "camera-snapshot-warmer",
+                    "media",
+                    TaskLifecycleState::Stopped,
+                    vec![],
+                    None,
+                    false,
+                )
+                .await;
+        });
+
+        // 6. Spawn timed Guest Wi-Fi auto-expiry monitor (checks every 30s)
+        let app_guest = self.app.clone();
+        let cancel_guest = self.cancel.clone();
+        self.tasks.spawn(async move {
+            app_guest
+                .runtime()
+                .upsert_task(
+                    "guest-wifi-timer",
+                    "network",
+                    TaskLifecycleState::Running,
+                    vec!["integrations".into(), "storage".into()],
+                    None,
+                    false,
+                )
+                .await;
+            let sys_actor = ActorContext::system("guest-wifi-timer");
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cancel_guest.cancelled() => break,
+                    _ = interval.tick() => {
+                        check_and_expire_guest_wifi(&app_guest, &sys_actor).await;
+                    }
+                }
+            }
+            app_guest
+                .runtime()
+                .upsert_task(
+                    "guest-wifi-timer",
+                    "network",
+                    TaskLifecycleState::Stopped,
+                    vec![],
+                    None,
+                    false,
+                )
+                .await;
+        });
+
+        // 7. Spawn retention pruner (runs hourly)
+        let app_prune = self.app.clone();
+        let ev_days = self.config.event_retention_days;
+        let aud_days = self.config.audit_retention_days;
+        let cancel_prune = self.cancel.clone();
+        self.tasks.spawn(async move {
+            app_prune
+                .runtime()
+                .upsert_task(
+                    "retention-pruner",
+                    "maintenance",
+                    TaskLifecycleState::Running,
+                    vec!["storage".into()],
+                    None,
+                    false,
+                )
+                .await;
+            let mut interval = tokio::time::interval(Duration::from_secs(3600));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cancel_prune.cancelled() => break,
+                    _ = interval.tick() => {
+                        match app_prune.store().prune_retention(ev_days, aud_days).await {
+                            Ok((e, a)) if e > 0 || a > 0 => {
+                                tracing::info!(deleted_events = e, deleted_audits = a, "Pruned expired records");
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Retention pruning failed");
+                                app_prune
+                                    .runtime()
+                                    .record_error("retention-pruner".into(), err.to_string())
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                        if let Err(err) = app_prune.store().database().checkpoint_wal().await {
+                            tracing::warn!(error = %err, "SQLite WAL checkpoint failed");
+                        }
+                        let backup_dir = app_prune.store().database().data_dir().join("backups");
+                        match app_prune
+                            .store()
+                            .database()
+                            .ensure_daily_backup(backup_dir, 14)
+                            .await
+                        {
+                            Ok(Some(path)) => {
+                                tracing::info!(backup = %path.display(), "Created automated daily SQLite backup");
+                                app_prune.maybe_run_daily_nas_backup(path).await;
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Automated daily SQLite backup failed");
+                            }
+                            Ok(None) => {}
+                        }
+                    }
+                }
+            }
+            app_prune
+                .runtime()
+                .upsert_task(
+                    "retention-pruner",
+                    "maintenance",
+                    TaskLifecycleState::Stopped,
+                    vec![],
+                    None,
+                    false,
+                )
+                .await;
+        });
+
+        // 6. Spawn supervised RSS/Atom feed aggregator (bounded concurrency, ETag/Last-Modified)
+        let app_rss = self.app.clone();
+        let cancel_rss = self.cancel.clone();
+        self.tasks.spawn(async move {
+            run_rss_aggregator_loop(app_rss, cancel_rss).await;
+        });
+
+        // 7. Spawn supervised opt-in application health monitor (HTTP/TCP with SSRF guard)
+        let app_health = self.app.clone();
+        let cancel_health = self.cancel.clone();
+        self.tasks.spawn(async move {
+            run_app_health_monitor_loop(app_health, cancel_health).await;
+        });
+
+        // 8. Spawn continuous intelligent LAN auto-discovery (mDNS + Kasa UDP + UniFi co-location)
+        let app_disc = self.app.clone();
+        let cancel_disc = self.cancel.clone();
+        self.tasks.spawn(async move {
+            crate::discovery::run_lan_discovery_loop(app_disc, cancel_disc).await;
+        });
+
+        Ok(())
+    }
+
+    pub async fn spawn_integration_worker(&mut self, instance_id: IntegrationInstanceId) {
+        let child = self.cancel.child_token();
+        self.integration_tokens
+            .lock()
+            .await
+            .insert(instance_id, child.clone());
+        let app = self.app.clone();
+        self.tasks.spawn(async move {
+            supervise_integration(app, instance_id, child).await;
+        });
+    }
+
+    pub async fn shutdown(mut self) {
+        self.cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            while self.tasks.join_next().await.is_some() {}
+        })
+        .await;
+    }
+}
+
+async fn supervise_integration(
+    app: AppService,
+    instance_id: IntegrationInstanceId,
+    cancel: CancellationToken,
+) {
+    let mut attempt: u32 = 0;
+    let task_name = format!("integration:{instance_id}");
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Ok((inst, config)) = app
+            .store()
+            .get_integration_decrypted_config(instance_id)
+            .await
+        else {
+            break;
+        };
+        if !inst.enabled {
+            app.runtime()
+                .upsert_task(
+                    &task_name,
+                    &inst.provider_key,
+                    TaskLifecycleState::Stopped,
+                    vec!["storage".into()],
+                    None,
+                    false,
+                )
+                .await;
+            break;
+        }
+        let Some(provider) = app.registry().get(&inst.provider_key) else {
+            tracing::error!(provider = %inst.provider_key, "Provider not registered");
+            break;
+        };
+
+        app.runtime()
+            .upsert_task(
+                &task_name,
+                &inst.provider_key,
+                TaskLifecycleState::Starting,
+                vec!["storage".into(), "event-bus".into()],
+                None,
+                attempt > 0,
+            )
+            .await;
+
+        if let Err(err) = app.sync_integration_instance(instance_id).await {
+            attempt = attempt.saturating_add(1);
+            let delay = backoff_with_jitter(attempt);
+            app.runtime()
+                .upsert_task(
+                    &task_name,
+                    &inst.provider_key,
+                    TaskLifecycleState::Degraded,
+                    vec!["storage".into(), "event-bus".into()],
+                    Some(err.to_string()),
+                    false,
+                )
+                .await;
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(delay) => continue,
+            }
+        }
+        attempt = 0;
+
+        app.runtime()
+            .upsert_task(
+                &task_name,
+                &inst.provider_key,
+                TaskLifecycleState::Running,
+                vec!["storage".into(), "event-bus".into()],
+                None,
+                false,
+            )
+            .await;
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let sub_cancel = cancel.child_token();
+        let sub_cancel_task = sub_cancel.clone();
+        let prov_clone = provider.clone();
+        let cfg_clone = config.clone();
+
+        let sub_handle = tokio::spawn(async move {
+            prov_clone
+                .subscribe_events(instance_id, &cfg_clone, tx, sub_cancel_task)
+                .await
+        });
+
+        let provider_source = format!("integration:{}", inst.provider_key);
+        while let Some(ev) = rx.recv().await {
+            let resources = app.store().list_resources().await.unwrap_or_default();
+            let matched_resource = ev.external_resource_id.as_deref().and_then(|ext| {
+                resources
+                    .iter()
+                    .find(|r| r.integration_instance_id == instance_id && r.external_id == ext)
+                    .cloned()
+            });
+            let mut payload = ev.payload;
+            if let Some(ref res) = matched_resource
+                && let Some(patch) = ev.state_patch
+            {
+                let prev = res.state.clone();
+                if let Ok(updated) = app
+                    .store()
+                    .update_resource_state(res.id, patch.clone(), ev.health)
+                    .await
+                {
+                    app.runtime()
+                        .record_observed_resource(&updated, None, true)
+                        .await;
+                    app.bridge_resource_to_house_telemetry(&updated).await;
+                    app.homekit()
+                        .notify_resource_event(res.id, &ev.event_type, &updated.state)
+                        .await;
+                }
+                payload = json!({
+                    "raw": payload,
+                    "state_patch": patch,
+                    "previous_state": prev,
+                });
+            }
+            app.events()
+                .publish(DomainEvent::new(
+                    ev.event_type,
+                    provider_source.clone(),
+                    matched_resource.map(|r| r.id),
+                    payload,
+                ))
+                .await;
+        }
+
+        sub_cancel.cancel();
+        let res = sub_handle.await;
+        if cancel.is_cancelled() {
+            break;
+        }
+        attempt = attempt.saturating_add(1);
+        let err_msg = match res {
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+            Ok(Ok(())) => "stream ended unexpectedly".to_string(),
+        };
+        let _ = app
+            .store()
+            .update_integration_health(
+                instance_id,
+                IntegrationHealthStatus::Reconnecting,
+                Some(err_msg.clone()),
+                attempt,
+                false,
+            )
+            .await;
+        app.runtime()
+            .emit_integration_lifecycle(
+                instance_id,
+                IntegrationHealthStatus::Reconnecting,
+                attempt,
+                Some(err_msg.clone()),
+            )
+            .await;
+        app.runtime()
+            .upsert_task(
+                &task_name,
+                &inst.provider_key,
+                TaskLifecycleState::Restarting,
+                vec!["storage".into(), "event-bus".into()],
+                Some(err_msg),
+                true,
+            )
+            .await;
+        let delay = backoff_with_jitter(attempt);
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep(delay) => {}
+        }
+    }
+
+    app.runtime()
+        .upsert_task(
+            &task_name,
+            "integration",
+            TaskLifecycleState::Stopped,
+            vec![],
+            None,
+            false,
+        )
+        .await;
+}
+
+async fn run_automation_loop(app: AppService, cancel: CancellationToken) {
+    app.runtime()
+        .upsert_task(
+            "automation-engine",
+            "automation",
+            TaskLifecycleState::Running,
+            vec!["event-bus".into(), "command-bus".into()],
+            None,
+            false,
+        )
+        .await;
+
+    let mut rx = app.events().subscribe();
+    let mut schedule_tick = tokio::time::interval(Duration::from_secs(15));
+    let mut last_scheduled: HashMap<String, Instant> = HashMap::new();
+    let mut presence_tracker = PresenceTracker::default();
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            received = rx.recv() => {
+                match received {
+                    Ok(event) => {
+                        if event.event_type == "network.telemetry_updated"
+                            && let Some(clients) = event.payload.get("active_clients").and_then(serde_json::Value::as_array)
+                        {
+                            presence_tracker.update_from_clients(&app, clients).await;
+                        }
+                        let Ok(defs) = app.store().list_automations().await else { continue };
+                        for def in defs {
+                            if AutomationEngine::matches_event(&def, &event) {
+                                let run = app.automation_engine().execute(&def, Some(&event), false, &app).await;
+                                let _ = app.store().save_automation_run(&run).await;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "Automation subscriber lagged behind event bus");
+                        for _ in 0..skipped {
+                            app.runtime().record_dropped_message();
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = schedule_tick.tick() => {
+                let Ok(defs) = app.store().list_automations().await else { continue };
+                let now_utc = chrono::Utc::now();
+                let now_local = chrono::Local::now();
+                let local_weekday = now_local.weekday().num_days_from_monday() as u8;
+                let mut cached_coords: Option<Option<(f64, f64)>> = None;
+                for def in defs.into_iter().filter(|d| d.enabled) {
+                    for trigger in &def.triggers {
+                        if let AutomationTrigger::Schedule { expression } = trigger
+                            && let Some(sched) = parse_schedule_expression(expression)
+                        {
+                            let key = format!("{}:{expression}", def.id);
+                            let should_fire = match sched {
+                                ParsedSchedule::EverySeconds(secs) => last_scheduled
+                                    .get(&key)
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(secs)),
+                                ParsedSchedule::DailyUtc { hour, minute } => {
+                                    now_utc.hour() == hour
+                                        && now_utc.minute() == minute
+                                        && last_scheduled
+                                            .get(&key)
+                                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(90))
+                                }
+                                ParsedSchedule::DailyLocal { hour, minute, days } => {
+                                    let day_ok = days.is_empty() || days.contains(&local_weekday);
+                                    day_ok
+                                        && now_local.hour() == hour
+                                        && now_local.minute() == minute
+                                        && last_scheduled
+                                            .get(&key)
+                                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(90))
+                                }
+                                ParsedSchedule::Solar {
+                                    event,
+                                    offset_minutes,
+                                    days,
+                                } => {
+                                    let day_ok = days.is_empty() || days.contains(&local_weekday);
+                                    if !day_ok {
+                                        false
+                                    } else {
+                                        let maybe_coords = match cached_coords {
+                                            Some(c) => c,
+                                            None => {
+                                                let coords = load_home_coordinates(&app).await;
+                                                cached_coords = Some(coords);
+                                                coords
+                                            }
+                                        };
+                                        if let Some((lat, lon)) = maybe_coords {
+                                            solar_event_local(
+                                                now_local.date_naive(),
+                                                lat,
+                                                lon,
+                                                event,
+                                                offset_minutes,
+                                            )
+                                            .is_some_and(|target| {
+                                                now_local.hour() == target.hour()
+                                                    && now_local.minute() == target.minute()
+                                                    && last_scheduled.get(&key).is_none_or(|t| {
+                                                        t.elapsed() >= Duration::from_secs(90)
+                                                    })
+                                            })
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                }
+                            };
+                            if should_fire {
+                                last_scheduled.insert(key, Instant::now());
+                                let run = app.automation_engine().execute(&def, None, false, &app).await;
+                                let _ = app.store().save_automation_run(&run).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    app.runtime()
+        .upsert_task(
+            "automation-engine",
+            "automation",
+            TaskLifecycleState::Stopped,
+            vec![],
+            None,
+            false,
+        )
+        .await;
+}
+
+async fn run_rss_aggregator_loop(app: AppService, cancel: CancellationToken) {
+    app.runtime()
+        .upsert_task(
+            "rss-aggregator",
+            "launcher",
+            TaskLifecycleState::Running,
+            vec!["storage".into(), "event-bus".into()],
+            None,
+            false,
+        )
+        .await;
+
+    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tick.tick() => {
+                let Ok(feeds) = app.store().list_feed_subscriptions().await else { continue };
+                let now = chrono::Utc::now();
+                let due: Vec<_> = feeds
+                    .into_iter()
+                    .filter(|f| {
+                        f.last_fetched_at.is_none_or(|ts| {
+                            let backoff = 1i64 << f.consecutive_errors.clamp(0, 5);
+                            let interval = (f.refresh_interval_secs.clamp(60, 86_400) * backoff)
+                                .min(86_400);
+                            (now - ts).num_seconds() >= interval
+                        })
+                    })
+                    .take(6)
+                    .collect();
+
+                for feed in due {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    if let Err(err) = app.refresh_feed_by_id(&feed.id).await {
+                        tracing::debug!(feed_id = %feed.id, error = %err, "Scheduled RSS refresh failed");
+                    }
+                }
+            }
+        }
+    }
+
+    app.runtime()
+        .upsert_task(
+            "rss-aggregator",
+            "launcher",
+            TaskLifecycleState::Stopped,
+            vec![],
+            None,
+            false,
+        )
+        .await;
+}
+
+async fn run_app_health_monitor_loop(app: AppService, cancel: CancellationToken) {
+    app.runtime()
+        .upsert_task(
+            "app-health-monitor",
+            "launcher",
+            TaskLifecycleState::Running,
+            vec!["storage".into(), "event-bus".into()],
+            None,
+            false,
+        )
+        .await;
+
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_checked: HashMap<String, Instant> = HashMap::new();
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tick.tick() => {
+                let Ok(apps) = app.store().list_launcher_apps(false).await else { continue };
+                let due: Vec<_> = apps
+                    .into_iter()
+                    .filter(|a| {
+                        a.resource_id.is_none()
+                            && a.health_check.as_ref().is_some_and(|hc| {
+                                hc.enabled
+                                    && last_checked.get(&a.id).is_none_or(|t| {
+                                        t.elapsed()
+                                            >= Duration::from_secs(
+                                                hc.interval_secs.clamp(30, 3600),
+                                            )
+                                    })
+                            })
+                    })
+                    .take(8)
+                    .collect();
+
+                for app_item in due {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    last_checked.insert(app_item.id.clone(), Instant::now());
+                    if let Err(err) = app.probe_and_record_app_health(&app_item).await {
+                        tracing::debug!(app_id = %app_item.id, error = %err, "App health probe error");
+                    }
+                }
+            }
+        }
+    }
+
+    app.runtime()
+        .upsert_task(
+            "app-health-monitor",
+            "launcher",
+            TaskLifecycleState::Stopped,
+            vec![],
+            None,
+            false,
+        )
+        .await;
+}
+
+#[derive(Default)]
+struct PresenceTracker {
+    last_seen_instant: HashMap<String, Instant>,
+    last_seen_iso: HashMap<String, String>,
+    member_home: HashMap<String, bool>,
+    everyone_away: Option<bool>,
+    last_snapshot: Option<serde_json::Value>,
+}
+
+impl PresenceTracker {
+    async fn update_from_clients(&mut self, app: &AppService, clients: &[serde_json::Value]) {
+        let Ok(Some(pref)) = app.store().get_preference("household_presence").await else {
+            return;
+        };
+        let Some(members) = pref.get("members").and_then(serde_json::Value::as_array) else {
+            return;
+        };
+        if members.is_empty() {
+            return;
+        }
+        let grace_mins = pref
+            .get("grace_minutes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(3)
+            .clamp(1, 30);
+        let grace = Duration::from_secs(grace_mins * 60);
+
+        let connected_macs: HashSet<String> = clients
+            .iter()
+            .filter_map(|c| c.get("mac").and_then(serde_json::Value::as_str))
+            .map(|m| m.trim().to_ascii_lowercase())
+            .collect();
+
+        let now = Instant::now();
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        let mut state_entries = Vec::with_capacity(members.len());
+        let mut home_count = 0usize;
+        let mut arrived_names = Vec::new();
+        let mut departed_names = Vec::new();
+
+        for m in members {
+            let Some(mac_raw) = m.get("mac").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let mac = mac_raw.trim().to_ascii_lowercase();
+            if mac.is_empty() {
+                continue;
+            }
+            let name = m
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Member")
+                .to_string();
+
+            let seen_now = connected_macs.contains(&mac);
+            if seen_now {
+                self.last_seen_instant.insert(mac.clone(), now);
+                self.last_seen_iso.insert(mac.clone(), now_iso.clone());
+            }
+
+            let is_home = seen_now
+                || self
+                    .last_seen_instant
+                    .get(&mac)
+                    .is_some_and(|t| now.saturating_duration_since(*t) < grace);
+
+            if is_home {
+                home_count += 1;
+            }
+
+            if let Some(prev) = self.member_home.insert(mac.clone(), is_home)
+                && prev != is_home
+            {
+                if is_home {
+                    arrived_names.push((name.clone(), mac.clone()));
+                } else {
+                    departed_names.push((name.clone(), mac.clone()));
+                }
+            }
+
+            state_entries.push(json!({
+                "name": name,
+                "mac": mac,
+                "home": is_home,
+                "last_seen_at": self.last_seen_iso.get(&mac).cloned(),
+            }));
+        }
+
+        let total_count = state_entries.len();
+        if total_count == 0 {
+            return;
+        }
+
+        for (name, mac) in &arrived_names {
+            app.events()
+                .publish(DomainEvent::new(
+                    "presence.member_home",
+                    "presence",
+                    None,
+                    json!({ "member": name, "mac": mac }),
+                ))
+                .await;
+        }
+        for (name, mac) in &departed_names {
+            app.events()
+                .publish(DomainEvent::new(
+                    "presence.member_away",
+                    "presence",
+                    None,
+                    json!({ "member": name, "mac": mac }),
+                ))
+                .await;
+        }
+
+        let now_everyone_away = home_count == 0;
+        if let Some(prev_away) = self.everyone_away
+            && prev_away != now_everyone_away
+        {
+            if now_everyone_away {
+                app.events()
+                    .publish(DomainEvent::new(
+                        "presence.everyone_away",
+                        "presence",
+                        None,
+                        json!({ "home_count": 0, "total_count": total_count }),
+                    ))
+                    .await;
+            } else {
+                let who = arrived_names
+                    .first()
+                    .map(|(n, _)| n.as_str())
+                    .unwrap_or("Someone");
+                app.events()
+                    .publish(DomainEvent::new(
+                        "presence.someone_home",
+                        "presence",
+                        None,
+                        json!({ "member": who, "home_count": home_count, "total_count": total_count }),
+                    ))
+                    .await;
+            }
+        }
+        self.everyone_away = Some(now_everyone_away);
+
+        let snapshot = json!({
+            "members": state_entries,
+            "home_count": home_count,
+            "total_count": total_count,
+            "occupied": !now_everyone_away,
+        });
+        if self.last_snapshot.as_ref() != Some(&snapshot) {
+            self.last_snapshot = Some(snapshot.clone());
+            let _ = app
+                .store()
+                .set_preference("household_presence_state".to_string(), snapshot)
+                .await;
+        }
+    }
+}
+
+async fn check_and_expire_guest_wifi(app: &AppService, actor: &ActorContext) {
+    const WORDS: &[&str] = &[
+        "Cedar", "Harbor", "Maple", "Summit", "Meadow", "River", "Lantern", "Pine", "Pebble",
+        "Breeze", "Willow", "Canyon", "Cove", "Birch", "Beacon", "Brook",
+    ];
+    let Ok(Some(pref)) = app.store().get_preference("guest_wifi_schedule").await else {
+        return;
+    };
+    if pref.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+        return;
+    }
+    let Some(expires_at_ms) = pref.get("expires_at_ms").and_then(|v| v.as_i64()) else {
+        return;
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if now_ms < expires_at_ms {
+        return;
+    }
+    let Some(rid_str) = pref.get("resource_id").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let Ok(resource_id) = rid_str.parse::<ResourceId>() else {
+        return;
+    };
+    let Some(wlan_id) = pref
+        .get("wlan_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let wlan_name = pref
+        .get("wlan_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Guest Wi-Fi");
+    let rotate_on_expire = pref
+        .get("rotate_on_expire")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    tracing::info!(
+        wlan = wlan_name,
+        rotate_on_expire,
+        "Guest Wi-Fi timer expired — disabling guest SSID"
+    );
+
+    let disable_res = app
+        .execute_command(
+            actor,
+            CommandRequest {
+                command_name: "network.set_wlan_enabled".into(),
+                resource_id: Some(resource_id),
+                input: json!({ "wlan_id": wlan_id, "enabled": false }),
+                idempotency_key: None,
+                correlation_id: CorrelationId::new(),
+                deadline_ms: Some(15_000),
+                confirmation_token: None,
+            },
+        )
+        .await;
+
+    if let Err(err) = disable_res {
+        tracing::warn!(error = %err, wlan = wlan_name, "Failed disabling expired Guest Wi-Fi");
+        return;
+    }
+
+    if rotate_on_expire {
+        let next_pass = {
+            let mut rng = rand::rng();
+            let w1 = WORDS[rng.random_range(0..WORDS.len())];
+            let mut w2 = WORDS[rng.random_range(0..WORDS.len())];
+            if w2 == w1 {
+                w2 = "Harbor";
+            }
+            let num: u16 = rng.random_range(1000..9999);
+            format!("{w1}-{w2}-{num}")
+        };
+        if let Err(err) = app
+            .execute_command(
+                actor,
+                CommandRequest {
+                    command_name: "network.set_wlan_passphrase".into(),
+                    resource_id: Some(resource_id),
+                    input: json!({ "wlan_id": wlan_id, "passphrase": next_pass }),
+                    idempotency_key: None,
+                    correlation_id: CorrelationId::new(),
+                    deadline_ms: Some(15_000),
+                    confirmation_token: None,
+                },
+            )
+            .await
+        {
+            tracing::warn!(error = %err, wlan = wlan_name, "Failed rotating passphrase on Guest Wi-Fi expiry");
+        }
+    }
+
+    let _ = app
+        .store()
+        .set_preference(
+            "guest_wifi_schedule".to_string(),
+            json!({
+                "enabled": false,
+                "resource_id": rid_str,
+                "wlan_id": wlan_id,
+                "wlan_name": wlan_name,
+                "expires_at_ms": null,
+                "rotate_on_expire": rotate_on_expire,
+                "last_expired_at_ms": now_ms,
+            }),
+        )
+        .await;
+}
+
+async fn load_home_coordinates(app: &AppService) -> Option<(f64, f64)> {
+    if let Ok(Some(pref)) = app.store().get_preference("home_location").await
+        && let (Some(lat), Some(lon)) = (
+            pref.get("latitude").and_then(serde_json::Value::as_f64),
+            pref.get("longitude").and_then(serde_json::Value::as_f64),
+        )
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+    {
+        return Some((lat, lon));
+    }
+    None
+}
+
+fn backoff_with_jitter(attempt: u32) -> Duration {
+    let exp = 2u64.saturating_pow(attempt.min(6));
+    let base_ms = (exp * 1000).min(60_000);
+    let jitter_ms: u64 = rand::rng().random_range(0..=500);
+    Duration::from_millis(base_ms + jitter_ms)
+}

@@ -1,0 +1,402 @@
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Palette, SunDim } from "lucide-react";
+import type { Resource } from "../api/client";
+
+export interface HueScene {
+    id: string;
+    name: string;
+    colors?: string[];
+}
+
+export function asState(r: Resource): Record<string, unknown> {
+    return typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
+}
+
+export function asNum(v: unknown): number | null {
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+export function asBool(v: unknown): boolean | null {
+    return typeof v === "boolean" ? v : null;
+}
+
+export function hasCap(r: Resource, cap: string): boolean {
+    return r.capabilities.some((c) => (c.kind as string) === cap);
+}
+
+export function isLightReachable(r: Resource): boolean {
+    const st = asState(r);
+    if (asBool(st.reachable) === false) return false;
+    return r.health !== "unreachable";
+}
+
+function cieXyToRgb(x: number, y: number): [number, number, number] {
+    const ySafe = Math.max(0.001, y);
+    const bigY = 1.0;
+    const bigX = (bigY / ySafe) * x;
+    const bigZ = (bigY / ySafe) * Math.max(0, 1 - x - ySafe);
+
+    const rLin = bigX * 1.656492 - bigY * 0.354851 - bigZ * 0.255038;
+    const gLin = -bigX * 0.707196 + bigY * 1.655397 + bigZ * 0.036152;
+    const bLin = bigX * 0.051713 - bigY * 0.121364 + bigZ * 1.01153;
+
+    const maxC = Math.max(1, rLin, gLin, bLin);
+    const gamma = (c: number) => {
+        const v = Math.max(0, Math.min(1, c / maxC));
+        const g = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+        return Math.round(Math.max(0, Math.min(1, g)) * 255);
+    };
+    return [gamma(rLin), gamma(gLin), gamma(bLin)];
+}
+
+function kelvinToRgb(k: number): [number, number, number] {
+    if (k <= 2300) return [255, 148, 66];
+    if (k <= 2900) return [255, 186, 108];
+    if (k <= 3800) return [255, 218, 168];
+    if (k <= 4800) return [255, 240, 218];
+    return [210, 234, 255];
+}
+
+export function resolveLightRgb(resource: Resource): [number, number, number] {
+    const st = asState(resource);
+    const colorMode = typeof st.color_mode === "string" ? st.color_mode : null;
+    const k = asNum(st.color_temp_k);
+    if (colorMode === "ct" && k !== null) {
+        return kelvinToRgb(k);
+    }
+    const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
+    if (xy && typeof xy.x === "number" && typeof xy.y === "number") {
+        return cieXyToRgb(xy.x, xy.y);
+    }
+    if (k !== null) {
+        return kelvinToRgb(k);
+    }
+    return [250, 189, 47];
+}
+
+export const COLOR_TEMP_PRESETS = [
+    { label: "Candle", k: 2200, swatch: "#ff9b42" },
+    { label: "Warm", k: 2700, swatch: "#ffbe73" },
+    { label: "Neutral", k: 4000, swatch: "#fff0d6" },
+    { label: "Daylight", k: 5600, swatch: "#dceeff" },
+] as const;
+
+export const COLOR_SWATCHES = [
+    { name: "Eagles", hue: 162, sat: 94, hex: "#008060" },
+    { name: "Amber", hue: 34, sat: 92, hex: "#fe8019" },
+    { name: "Sunset", hue: 10, sat: 92, hex: "#fb4934" },
+    { name: "Rose", hue: 332, sat: 82, hex: "#d3869b" },
+    { name: "Lavender", hue: 268, sat: 80, hex: "#a78bfa" },
+    { name: "Ocean", hue: 205, sat: 90, hex: "#38bdf8" },
+    { name: "Gold", hue: 48, sat: 92, hex: "#fabd2f" },
+    { name: "Warm White", hue: 36, sat: 24, hex: "#fbf1c7" },
+] as const;
+
+export const QUICK_BRIGHTNESS = [15, 50, 75, 100] as const;
+
+/** Tactile illuminated brightness bar dynamically tinted to the light's real live RGB color. */
+export function LuminousBrightnessBar({
+    value,
+    isOn,
+    label,
+    rgb,
+    compact = false,
+    onCommit,
+}: {
+    value: number;
+    isOn: boolean;
+    label: string;
+    rgb: [number, number, number];
+    compact?: boolean;
+    onCommit: (nextBrightness: number) => void;
+}) {
+    const trackRef = useRef<HTMLDivElement | null>(null);
+    const fillRef = useRef<HTMLDivElement | null>(null);
+    const pctTextRef = useRef<HTMLSpanElement | null>(null);
+    const rectRef = useRef<{ left: number; width: number } | null>(null);
+    const dragValRef = useRef<number | null>(null);
+    const [pendingCommit, setPendingCommit] = useState<{ val: number; base: number } | null>(null);
+
+    const effective = isOn ? (value > 0 ? Math.min(100, Math.round(value)) : 100) : 0;
+    const shown = pendingCommit && pendingCommit.base === effective ? pendingCommit.val : effective;
+    const [r, g, b] = rgb;
+    const fillBg = `linear-gradient(90deg, rgba(${r},${g},${b},0.28) 0%, rgba(${r},${g},${b},0.72) 100%)`;
+
+    const applyDirectVisual = (pct: number) => {
+        if (fillRef.current) {
+            fillRef.current.style.transition = "none";
+            fillRef.current.style.transform = `scaleX(${pct / 100})`;
+            fillRef.current.style.background = pct > 0 ? fillBg : "transparent";
+        }
+        if (pctTextRef.current) {
+            pctTextRef.current.textContent = pct > 0 ? `${pct}%` : "Off";
+        }
+        if (trackRef.current) {
+            trackRef.current.setAttribute("aria-valuenow", String(pct));
+        }
+    };
+
+    const calcPct = (clientX: number): number => {
+        const rect = rectRef.current;
+        if (!rect || rect.width <= 0) return shown;
+        const raw = ((clientX - rect.left) / rect.width) * 100;
+        return Math.max(0, Math.min(100, Math.round(raw)));
+    };
+
+    const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+        e.stopPropagation();
+        const el = trackRef.current;
+        if (el) {
+            const rect = el.getBoundingClientRect();
+            rectRef.current = { left: rect.left, width: rect.width };
+        }
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const pct = calcPct(e.clientX);
+        dragValRef.current = pct;
+        applyDirectVisual(pct);
+    };
+
+    const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+        if (dragValRef.current === null) return;
+        const pct = calcPct(e.clientX);
+        if (pct !== dragValRef.current) {
+            dragValRef.current = pct;
+            applyDirectVisual(pct);
+        }
+    };
+
+    const onUp = () => {
+        if (dragValRef.current === null) return;
+        const finalVal = dragValRef.current;
+        dragValRef.current = null;
+        rectRef.current = null;
+        if (fillRef.current) {
+            fillRef.current.style.transition = "";
+        }
+        setPendingCommit({ val: finalVal, base: effective });
+        onCommit(finalVal);
+    };
+
+    return (
+        <div
+            ref={trackRef}
+            onPointerDown={onDown}
+            onPointerMove={onMove}
+            onPointerUp={onUp}
+            onPointerCancel={onUp}
+            role="slider"
+            aria-label={`${label} brightness`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={shown}
+            style={{ touchAction: "none" }}
+            className={`relative w-full cursor-pointer select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 ${
+                compact ? "h-9" : "h-11"
+            }`}
+        >
+            <div
+                ref={fillRef}
+                className="h-full w-full origin-left transition-transform duration-150 ease-out will-change-transform"
+                style={{
+                    transform: `scaleX(${shown / 100})`,
+                    background: shown > 0 ? fillBg : "transparent",
+                }}
+            />
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-3 text-xs font-semibold">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+                    <SunDim
+                        className="h-4 w-4"
+                        style={{ color: shown > 0 ? `rgb(${r},${g},${b})` : "var(--text-muted)" }}
+                    />
+                    {compact ? "Dimmer" : "Brightness"}
+                </span>
+                <span
+                    ref={pctTextRef}
+                    className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)]"
+                >
+                    {shown > 0 ? `${shown}%` : "Off"}
+                </span>
+            </div>
+        </div>
+    );
+}
+
+/** Interactive full 360° Hue Spectrum drag bar for color-capable Hue bulbs. */
+export function SpectrumColorBar({
+    label,
+    onCommitHue,
+}: {
+    label: string;
+    onCommitHue: (hue: number) => void;
+}) {
+    const barRef = useRef<HTMLDivElement | null>(null);
+    const rectRef = useRef<{ left: number; width: number } | null>(null);
+    const dragHueRef = useRef<number | null>(null);
+    const [dragHue, setDragHue] = useState<number | null>(null);
+
+    const calcHue = (clientX: number) => {
+        const rect = rectRef.current;
+        if (!rect || rect.width <= 0) return 30;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        return Math.round(ratio * 359);
+    };
+
+    const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+        e.stopPropagation();
+        const el = barRef.current;
+        if (el) {
+            const r = el.getBoundingClientRect();
+            rectRef.current = { left: r.left, width: r.width };
+        }
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const h = calcHue(e.clientX);
+        dragHueRef.current = h;
+        setDragHue(h);
+    };
+
+    const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+        if (dragHueRef.current === null) return;
+        const h = calcHue(e.clientX);
+        if (h !== dragHueRef.current) {
+            dragHueRef.current = h;
+            setDragHue(h);
+        }
+    };
+
+    const onUp = () => {
+        if (dragHueRef.current === null) return;
+        const h = dragHueRef.current;
+        dragHueRef.current = null;
+        rectRef.current = null;
+        setDragHue(null);
+        onCommitHue(h);
+    };
+
+    return (
+        <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1">
+                    <Palette className="h-3 w-3 text-[var(--accent)]" />
+                    Color Spectrum
+                </span>
+                {dragHue !== null && <span className="font-mono text-[var(--text-primary)]">{dragHue}°</span>}
+            </div>
+            <div
+                ref={barRef}
+                onPointerDown={onDown}
+                onPointerMove={onMove}
+                onPointerUp={onUp}
+                onPointerCancel={onUp}
+                role="slider"
+                aria-label={`${label} color spectrum`}
+                aria-valuemin={0}
+                aria-valuemax={359}
+                aria-valuenow={dragHue ?? 0}
+                style={{
+                    touchAction: "none",
+                    background:
+                        "linear-gradient(90deg, #ff3b30 0%, #ff9500 16%, #ffcc00 30%, #34c759 46%, #00c7be 60%, #007aff 74%, #af52de 88%, #ff2d55 100%)",
+                }}
+                className="relative h-8 w-full cursor-pointer select-none rounded-full border border-white/15 shadow-inner"
+            >
+                {dragHue !== null && (
+                    <span
+                        className="pointer-events-none absolute top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-md"
+                        style={{
+                            left: `${(dragHue / 359) * 100}%`,
+                            backgroundColor: `hsl(${dragHue}, 95%, 52%)`,
+                        }}
+                    />
+                )}
+            </div>
+        </div>
+    );
+}
+
+/** Interactive Kelvin Color Temperature drag bar (2000K warm ↔ 6500K cool). */
+export function KelvinTempBar({
+    currentK,
+    label,
+    onCommitK,
+}: {
+    currentK: number | null;
+    label: string;
+    onCommitK: (k: number) => void;
+}) {
+    const barRef = useRef<HTMLDivElement | null>(null);
+    const rectRef = useRef<{ left: number; width: number } | null>(null);
+    const dragKRef = useRef<number | null>(null);
+    const [dragK, setDragK] = useState<number | null>(null);
+    const shownK = dragK ?? (currentK !== null ? Math.round(currentK) : 2700);
+
+    const calcK = (clientX: number) => {
+        const rect = rectRef.current;
+        if (!rect || rect.width <= 0) return 2700;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        return Math.round((2000 + ratio * 4500) / 50) * 50;
+    };
+
+    const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+        e.stopPropagation();
+        const el = barRef.current;
+        if (el) {
+            const r = el.getBoundingClientRect();
+            rectRef.current = { left: r.left, width: r.width };
+        }
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const k = calcK(e.clientX);
+        dragKRef.current = k;
+        setDragK(k);
+    };
+
+    const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+        if (dragKRef.current === null) return;
+        const k = calcK(e.clientX);
+        if (k !== dragKRef.current) {
+            dragKRef.current = k;
+            setDragK(k);
+        }
+    };
+
+    const onUp = () => {
+        if (dragKRef.current === null) return;
+        const k = dragKRef.current;
+        dragKRef.current = null;
+        rectRef.current = null;
+        setDragK(null);
+        onCommitK(k);
+    };
+
+    const thumbPct = Math.max(0, Math.min(100, ((shownK - 2000) / 4500) * 100));
+
+    return (
+        <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <span>White Temperature</span>
+                <span className="font-mono text-[var(--text-secondary)]">{shownK}K</span>
+            </div>
+            <div
+                ref={barRef}
+                onPointerDown={onDown}
+                onPointerMove={onMove}
+                onPointerUp={onUp}
+                onPointerCancel={onUp}
+                role="slider"
+                aria-label={`${label} color temperature`}
+                aria-valuemin={2000}
+                aria-valuemax={6500}
+                aria-valuenow={shownK}
+                style={{
+                    touchAction: "none",
+                    background: "linear-gradient(90deg, #ff9638 0%, #ffd296 42%, #fff6e5 68%, #cbe4ff 100%)",
+                }}
+                className="relative h-6 w-full cursor-pointer select-none rounded-full border border-white/15"
+            >
+                <span
+                    className="pointer-events-none absolute top-1/2 h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-neutral-900 bg-white shadow"
+                    style={{ left: `${thumbPct}%` }}
+                />
+            </div>
+        </div>
+    );
+}
