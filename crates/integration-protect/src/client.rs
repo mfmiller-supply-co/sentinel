@@ -829,6 +829,68 @@ impl ProtectClient {
         Ok(events)
     }
 
+    /// Fetches recent smart detection events across ALL cameras in one lightweight call.
+    pub async fn list_recent_smart_events(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> IntegrationResult<Vec<(String, CameraTimelineEvent)>> {
+        if self.mode != ProtectAuthMode::LocalSession {
+            return Ok(Vec::new());
+        }
+        let url = self.local_api_url(&format!(
+            "events?start={start_ms}&end={end_ms}&types=smartDetectZone&types=smartAudioDetect"
+        ));
+        let raw: Vec<Value> = self.get_json(url).await?;
+        let mut out: Vec<(String, CameraTimelineEvent)> = raw
+            .into_iter()
+            .filter_map(|item| {
+                let id = item.get("id").and_then(Value::as_str)?.to_string();
+                let camera_id = item
+                    .get("camera")
+                    .or_else(|| item.get("device"))
+                    .and_then(Value::as_str)?
+                    .to_string();
+                let start = item.get("start").and_then(Value::as_i64)?;
+                let end = item.get("end").and_then(Value::as_i64);
+                let event_type = item
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("smartDetectZone")
+                    .to_string();
+                let score = item.get("score").and_then(Value::as_u64).map(|s| s as u32);
+                let smart_detect_types = item
+                    .get("smartDetectTypes")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let has_thumbnail = item
+                    .get("thumbnail")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !t.is_empty());
+                Some((
+                    camera_id,
+                    CameraTimelineEvent {
+                        id,
+                        event_type,
+                        start_ms: start,
+                        end_ms: end,
+                        score,
+                        smart_detect_types,
+                        has_thumbnail,
+                    },
+                ))
+            })
+            .collect();
+        out.sort_by_key(|(_, e)| e.start_ms);
+        Ok(out)
+    }
+
     pub async fn fetch_camera_snapshot_at(
         &self,
         camera_id: &str,

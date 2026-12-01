@@ -189,17 +189,6 @@ impl CameraStreamHub {
         let _ = self.get_or_start(resource_id, false, rtsp_url, true).await;
     }
 
-    pub async fn warm_persistent_lens(
-        &self,
-        resource_id: ResourceId,
-        package_lens: bool,
-        rtsp_url: String,
-    ) {
-        let _ = self
-            .get_or_start(resource_id, package_lens, rtsp_url, true)
-            .await;
-    }
-
     /// Ensures a zero-transcode fMP4 remuxer is running for `(resource_id, package_lens)`,
     /// returning the shared channel immediately.
     async fn get_or_start(
@@ -248,7 +237,7 @@ impl CameraStreamHub {
                     "Persistent live fMP4 worker exited; auto-healing stream"
                 );
                 tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                backoff_secs = (backoff_secs * 2).min(15);
+                backoff_secs = (backoff_secs * 2).min(180);
             }
             worker_ch.alive.store(false, Ordering::Release);
             worker_ch.init_notify.notify_waiters();
@@ -433,7 +422,7 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, rtsp_url: String) {
             "-movflags",
             "+empty_moov+default_base_moof+omit_tfhd_offset",
             "-frag_duration",
-            "120000",
+            "250000",
             "-flush_packets",
             "1",
             "-f",
@@ -442,7 +431,7 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, rtsp_url: String) {
         ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
     {
@@ -456,6 +445,17 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, rtsp_url: String) {
     let Some(mut stdout) = child.stdout.take() else {
         return;
     };
+    let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = err_pipe.read_to_end(&mut buf).await;
+            String::from_utf8_lossy(&buf)
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(|s| s.trim().to_string())
+        })
+    });
 
     let mut parser = Mp4StreamSplitter::new();
     let mut read_buf = vec![0u8; 64 * 1024];
@@ -512,6 +512,13 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, rtsp_url: String) {
     }
 
     let _ = child.kill().await;
+    if let Some(h) = stderr_handle
+        && let Ok(Some(last_err)) = tokio::time::timeout(Duration::from_secs(1), h)
+            .await
+            .unwrap_or(Ok(None))
+    {
+        warn!(resource_id = %channel.resource_id, stderr = %last_err, "ffmpeg fMP4 worker stderr");
+    }
 }
 
 // ==================== ISO BMFF / fMP4 BOX PARSER ====================

@@ -27,6 +27,7 @@ const MDNS_SERVICE_TYPES: &[&str] = &[
     "_http._tcp.local.",
     "_matter._tcp.local.",
     "_matterc._udp.local.",
+    "_meshcop._udp.local.",
 ];
 
 /// Runs the supervised LAN auto-discovery task: passive mDNS browsers + active UDP/gateway scans.
@@ -279,21 +280,28 @@ fn normalize_host(raw: &str) -> String {
 }
 
 fn pick_best_ip(info: &mdns_sd::ResolvedService) -> Option<String> {
-    // Prefer IPv4 addresses over link-local IPv6 for reliable LAN HTTP/TCP connections
-    let mut v6_fallback = None;
+    // Prefer IPv4 addresses, then routable/ULA IPv6 (e.g. Thread fdxx::), then link-local IPv6
+    let mut v6_ula_or_global = None;
+    let mut v6_link_local = None;
     for addr in info.get_addresses() {
         let ip = addr.to_ip_addr();
         match ip {
             IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => {
                 return Some(v4.to_string());
             }
-            IpAddr::V6(v6) if !v6.is_loopback() && v6_fallback.is_none() => {
-                v6_fallback = Some(v6.to_string());
+            IpAddr::V6(v6) if !v6.is_loopback() => {
+                let first_seg = v6.segments()[0];
+                let is_link_local = (first_seg & 0xffc0) == 0xfe80;
+                if !is_link_local && v6_ula_or_global.is_none() {
+                    v6_ula_or_global = Some(v6.to_string());
+                } else if is_link_local && v6_link_local.is_none() {
+                    v6_link_local = Some(v6.to_string());
+                }
             }
             _ => {}
         }
     }
-    v6_fallback
+    v6_ula_or_global.or(v6_link_local)
 }
 
 fn classify_mdns_service(
@@ -656,29 +664,109 @@ fn classify_mdns_service(
             }
             None
         }
-        "_matter._tcp.local." | "_matterc._udp.local." => Some(DiscoveredNetworkDevice {
-            id: format!("matter:{instance_name}:{host}"),
-            provider_key: "smart_outlets".into(),
-            display_name: if instance_name.is_empty() {
-                format!("Matter Device ({host})")
+        "_meshcop._udp.local." => {
+            let vendor = txt
+                .get("vn")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let model_name = txt
+                .get("mn")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let thread_net = txt
+                .get("nn")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let thread_ver = txt
+                .get("tv")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let model_display = match (model_name, thread_ver) {
+                (Some(m), Some(tv)) => Some(format!("{m} · Thread {tv}")),
+                (Some(m), None) => Some(m),
+                (None, Some(tv)) => Some(format!("Thread Border Router ({tv})")),
+                (None, None) => Some("Thread Border Router".into()),
+            };
+            let hint = match thread_net {
+                Some(ref nn) => format!(
+                    "Active Thread Border Router bridging mesh \"{nn}\" onto your IPv6 LAN (discovered by UniFi Network 11, Apple Home, and Home Assistant)."
+                ),
+                None => "Active Thread Border Router bridging Thread/Matter mesh devices onto your IPv6 LAN.".into(),
+            };
+            let br_key = txt
+                .get("id")
+                .or_else(|| txt.get("xp"))
+                .cloned()
+                .unwrap_or_else(|| host.clone());
+            Some(DiscoveredNetworkDevice {
+                id: format!("thread-br:{br_key}:{instance_name}"),
+                provider_key: "thread_border_router".into(),
+                display_name: if instance_name.is_empty() {
+                    format!("Thread Border Router ({host})")
+                } else {
+                    instance_name
+                },
+                host,
+                port,
+                manufacturer: vendor.or_else(|| Some("Thread".into())),
+                model: model_display,
+                protocol: "thread_meshcop".into(),
+                mdns_type: Some(service_type.into()),
+                category: "thread_border_router".into(),
+                setup_flow: "info_only".into(),
+                setup_hint: hint,
+                already_configured: true,
+                paired_in_homekit: None,
+                txt_records: txt,
+                first_seen_at: now,
+                last_seen_at: now,
+            })
+        }
+        "_matter._tcp.local." | "_matterc._udp.local." => {
+            let commissioned = service_type == "_matter._tcp.local.";
+            let dn = txt
+                .get("DN")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let display = dn.unwrap_or_else(|| {
+                if instance_name.is_empty() {
+                    format!("Matter Device ({host})")
+                } else {
+                    format!("Matter {instance_name}")
+                }
+            });
+            let setup_hint = if commissioned {
+                "Commissioned Matter node active on your LAN. Share a multi-admin pairing code into UniFi Network 11 for mesh/battery monitoring, and control via Home Assistant or Apple Home.".into()
             } else {
-                format!("Matter {instance_name}")
-            },
-            host,
-            port,
-            manufacturer: Some("Matter".into()),
-            model: txt.get("DT").cloned(),
-            protocol: "matter".into(),
-            mdns_type: Some(service_type.into()),
-            category: "matter_device".into(),
-            setup_flow: "manual".into(),
-            setup_hint: "Matter device detected on your local network.".into(),
-            already_configured: false,
-            paired_in_homekit: None,
-            txt_records: txt,
-            first_seen_at: now,
-            last_seen_at: now,
-        }),
+                "Matter device ready for commissioning. Pair via Apple Home or Home Assistant, then share a Matter multi-admin code with UniFi Network 11 for topology & link health telemetry.".into()
+            };
+            Some(DiscoveredNetworkDevice {
+                id: format!("matter:{instance_name}:{host}"),
+                provider_key: "matter".into(),
+                display_name: display,
+                host,
+                port,
+                manufacturer: Some("Matter".into()),
+                model: txt
+                    .get("DT")
+                    .or_else(|| txt.get("VP"))
+                    .cloned(),
+                protocol: if commissioned {
+                    "matter".into()
+                } else {
+                    "matter_commissioning".into()
+                },
+                mdns_type: Some(service_type.into()),
+                category: "matter_device".into(),
+                setup_flow: "info_only".into(),
+                setup_hint,
+                already_configured: commissioned,
+                paired_in_homekit: None,
+                txt_records: txt,
+                first_seen_at: now,
+                last_seen_at: now,
+            })
+        }
         _ => None,
     }
 }

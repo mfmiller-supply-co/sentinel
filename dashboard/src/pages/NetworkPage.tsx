@@ -16,8 +16,23 @@ import {
     type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ArrowUpRight, Globe, RefreshCw, Router, Server, Users, Wifi, Zap } from "lucide-react";
-import { api, sentinelQueries, type Resource } from "../api/client";
+import {
+    ArrowUpRight,
+    BatteryLow,
+    BatteryMedium,
+    CheckCircle2,
+    Cpu,
+    Globe,
+    Radio,
+    RefreshCw,
+    Router,
+    Server,
+    Signal,
+    Users,
+    Wifi,
+    Zap,
+} from "lucide-react";
+import { api, sentinelQueries, type DiscoveredNetworkDevice, type Resource } from "../api/client";
 import { GuestWifiCard } from "../components/GuestWifiCard";
 import { HouseholdPresenceCard, extractUniFiClients } from "../components/HouseholdPresenceCard";
 import { Badge, Button, EmptyState, StatusDot } from "../components/ui";
@@ -56,8 +71,68 @@ function classifyRole(r: Resource): "gateway" | "switch" | "ap" {
     return "ap";
 }
 
+interface UniFiMatterDevice {
+    id: string;
+    name: string;
+    mac: string | null;
+    ip: string | null;
+    protocol: string;
+    border_router: string | null;
+    signal_dbm: number | null;
+    battery_pct: number | null;
+    firmware: string | null;
+    vendor: string | null;
+    model: string | null;
+    online: boolean;
+}
+
+interface UniFiMatterSummary {
+    unifi_matter_capable: boolean;
+    gateway_firmware: string | null;
+    network_version: string | null;
+    mdns_enabled: boolean | null;
+    ipv6_configured: boolean;
+    ipv6_vlans: string[];
+    low_battery_count: number;
+    devices: UniFiMatterDevice[];
+}
+
+function parseUniFiMatterSummary(gwState: Record<string, unknown>): UniFiMatterSummary | null {
+    const raw = gwState.matter_thread;
+    if (typeof raw !== "object" || raw === null) return null;
+    const obj = raw as Record<string, unknown>;
+    const rawDevices = Array.isArray(obj.devices) ? obj.devices : [];
+    const devices: UniFiMatterDevice[] = rawDevices
+        .filter((d): d is Record<string, unknown> => typeof d === "object" && d !== null)
+        .map((d) => ({
+            id: asStr(d.id) ?? asStr(d.mac) ?? "unknown",
+            name: asStr(d.name) ?? "Matter Device",
+            mac: asStr(d.mac),
+            ip: asStr(d.ip),
+            protocol: asStr(d.protocol) ?? "thread",
+            border_router: asStr(d.border_router),
+            signal_dbm: asNum(d.signal_dbm),
+            battery_pct: asNum(d.battery_pct),
+            firmware: asStr(d.firmware),
+            vendor: asStr(d.vendor),
+            model: asStr(d.model),
+            online: typeof d.online === "boolean" ? d.online : true,
+        }));
+    const rawVlans = Array.isArray(obj.ipv6_vlans) ? obj.ipv6_vlans : [];
+    return {
+        unifi_matter_capable: obj.unifi_matter_capable === true,
+        gateway_firmware: asStr(obj.gateway_firmware),
+        network_version: asStr(obj.network_version),
+        mdns_enabled: typeof obj.mdns_enabled === "boolean" ? obj.mdns_enabled : null,
+        ipv6_configured: obj.ipv6_configured === true,
+        ipv6_vlans: rawVlans.filter((v): v is string => typeof v === "string" && v.length > 0),
+        low_battery_count: asNum(obj.low_battery_count) ?? 0,
+        devices,
+    };
+}
+
 interface LanNodeData extends Record<string, unknown> {
-    kind: "isp" | "gateway" | "switch" | "ap";
+    kind: "isp" | "gateway" | "switch" | "ap" | "thread_br";
     name: string;
     subtitle: string;
     online: boolean;
@@ -77,7 +152,9 @@ function LanTopologyNode({ data, selected }: NodeProps<LanFlowNode>) {
               ? Router
               : data.kind === "switch"
                 ? Server
-                : Wifi;
+                : data.kind === "thread_br"
+                  ? Radio
+                  : Wifi;
 
     const accent = !data.online
         ? "var(--status-err)"
@@ -87,7 +164,9 @@ function LanTopologyNode({ data, selected }: NodeProps<LanFlowNode>) {
             ? "var(--accent)"
             : data.kind === "switch"
               ? "#fabd2f"
-              : "#83a598";
+              : data.kind === "thread_br"
+                ? "#d3869b"
+                : "#83a598";
 
     return (
         <div
@@ -154,7 +233,7 @@ function LanTopologyNode({ data, selected }: NodeProps<LanFlowNode>) {
                     </div>
                 </div>
             </div>
-            {data.kind !== "ap" && (
+            {data.kind !== "ap" && data.kind !== "thread_br" && (
                 <Handle
                     type="source"
                     position={Position.Right}
@@ -169,7 +248,11 @@ const LAN_NODE_TYPES: NodeTypes = {
     lan_device: LanTopologyNode,
 };
 
-function buildLanTopology(devices: Resource[]): { nodes: LanFlowNode[]; edges: Edge[] } {
+function buildLanTopology(
+    devices: Resource[],
+    threadBorderRouters: DiscoveredNetworkDevice[],
+    matterDeviceCount: number,
+): { nodes: LanFlowNode[]; edges: Edge[] } {
     const gateways = devices.filter((d) => classifyRole(d) === "gateway");
     const switches = devices.filter((d) => classifyRole(d) === "switch");
     const aps = devices.filter((d) => classifyRole(d) === "ap");
@@ -310,6 +393,41 @@ function buildLanTopology(devices: Resource[]): { nodes: LanFlowNode[]; edges: E
         });
     });
 
+    // Tier 3b: Thread Border Routers (Matter-over-Thread mesh bridges discovered via _meshcop._udp)
+    if (threadBorderRouters.length > 0) {
+        const tbrBaseY = apStartY + sortedAps.length * 116 + 24;
+        threadBorderRouters.forEach((br, idx) => {
+            const id = `tbr-${br.id}`;
+            const nn = br.txt_records?.nn;
+            nodes.push({
+                id,
+                type: "lan_device",
+                position: { x: 920, y: tbrBaseY + idx * 116 },
+                data: {
+                    kind: "thread_br",
+                    name: br.display_name,
+                    subtitle: [nn ? `Thread: ${nn}` : "Thread Border Router", br.host]
+                        .filter(Boolean)
+                        .join(" · "),
+                    online: true,
+                    clients: idx === 0 && matterDeviceCount > 0 ? matterDeviceCount : undefined,
+                },
+            });
+            edges.push({
+                id: `e-${apParentId}-${id}`,
+                source: apParentId,
+                target: id,
+                type: "smoothstep",
+                animated: true,
+                style: {
+                    stroke: "#d3869b",
+                    strokeWidth: 1.8,
+                    strokeDasharray: "6 3",
+                },
+            });
+        });
+    }
+
     return { nodes, edges };
 }
 
@@ -342,13 +460,21 @@ function MetricBar({ label, pct }: { label: string; pct: number }) {
 export function NetworkPage() {
     const qc = useQueryClient();
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: discovered = [] } = useQuery(sentinelQueries.discoveredDevices());
     const devices = resources.filter((r) => (r.kind as string) === "network_device");
 
-    const [viewMode, setViewMode] = useState<"overview" | "clients" | "topology">("overview");
+    const [viewMode, setViewMode] = useState<"overview" | "clients" | "matter" | "topology">("overview");
     const [clientSearch, setClientSearch] = useState("");
     const [roleFilter, setRoleFilter] = useState<"all" | "gateway" | "switch" | "ap" | "offline">("all");
     const [confirmRebootId, setConfirmRebootId] = useState<string | null>(null);
     const activeClients = extractUniFiClients(resources);
+
+    const scanMut = useMutation({
+        mutationFn: api.triggerDiscoveryScan,
+        onSuccess: () => {
+            void qc.invalidateQueries({ queryKey: ["discovered-devices"] });
+        },
+    });
 
     const cmdMut = useMutation({
         mutationFn: api.executeCommand,
@@ -382,6 +508,18 @@ export function NetworkPage() {
     const gwState = primaryGw ? asState(primaryGw) : {};
     const ispName = asStr(gwState.isp_name);
     const wanLatency = asNum(gwState.wan_latency_ms);
+    const matterSummary = parseUniFiMatterSummary(gwState);
+    const threadBorderRouters = discovered.filter(
+        (d) => d.category === "thread_border_router" || d.protocol === "thread_meshcop",
+    );
+    const mdnsMatterDevices = discovered.filter(
+        (d) =>
+            d.category === "matter_device" ||
+            d.protocol === "matter" ||
+            d.protocol === "matter_commissioning",
+    );
+    const unifiMatterDevices = matterSummary?.devices ?? [];
+    const totalMatterNodes = unifiMatterDevices.length + mdnsMatterDevices.length;
 
     const filteredDevices = devices
         .filter((d) => {
@@ -397,7 +535,7 @@ export function NetworkPage() {
             return (asNum(asState(b).connected_clients) ?? 0) - (asNum(asState(a).connected_clients) ?? 0);
         });
 
-    const { nodes, edges } = buildLanTopology(devices);
+    const { nodes, edges } = buildLanTopology(devices, threadBorderRouters, totalMatterNodes);
 
     return (
         <div className="mx-auto max-w-6xl space-y-5 pb-8">
@@ -415,11 +553,15 @@ export function NetworkPage() {
                     </p>
                 </div>
 
-                <div className="inline-flex rounded-2xl bg-[var(--bg-subtle)] p-1">
+                <div className="inline-flex flex-wrap rounded-2xl bg-[var(--bg-subtle)] p-1">
                     {(
                         [
                             { id: "overview", label: "Overview" },
                             { id: "clients", label: `Clients (${activeClients.length || totalClients})` },
+                            {
+                                id: "matter",
+                                label: `Matter & Thread (${threadBorderRouters.length + totalMatterNodes})`,
+                            },
                             { id: "topology", label: "Topology" },
                         ] as const
                     ).map((tab) => (
@@ -555,6 +697,321 @@ export function NetworkPage() {
                 </section>
             )}
 
+            {/* Matter & Thread Mesh Tab (UniFi Network 11 + Local mDNS) */}
+            {viewMode === "matter" && (
+                <section className="space-y-4">
+                    {/* UniFi Matter & Thread Readiness Banner */}
+                    <div className="sentinel-surface-card space-y-4 rounded-[22px] p-4 sm:p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <Radio className="h-4 w-4 text-[#d3869b]" />
+                                    <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                                        Matter &amp; Thread Mesh Readiness
+                                    </h2>
+                                    {matterSummary?.unifi_matter_capable && (
+                                        <Badge tone="ok">UniFi Matter-Aware</Badge>
+                                    )}
+                                </div>
+                                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                                    UniFi Network 11 provides Thread mesh, RSSI, and battery observability
+                                    alongside Sentinel&apos;s local mDNS Thread Border Router discovery.
+                                </p>
+                            </div>
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={scanMut.isPending}
+                                onClick={() => scanMut.mutate()}
+                            >
+                                <RefreshCw
+                                    className={`h-3.5 w-3.5 ${scanMut.isPending ? "animate-spin" : ""}`}
+                                />
+                                {scanMut.isPending ? "Scanning LAN…" : "Rescan mDNS"}
+                            </Button>
+                        </div>
+
+                        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-3">
+                                <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    <span>UniFi Gateway</span>
+                                    <CheckCircle2
+                                        className={`h-3.5 w-3.5 ${
+                                            matterSummary?.unifi_matter_capable
+                                                ? "text-[var(--status-ok)]"
+                                                : "text-[var(--text-muted)]"
+                                        }`}
+                                    />
+                                </div>
+                                <div className="mt-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                    {matterSummary?.gateway_firmware
+                                        ? `OS ${matterSummary.gateway_firmware}`
+                                        : primaryGw?.firmware_version
+                                          ? `v${primaryGw.firmware_version}`
+                                          : "Syncing…"}
+                                </div>
+                                {matterSummary?.network_version && (
+                                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                        Network {matterSummary.network_version}
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-3">
+                                <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    <span>Thread Border Routers</span>
+                                    <Radio
+                                        className={`h-3.5 w-3.5 ${
+                                            threadBorderRouters.length > 0
+                                                ? "text-[#d3869b]"
+                                                : "text-[var(--text-muted)]"
+                                        }`}
+                                    />
+                                </div>
+                                <div className="mt-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                    {threadBorderRouters.length > 0
+                                        ? `${threadBorderRouters.length} active on LAN`
+                                        : "None detected yet"}
+                                </div>
+                                <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    _meshcop._udp.local
+                                </div>
+                            </div>
+
+                            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-3">
+                                <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    <span>IPv6 / Thread ULA</span>
+                                    <CheckCircle2
+                                        className={`h-3.5 w-3.5 ${
+                                            matterSummary?.ipv6_configured || threadBorderRouters.length > 0
+                                                ? "text-[var(--status-ok)]"
+                                                : "text-[var(--status-warn)]"
+                                        }`}
+                                    />
+                                </div>
+                                <div className="mt-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                    {matterSummary?.ipv6_configured
+                                        ? `${matterSummary.ipv6_vlans.length} VLAN${matterSummary.ipv6_vlans.length === 1 ? "" : "s"}`
+                                        : threadBorderRouters.length > 0
+                                          ? "Active via TBR ULA"
+                                          : "Enable IPv6 on IoT VLAN"}
+                                </div>
+                                {matterSummary && matterSummary.ipv6_vlans.length > 0 && (
+                                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                        {matterSummary.ipv6_vlans.join(", ")}
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-3">
+                                <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    <span>mDNS Discovery</span>
+                                    <CheckCircle2
+                                        className={`h-3.5 w-3.5 ${
+                                            matterSummary?.mdns_enabled !== false
+                                                ? "text-[var(--status-ok)]"
+                                                : "text-[var(--status-warn)]"
+                                        }`}
+                                    />
+                                </div>
+                                <div className="mt-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                    {matterSummary?.mdns_enabled === true
+                                        ? "Enabled in UniFi"
+                                        : matterSummary?.mdns_enabled === false
+                                          ? "Disabled in UniFi"
+                                          : "Active on LAN"}
+                                </div>
+                                <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    Required across VLANs
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Active Thread Border Routers */}
+                    <div className="sentinel-surface-card space-y-3 rounded-[22px] p-4 sm:p-5">
+                        <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                                Active Thread Border Routers ({threadBorderRouters.length})
+                            </h3>
+                            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                Live mDNS (_meshcop._udp)
+                            </span>
+                        </div>
+                        {threadBorderRouters.length === 0 ? (
+                            <p className="py-4 text-center text-xs text-[var(--text-muted)]">
+                                No Thread Border Routers discovered yet. Apple TV 4K, HomePod mini / 2nd Gen,
+                                UniFi SuperLink Gateway, and Home Assistant OTBR automatically appear here.
+                            </p>
+                        ) : (
+                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                {threadBorderRouters.map((br) => (
+                                    <div
+                                        key={br.id}
+                                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5"
+                                    >
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="flex items-center gap-2">
+                                                <Radio className="h-4 w-4 text-[#d3869b]" />
+                                                <span className="text-sm font-semibold text-[var(--text-primary)]">
+                                                    {br.display_name}
+                                                </span>
+                                            </div>
+                                            <StatusDot tone="ok" />
+                                        </div>
+                                        <div className="mt-1.5 space-y-1 font-mono text-[11px] text-[var(--text-muted)]">
+                                            {br.model && <div>{br.model}</div>}
+                                            {br.txt_records?.nn && (
+                                                <div>
+                                                    Mesh:{" "}
+                                                    <span className="text-[var(--text-secondary)]">
+                                                        {br.txt_records.nn}
+                                                    </span>
+                                                </div>
+                                            )}
+                                            <div>
+                                                {br.host}
+                                                {br.port ? `:${br.port}` : ""}
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Matter & Thread Devices (UniFi Network 11 + Local mDNS) */}
+                    <div className="sentinel-surface-card space-y-3 rounded-[22px] p-4 sm:p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                                Matter &amp; Thread Devices ({totalMatterNodes})
+                            </h3>
+                            {matterSummary && matterSummary.low_battery_count > 0 && (
+                                <Badge tone="warn">{matterSummary.low_battery_count} low battery</Badge>
+                            )}
+                        </div>
+
+                        {totalMatterNodes === 0 ? (
+                            <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 p-4 text-xs text-[var(--text-secondary)]">
+                                <div className="font-semibold text-[var(--text-primary)]">
+                                    Optimal Multi-Admin Setup (UniFi Network 11 + Sentinel)
+                                </div>
+                                <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[var(--text-muted)]">
+                                    <li>
+                                        Commission Matter/Thread devices into{" "}
+                                        <strong className="text-[var(--text-primary)]">Home Assistant</strong>{" "}
+                                        (or <strong className="text-[var(--text-primary)]">Apple Home</strong>
+                                        ) as your primary Matter controller — Sentinel automatically controls
+                                        any Home Assistant Matter entity and can allowlist it in your Guest
+                                        Portal.
+                                    </li>
+                                    <li>
+                                        Generate a Matter multi-admin pairing code from that controller and
+                                        add it in{" "}
+                                        <strong className="text-[var(--text-primary)]">
+                                            UniFi Network → Devices / Matter
+                                        </strong>{" "}
+                                        to unlock Thread mesh topology, RSSI, firmware, and battery telemetry
+                                        here.
+                                    </li>
+                                    <li>
+                                        Your{" "}
+                                        {threadBorderRouters.length > 0 ? threadBorderRouters.length : "LAN"}{" "}
+                                        Thread Border Router
+                                        {threadBorderRouters.length === 1 ? "" : "s"} bridge IPv6 traffic
+                                        automatically — keep mDNS enabled across your IoT VLAN.
+                                    </li>
+                                </ol>
+                            </div>
+                        ) : (
+                            <div className="divide-y divide-[var(--border-subtle)]/60">
+                                {unifiMatterDevices.map((dev) => (
+                                    <div
+                                        key={`unifi-${dev.id}`}
+                                        className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-[13px]"
+                                    >
+                                        <div className="flex min-w-0 items-center gap-2.5">
+                                            <Cpu className="h-4 w-4 shrink-0 text-[#d3869b]" />
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-2">
+                                                    <StatusDot tone={dev.online ? "ok" : "err"} />
+                                                    <span className="truncate font-medium text-[var(--text-primary)]">
+                                                        {dev.name}
+                                                    </span>
+                                                    <Badge tone="neutral">{dev.protocol}</Badge>
+                                                </div>
+                                                <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                                                    {[
+                                                        dev.vendor,
+                                                        dev.model,
+                                                        dev.border_router ? `via ${dev.border_router}` : null,
+                                                        dev.firmware ? `fw ${dev.firmware}` : null,
+                                                        dev.ip ?? dev.mac,
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(" · ")}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-3 font-mono text-[11.5px]">
+                                            {dev.signal_dbm !== null && (
+                                                <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+                                                    <Signal className="h-3.5 w-3.5" /> {dev.signal_dbm} dBm
+                                                </span>
+                                            )}
+                                            {dev.battery_pct !== null && (
+                                                <span
+                                                    className={`inline-flex items-center gap-1 ${
+                                                        dev.battery_pct <= 20
+                                                            ? "font-semibold text-[var(--status-warn)]"
+                                                            : "text-[var(--text-muted)]"
+                                                    }`}
+                                                >
+                                                    {dev.battery_pct <= 20 ? (
+                                                        <BatteryLow className="h-3.5 w-3.5" />
+                                                    ) : (
+                                                        <BatteryMedium className="h-3.5 w-3.5" />
+                                                    )}
+                                                    {dev.battery_pct}%
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                                {mdnsMatterDevices.map((dev) => (
+                                    <div
+                                        key={`mdns-${dev.id}`}
+                                        className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-[13px]"
+                                    >
+                                        <div className="flex min-w-0 items-center gap-2.5">
+                                            <Cpu className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-2">
+                                                    <StatusDot tone="ok" />
+                                                    <span className="truncate font-medium text-[var(--text-primary)]">
+                                                        {dev.display_name}
+                                                    </span>
+                                                    <Badge tone="neutral">
+                                                        {dev.protocol === "matter_commissioning"
+                                                            ? "Ready to Pair"
+                                                            : "Matter LAN"}
+                                                    </Badge>
+                                                </div>
+                                                <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                                                    {[dev.model, `${dev.host}:${dev.port}`]
+                                                        .filter(Boolean)
+                                                        .join(" · ")}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </section>
+            )}
+
             {/* Interactive React Flow Live LAN Topology */}
             {viewMode === "topology" && (
                 <section className="space-y-2.5">
@@ -598,6 +1055,7 @@ export function NetworkPage() {
                                     if (!d?.online) return "#fb4934";
                                     if (d.kind === "gateway") return "#fe8019";
                                     if (d.kind === "switch") return "#fabd2f";
+                                    if (d.kind === "thread_br") return "#d3869b";
                                     return "#83a598";
                                 }}
                                 maskColor="rgba(0, 0, 0, 0.45)"

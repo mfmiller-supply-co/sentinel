@@ -1,4 +1,4 @@
-const CACHE_NAME = "sentinel-shell-v35";
+const CACHE_NAME = "sentinel-shell-v36";
 const RUNTIME_ASSET_CACHE = "sentinel-assets-v35";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
@@ -160,14 +160,25 @@ self.addEventListener("push", (event) => {
                 await self.navigator.setAppBadge(unreadBadgeCount).catch(() => undefined);
             }
         }
-        await self.registration.showNotification(payload.title, {
+        const notifOptions = {
             body: payload.body,
             icon: "/icon-192.png",
             badge: "/favicon-32.png",
             tag: payload.tag || "sentinel-push",
             renotify: true,
-            data: { url: payload.url || "/security" },
-        });
+            data: {
+                url: payload.url || "/security",
+                event_type: payload.event_type || null,
+            },
+        };
+        if (typeof payload.image === "string" && payload.image.length > 0) {
+            try {
+                notifOptions.image = new URL(payload.image, self.location.origin).href;
+            } catch {
+                // ignore malformed snapshot URL
+            }
+        }
+        await self.registration.showNotification(payload.title, notifOptions);
     };
 
     event.waitUntil(work());

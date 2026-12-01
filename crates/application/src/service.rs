@@ -759,28 +759,85 @@ impl AppService {
             .map_err(map_storage)?;
         let payload = PushNotificationPayload {
             title: "Sentinel Push Ready".into(),
-            body: "Background lock-screen alerts are active on this device.".into(),
+            body: "Background lock-screen alerts with snapshots are active on this device.".into(),
             url: "/security".into(),
             tag: "sentinel-test".into(),
             badge_increment: 0,
+            image: None,
+            event_type: Some("test".into()),
         };
         pwa_service::dispatch_web_push(&self.store, &self.push_http, subs, &payload).await
     }
 
+    /// Serves a camera detection thumbnail or live snapshot authenticated by a short-lived
+    /// HMAC signature so OS Web Push renderers can display snapshots without session cookies.
+    pub async fn fetch_signed_push_image(
+        &self,
+        resource_id: ResourceId,
+        event_id: Option<&str>,
+        exp: i64,
+        sig: &str,
+    ) -> DomainResult<Vec<u8>> {
+        if !pwa_service::verify_push_image_sig(&self.store, resource_id, event_id, exp, sig).await {
+            return Err(DomainError::Forbidden(
+                "invalid or expired push snapshot signature".into(),
+            ));
+        }
+        let sys_actor = ActorContext::system("push-snapshot");
+        if let Some(eid) = event_id.filter(|s| !s.trim().is_empty())
+            && let Ok(thumb) = self
+                .fetch_camera_event_thumbnail(&sys_actor, resource_id, eid)
+                .await
+            && !thumb.is_empty()
+        {
+            return Ok(thumb);
+        }
+        self.fetch_resource_snapshot(&sys_actor, resource_id).await
+    }
+
     pub async fn dispatch_push_for_event(&self, event: &DomainEvent) {
+        static CAMERA_PUSH_COOLDOWN: std::sync::OnceLock<
+            std::sync::Mutex<HashMap<ResourceId, (Instant, bool)>>,
+        > = std::sync::OnceLock::new();
+
         let is_ring = event.event_type == "doorbell.ring";
-        let smart_type = if event.event_type == "smart.detected" {
-            event
+        let is_smart = event.event_type == "smart.detected";
+        let is_motion_start = event.event_type == "motion.detected"
+            && event
                 .payload
-                .get("smart_type")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-        } else {
-            None
-        };
-        let is_notable_detect = matches!(smart_type.as_deref(), Some("package" | "person"));
-        if !is_ring && !is_notable_detect {
+                .get("motion")
+                .or_else(|| event.payload.pointer("/raw/motion"))
+                .or_else(|| event.payload.pointer("/state_patch/motion_detected"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+        if !is_ring && !is_smart && !is_motion_start {
             return;
+        }
+
+        // Dedupe/cooldown per camera:
+        // - Doorbell rings ALWAYS fire immediately.
+        // - Smart detections (person/package/vehicle/animal/face/plate) have a short 12s cooldown.
+        // - Generic motion.detected has a 60s cooldown and is suppressed if a smart detection fired recently.
+        if !is_ring && let Some(rid) = event.resource_id {
+            let map = CAMERA_PUSH_COOLDOWN.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+            let mut guard = map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            if let Some(&(last_at, was_smart)) = guard.get(&rid) {
+                let elapsed = now.saturating_duration_since(last_at);
+                if is_motion_start {
+                    if (was_smart && elapsed < Duration::from_secs(30))
+                        || elapsed < Duration::from_secs(60)
+                    {
+                        return;
+                    }
+                } else if is_smart && was_smart && elapsed < Duration::from_secs(12) {
+                    return;
+                }
+            }
+            guard.insert(rid, (now, is_smart));
         }
 
         // Respect household camera alert snooze (stored as { "<resource_id>": <epoch_ms> })
@@ -816,6 +873,8 @@ impl AppService {
             .payload
             .get("resource_name")
             .or_else(|| event.payload.get("camera_name"))
+            .or_else(|| event.payload.get("camera"))
+            .or_else(|| event.payload.pointer("/raw/camera"))
             .or_else(|| event.payload.get("name"))
             .and_then(Value::as_str)
             .map(str::to_string);
@@ -825,27 +884,108 @@ impl AppService {
         {
             cam_name = Some(res.name);
         }
-        let label = cam_name.unwrap_or_else(|| "Front Door".to_string());
+        let label = cam_name.unwrap_or_else(|| "Camera".to_string());
+
+        let event_id = event
+            .payload
+            .get("event_id")
+            .or_else(|| event.payload.pointer("/raw/event_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let signed_image = match event.resource_id {
+            Some(rid) => pwa_service::sign_push_image_url(&self.store, rid, event_id, 600).await,
+            None => None,
+        };
+
+        let smart_types: Vec<String> = event
+            .payload
+            .get("smart_detect_types")
+            .or_else(|| event.payload.pointer("/raw/smart_detect_types"))
+            .or_else(|| event.payload.get("smartDetectTypes"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let primary_smart = event
+            .payload
+            .get("smart_type")
+            .or_else(|| event.payload.pointer("/raw/smart_type"))
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .or_else(|| smart_types.first().cloned());
+
+        let format_smart_label = |raw: &str| -> String {
+            match raw {
+                "package" => "Package".to_string(),
+                "person" => "Person".to_string(),
+                "vehicle" => "Vehicle".to_string(),
+                "animal" => "Animal".to_string(),
+                "face" => "Face".to_string(),
+                "licenseplate" | "license_plate" => "License Plate".to_string(),
+                "alrmsmoke" | "smoke" => "Smoke Alarm".to_string(),
+                "alrmcmonx" | "co" => "CO Alarm".to_string(),
+                "alrmbabycry" => "Baby Crying".to_string(),
+                "alrmbark" => "Dog Barking".to_string(),
+                "motion" => "Motion".to_string(),
+                other => {
+                    let mut chars = other.chars();
+                    match chars.next() {
+                        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                        None => "Activity".to_string(),
+                    }
+                }
+            }
+        };
 
         let payload = if is_ring {
             PushNotificationPayload {
-                title: format!("{label} is ringing"),
-                body: "Tap to open live video and talk back.".into(),
+                title: format!("Doorbell · {label}"),
+                body: format!("{label} is ringing. Tap to open live video and talk back."),
                 url: "/security".into(),
-                tag: "sentinel-doorbell".into(),
+                tag: format!("sentinel-doorbell-{label}"),
                 badge_increment: 1,
+                image: signed_image,
+                event_type: Some("doorbell.ring".into()),
+            }
+        } else if is_smart {
+            let primary_key = primary_smart.as_deref().unwrap_or("activity");
+            let primary_label = format_smart_label(primary_key);
+            let all_labels: Vec<String> = if smart_types.is_empty() {
+                vec![primary_label.clone()]
+            } else {
+                let mut seen = BTreeSet::new();
+                smart_types
+                    .iter()
+                    .map(|t| format_smart_label(t))
+                    .filter(|l| seen.insert(l.clone()))
+                    .collect()
+            };
+            let detail = all_labels.join(" & ");
+            PushNotificationPayload {
+                title: format!("{primary_label} detected · {label}"),
+                body: format!("{detail} spotted at {label}. Tap to view live feed & clip."),
+                url: "/security".into(),
+                tag: format!("sentinel-detect-{label}-{primary_key}"),
+                badge_increment: 1,
+                image: signed_image,
+                event_type: Some(format!("smart.{primary_key}")),
             }
         } else {
-            let kind_title = match smart_type.as_deref() {
-                Some("package") => "Package detected",
-                _ => "Person detected",
-            };
             PushNotificationPayload {
-                title: format!("{kind_title} · {label}"),
-                body: "Tap to view live feed and timeline clip.".into(),
+                title: format!("Motion detected · {label}"),
+                body: format!("Motion activity at {label}. Tap to view live feed & timeline."),
                 url: "/security".into(),
-                tag: format!("sentinel-detect-{label}"),
+                tag: format!("sentinel-motion-{label}"),
                 badge_increment: 1,
+                image: signed_image,
+                event_type: Some("motion.detected".into()),
             }
         };
 

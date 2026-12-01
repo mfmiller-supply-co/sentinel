@@ -92,10 +92,12 @@ function H264LiveSlot({
         let bytesWindow = 0;
         let lastStatsAt = Date.now();
         let lastFramesTotal = 0;
+        let initSegment: Uint8Array<ArrayBuffer> | null = null;
+        let initAppended = false;
         const queue: Uint8Array<ArrayBuffer>[] = [];
 
-        const TARGET_LATENCY_S = 0.22;
-        const MIN_START_BUFFER_S = 0.06;
+        const TARGET_LATENCY_S = 0.45;
+        const MIN_START_BUFFER_S = 0.12;
 
         const fail = () => {
             if (disposed) return;
@@ -120,7 +122,7 @@ function H264LiveSlot({
             if (video.currentTime !== lastObservedTime) {
                 lastObservedTime = video.currentTime;
                 lastFrameAdvanceAt = Date.now();
-            } else if (Date.now() - lastFrameAdvanceAt > 3_200) {
+            } else if (Date.now() - lastFrameAdvanceAt > 5_500) {
                 lastFrameAdvanceAt = Date.now();
                 callbacksRef.current.onStalled();
             }
@@ -196,6 +198,8 @@ function H264LiveSlot({
             }
             sb = null;
             ms = null;
+            initSegment = null;
+            initAppended = false;
             queue.length = 0;
         };
 
@@ -273,6 +277,17 @@ function H264LiveSlot({
                         // ignore eviction race
                     }
                 }
+            }
+
+            if (!initAppended) {
+                if (!initSegment) return;
+                initAppended = true;
+                try {
+                    sb.appendBuffer(initSegment);
+                } catch {
+                    fail();
+                }
+                return;
             }
 
             const next = queue.shift();
@@ -372,13 +387,21 @@ function H264LiveSlot({
             }
             if (event.data instanceof ArrayBuffer) {
                 bytesWindow += event.data.byteLength;
+                const chunk = new Uint8Array(event.data);
+                if (!initSegment) {
+                    // First binary message from sentinel camera_hub is ALWAYS the ftyp+moov init segment.
+                    // Never drop it when trimming backlog!
+                    initSegment = chunk;
+                    pumpQueue();
+                    return;
+                }
                 if (firstFragmentAt === 0) {
                     firstFragmentAt = Date.now();
                 }
-                if (queue.length > 48) {
-                    queue.splice(0, queue.length - 14);
+                if (queue.length > 120) {
+                    queue.splice(0, queue.length - 40);
                 }
-                queue.push(new Uint8Array(event.data));
+                queue.push(chunk);
                 pumpQueue();
             }
         };

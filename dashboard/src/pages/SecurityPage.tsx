@@ -496,7 +496,7 @@ function CameraFullscreenPlayer({
             const start = Math.max(windowStart, clampedTs - 4_000);
             const rawEnd = explicitEnd && explicitEnd > clampedTs ? explicitEnd + 4_000 : clampedTs + 35_000;
             // Snappy 15s–90s clip bounds so Protect exports native H.264 MP4 in ~200ms
-            const end = Math.min(windowEnd, Math.min(start + 90_000, Math.max(start + 12_000, rawEnd)));
+            const end = Math.min(windowEnd, Math.min(start + 45_000, Math.max(start + 12_000, rawEnd)));
             setScrubTs(clampedTs);
             setPreviewTs(clampedTs);
             setClipError(null);
@@ -567,7 +567,7 @@ function CameraFullscreenPlayer({
                 latestEvent.end_ms && latestEvent.end_ms > latestEvent.start_ms
                     ? latestEvent.end_ms + 3_000
                     : latestEvent.start_ms + 25_000;
-            const end = Math.min(windowEnd, Math.min(start + 90_000, Math.max(start + 12_000, rawEnd)));
+            const end = Math.min(windowEnd, Math.min(start + 45_000, Math.max(start + 12_000, rawEnd)));
             return {
                 start: Math.floor(start),
                 end: Math.floor(end),
@@ -1090,8 +1090,22 @@ function CameraFullscreenPlayer({
                             src={clipUrl}
                             controls
                             autoPlay
+                            muted={muted}
                             playsInline
                             preload="auto"
+                            onLoadedData={() => {
+                                setClipReady(true);
+                                const v = clipVideoRef.current;
+                                if (v) {
+                                    v.playbackRate = clipSpeed;
+                                    if (v.paused) {
+                                        void v.play().catch(() => undefined);
+                                    }
+                                }
+                            }}
+                            onCanPlay={() => {
+                                setClipReady(true);
+                            }}
                             onPlaying={() => {
                                 setClipReady(true);
                                 if (clipVideoRef.current) {
@@ -1103,7 +1117,7 @@ function CameraFullscreenPlayer({
                                     "No recording at this exact timestamp — tap a highlighted event below.",
                                 )
                             }
-                            className={`absolute inset-0 z-10 h-full w-full bg-[var(--bg-terminal)] object-contain transition-opacity duration-500 ease-out ${
+                            className={`absolute inset-0 z-10 h-full w-full bg-[var(--bg-terminal)] object-contain transition-opacity duration-300 ease-out ${
                                 clipReady ? "opacity-100" : "opacity-0"
                             }`}
                         />

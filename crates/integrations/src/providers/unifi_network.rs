@@ -257,6 +257,310 @@ impl UniFiNetworkProvider {
     }
 }
 
+fn parse_major_version(ver: Option<&str>) -> Option<u32> {
+    ver?.trim()
+        .trim_start_matches('v')
+        .split('.')
+        .next()?
+        .parse::<u32>()
+        .ok()
+}
+
+fn extract_array_from_unifi_payload(val: Option<&Value>) -> Vec<&Value> {
+    let Some(v) = val else {
+        return Vec::new();
+    };
+    if let Some(arr) = v.as_array() {
+        return arr.iter().collect();
+    }
+    for key in ["data", "devices", "clients", "items"] {
+        if let Some(arr) = v.get(key).and_then(Value::as_array) {
+            return arr.iter().collect();
+        }
+    }
+    Vec::new()
+}
+
+fn is_matter_or_thread_record(rec: &Value, force_include: bool) -> bool {
+    if force_include {
+        return true;
+    }
+    if rec
+        .get("is_thread")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || rec
+            .get("is_matter")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || rec.get("matter_info").is_some_and(|v| !v.is_null())
+        || rec.get("thread_info").is_some_and(|v| !v.is_null())
+        || rec.get("matter_device_id").is_some_and(|v| !v.is_null())
+        || rec.get("thread_network").is_some_and(|v| !v.is_null())
+    {
+        return true;
+    }
+    for field in [
+        "type",
+        "connection_type",
+        "radio_proto",
+        "network_type",
+        "protocol",
+        "client_type",
+    ] {
+        if let Some(s) = rec.get(field).and_then(Value::as_str) {
+            let low = s.to_ascii_lowercase();
+            if low.contains("thread") || low.contains("matter") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn normalize_matter_thread_device(rec: &Value, default_protocol: &str) -> Option<Value> {
+    let mac = rec
+        .get("mac")
+        .or_else(|| rec.get("eui64"))
+        .or_else(|| rec.get("extended_address"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let id = rec
+        .get("id")
+        .or_else(|| rec.get("_id"))
+        .or_else(|| rec.get("matter_device_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| mac.clone())?;
+    let name = rec
+        .get("name")
+        .or_else(|| rec.get("display_name"))
+        .or_else(|| rec.get("hostname"))
+        .or_else(|| rec.get("product_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&id)
+        .to_string();
+
+    let proto_hint = rec
+        .get("protocol")
+        .or_else(|| rec.get("connection_type"))
+        .or_else(|| rec.get("type"))
+        .or_else(|| rec.get("radio_proto"))
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| default_protocol.to_string());
+    let protocol = if proto_hint.contains("thread") {
+        "thread"
+    } else if proto_hint.contains("wifi") || proto_hint.contains("wireless") {
+        "matter_wifi"
+    } else if proto_hint.contains("eth") || proto_hint.contains("wired") {
+        "matter_ethernet"
+    } else {
+        default_protocol
+    };
+
+    let signal_dbm = rec
+        .get("signal")
+        .or_else(|| rec.get("rssi"))
+        .or_else(|| rec.pointer("/thread_info/rssi"))
+        .and_then(Value::as_i64);
+    let battery_pct = rec
+        .get("battery")
+        .or_else(|| rec.get("battery_pct"))
+        .or_else(|| rec.get("battery_level"))
+        .or_else(|| rec.pointer("/matter_info/battery_pct"))
+        .and_then(Value::as_f64)
+        .map(|b| b.round().clamp(0.0, 100.0) as u64);
+    let firmware = rec
+        .get("firmware_version")
+        .or_else(|| rec.get("sw_version"))
+        .or_else(|| rec.get("version"))
+        .or_else(|| rec.pointer("/matter_info/software_version"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let border_router = rec
+        .get("border_router")
+        .or_else(|| rec.get("parent_name"))
+        .or_else(|| rec.get("uplink_name"))
+        .or_else(|| rec.pointer("/thread_info/border_router"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let vendor = rec
+        .get("vendor")
+        .or_else(|| rec.get("vendor_name"))
+        .or_else(|| rec.get("manufacturer"))
+        .or_else(|| rec.get("oui"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let model = rec
+        .get("model")
+        .or_else(|| rec.get("product_name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let ip = rec
+        .get("ip")
+        .or_else(|| rec.get("ipv6"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let online = rec
+        .get("online")
+        .or_else(|| rec.get("is_online"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    Some(json!({
+        "id": id,
+        "name": name,
+        "mac": mac,
+        "ip": ip,
+        "protocol": protocol,
+        "border_router": border_router,
+        "signal_dbm": signal_dbm,
+        "battery_pct": battery_pct,
+        "firmware": firmware,
+        "vendor": vendor,
+        "model": model,
+        "online": online,
+        "last_seen": rec.get("last_seen").and_then(Value::as_i64),
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_matter_thread_summary(
+    gateway_firmware: Option<&str>,
+    sysinfo_json: Option<&Value>,
+    settings_json: Option<&Value>,
+    networkconf_json: Option<&Value>,
+    classic_clients_json: Option<&Value>,
+    v2_clients_json: Option<&Value>,
+    v2_matter_json: Option<&Value>,
+    v2_thread_json: Option<&Value>,
+) -> Value {
+    let sysinfo = extract_array_from_unifi_payload(sysinfo_json)
+        .into_iter()
+        .next();
+    let network_version = sysinfo
+        .and_then(|s| s.get("version").and_then(Value::as_str))
+        .map(str::to_string);
+    let unifi_os_version = sysinfo
+        .and_then(|s| {
+            s.get("console_display_version")
+                .or_else(|| s.get("ubnt_device_type"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string);
+
+    let gw_major = parse_major_version(gateway_firmware).unwrap_or(0);
+    let net_major = parse_major_version(network_version.as_deref()).unwrap_or(0);
+    let unifi_matter_capable = gw_major >= 6 || net_major >= 11;
+
+    let settings = extract_array_from_unifi_payload(settings_json);
+    let mdns_enabled = settings
+        .iter()
+        .find(|s| s.get("key").and_then(Value::as_str) == Some("mdns"))
+        .and_then(|s| {
+            s.get("enabled")
+                .or_else(|| s.get("mdns_enabled"))
+                .and_then(Value::as_bool)
+        })
+        .or_else(|| {
+            settings
+                .iter()
+                .find(|s| s.get("key").and_then(Value::as_str) == Some("connectivity"))
+                .and_then(|s| s.get("mdns_enabled").and_then(Value::as_bool))
+        });
+
+    let networks = extract_array_from_unifi_payload(networkconf_json);
+    let ipv6_vlans: Vec<String> = networks
+        .iter()
+        .filter(|n| {
+            let iface_type = n
+                .get("ipv6_interface_type")
+                .and_then(Value::as_str)
+                .unwrap_or("none")
+                .to_ascii_lowercase();
+            let pd = n
+                .get("ipv6_pd_start")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let sub = n
+                .get("ipv6_subnet")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            (iface_type != "none" && !iface_type.is_empty()) || pd || sub
+        })
+        .filter_map(|n| n.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect();
+
+    let mut by_key: BTreeMap<String, Value> = BTreeMap::new();
+    for rec in extract_array_from_unifi_payload(classic_clients_json) {
+        if is_matter_or_thread_record(rec, false)
+            && let Some(item) = normalize_matter_thread_device(rec, "thread")
+            && let Some(k) = item.get("id").and_then(Value::as_str)
+        {
+            by_key.insert(k.to_string(), item);
+        }
+    }
+    for rec in extract_array_from_unifi_payload(v2_clients_json) {
+        if is_matter_or_thread_record(rec, false)
+            && let Some(item) = normalize_matter_thread_device(rec, "thread")
+            && let Some(k) = item.get("id").and_then(Value::as_str)
+        {
+            by_key.insert(k.to_string(), item);
+        }
+    }
+    for rec in extract_array_from_unifi_payload(v2_matter_json) {
+        if is_matter_or_thread_record(rec, true)
+            && let Some(item) = normalize_matter_thread_device(rec, "matter")
+            && let Some(k) = item.get("id").and_then(Value::as_str)
+        {
+            by_key.insert(k.to_string(), item);
+        }
+    }
+    for rec in extract_array_from_unifi_payload(v2_thread_json) {
+        if is_matter_or_thread_record(rec, true)
+            && let Some(item) = normalize_matter_thread_device(rec, "thread")
+            && let Some(k) = item.get("id").and_then(Value::as_str)
+        {
+            by_key.insert(k.to_string(), item);
+        }
+    }
+
+    let mut devices: Vec<Value> = by_key.into_values().collect();
+    devices.sort_by(|a, b| {
+        let an = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let bn = b.get("name").and_then(Value::as_str).unwrap_or("");
+        an.to_ascii_lowercase().cmp(&bn.to_ascii_lowercase())
+    });
+
+    let low_battery_count = devices
+        .iter()
+        .filter(|d| {
+            d.get("battery_pct")
+                .and_then(Value::as_u64)
+                .is_some_and(|b| b <= 20)
+        })
+        .count();
+
+    json!({
+        "unifi_matter_capable": unifi_matter_capable,
+        "gateway_firmware": gateway_firmware,
+        "network_version": network_version,
+        "unifi_os_info": unifi_os_version,
+        "mdns_enabled": mdns_enabled,
+        "ipv6_vlans": ipv6_vlans,
+        "ipv6_configured": !ipv6_vlans.is_empty(),
+        "device_count": devices.len(),
+        "low_battery_count": low_battery_count,
+        "devices": devices,
+    })
+}
+
 fn summarize_wlans(
     wlan_json: Option<&Value>,
     active_clients: &[Value],
@@ -378,6 +682,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 "Gateway WAN health, ISP latency & uptime".into(),
                 "Switch live PoE power draw (W) and port link status".into(),
                 "Access Point Wi-Fi client counts and satisfaction".into(),
+                "UniFi Network 11 Matter & Thread mesh telemetry and readiness".into(),
                 "Graceful remote device restart".into(),
             ],
             capabilities_published_to_apple_home: vec![],
@@ -461,6 +766,55 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 instance_id,
                 &cfg,
                 &format!("/proxy/network/api/s/{site}/rest/wlanconf"),
+            )
+            .await
+            .ok();
+        // Best-effort UniFi Network 11 Matter & Thread readiness + telemetry probes
+        let sysinfo_json = self
+            .fetch_json_cached(
+                instance_id,
+                &cfg,
+                &format!("/proxy/network/api/s/{site}/stat/sysinfo"),
+            )
+            .await
+            .ok();
+        let settings_json = self
+            .fetch_json_cached(
+                instance_id,
+                &cfg,
+                &format!("/proxy/network/api/s/{site}/rest/setting"),
+            )
+            .await
+            .ok();
+        let networkconf_json = self
+            .fetch_json_cached(
+                instance_id,
+                &cfg,
+                &format!("/proxy/network/api/s/{site}/rest/networkconf"),
+            )
+            .await
+            .ok();
+        let v2_clients_json = self
+            .fetch_json_cached(
+                instance_id,
+                &cfg,
+                &format!("/proxy/network/v2/api/site/{site}/clients/active"),
+            )
+            .await
+            .ok();
+        let v2_matter_json = self
+            .fetch_json_cached(
+                instance_id,
+                &cfg,
+                &format!("/proxy/network/v2/api/site/{site}/matter/devices"),
+            )
+            .await
+            .ok();
+        let v2_thread_json = self
+            .fetch_json_cached(
+                instance_id,
+                &cfg,
+                &format!("/proxy/network/v2/api/site/{site}/thread/devices"),
             )
             .await
             .ok();
@@ -623,6 +977,19 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         Value::Array(active_clients.clone()),
                     );
                     state_map.insert("wlans".into(), Value::Array(wlans_public.clone()));
+                    state_map.insert(
+                        "matter_thread".into(),
+                        build_matter_thread_summary(
+                            firmware.as_deref(),
+                            sysinfo_json.as_ref(),
+                            settings_json.as_ref(),
+                            networkconf_json.as_ref(),
+                            clients_json.as_ref(),
+                            v2_clients_json.as_ref(),
+                            v2_matter_json.as_ref(),
+                            v2_thread_json.as_ref(),
+                        ),
+                    );
                     if let Some(wan) = wan_health {
                         if let Some(status) = wan.get("status").and_then(Value::as_str) {
                             state_map.insert("wan_status".into(), json!(status));
@@ -874,5 +1241,61 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 command_name.to_string(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_unifi_matter_thread_summary_from_network_11_payloads() {
+        let sysinfo = json!({ "data": [{ "version": "11.0.94" }] });
+        let settings = json!({ "data": [{ "key": "mdns", "enabled": true }] });
+        let netconf = json!({
+            "data": [
+                { "name": "Default", "ipv6_interface_type": "pd" },
+                { "name": "Guest", "ipv6_interface_type": "none" }
+            ]
+        });
+        let v2_clients = json!([
+            {
+                "id": "th-01",
+                "name": "Front Door Contact",
+                "mac": "aa:bb:cc:dd:ee:01",
+                "type": "THREAD",
+                "rssi": -61,
+                "battery_pct": 18,
+                "firmware_version": "1.2.4",
+                "border_router": "Living Room"
+            },
+            {
+                "id": "wifi-01",
+                "name": "Laptop",
+                "mac": "aa:bb:cc:dd:ee:02",
+                "type": "WIRELESS"
+            }
+        ]);
+
+        let summary = build_matter_thread_summary(
+            Some("6.0.19.36569"),
+            Some(&sysinfo),
+            Some(&settings),
+            Some(&netconf),
+            None,
+            Some(&v2_clients),
+            None,
+            None,
+        );
+
+        assert_eq!(summary["unifi_matter_capable"], true);
+        assert_eq!(summary["network_version"], "11.0.94");
+        assert_eq!(summary["mdns_enabled"], true);
+        assert_eq!(summary["ipv6_configured"], true);
+        assert_eq!(summary["device_count"], 1);
+        assert_eq!(summary["low_battery_count"], 1);
+        assert_eq!(summary["devices"][0]["name"], "Front Door Contact");
+        assert_eq!(summary["devices"][0]["protocol"], "thread");
+        assert_eq!(summary["devices"][0]["border_router"], "Living Room");
     }
 }

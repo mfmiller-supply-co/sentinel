@@ -123,6 +123,79 @@ fn login_rate_key(headers: &HeaderMap, username: &str) -> String {
     format!("{client}:{}", username.trim().to_ascii_lowercase())
 }
 
+struct ClipCacheEntry {
+    cell: Arc<tokio::sync::OnceCell<Result<axum::body::Bytes, String>>>,
+    touched: Instant,
+}
+
+/// In-memory single-flight LRU/TTL cache for exported camera MP4 clips.
+/// Prevents Safari/Chrome `<video>` Range probes (`bytes=0-1`, `bytes=0-65535`, seeks)
+/// from re-exporting the entire MP4 from UniFi Protect on every HTTP Range request.
+#[derive(Default)]
+struct ClipCache {
+    entries: tokio::sync::Mutex<HashMap<(ResourceId, i64, i64), ClipCacheEntry>>,
+}
+
+impl ClipCache {
+    const TTL: Duration = Duration::from_secs(600);
+    const MAX_ENTRIES: usize = 12;
+
+    async fn get_or_fetch<F, Fut>(
+        &self,
+        key: (ResourceId, i64, i64),
+        fetch: F,
+    ) -> Result<axum::body::Bytes, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+    {
+        let cell = {
+            let mut map = self.entries.lock().await;
+            let now = Instant::now();
+            map.retain(|_, v| now.saturating_duration_since(v.touched) < Self::TTL);
+            if let Some(existing) = map.get_mut(&key) {
+                existing.touched = now;
+                existing.cell.clone()
+            } else {
+                while map.len() >= Self::MAX_ENTRIES {
+                    if let Some(oldest_key) =
+                        map.iter().min_by_key(|(_, v)| v.touched).map(|(k, _)| *k)
+                    {
+                        map.remove(&oldest_key);
+                    } else {
+                        break;
+                    }
+                }
+                let cell = Arc::new(tokio::sync::OnceCell::new());
+                map.insert(
+                    key,
+                    ClipCacheEntry {
+                        cell: cell.clone(),
+                        touched: now,
+                    },
+                );
+                cell
+            }
+        };
+
+        let result = cell
+            .get_or_init(|| async move { fetch().await.map(axum::body::Bytes::from) })
+            .await
+            .clone();
+
+        // Don't permanently cache transient upstream errors
+        if result.is_err() {
+            let mut map = self.entries.lock().await;
+            if let Some(cur) = map.get(&key)
+                && Arc::ptr_eq(&cur.cell, &cell)
+            {
+                map.remove(&key);
+            }
+        }
+        result
+    }
+}
+
 #[derive(Embed)]
 #[folder = "../../dashboard/dist"]
 struct DashboardAssets;
@@ -604,6 +677,7 @@ pub fn build_router_with_guest_info(
         .route("/pwa/push/subscribe", post(post_push_subscribe))
         .route("/pwa/push/unsubscribe", post(post_push_unsubscribe))
         .route("/pwa/push/test", post(post_push_test))
+        .route("/pwa/push-image/{id}", get(get_pwa_push_image))
         .route("/resources", get(list_resources))
         .route("/resources/{id}", get(get_resource))
         .route("/resources/{id}/snapshot", get(get_resource_snapshot))
@@ -693,6 +767,7 @@ pub fn build_router_with_guest_info(
             get(get_preference_by_key).put(put_preference),
         );
     let camera_hub = Arc::new(CameraStreamHub::new());
+    let clip_cache = Arc::new(ClipCache::default());
     let login_limiter = Arc::new(LoginRateLimiter::default());
 
     // Always-warm primary camera fMP4 keeper: keeps up to 6 healthy cameras hot in RAM
@@ -740,16 +815,6 @@ pub fn build_router_with_guest_info(
                     })
                     .take(6)
                 {
-                    let has_pkg = r
-                        .state
-                        .get("has_package_camera")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false)
-                        || r.metadata
-                            .get("has_package_camera")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false);
-
                     if !warm_hub.has_live_channel(r.id, false).await {
                         let app_c = warm_app.clone();
                         let actor_c = sys_actor.clone();
@@ -759,19 +824,6 @@ pub fn build_router_with_guest_info(
                                 app_c.resolve_resource_stream_url(&actor_c, r.id).await
                             {
                                 hub_c.warm_persistent(r.id, rtsp_url).await;
-                            }
-                        });
-                    }
-                    if has_pkg && !warm_hub.has_live_channel(r.id, true).await {
-                        let app_c = warm_app.clone();
-                        let actor_c = sys_actor.clone();
-                        let hub_c = warm_hub.clone();
-                        tokio::spawn(async move {
-                            if let Ok(pkg_url) = app_c
-                                .resolve_resource_stream_url_lens(&actor_c, r.id, true)
-                                .await
-                            {
-                                hub_c.warm_persistent_lens(r.id, true, pkg_url).await;
                             }
                         });
                     }
@@ -786,6 +838,7 @@ pub fn build_router_with_guest_info(
         .merge(guest_routes::guest_public_router())
         .merge(guest_routes::guest_admin_router())
         .layer(Extension(camera_hub))
+        .layer(Extension(clip_cache))
         .layer(Extension(login_limiter))
         .layer(Extension(GuestListenerInfo {
             listen_addr: guest_listen_addr,
@@ -1681,19 +1734,55 @@ async fn get_resource_event_thumbnail(
         .into_response())
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct PushImageQuery {
+    exp: i64,
+    sig: String,
+    #[serde(default)]
+    event_id: Option<String>,
+}
+
+async fn get_pwa_push_image(
+    State(state): State<ApiState>,
+    Path(id): Path<ResourceId>,
+    Query(q): Query<PushImageQuery>,
+) -> Result<Response, ApiError> {
+    let corr = CorrelationId::new().to_string();
+    let jpeg = state
+        .app
+        .fetch_signed_push_image(id, q.event_id.as_deref(), q.exp, &q.sig)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        jpeg,
+    )
+        .into_response())
+}
+
 async fn get_resource_clip(
     State(state): State<ApiState>,
+    Extension(clip_cache): Extension<Arc<ClipCache>>,
     headers: HeaderMap,
     method: Method,
     Path(id): Path<ResourceId>,
     Query(q): Query<TimelineRangeQuery>,
 ) -> Result<Response, ApiError> {
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
-    let mp4 = state
-        .app
-        .export_camera_clip(&actor, id, q.start, q.end)
+    let app = state.app.clone();
+    let start_ms = q.start;
+    let end_ms = q.end;
+    let mp4 = clip_cache
+        .get_or_fetch((id, start_ms, end_ms), || async move {
+            app.export_camera_clip(&actor, id, start_ms, end_ms)
+                .await
+                .map_err(|e| e.to_string())
+        })
         .await
-        .map_err(|e| ApiError::from_domain(e, corr))?;
+        .map_err(|msg| ApiError::new(StatusCode::BAD_GATEWAY, "clip_export_failed", msg, corr))?;
     let total = mp4.len();
     if total == 0 {
         return Ok((StatusCode::NO_CONTENT, Vec::<u8>::new()).into_response());
@@ -1710,17 +1799,21 @@ async fn get_resource_clip(
             .unwrap_or(total.saturating_sub(1))
             .min(total.saturating_sub(1));
         if start < total && start <= end {
-            let slice = mp4[start..=end].to_vec();
+            let slice = mp4.slice(start..=end);
+            let slice_len = slice.len();
             let mut resp = (StatusCode::PARTIAL_CONTENT, slice).into_response();
             let h = resp.headers_mut();
             h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
             h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            if let Ok(cl) = HeaderValue::from_str(&slice_len.to_string()) {
+                h.insert(header::CONTENT_LENGTH, cl);
+            }
             if let Ok(cr) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
                 h.insert(header::CONTENT_RANGE, cr);
             }
             h.insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=120"),
+                HeaderValue::from_static("private, max-age=300"),
             );
             return Ok(resp);
         }
@@ -1730,9 +1823,12 @@ async fn get_resource_clip(
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(cl) = HeaderValue::from_str(&total.to_string()) {
+        h.insert(header::CONTENT_LENGTH, cl);
+    }
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=120"),
+        HeaderValue::from_static("private, max-age=300"),
     );
     Ok(resp)
 }

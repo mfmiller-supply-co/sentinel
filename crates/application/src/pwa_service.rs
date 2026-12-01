@@ -129,6 +129,79 @@ pub struct PushNotificationPayload {
     pub url: String,
     pub tag: String,
     pub badge_increment: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+}
+
+/// Computes a short-lived keyed MAC for fetching a camera detection snapshot/thumbnail
+/// from an OS push notification renderer (which may not send browser session cookies).
+pub async fn sign_push_image_url(
+    store: &Store,
+    resource_id: sentinel_core::ResourceId,
+    event_id: Option<&str>,
+    ttl_secs: i64,
+) -> Option<String> {
+    let (sk, _) = load_or_create_vapid_keypair(store).await.ok()?;
+    let exp = Utc::now().timestamp() + ttl_secs.clamp(60, 3600);
+    let sig = compute_push_image_sig(&sk, resource_id, event_id, exp);
+    let mut url = format!("/api/v1/pwa/push-image/{resource_id}?exp={exp}&sig={sig}");
+    if let Some(eid) = event_id.filter(|s| !s.trim().is_empty()) {
+        url.push_str("&event_id=");
+        for b in eid.trim().bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                url.push(b as char);
+            } else {
+                url.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    Some(url)
+}
+
+pub async fn verify_push_image_sig(
+    store: &Store,
+    resource_id: sentinel_core::ResourceId,
+    event_id: Option<&str>,
+    exp: i64,
+    sig: &str,
+) -> bool {
+    if Utc::now().timestamp() > exp {
+        return false;
+    }
+    let Ok((sk, _)) = load_or_create_vapid_keypair(store).await else {
+        return false;
+    };
+    let expected = compute_push_image_sig(&sk, resource_id, event_id, exp);
+    let a = expected.as_bytes();
+    let b = sig.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn compute_push_image_sig(
+    sk: &SecretKey,
+    resource_id: sentinel_core::ResourceId,
+    event_id: Option<&str>,
+    exp: i64,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sentinel-push-image-v1:");
+    hasher.update(sk.to_bytes());
+    hasher.update(b":");
+    hasher.update(resource_id.to_string().as_bytes());
+    hasher.update(b":");
+    hasher.update(event_id.unwrap_or("").trim().as_bytes());
+    hasher.update(b":");
+    hasher.update(exp.to_string().as_bytes());
+    b64u_encode(&hasher.finalize())
 }
 
 // ── Pending WebAuthn Challenge Store ─────────────────────────────────────────
@@ -353,8 +426,12 @@ pub async fn dispatch_web_push(
     let vapid_subject = std::env::var("SENTINEL_VAPID_SUBJECT")
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| s.starts_with("mailto:") || s.starts_with("https://"))
-        .unwrap_or_else(|| "mailto:sentinel@localhost.invalid".to_string());
+        .filter(|s| {
+            (s.starts_with("mailto:") || s.starts_with("https://"))
+                && !s.contains("localhost")
+                && !s.ends_with(".invalid")
+        })
+        .unwrap_or_else(|| "https://github.com/thesandybridge/sentinel".to_string());
 
     for sub in subs {
         let Ok(auth_header) = build_vapid_auth_header(
@@ -394,8 +471,11 @@ pub async fn dispatch_web_push(
                     .await;
             }
             Ok(r) => {
+                let status = r.status();
+                let resp_body = r.text().await.unwrap_or_default();
                 tracing::warn!(
-                    status = %r.status(),
+                    status = %status,
+                    body = %resp_body.chars().take(240).collect::<String>(),
                     device = %sub.device_label,
                     "Web Push endpoint returned non-success status"
                 );

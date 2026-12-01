@@ -677,6 +677,9 @@ impl IntegrationProvider for UniFiProtectProvider {
             let mut prev_lcd: HashMap<String, Option<ProtectLcdMessage>> = HashMap::new();
             let mut prev_lights: HashMap<String, bool> = HashMap::new();
             let mut prev_contact: HashMap<String, Option<bool>> = HashMap::new();
+            let mut seen_smart_events: HashSet<String> = HashSet::new();
+            let mut seeded_smart = false;
+            let mut smart_poll_tick: u64 = 0;
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => break,
@@ -689,6 +692,11 @@ impl IntegrationProvider for UniFiProtectProvider {
                             }
                             Err(e) => return Err(e),
                         };
+                        let cam_names: HashMap<String, String> = boot
+                            .cameras
+                            .iter()
+                            .map(|c| (c.id.clone(), c.name.clone()))
+                            .collect();
                         for cam in boot.cameras {
                             let was_ring = prev_ring.insert(cam.id.clone(), cam.last_ring);
                             if let Some(prev_ts) = was_ring
@@ -700,7 +708,11 @@ impl IntegrationProvider for UniFiProtectProvider {
                                     event_type: "doorbell.ring".into(),
                                     state_patch: Some(json!({"last_ring_at": chrono::Utc::now().to_rfc3339()})),
                                     health: Some(Self::map_health(&cam.state)),
-                                    payload: json!({"camera": cam.name, "last_ring": cam.last_ring}),
+                                    payload: json!({
+                                        "camera": cam.name,
+                                        "resource_name": cam.name,
+                                        "last_ring": cam.last_ring,
+                                    }),
                                 };
                                 if tx.send(ev).await.is_err() {
                                     return Ok(());
@@ -713,7 +725,11 @@ impl IntegrationProvider for UniFiProtectProvider {
                                     event_type: "motion.detected".into(),
                                     state_patch: Some(json!({"motion_detected": cam.is_motion_detected})),
                                     health: Some(Self::map_health(&cam.state)),
-                                    payload: json!({"motion": cam.is_motion_detected, "camera": cam.name}),
+                                    payload: json!({
+                                        "motion": cam.is_motion_detected,
+                                        "camera": cam.name,
+                                        "resource_name": cam.name,
+                                    }),
                                 };
                                 if tx.send(ev).await.is_err() {
                                     return Ok(());
@@ -734,6 +750,57 @@ impl IntegrationProvider for UniFiProtectProvider {
                                 if tx.send(ev).await.is_err() {
                                     return Ok(());
                                 }
+                            }
+                        }
+
+                        // Poll recent Protect smart detections (person, package, vehicle, animal, face, etc.)
+                        // every 2nd tick (~4s) in a single site-wide API request.
+                        smart_poll_tick = smart_poll_tick.wrapping_add(1);
+                        if !seeded_smart || smart_poll_tick.is_multiple_of(2) {
+                            let now_ms = chrono::Utc::now().timestamp_millis();
+                            let lookback_ms = if seeded_smart { 25_000 } else { 60_000 };
+                            if let Ok(recent) = client
+                                .list_recent_smart_events(now_ms - lookback_ms, now_ms + 5_000)
+                                .await
+                            {
+                                if seen_smart_events.len() > 2_000 {
+                                    seen_smart_events.clear();
+                                }
+                                for (cam_id, sm) in recent {
+                                    if !seen_smart_events.insert(sm.id.clone()) {
+                                        continue;
+                                    }
+                                    if !seeded_smart {
+                                        continue;
+                                    }
+                                    let primary = pick_primary_smart_type(&sm.smart_detect_types);
+                                    let cname = cam_names
+                                        .get(&cam_id)
+                                        .cloned()
+                                        .unwrap_or_else(|| "Camera".to_string());
+                                    let ev = ProviderEvent {
+                                        external_resource_id: Some(format!("camera:{cam_id}")),
+                                        event_type: "smart.detected".into(),
+                                        state_patch: Some(json!({
+                                            "motion_detected": true,
+                                            "last_smart_detect": sm.smart_detect_types,
+                                        })),
+                                        health: None,
+                                        payload: json!({
+                                            "event_id": sm.id,
+                                            "smart_type": primary,
+                                            "smart_detect_types": sm.smart_detect_types,
+                                            "camera": cname,
+                                            "resource_name": cname,
+                                            "start_ms": sm.start_ms,
+                                            "has_thumbnail": sm.has_thumbnail,
+                                        }),
+                                    };
+                                    if tx.send(ev).await.is_err() {
+                                        return Ok(());
+                                    }
+                                }
+                                seeded_smart = true;
                             }
                         }
                         for light in boot.lights {
@@ -1450,6 +1517,26 @@ impl IntegrationProvider for UniFiProtectProvider {
     }
 }
 
+fn pick_primary_smart_type(types: &[String]) -> String {
+    let lower: Vec<String> = types.iter().map(|s| s.to_ascii_lowercase()).collect();
+    for priority in [
+        "package",
+        "person",
+        "face",
+        "vehicle",
+        "licenseplate",
+        "animal",
+    ] {
+        if lower.iter().any(|t| t == priority) {
+            return priority.to_string();
+        }
+    }
+    lower
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "motion".to_string())
+}
+
 fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
     let item = &msg.item;
     let ev_type = item
@@ -1473,16 +1560,37 @@ fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
             health: None,
             payload: item.clone(),
         },
-        "smartDetectZone" | "smartAudioDetect" => ProviderEvent {
-            external_resource_id: device_id.map(|d| format!("camera:{d}")),
-            event_type: "smart.detected".to_string(),
-            state_patch: Some(json!({
-                "motion_detected": true,
-                "last_smart_detect": item.get("smartDetectTypes").cloned().unwrap_or(json!([]))
-            })),
-            health: None,
-            payload: item.clone(),
-        },
+        "smartDetectZone" | "smartAudioDetect" => {
+            let smart_types: Vec<String> = item
+                .get("smartDetectTypes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let primary = pick_primary_smart_type(&smart_types);
+            let mut payload = item.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("smart_type".into(), json!(primary));
+                obj.insert("smart_detect_types".into(), json!(smart_types));
+                if let Some(eid) = item.get("id").and_then(Value::as_str) {
+                    obj.insert("event_id".into(), json!(eid));
+                }
+            }
+            ProviderEvent {
+                external_resource_id: device_id.map(|d| format!("camera:{d}")),
+                event_type: "smart.detected".to_string(),
+                state_patch: Some(json!({
+                    "motion_detected": true,
+                    "last_smart_detect": item.get("smartDetectTypes").cloned().unwrap_or(json!([]))
+                })),
+                health: None,
+                payload,
+            }
+        }
         "sensorOpened" | "sensorClosed" => ProviderEvent {
             external_resource_id: device_id.map(|d| format!("sensor:{d}")),
             event_type: "contact.changed".to_string(),
