@@ -14,6 +14,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
+COPY skills ./skills
 COPY --from=frontend /app/dashboard/dist ./dashboard/dist
 RUN cargo build --release -p sentinel-server
 
