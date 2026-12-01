@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     CheckCircle2,
+    ChevronDown,
     Lightbulb,
     Network,
     PlugZap,
@@ -81,6 +82,7 @@ export function IntegrationsPage() {
     const [lgRegion, setLgRegion] = useState("aic");
     const [formError, setFormError] = useState<string | null>(null);
     const [formSuccess, setFormSuccess] = useState<string | null>(null);
+    const [matrixOpen, setMatrixOpen] = useState(false);
 
     const invalidateAll = () => {
         void qc.invalidateQueries({ queryKey: ["integrations"] });
@@ -308,16 +310,16 @@ export function IntegrationsPage() {
     const unconfiguredCount = discovered.filter((d) => !d.already_configured).length;
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5">
+        <div className="mx-auto max-w-6xl space-y-5 pb-8">
             <PageHeader
-                title="Integrations & Auto-Discovery"
-                description="Continuous local mDNS/UDP network discovery, zero-cloud HomeKit & Hue pairing, UniFi Network telemetry, and smart appliances."
+                title="Integrations"
+                description="Connected smart home hubs and automatic local network discovery."
             />
 
             {/* ── Live LAN Auto-Discovery Radar ── */}
             <Section
                 title="Discovered on Your Network"
-                subtitle="Continuously watching _hap._tcp (Ecobee / HomeKit), _hue._tcp, _shelly._tcp, TP-Link Kasa UDP 9999 & UniFi OS"
+                subtitle="Automatically finds local HomeKit, Hue, UniFi, Shelly, and Kasa devices"
                 actions={
                     <div className="flex items-center gap-2">
                         {unconfiguredCount > 0 && <Badge tone="info">{unconfiguredCount} ready to add</Badge>}
@@ -435,12 +437,26 @@ export function IntegrationsPage() {
                                                 <Badge>{inst.provider_key}</Badge>
                                             </div>
                                             <div className="mt-0.5 text-xs text-[var(--text-muted)]">
+                                                {(() => {
+                                                    const cfg = inst.config_redacted as
+                                                        | Record<string, unknown>
+                                                        | undefined;
+                                                    const hostVal =
+                                                        typeof cfg?.host === "string"
+                                                            ? cfg.host
+                                                            : typeof cfg?.bridge_ip === "string"
+                                                              ? cfg.bridge_ip
+                                                              : null;
+                                                    return hostVal ? (
+                                                        <span className="mr-2 font-mono">{hostVal} ·</span>
+                                                    ) : null;
+                                                })()}
                                                 Last sync:{" "}
                                                 {inst.last_sync_at
                                                     ? new Date(inst.last_sync_at).toLocaleString()
                                                     : "never"}
                                                 {inst.reconnect_attempts > 0
-                                                    ? ` · reconnect attempts: ${inst.reconnect_attempts}`
+                                                    ? ` · ${inst.reconnect_attempts} retries`
                                                     : ""}
                                             </div>
                                             {inst.last_error && (
@@ -477,17 +493,15 @@ export function IntegrationsPage() {
                                             </Button>
                                             <Button
                                                 size="sm"
-                                                variant="danger"
+                                                variant="ghost"
                                                 aria-label={`Delete ${inst.name}`}
                                                 onClick={() => deleteMut.mutate(inst.id)}
+                                                className="text-[var(--text-muted)] hover:text-[var(--status-err)]"
                                             >
                                                 <Trash2 className="h-3.5 w-3.5" />
                                             </Button>
                                         </div>
                                     </div>
-                                    <pre className="overflow-x-auto rounded bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                                        {JSON.stringify(inst.config_redacted)}
-                                    </pre>
                                 </div>
                             ))}
                         </div>
@@ -918,76 +932,58 @@ export function IntegrationsPage() {
                 </div>
             </div>
 
-            <Section
-                title="Provider Capability & Apple Home Positioning Matrix"
-                subtitle="Explicit disclosure of native Apple Home support, vendor-app elimination, locality, and VLAN requirements"
-            >
-                <div className="space-y-4">
-                    {descriptors.map((desc) => (
-                        <div
-                            key={desc.provider_key}
-                            className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-3.5"
-                        >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                    <span className="text-[13.5px] font-semibold">{desc.display_name}</span>
-                                    <span className="ml-2 font-mono text-xs text-[var(--text-muted)]">
-                                        {desc.provider_key}
-                                    </span>
-                                </div>
-                                <div className="flex flex-wrap gap-1.5">
-                                    <Badge tone="ok">{desc.execution_locality}</Badge>
-                                    <Badge tone="info">
-                                        Native Apple Home: {desc.native_apple_home_compatibility}
-                                    </Badge>
-                                </div>
-                            </div>
-                            <p className="mt-1 text-xs text-[var(--text-secondary)]">{desc.description}</p>
-                            <div className="mt-3 grid gap-3 text-xs md:grid-cols-3">
-                                <div>
-                                    <div className="font-medium text-[var(--text-primary)]">
-                                        Exposed by Sentinel
-                                    </div>
-                                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-secondary)]">
-                                        {desc.capabilities_exposed_by_sentinel.map((c) => (
-                                            <li key={c}>{c}</li>
-                                        ))}
-                                    </ul>
-                                </div>
-                                <div>
-                                    <div className="font-medium text-[var(--text-primary)]">
-                                        Published to Apple Home
-                                    </div>
-                                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-secondary)]">
-                                        {desc.capabilities_published_to_apple_home.length > 0 ? (
-                                            desc.capabilities_published_to_apple_home.map((c) => (
-                                                <li key={c}>{c}</li>
-                                            ))
-                                        ) : (
-                                            <li className="text-[var(--text-muted)]">
-                                                Managed natively inside Sentinel
-                                            </li>
-                                        )}
-                                    </ul>
-                                </div>
-                                <div>
-                                    <div className="font-medium text-[var(--text-primary)]">
-                                        Vendor Dependencies & Parity
-                                    </div>
-                                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--text-secondary)]">
-                                        {desc.vendor_app_dependencies.map((c) => (
-                                            <li key={c}>{c}</li>
-                                        ))}
-                                        {desc.parity_and_limitations.map((c) => (
-                                            <li key={c}>{c}</li>
-                                        ))}
-                                    </ul>
-                                </div>
-                            </div>
+            {/* Collapsible Supported Providers Reference */}
+            <section className="sentinel-surface-card overflow-hidden rounded-2xl">
+                <button
+                    type="button"
+                    onClick={() => setMatrixOpen((o) => !o)}
+                    className="flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left sm:px-5"
+                >
+                    <div>
+                        <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                            Supported Providers &amp; Apple Home Capabilities ({descriptors.length})
                         </div>
-                    ))}
-                </div>
-            </Section>
+                        <div className="text-xs text-[var(--text-muted)]">
+                            Local vs. cloud details and HomeKit bridging notes for each provider
+                        </div>
+                    </div>
+                    <ChevronDown
+                        className={`h-4.5 w-4.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                            matrixOpen ? "rotate-180" : ""
+                        }`}
+                    />
+                </button>
+                {matrixOpen && (
+                    <div className="space-y-3 border-t border-[var(--border-subtle)] p-4 sm:p-5">
+                        {descriptors.map((desc) => (
+                            <div
+                                key={desc.provider_key}
+                                className="rounded-xl border border-[var(--border-subtle)] p-3.5"
+                            >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <span className="text-[13.5px] font-semibold">
+                                            {desc.display_name}
+                                        </span>
+                                        <span className="ml-2 font-mono text-xs text-[var(--text-muted)]">
+                                            {desc.provider_key}
+                                        </span>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        <Badge tone="ok">{desc.execution_locality}</Badge>
+                                        <Badge tone="info">
+                                            Apple Home: {desc.native_apple_home_compatibility}
+                                        </Badge>
+                                    </div>
+                                </div>
+                                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                                    {desc.description}
+                                </p>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </section>
         </div>
     );
 }

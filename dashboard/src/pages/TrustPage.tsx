@@ -1,81 +1,72 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-    createColumnHelper,
-    flexRender,
-    getCoreRowModel,
-    getSortedRowModel,
-    useReactTable,
-    type SortingState,
-} from "@tanstack/react-table";
-import { ArrowUpDown } from "lucide-react";
-import { api, type TrustState } from "../api/client";
+import { ChevronDown, Search, ShieldCheck, ShieldOff } from "lucide-react";
+import { api } from "../api/client";
 import { Badge, Button, MetricStrip, PageHeader, Section, healthTone } from "../components/ui";
-
-interface NetworkReqRow {
-    id: string;
-    provider: string;
-    direction: string;
-    endpoint: string;
-    target: string;
-    purpose: string;
-}
-
-const reqColHelper = createColumnHelper<NetworkReqRow>();
-
-const NETWORK_REQ_COLUMNS = [
-    reqColHelper.accessor("provider", {
-        header: "Provider",
-        cell: (info) => <span className="font-medium text-[var(--text-primary)]">{info.getValue()}</span>,
-    }),
-    reqColHelper.accessor("direction", {
-        header: "Direction",
-        cell: (info) => <Badge>{info.getValue()}</Badge>,
-    }),
-    reqColHelper.accessor("endpoint", {
-        header: "Protocol / Port",
-        cell: (info) => <span className="font-mono text-[12px]">{info.getValue()}</span>,
-    }),
-    reqColHelper.accessor("target", {
-        header: "Target",
-        cell: (info) => info.getValue(),
-    }),
-    reqColHelper.accessor("purpose", {
-        header: "Purpose",
-        cell: (info) => <span className="text-[var(--text-secondary)]">{info.getValue()}</span>,
-    }),
-];
+import { toast } from "../store/toastStore";
 
 export function TrustPage() {
     const qc = useQueryClient();
-    const [sorting, setSorting] = useState<SortingState>([{ id: "provider", desc: false }]);
     const { data: posture } = useQuery({
         queryKey: ["security-posture"],
         queryFn: api.securityPosture,
     });
-    const { data: resources = [] } = useQuery({ queryKey: ["resources"], queryFn: api.listResources });
+    const { data: resources = [] } = useQuery({
+        queryKey: ["resources"],
+        queryFn: api.listResources,
+    });
     const { data: descriptors = [] } = useQuery({
         queryKey: ["integration-descriptors"],
         queryFn: api.listIntegrationDescriptors,
     });
 
+    const [filter, setFilter] = useState<"all" | "quarantined">("all");
+    const [search, setSearch] = useState("");
+    const [portsOpen, setPortsOpen] = useState(false);
+
     const trustMut = useMutation({
-        mutationFn: (v: { id: string; trust_state: TrustState }) =>
-            api.updateResourceTrust(v.id, v.trust_state),
-        onSuccess: () => {
+        mutationFn: ({ id, trust_state }: { id: string; trust_state: "authorized" | "quarantined" }) =>
+            api.updateResourceTrust(id, trust_state),
+        onSuccess: (_res, vars) => {
+            toast.ok(
+                vars.trust_state === "quarantined"
+                    ? "Device quarantined — commands blocked"
+                    : "Device access restored",
+            );
             void qc.invalidateQueries({ queryKey: ["resources"] });
             void qc.invalidateQueries({ queryKey: ["security-posture"] });
         },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not update device trust");
+        },
     });
 
-    const networkRows = useMemo<NetworkReqRow[]>(
+    const quarantinedCount = useMemo(
+        () => resources.filter((r) => r.trust_state === "quarantined").length,
+        [resources],
+    );
+
+    const visibleResources = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        return resources
+            .filter((r) => (filter === "quarantined" ? r.trust_state === "quarantined" : true))
+            .filter(
+                (r) =>
+                    !q ||
+                    r.name.toLowerCase().includes(q) ||
+                    r.kind.toLowerCase().includes(q) ||
+                    (r.model ?? "").toLowerCase().includes(q),
+            );
+    }, [resources, filter, search]);
+
+    const networkRows = useMemo(
         () =>
             descriptors.flatMap((d) =>
                 (d.network_requirements ?? []).map((req, idx) => ({
                     id: `${d.provider_key}-${idx}`,
                     provider: d.display_name,
                     direction: req.direction,
-                    endpoint: `${req.protocol} :${req.port}`,
+                    endpoint: `${req.protocol.toUpperCase()}${req.port ? `:${req.port}` : ""}`,
                     target: req.target,
                     purpose: req.purpose,
                 })),
@@ -83,41 +74,32 @@ export function TrustPage() {
         [descriptors],
     );
 
-    const table = useReactTable({
-        data: networkRows,
-        columns: NETWORK_REQ_COLUMNS,
-        state: { sorting },
-        onSortingChange: setSorting,
-        getCoreRowModel: getCoreRowModel(),
-        getSortedRowModel: getSortedRowModel(),
-    });
-
     return (
-        <div className="mx-auto max-w-6xl space-y-5">
+        <div className="mx-auto max-w-5xl space-y-5 pb-8">
             <PageHeader
-                title="Trust, Isolation & Policy"
-                description="Default-deny resource trust lifecycle, encrypted credential vault posture, policy violation monitoring, and VLAN connectivity declarations."
+                title="Security & Access"
+                description="Review vault encryption, block or restore individual devices, and reference local firewall ports."
             />
 
             <MetricStrip
                 items={[
                     {
-                        label: "Policy Engine",
-                        value: posture?.default_deny_enforced ? "Default-Deny" : "Permissive",
-                        hint: "all transports",
+                        label: "Access Control",
+                        value: posture?.default_deny_enforced ? "Strict" : "Open",
+                        hint: "default-deny enforced",
                     },
                     {
-                        label: "Credential Vault",
-                        value: posture?.vault_encrypted_at_rest ? "ChaCha20-Poly1305" : "Unencrypted",
-                        hint: "key separated",
+                        label: "Secrets Vault",
+                        value: posture?.vault_encrypted_at_rest ? "Encrypted" : "Plaintext",
+                        hint: "ChaCha20-Poly1305",
                     },
                     {
-                        label: "Policy Violations",
-                        value: posture?.policy_violations_recent ?? 0,
-                        hint: `${posture?.quarantined_resources ?? 0} quarantined`,
+                        label: "Quarantined",
+                        value: quarantinedCount,
+                        hint: `${posture?.policy_violations_recent ?? 0} recent blocks`,
                     },
                     {
-                        label: "Scoped Tokens",
+                        label: "API Tokens",
                         value: `${posture?.active_tokens ?? 0} active`,
                         hint: `${posture?.revoked_tokens ?? 0} revoked`,
                     },
@@ -125,114 +107,164 @@ export function TrustPage() {
             />
 
             <Section
-                title="Resource Trust Governance"
-                subtitle="Quarantine or revoke misbehaving devices immediately without restarting Sentinel"
-            >
-                <div className="divide-y divide-[var(--border-subtle)]">
-                    {resources.map((r) => (
-                        <div
-                            key={r.id}
-                            className="flex flex-wrap items-center justify-between gap-2 py-3 text-[13.5px] first:pt-0 last:pb-0 sm:py-2.5 sm:text-xs"
+                title="Device Access"
+                subtitle="Temporarily block a misbehaving device from Sentinel commands without removing it."
+                actions={
+                    <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
+                        <button
+                            type="button"
+                            onClick={() => setFilter("all")}
+                            className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
+                                filter === "all"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
                         >
-                            <div>
-                                <span className="font-medium text-[var(--text-primary)]">{r.name}</span>
-                                <span className="ml-2 text-[var(--text-muted)]">{r.kind}</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <Badge tone={healthTone(r.trust_state)}>{r.trust_state}</Badge>
-                                {r.trust_state !== "quarantined" ? (
-                                    <Button
-                                        size="sm"
-                                        variant="danger"
-                                        onClick={() =>
-                                            trustMut.mutate({ id: r.id, trust_state: "quarantined" })
-                                        }
-                                    >
-                                        Quarantine
-                                    </Button>
-                                ) : (
-                                    <Button
-                                        size="sm"
-                                        variant="primary"
-                                        onClick={() =>
-                                            trustMut.mutate({ id: r.id, trust_state: "authorized" })
-                                        }
-                                    >
-                                        Restore Trust
-                                    </Button>
-                                )}
-                            </div>
+                            All ({resources.length})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setFilter("quarantined")}
+                            className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
+                                filter === "quarantined"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            Quarantined ({quarantinedCount})
+                        </button>
+                    </div>
+                }
+            >
+                <div className="space-y-3">
+                    <div className="relative">
+                        <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <input
+                            type="search"
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            placeholder="Filter devices by name or type…"
+                            className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-3 pl-9 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
+                        />
+                    </div>
+
+                    {visibleResources.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-xs text-[var(--text-muted)]">
+                            {filter === "quarantined"
+                                ? "No devices are quarantined."
+                                : "No matching devices."}
                         </div>
-                    ))}
+                    ) : (
+                        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)]">
+                            {visibleResources.map((r) => {
+                                const isQuarantined = r.trust_state === "quarantined";
+                                return (
+                                    <div
+                                        key={r.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[13px] sm:text-xs"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="truncate font-medium text-[var(--text-primary)]">
+                                                {r.name}
+                                            </div>
+                                            <div className="text-[11.5px] text-[var(--text-muted)]">
+                                                {r.kind.replace(/_/g, " ")}
+                                                {r.model ? ` · ${r.model}` : ""}
+                                            </div>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            <Badge tone={healthTone(r.trust_state)}>
+                                                {isQuarantined ? "Quarantined" : "Trusted"}
+                                            </Badge>
+                                            {isQuarantined ? (
+                                                <Button
+                                                    size="sm"
+                                                    variant="primary"
+                                                    disabled={trustMut.isPending}
+                                                    onClick={() =>
+                                                        trustMut.mutate({
+                                                            id: r.id,
+                                                            trust_state: "authorized",
+                                                        })
+                                                    }
+                                                >
+                                                    <ShieldCheck className="h-3.5 w-3.5" />
+                                                    Restore
+                                                </Button>
+                                            ) : (
+                                                <Button
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    disabled={trustMut.isPending}
+                                                    onClick={() =>
+                                                        trustMut.mutate({
+                                                            id: r.id,
+                                                            trust_state: "quarantined",
+                                                        })
+                                                    }
+                                                    className="text-[var(--text-muted)] hover:text-[var(--status-err)]"
+                                                >
+                                                    <ShieldOff className="h-3.5 w-3.5" />
+                                                    Block
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
             </Section>
 
-            <Section
-                title="Declared Integration Network Requirements"
-                subtitle="Router/firewall remains authoritative; Sentinel documents exact ports & VLAN paths without silently mutating firewall rules"
-            >
-                {/* Mobile stacked cards */}
-                <div className="space-y-2.5 md:hidden">
-                    {networkRows.map((row) => (
-                        <div
-                            key={row.id}
-                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3.5 text-[13.5px]"
-                        >
-                            <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-[var(--text-primary)]">
-                                    {row.provider}
+            {/* Collapsible Local Ports Reference */}
+            <section className="sentinel-surface-card overflow-hidden rounded-2xl">
+                <button
+                    type="button"
+                    onClick={() => setPortsOpen((o) => !o)}
+                    className="flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left sm:px-5"
+                >
+                    <div>
+                        <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                            Local Network Ports Reference
+                        </div>
+                        <div className="text-xs text-[var(--text-muted)]">
+                            {networkRows.length} ports used by Sentinel integrations for firewall/VLAN rules
+                        </div>
+                    </div>
+                    <ChevronDown
+                        className={`h-4.5 w-4.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                            portsOpen ? "rotate-180" : ""
+                        }`}
+                    />
+                </button>
+                {portsOpen && (
+                    <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] px-4 py-2 sm:px-5">
+                        {networkRows.map((row) => (
+                            <div
+                                key={row.id}
+                                className="flex flex-col gap-1 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                            >
+                                <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-semibold text-[var(--text-primary)]">
+                                            {row.provider}
+                                        </span>
+                                        <span className="font-mono text-[11px] text-[var(--accent)]">
+                                            {row.endpoint}
+                                        </span>
+                                        <Badge>{row.direction}</Badge>
+                                    </div>
+                                    <p className="mt-0.5 text-[var(--text-muted)]">{row.purpose}</p>
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] text-[var(--text-secondary)]">
+                                    {row.target}
                                 </span>
-                                <Badge>{row.direction}</Badge>
                             </div>
-                            <div className="mt-1.5 font-mono text-[12px] text-[var(--accent)]">
-                                {row.endpoint} → {row.target}
-                            </div>
-                            <p className="mt-1 text-[13px] text-[var(--text-secondary)]">{row.purpose}</p>
-                        </div>
-                    ))}
-                </div>
-
-                {/* Desktop sortable TanStack Table */}
-                <div className="hidden overflow-x-auto md:block">
-                    <table className="w-full text-left text-xs">
-                        <thead>
-                            {table.getHeaderGroups().map((hg) => (
-                                <tr
-                                    key={hg.id}
-                                    className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]"
-                                >
-                                    {hg.headers.map((header) => (
-                                        <th key={header.id} className="py-2 pr-3 font-medium">
-                                            <button
-                                                type="button"
-                                                onClick={header.column.getToggleSortingHandler()}
-                                                className="inline-flex cursor-pointer items-center gap-1 hover:text-[var(--text-primary)]"
-                                            >
-                                                {flexRender(
-                                                    header.column.columnDef.header,
-                                                    header.getContext(),
-                                                )}
-                                                <ArrowUpDown className="h-3 w-3 opacity-60" />
-                                            </button>
-                                        </th>
-                                    ))}
-                                </tr>
-                            ))}
-                        </thead>
-                        <tbody className="divide-y divide-[var(--border-subtle)]">
-                            {table.getRowModel().rows.map((row) => (
-                                <tr key={row.id} className="hover:bg-[var(--bg-hover)]/50">
-                                    {row.getVisibleCells().map((cell) => (
-                                        <td key={cell.id} className="py-2.5 pr-3">
-                                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                                        </td>
-                                    ))}
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            </Section>
+                        ))}
+                    </div>
+                )}
+            </section>
         </div>
     );
 }

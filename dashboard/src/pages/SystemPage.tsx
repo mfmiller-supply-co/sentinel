@@ -1,7 +1,24 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Download, Palette, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload } from "lucide-react";
+import {
+    Activity,
+    Bot,
+    ChevronDown,
+    ChevronRight,
+    Cpu,
+    Download,
+    Palette,
+    Pencil,
+    Plug,
+    Plus,
+    RotateCcw,
+    Search,
+    ShieldCheck,
+    Sparkles,
+    Trash2,
+    Upload,
+} from "lucide-react";
 import { api, type SentinelConfigBundle } from "../api/client";
 import { Badge, Button, MetricStrip, ModalDialog, Section, formatBytes } from "../components/ui";
 import { GuestPortalAdminCard } from "../components/GuestPortalAdminCard";
@@ -21,6 +38,18 @@ import {
 } from "../search/searchEngines";
 import { useTheme } from "../theme/useTheme";
 
+function formatUptime(totalSeconds: number): string {
+    if (!Number.isFinite(totalSeconds) || totalSeconds < 60) {
+        return `${Math.max(0, Math.floor(totalSeconds))}s`;
+    }
+    const days = Math.floor(totalSeconds / 86_400);
+    const hours = Math.floor((totalSeconds % 86_400) / 3_600);
+    const mins = Math.floor((totalSeconds % 3_600) / 60);
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    return `${mins}m`;
+}
+
 export function SystemPage() {
     const queryClient = useQueryClient();
     const navigate = useNavigate();
@@ -33,6 +62,7 @@ export function SystemPage() {
     const [activeTab, setActiveTab] = useState<"people" | "guest" | "appearance" | "backups" | "advanced">(
         "people",
     );
+    const [serverDetailsOpen, setServerDetailsOpen] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
     const [importOpen, setImportOpen] = useState(false);
     const [setupGuideOpen, setSetupGuideOpen] = useState(false);
@@ -194,7 +224,7 @@ export function SystemPage() {
                     </Button>
                 </div>
 
-                <div className="grid grid-cols-5 gap-1 rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
+                <div className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
                     {(
                         [
                             { id: "people", label: "People" },
@@ -208,7 +238,7 @@ export function SystemPage() {
                             key={tab.id}
                             type="button"
                             onClick={() => setActiveTab(tab.id)}
-                            className={`min-h-[38px] cursor-pointer rounded-xl px-3.5 text-[13px] font-semibold transition active:scale-[0.98] ${
+                            className={`min-h-[38px] shrink-0 cursor-pointer rounded-xl px-3.5 text-[13px] font-semibold whitespace-nowrap transition active:scale-[0.98] ${
                                 activeTab === tab.id
                                     ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
                                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -306,22 +336,98 @@ export function SystemPage() {
                 <div className="space-y-5">
                     <MetricStrip
                         items={[
-                            { label: "Release", value: diag?.version ?? "0.1.0", hint: "single binary" },
                             {
-                                label: "Database Mode",
-                                value: diag?.database.journal_mode.toUpperCase() ?? "WAL",
+                                label: "Uptime",
+                                value: formatUptime(diag?.uptime_seconds ?? 0),
+                                hint: `v${diag?.version ?? "0.1.0"}`,
                             },
-                            { label: "Integrity Check", value: diag?.database.integrity ?? "ok" },
                             {
-                                label: "Database Size",
+                                label: "Database",
                                 value: formatBytes(diag?.database.file_size_bytes ?? 0),
+                                hint: `${diag?.database.journal_mode.toUpperCase() ?? "WAL"} · ${diag?.database.integrity ?? "ok"}`,
+                            },
+                            {
+                                label: "Live Clients",
+                                value: diag?.event_bus_subscribers ?? 0,
+                                hint: "event stream",
+                            },
+                            {
+                                label: "Integrations",
+                                value: `${diag?.integrations_healthy ?? 0}/${diag?.integrations_total ?? 0}`,
+                                hint: "healthy",
                             },
                         ]}
                     />
 
                     <Section
-                        title="Search Shortcuts & Custom Engines"
-                        subtitle="Type prefix: (like ddg:, gh:, or yt:) in Global Search (⌘K) or the Search Bar to turn it into an inline chip. Use %s or {query} as the query placeholder."
+                        title="System Tools"
+                        subtitle="Manage hubs, AI agents, device security, and server diagnostics."
+                    >
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                            {(
+                                [
+                                    {
+                                        to: "/integrations",
+                                        label: "Integrations",
+                                        desc: "UniFi, Ecobee, Hue & local auto-discovery",
+                                        icon: Plug,
+                                    },
+                                    {
+                                        to: "/ai-api",
+                                        label: "AI & API",
+                                        desc: "MCP agent setup, API tokens & commands",
+                                        icon: Bot,
+                                    },
+                                    {
+                                        to: "/trust",
+                                        label: "Security & Access",
+                                        desc: "Device quarantine, vault & local ports",
+                                        icon: ShieldCheck,
+                                    },
+                                    {
+                                        to: "/runtime",
+                                        label: "System Health",
+                                        desc: "Live connections, latency & background workers",
+                                        icon: Cpu,
+                                    },
+                                    {
+                                        to: "/activity",
+                                        label: "Activity Log",
+                                        desc: "Recent events, detections & command history",
+                                        icon: Activity,
+                                    },
+                                ] as const
+                            ).map((item) => {
+                                const Icon = item.icon;
+                                return (
+                                    <Link
+                                        key={item.to}
+                                        to={item.to}
+                                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-3 transition hover:border-[var(--accent)] hover:bg-[var(--bg-subtle)]/70"
+                                    >
+                                        <div className="flex min-w-0 items-center gap-3">
+                                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                                <Icon className="h-4 w-4" />
+                                            </span>
+                                            <div className="min-w-0">
+                                                <div className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+                                                    {item.label}
+                                                </div>
+                                                <div className="truncate text-[11.5px] text-[var(--text-muted)]">
+                                                    {item.desc}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                                    </Link>
+                                );
+                            })}
+                        </div>
+                    </Section>
+
+                    <Section
+                        title="Search Shortcuts"
+                        subtitle="Type a prefix like ddg: or gh: in Global Search to jump straight to that engine."
                         actions={
                             <div className="flex flex-wrap items-center gap-1.5">
                                 <Button
@@ -446,22 +552,43 @@ export function SystemPage() {
                         </div>
                     </Section>
 
-                    <Section title="Storage & Recovery">
-                        <dl className="grid gap-2 text-xs sm:grid-cols-3">
-                            <div className="flex justify-between gap-4 sm:block">
-                                <dt className="text-[var(--text-muted)]">SQLite Path</dt>
-                                <dd className="truncate font-mono">{diag?.database.path ?? "n/a"}</dd>
+                    <section className="sentinel-surface-card overflow-hidden rounded-2xl">
+                        <button
+                            type="button"
+                            onClick={() => setServerDetailsOpen((o) => !o)}
+                            className="flex min-h-[50px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left sm:px-5"
+                        >
+                            <div>
+                                <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                                    Server Storage Details
+                                </div>
+                                <div className="text-xs text-[var(--text-muted)]">
+                                    SQLite file path and runtime internals
+                                </div>
                             </div>
-                            <div className="flex justify-between sm:block">
-                                <dt className="text-[var(--text-muted)]">Uptime</dt>
-                                <dd className="font-mono">{diag?.uptime_seconds ?? 0}s</dd>
-                            </div>
-                            <div className="flex justify-between sm:block">
-                                <dt className="text-[var(--text-muted)]">Event Bus Subscribers</dt>
-                                <dd className="font-mono">{diag?.event_bus_subscribers ?? 0}</dd>
-                            </div>
-                        </dl>
-                    </Section>
+                            <ChevronDown
+                                className={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform ${
+                                    serverDetailsOpen ? "rotate-180" : ""
+                                }`}
+                            />
+                        </button>
+                        {serverDetailsOpen && (
+                            <dl className="grid gap-3 border-t border-[var(--border-subtle)] p-4 text-xs sm:grid-cols-3 sm:px-5">
+                                <div className="sm:col-span-2">
+                                    <dt className="text-[var(--text-muted)]">SQLite Path</dt>
+                                    <dd className="mt-0.5 break-all font-mono text-[var(--text-primary)]">
+                                        {diag?.database.path ?? "n/a"}
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt className="text-[var(--text-muted)]">Event Bus Subscribers</dt>
+                                    <dd className="mt-0.5 font-mono text-[var(--text-primary)]">
+                                        {diag?.event_bus_subscribers ?? 0}
+                                    </dd>
+                                </div>
+                            </dl>
+                        )}
+                    </section>
                 </div>
             )}
 

@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, ExternalLink, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Copy, ExternalLink, Search, Trash2 } from "lucide-react";
 import { api, type CreatedToken, type PermissionScope } from "../api/client";
 import { Badge, Button, PageHeader, Section } from "../components/ui";
 import { toast } from "../store/toastStore";
@@ -12,23 +12,30 @@ export function AiApiPage() {
     const { data: tokens = [] } = useQuery({ queryKey: ["tokens"], queryFn: api.listTokens });
     const { data: commands = [] } = useQuery({ queryKey: ["commands"], queryFn: api.listCommands });
 
-    const [name, setName] = useState("");
+    const [name, setName] = useState("Claude Desktop");
     const [agentType, setAgentType] = useState("mcp");
     const [scopes, setScopes] = useState<PermissionScope[]>(["observe"]);
     const [justCreated, setJustCreated] = useState<CreatedToken | null>(null);
     const [copiedKey, setCopiedKey] = useState<string | null>(null);
+    const [setupTab, setSetupTab] = useState<"mcp" | "cli" | "prompt">("mcp");
+    const [catalogOpen, setCatalogOpen] = useState(false);
+    const [cmdSearch, setCmdSearch] = useState("");
 
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8443";
+    const origin =
+        typeof window !== "undefined" && window.location?.origin
+            ? window.location.origin
+            : "http://localhost:8443";
     const tokenPlaceholder = justCreated?.plaintext_token ?? "<YOUR_SENTINEL_TOKEN>";
 
-    const remoteCliSnippet = `curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | \\
-  bash -s -- --url ${origin} --token ${tokenPlaceholder}`;
+    const remoteCliSnippet = `curl -fsSL ${origin}/install-cli.sh | sh
+sentinel-cli login --url ${origin} --token "${tokenPlaceholder}" --install-skill`;
 
     const remoteMcpJson = JSON.stringify(
         {
             mcpServers: {
                 sentinel: {
-                    url: `${origin}/mcp`,
+                    type: "http",
+                    url: `${origin}/api/v1/mcp`,
                     headers: {
                         Authorization: `Bearer ${tokenPlaceholder}`,
                     },
@@ -39,16 +46,16 @@ export function AiApiPage() {
         2,
     );
 
-    const remoteZeroInstallPrompt = `Read the Sentinel agent skill at ${origin}/skill.md and operate my Sentinel home server at ${origin} using Bearer token ${tokenPlaceholder}.`;
+    const remoteZeroInstallPrompt = `Read ${origin}/skill.md and use SENTINEL_URL=${origin} with SENTINEL_TOKEN=${tokenPlaceholder} to inspect or control my Sentinel smart home.`;
 
     const copySnippet = async (key: string, text: string, label: string) => {
         try {
             await navigator.clipboard.writeText(text);
             setCopiedKey(key);
             toast.ok(`Copied ${label}`);
-            window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+            window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2000);
         } catch {
-            toast.err("Clipboard unavailable");
+            toast.err("Clipboard access denied");
         }
     };
 
@@ -56,17 +63,19 @@ export function AiApiPage() {
         mutationFn: api.createToken,
         onSuccess: (created) => {
             setJustCreated(created);
-            setName("");
+            toast.ok(`Created token "${created.summary.name}"`);
             void qc.invalidateQueries({ queryKey: ["tokens"] });
-            void qc.invalidateQueries({ queryKey: ["security-posture"] });
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not create token");
         },
     });
 
     const revokeMut = useMutation({
         mutationFn: api.revokeToken,
         onSuccess: () => {
+            toast.info("Token revoked");
             void qc.invalidateQueries({ queryKey: ["tokens"] });
-            void qc.invalidateQueries({ queryKey: ["security-posture"] });
         },
     });
 
@@ -80,28 +89,58 @@ export function AiApiPage() {
         createMut.mutate({ name: name.trim(), agent_type: agentType, scopes });
     };
 
+    const filteredCommands = useMemo(() => {
+        const q = cmdSearch.trim().toLowerCase();
+        if (!q) return commands;
+        return commands.filter(
+            (c) => c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q),
+        );
+    }, [commands, cmdSearch]);
+
+    const activeSnippet =
+        setupTab === "mcp"
+            ? {
+                  key: "mcp",
+                  label: "MCP JSON config",
+                  hint: "Paste into Claude Code, Cursor, Antigravity, or Windsurf MCP settings.",
+                  code: remoteMcpJson,
+              }
+            : setupTab === "cli"
+              ? {
+                    key: "cli",
+                    label: "CLI installer",
+                    hint: "Installs sentinel-cli (~3 MB, no sudo) and pairs with this server.",
+                    code: remoteCliSnippet,
+                }
+              : {
+                    key: "prompt",
+                    label: "agent prompt",
+                    hint: `Works in any web or sandboxed agent via ${origin}/skill.md.`,
+                    code: remoteZeroInstallPrompt,
+                };
+
     return (
-        <div className="mx-auto max-w-6xl space-y-5">
+        <div className="mx-auto max-w-5xl space-y-5 pb-8">
             <PageHeader
-                title="AI Agents (MCP) & API"
-                description="Manage revocable least-privilege agent credentials, MCP stdio & Streamable HTTP endpoints, and the canonical command catalog."
+                title="AI & API"
+                description="Create scoped access tokens and connect Claude, Cursor, CLI tools, or scripts."
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
                         <a
                             href="/skill.md"
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                         >
-                            Agent SKILL.md <ExternalLink className="h-3.5 w-3.5" />
+                            SKILL.md <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                         <a
                             href="/api/v1/openapi.json"
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                         >
-                            OpenAPI 3.1 JSON <ExternalLink className="h-3.5 w-3.5" />
+                            OpenAPI <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                     </div>
                 }
@@ -109,41 +148,50 @@ export function AiApiPage() {
 
             {justCreated && (
                 <Section
-                    title="New Token Issued (Shown Once)"
-                    subtitle="Copy this credential now; Sentinel stores only a SHA-256 hash."
+                    title="Token Created — Copy Now"
+                    subtitle="Shown once. Setup snippets below are automatically pre-filled with this token."
                 >
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs">
-                        <span className="break-all">{justCreated.plaintext_token}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-subtle)] px-3.5 py-2.5 font-mono text-xs">
+                        <span className="break-all text-[var(--text-primary)]">
+                            {justCreated.plaintext_token}
+                        </span>
                         <Button
                             size="sm"
-                            onClick={() => navigator.clipboard.writeText(justCreated.plaintext_token)}
+                            variant="primary"
+                            onClick={() =>
+                                void copySnippet("token", justCreated.plaintext_token, "API token")
+                            }
                         >
-                            <Copy className="h-3.5 w-3.5" /> Copy
+                            {copiedKey === "token" ? (
+                                <Check className="h-3.5 w-3.5" />
+                            ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copiedKey === "token" ? "Copied" : "Copy"}
                         </Button>
                     </div>
                 </Section>
             )}
 
-            <div className="grid gap-5 lg:grid-cols-3">
-                <Section title="Agent & API Credentials" className="lg:col-span-2">
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                        {tokens.length === 0 ? (
-                            <div className="text-xs text-[var(--text-muted)]">
-                                No scoped credentials minted yet. Create an observe-only or scoped MCP token
-                                on the right.
-                            </div>
-                        ) : (
-                            tokens.map((tok) => (
+            <div className="grid gap-5 lg:grid-cols-5">
+                <Section title="Active Tokens" className="lg:col-span-3">
+                    {tokens.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-xs text-[var(--text-muted)]">
+                            No API tokens created yet. Create one on the right to connect an AI agent or CLI.
+                        </div>
+                    ) : (
+                        <div className="divide-y divide-[var(--border-subtle)]">
+                            {tokens.map((tok) => (
                                 <div
                                     key={tok.id}
                                     className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs first:pt-0 last:pb-0"
                                 >
-                                    <div>
-                                        <div className="flex items-center gap-2">
-                                            <span className="font-medium text-[var(--text-primary)]">
+                                    <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-semibold text-[var(--text-primary)]">
                                                 {tok.name}
                                             </span>
-                                            <span className="font-mono text-[var(--text-muted)]">
+                                            <span className="font-mono text-[11px] text-[var(--text-muted)]">
                                                 {tok.prefix}…
                                             </span>
                                             <Badge>{tok.agent_type}</Badge>
@@ -160,206 +208,192 @@ export function AiApiPage() {
                                     {!tok.revoked && (
                                         <Button
                                             size="sm"
-                                            variant="danger"
+                                            variant="ghost"
                                             onClick={() => revokeMut.mutate(tok.id)}
+                                            className="text-[var(--text-muted)] hover:text-[var(--status-err)]"
                                         >
-                                            <Trash2 className="h-3.5 w-3.5" /> Revoke
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                            Revoke
                                         </Button>
                                     )}
                                 </div>
-                            ))
-                        )}
-                    </div>
+                            ))}
+                        </div>
+                    )}
                 </Section>
 
-                <Section title="Mint Scoped Token" subtitle="Explicit least-privilege scopes">
+                <Section title="Create Token" className="lg:col-span-2">
                     <form onSubmit={handleCreate} className="space-y-3">
                         <div>
-                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">Label</label>
+                            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                                Name
+                            </label>
                             <input
                                 value={name}
                                 onChange={(e) => setName(e.target.value)}
-                                placeholder="e.g. Claude Desktop (Read-Only)"
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs"
+                                placeholder="e.g. Claude Desktop"
+                                className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                             />
                         </div>
                         <div>
-                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                Client Type
+                            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                                Client
                             </label>
                             <select
                                 value={agentType}
                                 onChange={(e) => setAgentType(e.target.value)}
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs"
+                                className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                             >
                                 <option value="mcp">MCP Agent</option>
                                 <option value="cli">CLI</option>
-                                <option value="api">Programmatic API</option>
+                                <option value="api">API Script</option>
                             </select>
                         </div>
                         <div>
-                            <div className="mb-1 text-xs text-[var(--text-secondary)]">Permission Scopes</div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                                {ALL_SCOPES.map((s) => (
-                                    <label
-                                        key={s}
-                                        className="flex cursor-pointer items-center gap-1.5 rounded border border-[var(--border-subtle)] px-2 py-1 text-xs"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={scopes.includes(s)}
-                                            onChange={() => toggleScope(s)}
-                                        />
-                                        {s}
-                                    </label>
-                                ))}
+                            <div className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                                Permissions
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                                {ALL_SCOPES.map((s) => {
+                                    const active = scopes.includes(s);
+                                    return (
+                                        <button
+                                            key={s}
+                                            type="button"
+                                            onClick={() => toggleScope(s)}
+                                            className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            {s}
+                                        </button>
+                                    );
+                                })}
                             </div>
                         </div>
-                        <Button type="submit" variant="primary" size="sm" disabled={createMut.isPending}>
-                            Mint Token
+                        <Button
+                            type="submit"
+                            variant="primary"
+                            size="sm"
+                            disabled={createMut.isPending || !name.trim() || scopes.length === 0}
+                            className="w-full"
+                        >
+                            {createMut.isPending ? "Creating…" : "Create Token"}
                         </Button>
                     </form>
                 </Section>
             </div>
 
             <Section
-                title="Connect Any Remote AI Agent (No Server Access Needed)"
-                subtitle={
-                    justCreated
-                        ? "Snippets below are pre-filled with your newly minted token — copy and paste onto your laptop or agent."
-                        : "Run agents on your Mac, Linux laptop, Windows PC, or cloud IDE while Sentinel stays on your home server. Mint a token above to auto-fill these commands."
+                title="Connect an Agent"
+                actions={
+                    <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
+                        {(
+                            [
+                                { id: "mcp", label: "MCP JSON" },
+                                { id: "cli", label: "CLI" },
+                                { id: "prompt", label: "Prompt" },
+                            ] as const
+                        ).map((t) => (
+                            <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => setSetupTab(t.id)}
+                                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
+                                    setupTab === t.id
+                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {t.label}
+                            </button>
+                        ))}
+                    </div>
                 }
             >
-                <div className="grid gap-4 lg:grid-cols-2">
-                    <div className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3.5">
-                        <div>
-                            <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-semibold text-[var(--text-primary)]">
-                                    1. Remote Laptop CLI + Agent Skill (macOS / Linux)
-                                </span>
-                                <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() =>
-                                        void copySnippet("cli", remoteCliSnippet, "remote CLI installer")
-                                    }
-                                >
-                                    {copiedKey === "cli" ? (
-                                        <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                                    ) : (
-                                        <Copy className="h-3.5 w-3.5" />
-                                    )}
-                                    Copy
-                                </Button>
-                            </div>
-                            <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">
-                                Installs the lightweight standalone <code>sentinel-cli</code> binary (~3 MB,
-                                no sudo), installs <code>SKILL.md</code> for Claude/Cursor/Codex/Antigravity,
-                                and pairs with this server automatically.
-                            </p>
-                        </div>
-                        <pre className="mt-2.5 overflow-x-auto rounded-lg bg-[var(--bg-canvas)] p-3 font-mono text-[11px] text-[var(--text-primary)]">
-                            {remoteCliSnippet}
-                        </pre>
-                    </div>
-
-                    <div className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3.5">
-                        <div>
-                            <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-semibold text-[var(--text-primary)]">
-                                    2. Remote Streamable HTTP MCP (Zero Binary Needed)
-                                </span>
-                                <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => void copySnippet("mcp", remoteMcpJson, "MCP config JSON")}
-                                >
-                                    {copiedKey === "mcp" ? (
-                                        <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                                    ) : (
-                                        <Copy className="h-3.5 w-3.5" />
-                                    )}
-                                    Copy
-                                </Button>
-                            </div>
-                            <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">
-                                Drop into Claude Code, Cursor, Antigravity, or Windsurf MCP settings to
-                                connect directly over HTTPS / LAN without installing anything locally.
-                            </p>
-                        </div>
-                        <pre className="mt-2.5 overflow-x-auto rounded-lg bg-[var(--bg-canvas)] p-3 font-mono text-[11px] text-[var(--text-primary)]">
-                            {remoteMcpJson}
-                        </pre>
-                    </div>
-                </div>
-
-                <div className="mt-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5">
+                <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                            <span className="text-xs font-semibold text-[var(--text-primary)]">
-                                3. Zero-Install Remote Agent Prompt (Self-Hosted <code>/skill.md</code>)
-                            </span>
-                            <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-                                Paste into any web/cloud/sandboxed agent — Sentinel serves its own{" "}
-                                <a
-                                    href="/skill.md"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="font-mono text-[var(--accent)] hover:underline"
-                                >
-                                    {origin}/skill.md
-                                </a>{" "}
-                                directly.
-                            </p>
-                        </div>
+                        <p className="text-xs text-[var(--text-muted)]">{activeSnippet.hint}</p>
                         <Button
                             size="sm"
                             variant="secondary"
                             onClick={() =>
-                                void copySnippet("prompt", remoteZeroInstallPrompt, "remote agent prompt")
+                                void copySnippet(activeSnippet.key, activeSnippet.code, activeSnippet.label)
                             }
                         >
-                            {copiedKey === "prompt" ? (
+                            {copiedKey === activeSnippet.key ? (
                                 <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                             ) : (
                                 <Copy className="h-3.5 w-3.5" />
                             )}
-                            Copy Prompt
+                            {copiedKey === activeSnippet.key ? "Copied" : "Copy"}
                         </Button>
                     </div>
-                    <pre className="mt-2 overflow-x-auto rounded-lg bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                        {remoteZeroInstallPrompt}
+                    <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
+                        {activeSnippet.code}
                     </pre>
                 </div>
             </Section>
 
-            <Section
-                title="Canonical Command Catalog"
-                subtitle="Shared identically across Dashboard, CLI, HTTP API, WebSockets, HomeKit, Automations, and MCP"
-            >
-                <div className="divide-y divide-[var(--border-subtle)]">
-                    {commands.map((cmd) => (
-                        <div
-                            key={cmd.name}
-                            className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs first:pt-0 last:pb-0"
-                        >
-                            <div>
-                                <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                    {cmd.name}
-                                </span>
-                                <span className="ml-2 text-[var(--text-secondary)]">{cmd.description}</span>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                                <Badge tone="info">{cmd.required_scope}</Badge>
-                                {cmd.required_capability && <Badge>{cmd.required_capability}</Badge>}
-                                {cmd.requires_confirmation && (
-                                    <Badge tone="warn">Confirmation required</Badge>
-                                )}
-                            </div>
+            {/* Collapsible Command Reference */}
+            <section className="sentinel-surface-card overflow-hidden rounded-2xl">
+                <button
+                    type="button"
+                    onClick={() => setCatalogOpen((o) => !o)}
+                    className="flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left sm:px-5"
+                >
+                    <div>
+                        <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                            Command Reference ({commands.length})
                         </div>
-                    ))}
-                </div>
-            </Section>
+                        <div className="text-xs text-[var(--text-muted)]">
+                            All commands available across MCP, CLI, Automations, and HTTP API
+                        </div>
+                    </div>
+                    <ChevronDown
+                        className={`h-4.5 w-4.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                            catalogOpen ? "rotate-180" : ""
+                        }`}
+                    />
+                </button>
+                {catalogOpen && (
+                    <div className="space-y-3 border-t border-[var(--border-subtle)] p-4 sm:p-5">
+                        <div className="relative">
+                            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                            <input
+                                type="search"
+                                value={cmdSearch}
+                                onChange={(e) => setCmdSearch(e.target.value)}
+                                placeholder="Search commands…"
+                                className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-3 pl-9 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                        </div>
+                        <div className="divide-y divide-[var(--border-subtle)]">
+                            {filteredCommands.map((cmd) => (
+                                <div
+                                    key={cmd.name}
+                                    className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs first:pt-0 last:pb-0"
+                                >
+                                    <div className="min-w-0">
+                                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                                            {cmd.name}
+                                        </span>
+                                        <span className="ml-2 text-[var(--text-secondary)]">
+                                            {cmd.description}
+                                        </span>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                        <Badge tone="info">{cmd.required_scope}</Badge>
+                                        {cmd.requires_confirmation && <Badge tone="warn">Confirm</Badge>}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
+            </section>
         </div>
     );
 }

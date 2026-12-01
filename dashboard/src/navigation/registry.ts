@@ -131,11 +131,11 @@ export const NAV_ITEMS: NavItem[] = [
     {
         id: "resources",
         path: "/resources",
-        label: "Resources",
-        shortLabel: "Resources",
+        label: "All Devices",
+        shortLabel: "Inventory",
         group: "operations",
         icon: Box,
-        description: "Unified inventory of cameras, sensors, compute, storage, and services",
+        description: "Complete searchable list of discovered cameras, lights, sensors, and hubs",
         shortcutHint: "G R",
     },
     {
@@ -204,11 +204,11 @@ export const NAV_ITEMS: NavItem[] = [
     {
         id: "activity",
         path: "/activity",
-        label: "Activity",
+        label: "Activity Log",
         shortLabel: "Activity",
         group: "operations",
         icon: Activity,
-        description: "Unified real-time timeline of events, commands, and audit records",
+        description: "Recent household events, alerts, and command history",
     },
     {
         id: "integrations",
@@ -217,7 +217,7 @@ export const NAV_ITEMS: NavItem[] = [
         shortLabel: "Providers",
         group: "infrastructure",
         icon: Plug,
-        description: "UniFi Protect, simulators, sync health, and Apple Home compatibility",
+        description: "Connect UniFi, Ecobee, Hue, and local smart home providers",
     },
     {
         id: "homekit",
@@ -240,20 +240,20 @@ export const NAV_ITEMS: NavItem[] = [
     {
         id: "runtime",
         path: "/runtime",
-        label: "Runtime",
-        shortLabel: "Runtime",
+        label: "System Health",
+        shortLabel: "Health",
         group: "infrastructure",
         icon: Cpu,
-        description: "Live Tokio tasks, WebSocket connections, latency percentiles, and queues",
+        description: "Server uptime, live connections, memory usage, and background workers",
     },
     {
         id: "trust",
         path: "/trust",
-        label: "Trust & Policy",
-        shortLabel: "Trust",
+        label: "Security & Access",
+        shortLabel: "Security",
         group: "governance",
         icon: ShieldCheck,
-        description: "Resource trust lifecycle, policy violations, vault status, and network posture",
+        description: "Device trust, quarantine controls, vault encryption, and local port usage",
     },
     {
         id: "ai-api",
@@ -262,7 +262,7 @@ export const NAV_ITEMS: NavItem[] = [
         shortLabel: "MCP/API",
         group: "governance",
         icon: Bot,
-        description: "MCP stdio/HTTP setup, scoped revocable agent tokens, and command catalog",
+        description: "Connect Claude/Cursor over MCP, manage API tokens, and browse commands",
     },
     {
         id: "system",

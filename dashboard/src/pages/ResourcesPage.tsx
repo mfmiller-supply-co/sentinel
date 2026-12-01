@@ -9,7 +9,7 @@ import {
     type SortingState,
 } from "@tanstack/react-table";
 import { Link } from "@tanstack/react-router";
-import { Search } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { api, type Resource } from "../api/client";
 import {
     Badge,
@@ -23,16 +23,20 @@ import {
 
 const columnHelper = createColumnHelper<Resource>();
 
+function formatKindLabel(kind: string): string {
+    return kind.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 const RESOURCE_COLUMNS = [
     columnHelper.accessor("name", {
-        header: "Resource",
+        header: "Device",
         cell: (info) => {
             const r = info.row.original;
             return (
                 <Link
                     to="/resources/$resourceId"
                     params={{ resourceId: r.id }}
-                    className="flex items-center gap-2 font-medium text-[var(--text-primary)] hover:text-[var(--accent)]"
+                    className="flex items-center gap-2.5 font-medium text-[var(--text-primary)] hover:text-[var(--accent)]"
                 >
                     <StatusDot
                         tone={r.health === "healthy" ? "ok" : r.health === "degraded" ? "warn" : "err"}
@@ -40,7 +44,7 @@ const RESOURCE_COLUMNS = [
                     <div>
                         <div>{r.name}</div>
                         <div className="text-[11px] font-normal text-[var(--text-muted)]">
-                            {r.manufacturer ?? "Local"} {r.model ?? ""}
+                            {[r.manufacturer, r.model].filter(Boolean).join(" ") || "Local device"}
                         </div>
                     </div>
                 </Link>
@@ -48,11 +52,11 @@ const RESOURCE_COLUMNS = [
         },
     }),
     columnHelper.accessor("kind", {
-        header: "Kind",
-        cell: (info) => <Badge>{info.getValue()}</Badge>,
+        header: "Type",
+        cell: (info) => <Badge>{formatKindLabel(info.getValue())}</Badge>,
     }),
-    columnHelper.accessor("trust_state", {
-        header: "Trust",
+    columnHelper.accessor("health", {
+        header: "Status",
         cell: (info) => <Badge tone={healthTone(info.getValue())}>{info.getValue()}</Badge>,
     }),
     columnHelper.accessor("apple_home_mode", {
@@ -61,27 +65,6 @@ const RESOURCE_COLUMNS = [
             const ah = formatAppleHomeMode(info.getValue());
             return <Badge tone={ah.tone}>{ah.label}</Badge>;
         },
-    }),
-    columnHelper.display({
-        id: "capabilities",
-        header: "Capabilities",
-        cell: (info) => (
-            <div className="flex flex-wrap gap-1">
-                {info.row.original.capabilities.slice(0, 4).map((c) => (
-                    <span
-                        key={c.kind}
-                        className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
-                    >
-                        {c.kind}
-                    </span>
-                ))}
-                {info.row.original.capabilities.length > 4 && (
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                        +{info.row.original.capabilities.length - 4}
-                    </span>
-                )}
-            </div>
-        ),
     }),
 ];
 
@@ -107,8 +90,8 @@ export function ResourcesPage() {
             return (
                 r.name.toLowerCase().includes(q) ||
                 (r.model ?? "").toLowerCase().includes(q) ||
-                r.kind.toLowerCase().includes(q) ||
-                r.capabilities.some((c) => c.kind.toLowerCase().includes(q))
+                (r.manufacturer ?? "").toLowerCase().includes(q) ||
+                r.kind.toLowerCase().includes(q)
             );
         });
     }, [resources, search, kindFilter]);
@@ -123,84 +106,141 @@ export function ResourcesPage() {
     });
 
     return (
-        <div className="mx-auto max-w-6xl space-y-4">
+        <div className="mx-auto max-w-5xl space-y-4 pb-8">
             <PageHeader
-                title="Resources"
-                description="Unified household inventory across cameras, sensors, lighting, compute hosts, storage volumes, and services."
+                title="All Devices"
+                description={`${resources.length} discovered cameras, lights, thermostats, switches, and hubs across your integrations.`}
             />
 
             <Section>
-                <div className="mb-3 flex flex-wrap items-center gap-2.5">
-                    <div className="relative flex-1 min-w-[220px]">
-                        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <div className="space-y-3">
+                    <div className="relative">
+                        <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
                         <input
+                            type="search"
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
-                            placeholder="Filter by name, model, kind, or capability..."
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-3 pl-8 text-[13px]"
+                            placeholder="Search by device name, brand, or model…"
+                            className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-3 pl-9 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
                         />
                     </div>
-                    <select
-                        aria-label="Filter by resource kind"
-                        value={kindFilter}
-                        onChange={(e) => setKindFilter(e.target.value)}
-                        className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[13px]"
-                    >
-                        {kinds.map((k) => (
-                            <option key={k} value={k}>
-                                {k === "all" ? "All kinds" : k}
-                            </option>
-                        ))}
-                    </select>
-                </div>
 
-                {isLoading ? (
-                    <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-                        Loading inventory...
-                    </div>
-                ) : filtered.length === 0 ? (
-                    <EmptyState
-                        title="No matching resources"
-                        description="Adjust search filters or sync integrations."
-                    />
-                ) : (
-                    <div className="overflow-x-auto">
-                        <table className="w-full border-collapse text-left">
-                            <thead>
-                                {table.getHeaderGroups().map((hg) => (
-                                    <tr
-                                        key={hg.id}
-                                        className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]"
+                    {kinds.length > 2 && (
+                        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                            {kinds.map((k) => {
+                                const active = kindFilter === k;
+                                return (
+                                    <button
+                                        key={k}
+                                        type="button"
+                                        onClick={() => setKindFilter(k)}
+                                        className={`shrink-0 cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
+                                            active
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                        }`}
                                     >
-                                        {hg.headers.map((header) => (
-                                            <th
-                                                key={header.id}
-                                                onClick={header.column.getToggleSortingHandler()}
-                                                className="cursor-pointer px-3 py-2 font-medium select-none"
+                                        {k === "all" ? `All (${resources.length})` : formatKindLabel(k)}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+
+                    {isLoading ? (
+                        <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+                            Loading devices…
+                        </div>
+                    ) : filtered.length === 0 ? (
+                        <EmptyState
+                            title="No matching devices"
+                            description="Try a different search term or filter."
+                        />
+                    ) : (
+                        <>
+                            {/* Mobile stacked device list */}
+                            <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] md:hidden">
+                                {filtered.map((r) => {
+                                    const ah = formatAppleHomeMode(r.apple_home_mode);
+                                    return (
+                                        <Link
+                                            key={r.id}
+                                            to="/resources/$resourceId"
+                                            params={{ resourceId: r.id }}
+                                            className="flex items-center justify-between gap-3 px-3.5 py-3 active:bg-[var(--bg-hover)]"
+                                        >
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-2">
+                                                    <StatusDot
+                                                        tone={
+                                                            r.health === "healthy"
+                                                                ? "ok"
+                                                                : r.health === "degraded"
+                                                                  ? "warn"
+                                                                  : "err"
+                                                        }
+                                                    />
+                                                    <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                                                        {r.name}
+                                                    </span>
+                                                </div>
+                                                <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-4">
+                                                    <Badge>{formatKindLabel(r.kind)}</Badge>
+                                                    <Badge tone={ah.tone}>{ah.label}</Badge>
+                                                </div>
+                                            </div>
+                                            <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                                        </Link>
+                                    );
+                                })}
+                            </div>
+
+                            {/* Desktop sortable table */}
+                            <div className="hidden overflow-x-auto md:block">
+                                <table className="w-full border-collapse text-left">
+                                    <thead>
+                                        {table.getHeaderGroups().map((hg) => (
+                                            <tr
+                                                key={hg.id}
+                                                className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]"
                                             >
-                                                {flexRender(
-                                                    header.column.columnDef.header,
-                                                    header.getContext(),
-                                                )}
-                                            </th>
+                                                {hg.headers.map((header) => (
+                                                    <th
+                                                        key={header.id}
+                                                        onClick={header.column.getToggleSortingHandler()}
+                                                        className="cursor-pointer py-2 pr-3 font-medium select-none hover:text-[var(--text-primary)]"
+                                                    >
+                                                        {flexRender(
+                                                            header.column.columnDef.header,
+                                                            header.getContext(),
+                                                        )}
+                                                    </th>
+                                                ))}
+                                            </tr>
                                         ))}
-                                    </tr>
-                                ))}
-                            </thead>
-                            <tbody className="divide-y divide-[var(--border-subtle)]">
-                                {table.getRowModel().rows.map((row) => (
-                                    <tr key={row.id} className="hover:bg-[var(--bg-subtle)]/50">
-                                        {row.getVisibleCells().map((cell) => (
-                                            <td key={cell.id} className="px-3 py-2.5 align-middle">
-                                                {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                                            </td>
+                                    </thead>
+                                    <tbody className="divide-y divide-[var(--border-subtle)] text-[13px]">
+                                        {table.getRowModel().rows.map((row) => (
+                                            <tr
+                                                key={row.id}
+                                                className="transition-colors hover:bg-[var(--bg-hover)]/45"
+                                            >
+                                                {row.getVisibleCells().map((cell) => (
+                                                    <td key={cell.id} className="py-2.5 pr-3 align-middle">
+                                                        {flexRender(
+                                                            cell.column.columnDef.cell,
+                                                            cell.getContext(),
+                                                        )}
+                                                    </td>
+                                                ))}
+                                            </tr>
                                         ))}
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </>
+                    )}
+                </div>
             </Section>
         </div>
     );

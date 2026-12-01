@@ -60,6 +60,18 @@ const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
 
 const PRIMARY_NAV_IDS = NAV_SECTIONS.flatMap((s) => s.ids);
 
+const SECONDARY_NAV_IDS = [
+    "integrations",
+    "activity",
+    "ai-api",
+    "trust",
+    "runtime",
+    "resources",
+    "apps",
+    "reader",
+    "lab",
+] as const;
+
 function useLiveClock(enabled: boolean): string {
     const [now, setNow] = useState(() => new Date());
     useEffect(() => {
@@ -236,11 +248,12 @@ export function AppShell({
             .sort((a, b) => b.path.length - a.path.length)[0] ?? null;
 
     const { primaryItems, secondaryItems } = useMemo(() => {
-        const primarySet = new Set<string>(PRIMARY_NAV_IDS);
         const primary = PRIMARY_NAV_IDS.map((id) => items.find((i) => i.id === id)).filter(
             (i): i is NavItem => Boolean(i),
         );
-        const secondary = items.filter((i) => !primarySet.has(i.id));
+        const secondary = SECONDARY_NAV_IDS.map((id) => items.find((i) => i.id === id)).filter(
+            (i): i is NavItem => Boolean(i),
+        );
         return { primaryItems: primary, secondaryItems: secondary };
     }, [items]);
 
