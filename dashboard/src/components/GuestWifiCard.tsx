@@ -298,6 +298,27 @@ export function GuestWifiPassModal({
     const [editingPass, setEditingPass] = useState(false);
     const [customPass, setCustomPass] = useState("");
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const [manualRefreshing, setManualRefreshing] = useState(false);
+    const [refreshedAt, setRefreshedAt] = useState(false);
+
+    const handleRefreshGuests = async () => {
+        if (manualRefreshing || isFetching) return;
+        hapticTap();
+        setManualRefreshing(true);
+        setRefreshedAt(false);
+        const started = Date.now();
+        try {
+            await Promise.all([refetch(), qc.invalidateQueries({ queryKey: ["resources"] })]);
+        } finally {
+            const elapsed = Date.now() - started;
+            if (elapsed < 450) {
+                await new Promise((r) => window.setTimeout(r, 450 - elapsed));
+            }
+            setManualRefreshing(false);
+            setRefreshedAt(true);
+            window.setTimeout(() => setRefreshedAt(false), 1800);
+        }
+    };
 
     useEffect(() => {
         if (!open) return;
@@ -677,13 +698,27 @@ export function GuestWifiPassModal({
                             </div>
                             <button
                                 type="button"
-                                disabled={isFetching}
-                                onClick={() => void refetch()}
+                                disabled={manualRefreshing || isFetching}
+                                onClick={() => void handleRefreshGuests()}
                                 aria-label="Refresh connected guests"
-                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-65"
                             >
-                                <RefreshCw className={`h-3 w-3 ${isFetching ? "animate-spin" : ""}`} />
-                                Refresh
+                                {manualRefreshing || isFetching ? (
+                                    <>
+                                        <RefreshCw className="h-3 w-3 animate-spin text-[var(--accent)]" />
+                                        <span>Refreshing…</span>
+                                    </>
+                                ) : refreshedAt ? (
+                                    <>
+                                        <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                                        <span className="text-[var(--status-ok)]">Updated</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <RefreshCw className="h-3 w-3" />
+                                        <span>Refresh</span>
+                                    </>
+                                )}
                             </button>
                         </div>
                         {activeWlan.clients.length === 0 ? (

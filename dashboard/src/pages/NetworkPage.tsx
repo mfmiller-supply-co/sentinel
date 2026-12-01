@@ -459,15 +459,39 @@ function MetricBar({ label, pct }: { label: string; pct: number }) {
 
 export function NetworkPage() {
     const qc = useQueryClient();
-    const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const {
+        data: resources = [],
+        refetch: refetchResources,
+        isFetching: isFetchingResources,
+    } = useQuery(sentinelQueries.resources());
     const { data: discovered = [] } = useQuery(sentinelQueries.discoveredDevices());
     const devices = resources.filter((r) => (r.kind as string) === "network_device");
 
     const [viewMode, setViewMode] = useState<"overview" | "clients" | "matter" | "topology">("overview");
     const [clientSearch, setClientSearch] = useState("");
+    const [clientsRefreshing, setClientsRefreshing] = useState(false);
+    const [clientsRefreshed, setClientsRefreshed] = useState(false);
     const [roleFilter, setRoleFilter] = useState<"all" | "gateway" | "switch" | "ap" | "offline">("all");
     const [confirmRebootId, setConfirmRebootId] = useState<string | null>(null);
     const activeClients = extractUniFiClients(resources);
+
+    const handleRefreshClients = async () => {
+        if (clientsRefreshing || isFetchingResources) return;
+        setClientsRefreshing(true);
+        setClientsRefreshed(false);
+        const started = Date.now();
+        try {
+            await refetchResources();
+        } finally {
+            const elapsed = Date.now() - started;
+            if (elapsed < 450) {
+                await new Promise((r) => window.setTimeout(r, 450 - elapsed));
+            }
+            setClientsRefreshing(false);
+            setClientsRefreshed(true);
+            window.setTimeout(() => setClientsRefreshed(false), 1800);
+        }
+    };
 
     const scanMut = useMutation({
         mutationFn: api.triggerDiscoveryScan,
@@ -638,13 +662,38 @@ export function NetworkPage() {
                         <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                             Connected Devices ({activeClients.length})
                         </h2>
-                        <input
-                            type="text"
-                            value={clientSearch}
-                            onChange={(e) => setClientSearch(e.target.value)}
-                            placeholder="Filter by name, IP, or MAC…"
-                            className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] text-[var(--text-primary)]"
-                        />
+                        <div className="flex w-full items-center gap-2 sm:w-auto">
+                            <input
+                                type="text"
+                                value={clientSearch}
+                                onChange={(e) => setClientSearch(e.target.value)}
+                                placeholder="Filter by name, IP, or MAC…"
+                                className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] text-[var(--text-primary)] sm:w-64"
+                            />
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={clientsRefreshing || isFetchingResources}
+                                onClick={() => void handleRefreshClients()}
+                            >
+                                {clientsRefreshing || isFetchingResources ? (
+                                    <>
+                                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                        Refreshing…
+                                    </>
+                                ) : clientsRefreshed ? (
+                                    <>
+                                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                        Updated
+                                    </>
+                                ) : (
+                                    <>
+                                        <RefreshCw className="h-3.5 w-3.5" />
+                                        Refresh
+                                    </>
+                                )}
+                            </Button>
+                        </div>
                     </div>
                     {activeClients.length === 0 ? (
                         <p className="py-6 text-center text-[13px] text-[var(--text-muted)]">
