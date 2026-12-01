@@ -42,6 +42,8 @@ interface UniFiCaptiveContext {
     apMac?: string;
     ssid?: string;
     continueUrl?: string;
+    alreadyAuthorized?: boolean;
+    authorizedMins?: number;
 }
 
 const OS_CAPTIVE_PROBE_HOSTS = [
@@ -67,17 +69,29 @@ function isOsCaptiveProbeUrl(urlStr: string): boolean {
 function readUniFiCaptiveContext(): UniFiCaptiveContext | null {
     if (typeof window === "undefined") return null;
     const params = new URLSearchParams(window.location.search);
-    const rawMac = (params.get("id") ?? params.get("mac") ?? "").trim();
-    if (!/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(rawMac)) {
-        return null;
-    }
-    const apMac = params.get("ap")?.trim() || undefined;
     const ssid = params.get("ssid")?.trim() || undefined;
     const rawUrl = params.get("url")?.trim() || "";
     const continueUrl =
         (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) && !isOsCaptiveProbeUrl(rawUrl)
             ? rawUrl
             : undefined;
+
+    if (params.get("authorized") === "1") {
+        const mins = Number(params.get("mins") ?? "1440");
+        return {
+            mac: "",
+            ssid,
+            continueUrl,
+            alreadyAuthorized: true,
+            authorizedMins: Number.isFinite(mins) && mins > 0 ? mins : 1440,
+        };
+    }
+
+    const rawMac = (params.get("id") ?? params.get("mac") ?? "").trim();
+    if (!/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(rawMac)) {
+        return null;
+    }
+    const apMac = params.get("ap")?.trim() || undefined;
     return {
         mac: rawMac.replaceAll("-", ":").toLowerCase(),
         apMac: apMac && /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(apMac) ? apMac : undefined,
@@ -390,9 +404,12 @@ export function GuestPortalPage() {
     const queryClient = useQueryClient();
     const [creds, setCreds] = useState<{ pass: string; pin: string }>(() => readInitialGuestCreds());
     const [captiveCtx] = useState<UniFiCaptiveContext | null>(() => readUniFiCaptiveContext());
-    const [captiveAuthorizedMins, setCaptiveAuthorizedMins] = useState<number | null>(null);
+    const [captiveAuthorizedMins, setCaptiveAuthorizedMins] = useState<number | null>(
+        () => captiveCtx?.authorizedMins ?? null,
+    );
+    const [captiveActivating, setCaptiveActivating] = useState(false);
     const [captiveError, setCaptiveError] = useState<string | null>(null);
-    const autoAuthAttemptedRef = useRef(false);
+    const autoAuthAttemptedRef = useRef(Boolean(captiveCtx?.alreadyAuthorized));
     const [pinInput, setPinInput] = useState("");
     const [passInput, setPassInput] = useState("");
     const [searchQuery, setSearchQuery] = useState("");
@@ -465,14 +482,29 @@ export function GuestPortalPage() {
         onSuccess: (res) => {
             setCaptiveError(null);
             setCaptiveAuthorizedMins(res.minutes);
+            // Trigger a real top-level navigation after UniFi applies the MAC allow rule (~900ms)
+            // so iOS CNA / Android CaptivePortalLogin immediately re-probes captive.apple.com and
+            // switches "Cancel" -> "Done" + activates Wi-Fi in the background without any user click!
+            if (captiveCtx && !captiveCtx.alreadyAuthorized) {
+                setCaptiveActivating(true);
+                const next = new URLSearchParams();
+                next.set("authorized", "1");
+                next.set("mins", String(res.minutes));
+                if (captiveCtx.ssid) next.set("ssid", captiveCtx.ssid);
+                if (captiveCtx.continueUrl) next.set("url", captiveCtx.continueUrl);
+                window.setTimeout(() => {
+                    window.location.replace(`/guest?${next.toString()}`);
+                }, 900);
+            }
         },
         onError: (err) => {
+            setCaptiveActivating(false);
             setCaptiveError(err instanceof Error ? err.message : "Could not authorize Wi-Fi access");
         },
     });
 
     const triggerCaptiveAuthorize = () => {
-        if (!captiveCtx || captiveMut.isPending) return;
+        if (!captiveCtx || !captiveCtx.mac || captiveMut.isPending) return;
         setCaptiveError(null);
         captiveMut.mutate({
             mac: captiveCtx.mac,
@@ -488,7 +520,8 @@ export function GuestPortalPage() {
     const isPortalUnlocked = Boolean(portal?.enabled && portal?.unlocked);
     const mutateCaptive = captiveMut.mutate;
     useEffect(() => {
-        if (!captiveCtx || !isPortalUnlocked || !autoAuthorizeEnabled) return;
+        if (!captiveCtx || !captiveCtx.mac || captiveCtx.alreadyAuthorized) return;
+        if (!isPortalUnlocked || !autoAuthorizeEnabled) return;
         if (autoAuthAttemptedRef.current) return;
         autoAuthAttemptedRef.current = true;
         mutateCaptive({
@@ -708,7 +741,7 @@ export function GuestPortalPage() {
                                             : "bg-[var(--accent)] text-[var(--accent-fg)]"
                                     }`}
                                 >
-                                    {captiveMut.isPending ? (
+                                    {captiveMut.isPending || captiveActivating ? (
                                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                                     ) : captiveAuthorizedMins !== null ? (
                                         <Check className="h-3.5 w-3.5" />
@@ -718,8 +751,8 @@ export function GuestPortalPage() {
                                 </div>
                                 <div className="min-w-0">
                                     <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                        {captiveMut.isPending
-                                            ? `Connecting to ${captiveCtx.ssid || "Guest Wi-Fi"}…`
+                                        {captiveMut.isPending || captiveActivating
+                                            ? `Activating ${captiveCtx.ssid || "Guest Wi-Fi"}…`
                                             : captiveAuthorizedMins !== null
                                               ? `Wi-Fi Connected · ${
                                                     captiveAuthorizedMins >= 60
