@@ -108,6 +108,9 @@ const TrustPage = lazyRoute(() => import("./pages/TrustPage").then((m) => ({ def
 const AiApiPage = lazyRoute(() => import("./pages/AiApiPage").then((m) => ({ default: m.AiApiPage })));
 const SystemPage = lazyRoute(() => import("./pages/SystemPage").then((m) => ({ default: m.SystemPage })));
 const LabPage = lazyRoute(() => import("./pages/LabPage").then((m) => ({ default: m.LabPage })));
+const GuestPortalPage = lazyRoute(() =>
+    import("./pages/GuestPortalPage").then((m) => ({ default: m.GuestPortalPage })),
+);
 const HouseOverviewPage = lazyRoute(() =>
     import("./pages/HouseOverviewPage").then((m) => ({ default: m.HouseOverviewPage })),
 );
@@ -515,6 +518,20 @@ function SentinelBootstrap() {
 }
 
 export function App() {
+    const isGuestPortalRoute =
+        typeof window !== "undefined" &&
+        (window.location.pathname === "/guest" || window.location.pathname.startsWith("/guest/"));
+
+    if (isGuestPortalRoute) {
+        return (
+            <QueryClientProvider client={queryClient}>
+                <Suspense fallback={<BootLoadingScreen />}>
+                    <GuestPortalPage />
+                </Suspense>
+            </QueryClientProvider>
+        );
+    }
+
     return (
         <QueryClientProvider client={queryClient}>
             <HotkeysProvider>

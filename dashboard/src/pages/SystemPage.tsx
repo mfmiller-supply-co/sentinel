@@ -4,6 +4,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Download, Palette, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload } from "lucide-react";
 import { api, type SentinelConfigBundle } from "../api/client";
 import { Badge, Button, MetricStrip, ModalDialog, Section, formatBytes } from "../components/ui";
+import { GuestPortalAdminCard } from "../components/GuestPortalAdminCard";
 import { HouseholdPresenceCard } from "../components/HouseholdPresenceCard";
 import { HouseholdUsersCard } from "../components/HouseholdUsersCard";
 import { OnboardingWizard } from "../components/OnboardingWizard";
@@ -29,7 +30,9 @@ export function SystemPage() {
         queryKey: ["system-diagnostics"],
         queryFn: api.systemDiagnostics,
     });
-    const [activeTab, setActiveTab] = useState<"people" | "appearance" | "backups" | "advanced">("people");
+    const [activeTab, setActiveTab] = useState<"people" | "guest" | "appearance" | "backups" | "advanced">(
+        "people",
+    );
     const [notice, setNotice] = useState<string | null>(null);
     const [importOpen, setImportOpen] = useState(false);
     const [setupGuideOpen, setSetupGuideOpen] = useState(false);
@@ -191,10 +194,11 @@ export function SystemPage() {
                     </Button>
                 </div>
 
-                <div className="grid grid-cols-4 gap-1 rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
+                <div className="grid grid-cols-5 gap-1 rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
                     {(
                         [
                             { id: "people", label: "People" },
+                            { id: "guest", label: "Guest Portal" },
                             { id: "appearance", label: "Themes" },
                             { id: "backups", label: "Backups" },
                             { id: "advanced", label: "Advanced" },
@@ -230,6 +234,8 @@ export function SystemPage() {
                     <PwaAppCard />
                 </div>
             )}
+
+            {activeTab === "guest" && <GuestPortalAdminCard />}
 
             {activeTab === "appearance" && (
                 <Section

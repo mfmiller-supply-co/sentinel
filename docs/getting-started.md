@@ -123,6 +123,7 @@ All core settings can be configured via environment variables (great for Docker 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SENTINEL_PORT` | `8443` | HTTP/WebSocket & UI port (also `--port` on `sentinel serve` / `sentinel init`, or `port` in `config.toml`) |
+| `SENTINEL_GUEST_PORT` | *(disabled)* | Optional isolated Guest Portal port serving ONLY `/guest` & `/api/v1/guest/*` (404 for admin/auth/MCP) |
 | `SENTINEL_BIND_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Bind IP address (combined with `SENTINEL_PORT`) |
 | `SENTINEL_BIND` / `SENTINEL_BIND_ADDR` | `127.0.0.1:8443` | Full `host:port` override (overrides `SENTINEL_BIND_HOST`) |
 | `SENTINEL_DATA_DIR` | `./data` (`/data` in Docker) | Directory for SQLite DB, master key, backups, and drop-in `skins/` |

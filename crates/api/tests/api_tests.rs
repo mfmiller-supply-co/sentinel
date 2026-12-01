@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use sentinel_api::{ApiState, build_router, openapi_spec};
+use sentinel_api::{ApiState, build_guest_only_router, build_router, openapi_spec};
 use sentinel_application::AppService;
 use sentinel_core::{ActorContext, PermissionScope};
 use sentinel_homekit::HomeKitBridge;
@@ -498,4 +498,329 @@ async fn roles_non_breaking_impersonation_and_user_profile_work() {
         .await
         .unwrap();
     assert_eq!(del_in_use.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn guest_portal_sandbox_and_isolated_listener_work() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(&DatabaseConfig::file(dir.path().join("guest.sqlite"))).unwrap();
+    let store = Store::new(db, SecretBox::new(MasterKey::generate()));
+    let mut reg = IntegrationRegistry::new();
+    reg.register(Arc::new(MockHouseholdProvider::new()));
+    let hk = HomeKitBridge::new(store.clone(), false, "ffmpeg");
+    let app = AppService::new(store, Arc::new(reg), hk, 24);
+    app.seed_dev_environment().await.unwrap();
+
+    let sys = ActorContext::system("test");
+    let admin_tok = app
+        .create_access_token(
+            &sys,
+            "Guest Admin".into(),
+            "api".into(),
+            vec![
+                PermissionScope::Observe,
+                PermissionScope::Control,
+                PermissionScope::Admin,
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+
+    let resources = app.list_resources(&sys).await.unwrap();
+    let floodlight = resources
+        .iter()
+        .find(|r| r.name == "Driveway Floodlight")
+        .unwrap();
+    let thermostat = resources
+        .iter()
+        .find(|r| r.name == "Hallway Thermostat")
+        .unwrap();
+    let doorbell = resources
+        .iter()
+        .find(|r| r.name == "Front Entry Doorbell")
+        .unwrap();
+
+    let state = ApiState {
+        app: app.clone(),
+        backup_dir: dir.path().join("backups"),
+    };
+    let main_router = build_router(state.clone(), 64, false);
+    let guest_router = build_guest_only_router(state, 64);
+
+    // 1. Isolated guest router redirects / -> /guest and returns 404 on admin/auth/mcp/skill routes
+    let root_resp = guest_router
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(root_resp.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        root_resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/guest")
+    );
+
+    for blocked_path in [
+        "/api/v1/auth/status",
+        "/api/v1/resources",
+        "/api/v1/admin/guest-portal",
+        "/mcp",
+        "/skill.md",
+    ] {
+        let resp = guest_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(blocked_path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "expected 404 on isolated guest listener for {blocked_path}"
+        );
+    }
+
+    // 2. Guest Portal is disabled by default
+    let resp = guest_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/guest/portal")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["enabled"], false);
+    assert!(body.get("devices").is_none());
+
+    // 3. Admin enables Guest Portal in PIN mode with 2 allowlisted devices
+    let put_resp = main_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/admin/guest-portal")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", admin_tok.plaintext_token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "enabled": true,
+                        "access_mode": "pin",
+                        "pin_code": "4321",
+                        "title": "Welcome Guests",
+                        "subtitle": "Enjoy your stay",
+                        "search_enabled": true,
+                        "default_search_engine": "searx",
+                        "search_engines": [
+                            { "id": "searx", "name": "Home Search", "url_template": "http://searxng.local/search?q=%s" }
+                        ],
+                        "allowed_devices": [
+                            {
+                                "resource_id": floodlight.id.to_string(),
+                                "label": "Guest Patio Light",
+                                "room": "Patio",
+                                "allow_power": true,
+                                "allow_brightness": true,
+                                "allow_climate": false
+                            },
+                            {
+                                "resource_id": thermostat.id.to_string(),
+                                "label": "Guest Suite Climate",
+                                "room": "Guest Suite",
+                                "allow_power": false,
+                                "allow_brightness": false,
+                                "allow_climate": true,
+                                "min_temp_f": 66.0,
+                                "max_temp_f": 72.0
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+
+    // 4. Without PIN: locked, no devices/links/secrets leaked
+    let locked_resp = guest_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/guest/portal")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let locked: Value = serde_json::from_slice(
+        &axum::body::to_bytes(locked_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(locked["enabled"], true);
+    assert_eq!(locked["unlocked"], false);
+    assert!(locked.get("devices").is_none());
+    assert!(locked.get("pin_code").is_none());
+    assert!(locked.get("pass_token").is_none());
+
+    // 5. Wrong PIN returns invalid_credential
+    let bad_pin_resp = guest_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/guest/portal")
+                .header("X-Guest-Pin", "9999")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bad_pin: Value = serde_json::from_slice(
+        &axum::body::to_bytes(bad_pin_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bad_pin["unlocked"], false);
+    assert_eq!(bad_pin["invalid_credential"], true);
+
+    // 6. Correct PIN unlocks and returns ONLY the 2 allowlisted devices (no doorbell/cameras/secrets)
+    let ok_resp = guest_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/guest/portal")
+                .header("X-Guest-Pin", "4321")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let portal: Value = serde_json::from_slice(
+        &axum::body::to_bytes(ok_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(portal["unlocked"], true);
+    let devices = portal["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0]["name"], "Guest Patio Light");
+    assert_eq!(devices[1]["name"], "Guest Suite Climate");
+    assert!(portal.get("pin_code").is_none());
+    assert!(portal.get("pass_token").is_none());
+
+    // 7. Allowed command on allowlisted light succeeds
+    let cmd_ok = guest_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/guest/command")
+                .header("X-Guest-Pin", "4321")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "resource_id": floodlight.id.to_string(),
+                        "command_name": "light.set_brightness",
+                        "input": { "brightness": 65 }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cmd_ok.status(), StatusCode::OK);
+
+    // 8. Non-allowlisted device (doorbell) is rejected with 403
+    let cmd_non_allowlisted = guest_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/guest/command")
+                .header("X-Guest-Pin", "4321")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "resource_id": doorbell.id.to_string(),
+                        "command_name": "switch.set_state",
+                        "input": { "on": false }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cmd_non_allowlisted.status(), StatusCode::FORBIDDEN);
+
+    // 9. Forbidden command on an allowlisted device is rejected with 403
+    let cmd_forbidden = guest_router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/guest/command")
+                .header("X-Guest-Pin", "4321")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "resource_id": floodlight.id.to_string(),
+                        "command_name": "device.reboot",
+                        "input": {}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cmd_forbidden.status(), StatusCode::FORBIDDEN);
+
+    // 10. Rotate pass endpoint issues a fresh pass token
+    let rot_resp = main_router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/admin/guest-portal/rotate-pass")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", admin_tok.plaintext_token),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rot_resp.status(), StatusCode::OK);
+    let rot: Value = serde_json::from_slice(
+        &axum::body::to_bytes(rot_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(rot["pass_token"].as_str().unwrap().len() >= 16);
 }

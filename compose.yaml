@@ -26,6 +26,9 @@ services:
       SENTINEL_HOMEKIT_BRIDGE_NAME: "${SENTINEL_HOMEKIT_BRIDGE_NAME:-Sentinel Bridge}"
       SENTINEL_HOMEKIT_PORT: "${SENTINEL_HOMEKIT_PORT:-51827}"
       TZ: "${TZ:-UTC}"
+      # Optional: Dedicated isolated Guest Portal port (serves ONLY /guest; ideal for Guest VLANs)
+      # SENTINEL_GUEST_PORT: "${SENTINEL_GUEST_PORT:-8080}"
+      # SENTINEL_GUEST_BIND_HOST: "${SENTINEL_GUEST_BIND_HOST:-0.0.0.0}"
       # Optional: mount a read-only folder of house equipment photos
       # SENTINEL_HOUSE_NAS_PHOTO_ROOT: "/nas-photos"
       # Optional: contact mailto/https URI for Web Push VAPID notifications

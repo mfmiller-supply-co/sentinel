@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use sentinel_api::{ApiState, build_router, openapi_spec};
+use sentinel_api::{ApiState, build_guest_only_router, build_router_with_guest_info, openapi_spec};
 use sentinel_application::{AppService, HouseStorageConfig};
 use sentinel_cli::{
     BackupSubcommand, Cli, CliCommand, ConfigSubcommand, HouseSubcommand, HttpMethod,
@@ -38,6 +38,25 @@ struct SentinelConfig {
     homekit: HomeKitSection,
     mcp: McpSection,
     house: HouseSection,
+    guest: GuestSection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct GuestSection {
+    /// Optional dedicated port for the isolated Guest Portal (e.g. 8080). Unset disables the extra listener.
+    port: Option<u16>,
+    /// Bind host for the isolated Guest Portal listener (defaults to 0.0.0.0 when `port` is set).
+    bind_host: String,
+}
+
+impl Default for GuestSection {
+    fn default() -> Self {
+        Self {
+            port: None,
+            bind_host: "0.0.0.0".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,6 +258,12 @@ impl SentinelConfig {
         }
         if let Some(v) = env_non_empty("SENTINEL_MASTER_KEY_FILE") {
             self.security.master_key_file = Some(PathBuf::from(v));
+        }
+        if let Some(v) = env_parse::<u16>("SENTINEL_GUEST_PORT") {
+            self.guest.port = Some(v);
+        }
+        if let Some(v) = env_non_empty("SENTINEL_GUEST_BIND_HOST") {
+            self.guest.bind_host = v;
         }
     }
 
@@ -824,6 +849,7 @@ streamable_http_enabled = true
         CliCommand::Serve {
             bind,
             port,
+            guest_port,
             dev_seed,
             dev_admin_password,
         } => {
@@ -833,6 +859,9 @@ streamable_http_enabled = true
             }
             if let Some(p) = port {
                 cfg.set_bind_port(p);
+            }
+            if let Some(gp) = guest_port {
+                cfg.guest.port = Some(gp);
             }
             let app = compose_app(&cfg)?;
             app.ensure_house_initialized().await?;
@@ -861,14 +890,21 @@ streamable_http_enabled = true
             );
             supervisor.start().await?;
 
+            let guest_listen_addr = cfg
+                .guest
+                .port
+                .map(|gp| format_host_port(&cfg.guest.bind_host, gp));
+
             let app_shutdown = app.clone();
-            let router = build_router(
-                ApiState {
-                    app,
-                    backup_dir: cfg.backup_dir(),
-                },
+            let api_state = ApiState {
+                app,
+                backup_dir: cfg.backup_dir(),
+            };
+            let router = build_router_with_guest_info(
+                api_state.clone(),
                 cfg.security.max_concurrent_requests,
                 cfg.mcp.streamable_http_enabled,
+                guest_listen_addr.clone(),
             );
             let addr: SocketAddr = cfg.server.bind_addr.parse()?;
             let listener = TcpListener::bind(addr).await?;
@@ -878,9 +914,36 @@ streamable_http_enabled = true
                 data_dir = %cfg.server.data_dir.display(),
                 homekit_enabled = cfg.homekit.enabled,
                 homekit_port = cfg.homekit.port,
+                guest_addr = ?guest_listen_addr,
                 setup_required = needs_setup,
                 "Sentinel control plane listening"
             );
+
+            // Optional isolated Guest Portal listener (serves ONLY /guest and /api/v1/guest/*)
+            let guest_task = if let Some(ref g_addr_str) = guest_listen_addr {
+                let g_addr: SocketAddr = g_addr_str
+                    .parse()
+                    .with_context(|| format!("invalid guest bind address '{g_addr_str}'"))?;
+                let g_listener = TcpListener::bind(g_addr).await.with_context(|| {
+                    format!("failed to bind isolated guest portal listener on {g_addr}")
+                })?;
+                let g_router =
+                    build_guest_only_router(api_state, cfg.security.max_concurrent_requests);
+                let g_cancel = cancel.clone();
+                tracing::info!(
+                    guest_addr = %g_addr,
+                    "Isolated Guest Portal listener active (admin/auth/MCP/camera APIs return 404)"
+                );
+                Some(tokio::spawn(async move {
+                    let _ = axum::serve(g_listener, g_router)
+                        .with_graceful_shutdown(async move {
+                            g_cancel.cancelled().await;
+                        })
+                        .await;
+                }))
+            } else {
+                None
+            };
             if needs_setup {
                 let display_host = if addr.ip().is_unspecified() {
                     "<this-host-ip>".to_string()
@@ -921,6 +984,9 @@ streamable_http_enabled = true
                 })
                 .await?;
 
+            if let Some(gt) = guest_task {
+                let _ = gt.await;
+            }
             supervisor.shutdown().await;
             if let Err(err) = app_shutdown.store().database().checkpoint_wal().await {
                 tracing::warn!(error = %err, "Final SQLite WAL checkpoint failed during shutdown");

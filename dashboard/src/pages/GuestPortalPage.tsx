@@ -1,0 +1,751 @@
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+    Check,
+    Coffee,
+    Compass,
+    Copy,
+    ExternalLink,
+    Home,
+    Info,
+    KeyRound,
+    Lightbulb,
+    Loader2,
+    Lock,
+    Minus,
+    Plus,
+    Power,
+    QrCode,
+    Search,
+    Sparkles,
+    Thermometer,
+    Tv,
+    Utensils,
+    Wifi,
+} from "lucide-react";
+import QRCode from "qrcode";
+import {
+    api,
+    type GuestDeviceView,
+    type GuestPortalPublicResponse,
+    type GuestSearchEngine,
+} from "../api/client";
+import { SentinelLogo } from "../components/SentinelLogo";
+import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
+import { BUILTIN_THEMES, DEFAULT_APPEARANCE, DEFAULT_THEME, applyThemeToDocument } from "../theme/themes";
+
+const GUEST_PASS_STORAGE_KEY = "sentinel.guest.pass.v1";
+const GUEST_PIN_STORAGE_KEY = "sentinel.guest.pin.v1";
+
+function readInitialGuestCreds(): { pass: string; pin: string } {
+    if (typeof window === "undefined") return { pass: "", pin: "" };
+    const params = new URLSearchParams(window.location.search);
+    const urlPass = params.get("pass")?.trim() ?? "";
+    const urlPin = params.get("pin")?.trim() ?? "";
+    if (urlPass) {
+        try {
+            window.sessionStorage.setItem(GUEST_PASS_STORAGE_KEY, urlPass);
+            // Strip pass secret from visible URL bar after caching in sessionStorage
+            params.delete("pass");
+            const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+            window.history.replaceState({}, "", cleanUrl);
+        } catch {
+            // ignore storage errors
+        }
+    }
+    if (urlPin) {
+        try {
+            window.sessionStorage.setItem(GUEST_PIN_STORAGE_KEY, urlPin);
+        } catch {
+            // ignore
+        }
+    }
+    let storedPass = "";
+    let storedPin = "";
+    try {
+        storedPass = window.sessionStorage.getItem(GUEST_PASS_STORAGE_KEY) ?? "";
+        storedPin = window.sessionStorage.getItem(GUEST_PIN_STORAGE_KEY) ?? "";
+    } catch {
+        // ignore
+    }
+    return { pass: urlPass || storedPass, pin: urlPin || storedPin };
+}
+
+function escapeWifiField(val: string): string {
+    return val.replace(/([\\;,:"])/g, "\\$1");
+}
+
+function noteIcon(name: string) {
+    switch (name) {
+        case "tv":
+            return Tv;
+        case "coffee":
+            return Coffee;
+        case "food":
+            return Utensils;
+        case "wifi":
+            return Wifi;
+        case "local":
+            return Compass;
+        case "home":
+            return Home;
+        default:
+            return Info;
+    }
+}
+
+function GuestWeatherBadge({
+    loc,
+}: {
+    loc: { label: string; latitude: number; longitude: number; unit: "F" | "C" };
+}) {
+    const { data } = useLocalWeather(loc);
+    if (!data) return null;
+    const cond = describeWmoCode(data.current.weatherCode);
+    const Icon = cond.Icon;
+    return (
+        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)]">
+            <Icon className="h-4 w-4 text-[var(--accent)]" />
+            <span className="font-mono font-semibold tabular-nums">
+                {data.current.temperature}°{loc.unit}
+            </span>
+            <span className="text-[var(--text-muted)]">· {cond.label}</span>
+            <span className="hidden text-[var(--text-muted)] sm:inline">· {loc.label}</span>
+        </div>
+    );
+}
+
+function GuestWifiTile({ ssid, password, security }: { ssid: string; password: string; security: string }) {
+    const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+    const [copied, setCopied] = useState(false);
+
+    useEffect(() => {
+        const payload =
+            security === "nopass" || !password
+                ? `WIFI:T:nopass;S:${escapeWifiField(ssid)};;`
+                : `WIFI:T:WPA;S:${escapeWifiField(ssid)};P:${escapeWifiField(password)};;`;
+        let cancelled = false;
+        void QRCode.toDataURL(payload, { width: 180, margin: 1 })
+            .then((url) => {
+                if (!cancelled) setQrDataUrl(url);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [ssid, password, security]);
+
+    return (
+        <div className="sentinel-surface-card flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-5 sm:flex-row sm:items-center">
+            <div className="space-y-1.5">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
+                    <Wifi className="h-3.5 w-3.5" />
+                    Guest Wi-Fi
+                </div>
+                <div className="text-lg font-semibold text-[var(--text-primary)]">{ssid}</div>
+                {password && (
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-xs text-[var(--text-primary)]">
+                            {password}
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                void navigator.clipboard.writeText(password).then(() => {
+                                    setCopied(true);
+                                    window.setTimeout(() => setCopied(false), 2000);
+                                });
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                            {copied ? (
+                                <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                            ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copied ? "Copied" : "Copy"}
+                        </button>
+                    </div>
+                )}
+                <p className="text-xs text-[var(--text-muted)]">
+                    Scan the QR code with another phone camera to join instantly.
+                </p>
+            </div>
+            {qrDataUrl && (
+                <div className="shrink-0 self-start rounded-xl bg-white p-2 shadow-sm sm:self-center">
+                    <img src={qrDataUrl} alt={`Wi-Fi QR code for ${ssid}`} className="h-28 w-28" />
+                </div>
+            )}
+        </div>
+    );
+}
+
+function GuestDeviceCard({
+    device,
+    onCommand,
+    busy,
+}: {
+    device: GuestDeviceView;
+    onCommand: (resourceId: string, commandName: string, input: Record<string, unknown>) => void;
+    busy: boolean;
+}) {
+    const isOn = Boolean(device.state.on);
+    const brightness =
+        typeof device.state.brightness === "number" ? Math.round(device.state.brightness) : isOn ? 100 : 0;
+    const currentTempF =
+        typeof device.state.temperature_f === "number"
+            ? Math.round(device.state.temperature_f)
+            : typeof device.state.temperature_c === "number"
+              ? Math.round((device.state.temperature_c * 9) / 5 + 32)
+              : null;
+    const targetTempF =
+        typeof device.state.target_temp_f === "number"
+            ? Math.round(device.state.target_temp_f)
+            : typeof device.state.heat_setpoint_f === "number"
+              ? Math.round(device.state.heat_setpoint_f)
+              : typeof device.state.target_temp_c === "number"
+                ? Math.round((device.state.target_temp_c * 9) / 5 + 32)
+                : 70;
+    const hvacMode = typeof device.state.mode === "string" ? device.state.mode : "auto";
+
+    const [localBrightness, setLocalBrightness] = useState(brightness);
+
+    if (device.allow_climate) {
+        const clampedDown = Math.max(device.min_temp_f, targetTempF - 1);
+        const clampedUp = Math.min(device.max_temp_f, targetTempF + 1);
+        return (
+            <div className="sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4">
+                <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                            <Thermometer className="h-5 w-5" />
+                        </span>
+                        <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                                {device.name}
+                            </div>
+                            <div className="text-xs text-[var(--text-muted)]">
+                                {currentTempF !== null ? `Currently ${currentTempF}°F · ` : ""}
+                                Range {Math.round(device.min_temp_f)}°–{Math.round(device.max_temp_f)}°F
+                            </div>
+                        </div>
+                    </div>
+                    <span className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[11px] uppercase text-[var(--text-secondary)]">
+                        {hvacMode}
+                    </span>
+                </div>
+
+                <div className="mt-4 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 py-2.5">
+                    <button
+                        type="button"
+                        disabled={busy || targetTempF <= device.min_temp_f}
+                        onClick={() =>
+                            onCommand(device.id, "climate.set_target_temperature", {
+                                target_temp_f: clampedDown,
+                            })
+                        }
+                        aria-label="Decrease temperature"
+                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                        <Minus className="h-4 w-4" />
+                    </button>
+                    <div className="text-center">
+                        <div className="font-mono text-2xl font-bold tabular-nums text-[var(--text-primary)]">
+                            {targetTempF}°F
+                        </div>
+                        <div className="text-[10.5px] text-[var(--text-muted)]">Target</div>
+                    </div>
+                    <button
+                        type="button"
+                        disabled={busy || targetTempF >= device.max_temp_f}
+                        onClick={() =>
+                            onCommand(device.id, "climate.set_target_temperature", {
+                                target_temp_f: clampedUp,
+                            })
+                        }
+                        aria-label="Increase temperature"
+                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                        <Plus className="h-4 w-4" />
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div className="sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4">
+            <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                            isOn
+                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        }`}
+                    >
+                        <Lightbulb className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                            {device.name}
+                        </div>
+                        <div className="text-xs text-[var(--text-muted)]">
+                            {isOn ? (device.allow_brightness ? `On · ${brightness}%` : "On") : "Off"}
+                        </div>
+                    </div>
+                </div>
+                {device.allow_power && (
+                    <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onCommand(device.id, "switch.set_state", { on: !isOn })}
+                        className={`inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition active:scale-95 disabled:opacity-50 ${
+                            isOn
+                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                : "border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                    >
+                        <Power className="h-3.5 w-3.5" />
+                        {isOn ? "On" : "Off"}
+                    </button>
+                )}
+            </div>
+
+            {device.allow_brightness && (
+                <div className="mt-3.5 flex items-center gap-3">
+                    <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={localBrightness}
+                        onChange={(e) => setLocalBrightness(Number(e.target.value))}
+                        onMouseUp={() =>
+                            onCommand(device.id, "light.set_brightness", { brightness: localBrightness })
+                        }
+                        onTouchEnd={() =>
+                            onCommand(device.id, "light.set_brightness", { brightness: localBrightness })
+                        }
+                        className="h-2 flex-1 cursor-pointer accent-[var(--accent)]"
+                    />
+                    <span className="w-10 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                        {localBrightness}%
+                    </span>
+                </div>
+            )}
+        </div>
+    );
+}
+
+export function GuestPortalPage() {
+    const queryClient = useQueryClient();
+    const [creds, setCreds] = useState<{ pass: string; pin: string }>(() => readInitialGuestCreds());
+    const [pinInput, setPinInput] = useState("");
+    const [passInput, setPassInput] = useState("");
+    const [searchQuery, setSearchQuery] = useState("");
+    const [selectedEnginePrefix, setSelectedEnginePrefix] = useState<string | null>(null);
+    const [clock, setClock] = useState(() =>
+        new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+    );
+    const [commandNotice, setCommandNotice] = useState<string | null>(null);
+
+    useEffect(() => {
+        const id = window.setInterval(() => {
+            setClock(new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+        }, 15_000);
+        return () => window.clearInterval(id);
+    }, []);
+
+    // Dissolve the initial launch splash smoothly
+    useEffect(() => {
+        const splash = document.getElementById("sentinel-splash");
+        if (!splash) return;
+        const timer = window.setTimeout(() => {
+            splash.dataset.state = "hidden";
+            window.setTimeout(() => splash.remove(), 320);
+        }, 120);
+        return () => window.clearTimeout(timer);
+    }, []);
+
+    const {
+        data: portal,
+        isLoading,
+        isError,
+        error,
+    } = useQuery<GuestPortalPublicResponse>({
+        queryKey: ["guest-portal", creds.pass, creds.pin],
+        queryFn: () =>
+            api.getGuestPortal({
+                pass: creds.pass || undefined,
+                pin: creds.pin || undefined,
+            }),
+        refetchInterval: 15_000,
+        retry: false,
+    });
+
+    // Apply the admin-configured Guest Portal theme
+    useEffect(() => {
+        const themeId = portal?.theme_id ?? "gruvbox-dark-medium";
+        const theme = BUILTIN_THEMES.find((t) => t.id === themeId) ?? DEFAULT_THEME;
+        applyThemeToDocument(theme, {
+            ...DEFAULT_APPEARANCE,
+            theme_id: theme.id,
+            background_pattern: "dot-matrix",
+        });
+    }, [portal?.theme_id]);
+
+    const cmdMut = useMutation({
+        mutationFn: api.executeGuestCommand,
+        onSuccess: () => {
+            setCommandNotice("Updated!");
+            window.setTimeout(() => setCommandNotice(null), 1800);
+            void queryClient.invalidateQueries({ queryKey: ["guest-portal"] });
+        },
+        onError: (err) => {
+            setCommandNotice(err instanceof Error ? err.message : "Could not update device");
+            window.setTimeout(() => setCommandNotice(null), 3500);
+        },
+    });
+
+    const engines: GuestSearchEngine[] = useMemo(
+        () => portal?.search?.engines ?? [],
+        [portal?.search?.engines],
+    );
+    const activeEngine = useMemo(() => {
+        const wanted = selectedEnginePrefix ?? portal?.search?.default_engine ?? engines[0]?.prefix;
+        return engines.find((e) => e.prefix === wanted) ?? engines[0] ?? null;
+    }, [engines, portal?.search?.default_engine, selectedEnginePrefix]);
+
+    const handleSearchSubmit = (e: FormEvent) => {
+        e.preventDefault();
+        const trimmed = searchQuery.trim();
+        if (!trimmed || !activeEngine) return;
+        const target = activeEngine.url.includes("%s")
+            ? activeEngine.url.replaceAll("%s", encodeURIComponent(trimmed))
+            : `${activeEngine.url}${encodeURIComponent(trimmed)}`;
+        window.open(target, "_blank", "noopener,noreferrer");
+    };
+
+    const handleUnlock = (e: FormEvent) => {
+        e.preventDefault();
+        if (portal?.access_mode === "pin") {
+            const clean = pinInput.trim();
+            if (!clean) return;
+            try {
+                window.sessionStorage.setItem(GUEST_PIN_STORAGE_KEY, clean);
+            } catch {
+                // ignore
+            }
+            setCreds((prev) => ({ ...prev, pin: clean }));
+        } else {
+            const clean = passInput.trim();
+            if (!clean) return;
+            try {
+                window.sessionStorage.setItem(GUEST_PASS_STORAGE_KEY, clean);
+            } catch {
+                // ignore
+            }
+            setCreds((prev) => ({ ...prev, pass: clean }));
+        }
+    };
+
+    if (isLoading) {
+        return (
+            <div className="flex min-h-[var(--app-height)] items-center justify-center p-6">
+                <div className="flex items-center gap-2.5 text-sm text-[var(--text-secondary)]">
+                    <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
+                    Loading Guest Portal…
+                </div>
+            </div>
+        );
+    }
+
+    if (isError || !portal) {
+        return (
+            <div className="flex min-h-[var(--app-height)] items-center justify-center p-6">
+                <div className="sentinel-surface-card max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-7 text-center">
+                    <SentinelLogo size={52} />
+                    <h1 className="mt-4 text-xl font-semibold text-[var(--text-primary)]">
+                        Guest Portal Unavailable
+                    </h1>
+                    <p className="mt-2 text-sm text-[var(--text-muted)]">
+                        {error instanceof Error ? error.message : "Unable to reach the household portal."}
+                    </p>
+                </div>
+            </div>
+        );
+    }
+
+    if (!portal.enabled) {
+        return (
+            <div className="flex min-h-[var(--app-height)] items-center justify-center p-6">
+                <div className="sentinel-surface-card max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-7 text-center">
+                    <SentinelLogo size={52} />
+                    <h1 className="mt-4 text-xl font-semibold text-[var(--text-primary)]">
+                        Guest Portal Is Off
+                    </h1>
+                    <p className="mt-2 text-sm text-[var(--text-muted)]">
+                        Ask your host to enable the Guest Portal in Sentinel Settings.
+                    </p>
+                </div>
+            </div>
+        );
+    }
+
+    if (!portal.unlocked) {
+        const isPin = portal.access_mode === "pin";
+        return (
+            <div className="flex min-h-[var(--app-height)] items-center justify-center p-5">
+                <div className="sentinel-surface-card w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-7 shadow-[var(--shadow-md)]">
+                    <div className="flex flex-col items-center text-center">
+                        <SentinelLogo size={56} />
+                        <h1 className="mt-4 text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                            {portal.title}
+                        </h1>
+                        <p className="mt-1 text-sm text-[var(--text-muted)]">{portal.subtitle}</p>
+                    </div>
+
+                    <form onSubmit={handleUnlock} className="mt-6 space-y-4">
+                        <div>
+                            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                                {isPin ? (
+                                    <>
+                                        <KeyRound className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                        Enter House Guest PIN
+                                    </>
+                                ) : (
+                                    <>
+                                        <QrCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                        Scan Guest QR Code or Enter Pass Code
+                                    </>
+                                )}
+                            </label>
+                            <input
+                                type={isPin ? "password" : "text"}
+                                inputMode={isPin ? "numeric" : "text"}
+                                autoComplete="off"
+                                value={isPin ? pinInput : passInput}
+                                onChange={(e) =>
+                                    isPin ? setPinInput(e.target.value) : setPassInput(e.target.value)
+                                }
+                                placeholder={isPin ? "4–8 digit PIN" : "Guest pass code"}
+                                className="h-12 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 font-mono text-base text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                        </div>
+
+                        {portal.invalid_credential && (
+                            <div className="rounded-xl border border-[var(--status-err)]/30 bg-[var(--status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--status-err)]">
+                                That {isPin ? "PIN" : "pass code"} didn&apos;t match — please try again.
+                            </div>
+                        )}
+
+                        <button
+                            type="submit"
+                            className="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] active:scale-[0.98]"
+                        >
+                            <Lock className="h-4 w-4" />
+                            Unlock Guest Portal
+                        </button>
+                    </form>
+                </div>
+            </div>
+        );
+    }
+
+    const devices = portal.devices ?? [];
+    const links = portal.links ?? [];
+    const notes = portal.house_notes ?? [];
+
+    return (
+        <div className="safe-pt safe-pb min-h-[var(--app-height)] overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
+            <div className="mx-auto max-w-4xl space-y-6 pb-12">
+                {/* Welcome Hero */}
+                <header className="sentinel-surface-card rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 p-6 shadow-[var(--shadow-sm)] sm:p-8">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3.5">
+                            <SentinelLogo size={46} />
+                            <div>
+                                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]">
+                                    <Sparkles className="h-3 w-3" />
+                                    Guest Access
+                                </div>
+                                <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+                                    {portal.title}
+                                </h1>
+                            </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 py-1.5 font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                                {clock}
+                            </span>
+                            {portal.weather_location && <GuestWeatherBadge loc={portal.weather_location} />}
+                        </div>
+                    </div>
+
+                    {portal.subtitle && (
+                        <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">
+                            {portal.subtitle}
+                        </p>
+                    )}
+
+                    {/* Network-Controlled Search Engine */}
+                    {portal.search?.enabled && engines.length > 0 && (
+                        <form onSubmit={handleSearchSubmit} className="mt-5 space-y-2.5">
+                            <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1.5 shadow-xs focus-within:border-[var(--accent)]">
+                                <Search className="ml-2.5 h-4.5 w-4.5 shrink-0 text-[var(--text-muted)]" />
+                                <input
+                                    type="search"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder={`Search with ${activeEngine?.name ?? "Web"}…`}
+                                    className="h-10 min-w-0 flex-1 bg-transparent px-1 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                                />
+                                <button
+                                    type="submit"
+                                    className="h-10 shrink-0 cursor-pointer rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                                >
+                                    Search
+                                </button>
+                            </div>
+                            {engines.length > 1 && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    {engines.map((eng) => {
+                                        const isSelected = activeEngine?.prefix === eng.prefix;
+                                        return (
+                                            <button
+                                                key={eng.prefix}
+                                                type="button"
+                                                onClick={() => setSelectedEnginePrefix(eng.prefix)}
+                                                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
+                                                    isSelected
+                                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                }`}
+                                            >
+                                                {eng.name}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </form>
+                    )}
+                </header>
+
+                {/* Allowlisted Guest Room Controls */}
+                {devices.length > 0 && (
+                    <section className="space-y-3">
+                        <div className="flex items-center justify-between">
+                            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Room Controls
+                            </h2>
+                            {commandNotice && (
+                                <span className="text-xs font-medium text-[var(--accent)]">
+                                    {commandNotice}
+                                </span>
+                            )}
+                        </div>
+                        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                            {devices.map((dev) => (
+                                <GuestDeviceCard
+                                    key={dev.id}
+                                    device={dev}
+                                    busy={cmdMut.isPending}
+                                    onCommand={(resourceId, commandName, input) =>
+                                        cmdMut.mutate({
+                                            resource_id: resourceId,
+                                            command_name: commandName,
+                                            input,
+                                            pass: creds.pass || undefined,
+                                            pin: creds.pin || undefined,
+                                        })
+                                    }
+                                />
+                            ))}
+                        </div>
+                    </section>
+                )}
+
+                {/* Curated Links & Local Services */}
+                {links.length > 0 && (
+                    <section className="space-y-3">
+                        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            Services &amp; Quick Links
+                        </h2>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            {links.map((link) => (
+                                <a
+                                    key={link.id}
+                                    href={link.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="sentinel-surface-card group flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4 no-underline transition hover:border-[var(--accent)]/60"
+                                >
+                                    <div>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                                {link.name}
+                                            </span>
+                                            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--accent)]" />
+                                        </div>
+                                        {link.description && (
+                                            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                                                {link.description}
+                                            </p>
+                                        )}
+                                    </div>
+                                    {link.category && (
+                                        <span className="mt-3 self-start rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                                            {link.category}
+                                        </span>
+                                    )}
+                                </a>
+                            ))}
+                        </div>
+                    </section>
+                )}
+
+                {/* House Guide Cards */}
+                {notes.length > 0 && (
+                    <section className="space-y-3">
+                        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            House Guide
+                        </h2>
+                        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                            {notes.map((note) => {
+                                const Icon = noteIcon(note.icon);
+                                return (
+                                    <div
+                                        key={note.id}
+                                        className="sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4"
+                                    >
+                                        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                                            <Icon className="h-4 w-4 text-[var(--accent)]" />
+                                            <span>{note.title}</span>
+                                        </div>
+                                        <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[var(--text-secondary)]">
+                                            {note.body}
+                                        </p>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </section>
+                )}
+
+                {/* Guest Wi-Fi QR Share Card */}
+                {portal.wifi && (
+                    <GuestWifiTile
+                        ssid={portal.wifi.ssid}
+                        password={portal.wifi.password}
+                        security={portal.wifi.security}
+                    />
+                )}
+
+                <footer className="pt-2 text-center text-[11px] text-[var(--text-muted)]">
+                    Hosted privately on this home network · Powered by Sentinel
+                </footer>
+            </div>
+        </div>
+    );
+}

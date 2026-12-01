@@ -57,6 +57,9 @@ pub enum CliCommand {
         /// Override just the HTTP/UI port while keeping the configured bind host (e.g. --port 9000).
         #[arg(short = 'p', long, env = "SENTINEL_PORT")]
         port: Option<u16>,
+        /// Optional dedicated isolated Guest Portal port (serves ONLY /guest and /api/v1/guest/*; ideal for UniFi Guest VLANs).
+        #[arg(long, env = "SENTINEL_GUEST_PORT")]
+        guest_port: Option<u16>,
         /// Seed deterministic mock household spaces, infrastructure, and devices for local development.
         #[arg(long)]
         dev_seed: bool,

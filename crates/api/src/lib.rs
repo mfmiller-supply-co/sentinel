@@ -1,6 +1,9 @@
 mod camera_hub;
+mod guest_routes;
 mod house_routes;
 mod launcher_routes;
+
+pub use guest_routes::GuestListenerInfo;
 mod ws;
 
 use std::collections::{BTreeMap, HashMap};
@@ -562,6 +565,15 @@ pub fn build_router(
     max_concurrent_requests: usize,
     mcp_http_enabled: bool,
 ) -> Router {
+    build_router_with_guest_info(state, max_concurrent_requests, mcp_http_enabled, None)
+}
+
+pub fn build_router_with_guest_info(
+    state: ApiState,
+    max_concurrent_requests: usize,
+    mcp_http_enabled: bool,
+    guest_listen_addr: Option<String>,
+) -> Router {
     let api_v1 = Router::new()
         .route("/health", get(get_health))
         .route("/ready", get(get_ready))
@@ -771,8 +783,13 @@ pub fn build_router(
     let api_v1 = api_v1
         .merge(launcher_routes::launcher_router())
         .merge(house_routes::house_router())
+        .merge(guest_routes::guest_public_router())
+        .merge(guest_routes::guest_admin_router())
         .layer(Extension(camera_hub))
         .layer(Extension(login_limiter))
+        .layer(Extension(GuestListenerInfo {
+            listen_addr: guest_listen_addr,
+        }))
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
         .with_state(state.clone());
 
@@ -2722,6 +2739,76 @@ async fn put_preference(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(json!({"key": key, "value": req.value})))
+}
+
+/// Builds a strictly isolated router for an optional dedicated Guest VLAN port (`SENTINEL_GUEST_PORT`).
+/// Mounts ONLY `/guest`, `/api/v1/health`, `/api/v1/guest/portal`, `/api/v1/guest/command`, and
+/// static dashboard assets. All admin, auth, camera, House Registry, WebSocket, and MCP routes
+/// return 404 on this listener.
+pub fn build_guest_only_router(state: ApiState, max_concurrent_requests: usize) -> Router {
+    let login_limiter = Arc::new(LoginRateLimiter::default());
+    let guest_api = Router::new()
+        .route("/health", get(get_health))
+        .merge(guest_routes::guest_public_router())
+        .layer(Extension(login_limiter))
+        .layer(RequestBodyLimitLayer::new(256 * 1024))
+        .with_state(state);
+
+    let compress_predicate = SizeAbove::new(512)
+        .and(NotForContentType::IMAGES)
+        .and(NotForContentType::const_new("video/"));
+
+    Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::temporary("/guest") }),
+        )
+        .nest("/api/v1", guest_api)
+        .fallback(serve_guest_only_assets)
+        .layer(CompressionLayer::new().compress_when(compress_predicate))
+        .layer(ConcurrencyLimitLayer::new(max_concurrent_requests.max(16)))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+}
+
+async fn serve_guest_only_assets(headers: HeaderMap, uri: Uri) -> Response {
+    let path = uri.path();
+    // Block all non-guest API, MCP, WebSocket, and skill paths with a hard 404
+    if path.starts_with("/api/")
+        || path.starts_with("/mcp")
+        || path == "/skill.md"
+        || path.starts_with("/ws")
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let trimmed = path.trim_start_matches('/');
+    let is_static_asset = trimmed.starts_with("assets/")
+        || trimmed.starts_with("splash/")
+        || matches!(
+            trimmed,
+            "manifest.webmanifest"
+                | "theme-init.js"
+                | "logo.svg"
+                | "icon.svg"
+                | "icon-192.png"
+                | "icon-512.png"
+                | "apple-touch-icon.png"
+                | "favicon.ico"
+        );
+    if is_static_asset || path == "/guest" || path.starts_with("/guest/") {
+        return serve_embedded_dashboard(headers, uri).await;
+    }
+    axum::response::Redirect::temporary("/guest").into_response()
 }
 
 async fn serve_embedded_dashboard(headers: HeaderMap, uri: Uri) -> Response {

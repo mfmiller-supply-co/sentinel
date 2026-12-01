@@ -1158,7 +1158,134 @@ export const api = {
             method: "POST",
             body: JSON.stringify({ url }),
         }),
+    // Sandboxed Guest Portal (Public & Admin)
+    getGuestPortal: (creds?: { pass?: string; pin?: string }) => {
+        const headers: Record<string, string> = {};
+        if (creds?.pass) headers["X-Guest-Pass"] = creds.pass;
+        if (creds?.pin) headers["X-Guest-Pin"] = creds.pin;
+        return apiFetch<GuestPortalPublicResponse>("/api/v1/guest/portal", { headers });
+    },
+    executeGuestCommand: (body: {
+        resource_id: string;
+        command_name: string;
+        input: Record<string, unknown>;
+        pass?: string;
+        pin?: string;
+    }) =>
+        apiFetch<{ status: string; command_name: string; resource_id: string }>("/api/v1/guest/command", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    getAdminGuestPortal: () =>
+        apiFetch<{ config: GuestPortalConfig; dedicated_guest_listen_addr: string | null }>(
+            "/api/v1/admin/guest-portal",
+        ),
+    saveAdminGuestPortal: (config: GuestPortalConfig) =>
+        apiFetch<{ config: GuestPortalConfig; dedicated_guest_listen_addr: string | null }>(
+            "/api/v1/admin/guest-portal",
+            {
+                method: "PUT",
+                body: JSON.stringify(config),
+            },
+        ),
+    rotateGuestPass: () =>
+        apiFetch<{ pass_token: string }>("/api/v1/admin/guest-portal/rotate-pass", {
+            method: "POST",
+        }),
 };
+
+export interface GuestSearchEngine {
+    prefix: string;
+    name: string;
+    url: string;
+}
+
+export interface GuestNote {
+    id: string;
+    title: string;
+    body: string;
+    icon: string;
+}
+
+export interface GuestLink {
+    id: string;
+    name: string;
+    url: string;
+    description: string;
+    category: string;
+}
+
+export interface GuestAllowedDevice {
+    resource_id: string;
+    label?: string | null;
+    allow_power: boolean;
+    allow_brightness: boolean;
+    allow_climate: boolean;
+    min_temp_f?: number | null;
+    max_temp_f?: number | null;
+}
+
+export interface GuestPortalConfig {
+    enabled: boolean;
+    title: string;
+    subtitle: string;
+    access_mode: "open" | "pass" | "pin";
+    pass_token: string;
+    pin_code: string;
+    theme_id: string;
+    show_weather: boolean;
+    wifi_ssid: string;
+    wifi_password: string;
+    wifi_security: "WPA" | "nopass";
+    search_enabled: boolean;
+    search_default_engine: string;
+    search_engines: GuestSearchEngine[];
+    house_notes: GuestNote[];
+    links: GuestLink[];
+    allowed_devices: GuestAllowedDevice[];
+}
+
+export interface GuestDeviceView {
+    id: string;
+    name: string;
+    kind: string;
+    health: string;
+    allow_power: boolean;
+    allow_brightness: boolean;
+    allow_climate: boolean;
+    min_temp_f: number;
+    max_temp_f: number;
+    state: Record<string, unknown>;
+}
+
+export interface GuestPortalPublicResponse {
+    enabled: boolean;
+    unlocked: boolean;
+    invalid_credential?: boolean;
+    access_mode: "open" | "pass" | "pin";
+    title: string;
+    subtitle: string;
+    theme_id: string;
+    weather_location?: {
+        label: string;
+        latitude: number;
+        longitude: number;
+        unit: "F" | "C";
+    } | null;
+    wifi?: {
+        ssid: string;
+        password: string;
+        security: string;
+    } | null;
+    search?: {
+        enabled: boolean;
+        default_engine: string;
+        engines: GuestSearchEngine[];
+    };
+    house_notes?: GuestNote[];
+    links?: GuestLink[];
+    devices?: GuestDeviceView[];
+}
 
 // ── Shared TanStack Query Option Factories ───────────────────────────────────
 
