@@ -12,9 +12,11 @@ use tracing_subscriber::EnvFilter;
 use sentinel_api::{ApiState, build_router, openapi_spec};
 use sentinel_application::{AppService, HouseStorageConfig};
 use sentinel_cli::{
-    BackupSubcommand, Cli, CliCommand, CommandsSubcommand, ConfigSubcommand, HouseSubcommand,
-    McpSubcommand, ResourcesSubcommand, TokensSubcommand, run_remote_command,
-    run_remote_commands_list, run_remote_resources_list, run_remote_runtime_status,
+    BackupSubcommand, Cli, CliCommand, ConfigSubcommand, HouseSubcommand, HttpMethod,
+    McpSubcommand, SENTINEL_SKILL_MD, SentinelClient, SkillSubcommand, TokensSubcommand,
+    install_skill, run_appliances, run_audit, run_auth_command, run_automations, run_cameras,
+    run_climate, run_commands, run_events, run_integrations, run_lights, run_network, run_raw_api,
+    run_remote_runtime_status, run_resources, run_skins, run_spaces, run_status,
 };
 use sentinel_core::{ActorContext, PermissionScope, TransportKind};
 use sentinel_homekit::HomeKitBridge;
@@ -466,27 +468,76 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        CliCommand::Tokens {
-            action:
-                TokensSubcommand::Create {
-                    name,
-                    agent_type,
-                    scopes,
-                },
-        } => {
-            let app = compose_app(&cfg)?;
-            let parsed_scopes = parse_scopes(&scopes)?;
-            let created = app
-                .create_access_token(
-                    &ActorContext::system("cli-token-mint"),
-                    name,
-                    agent_type,
-                    parsed_scopes,
-                    None,
-                )
-                .await?;
-            println!("{}", serde_json::to_string_pretty(&created)?);
-        }
+        CliCommand::Tokens { action } => match action {
+            TokensSubcommand::Create {
+                name,
+                agent_type,
+                scopes,
+                remote,
+            } => {
+                let parsed_scopes = parse_scopes(&scopes)?;
+                if remote {
+                    let client = SentinelClient::resolve(
+                        cli.url.as_deref(),
+                        cli.token.as_deref(),
+                        cli.compact,
+                    )?;
+                    let scope_strings: Vec<&str> = scopes
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let val = client
+                        .request_json(
+                            HttpMethod::POST,
+                            "/api/v1/tokens",
+                            Some(serde_json::json!({
+                                "name": name,
+                                "agent_type": agent_type,
+                                "scopes": scope_strings,
+                            })),
+                        )
+                        .await?;
+                    client.print_json(&val)?;
+                } else {
+                    let app = compose_app(&cfg)?;
+                    let created = app
+                        .create_access_token(
+                            &ActorContext::system("cli-token-mint"),
+                            name,
+                            agent_type,
+                            parsed_scopes,
+                            None,
+                        )
+                        .await?;
+                    if cli.compact {
+                        println!("{}", serde_json::to_string(&created)?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&created)?);
+                    }
+                }
+            }
+            TokensSubcommand::List => {
+                let client =
+                    SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+                let val = client
+                    .request_json(HttpMethod::GET, "/api/v1/tokens", None)
+                    .await?;
+                client.print_json(&val)?;
+            }
+            TokensSubcommand::Revoke { token_id } => {
+                let client =
+                    SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+                let val = client
+                    .request_json(
+                        HttpMethod::DELETE,
+                        &format!("/api/v1/tokens/{token_id}"),
+                        None,
+                    )
+                    .await?;
+                client.print_json(&val)?;
+            }
+        },
         CliCommand::Mcp {
             transport: McpSubcommand::Stdio { token },
         } => {
@@ -499,72 +550,200 @@ async fn main() -> anyhow::Result<()> {
                 .context("MCP stdio authentication failed; mint a scoped token with `sentinel tokens create`")?;
             sentinel_mcp::run_stdio_server(app, actor).await?;
         }
-        CliCommand::Resources {
-            url,
-            token,
-            action: ResourcesSubcommand::List,
-        } => {
-            run_remote_resources_list(&url, &token).await?;
+        CliCommand::Auth { action } => {
+            run_auth_command(
+                action,
+                cli.url.as_deref(),
+                cli.token.as_deref(),
+                cli.compact,
+            )
+            .await?;
         }
-        CliCommand::Commands { url, token, action } => match action {
-            CommandsSubcommand::List => run_remote_commands_list(&url, &token).await?,
-            CommandsSubcommand::Run {
-                command_name,
-                resource,
-                input,
-                confirm_token,
-            } => {
-                run_remote_command(&url, &token, command_name, resource, input, confirm_token)
-                    .await?;
+        CliCommand::Status => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_status(&client).await?;
+        }
+        CliCommand::Skill { action } => match action {
+            SkillSubcommand::Install { target, dir } => {
+                let res = install_skill(target, dir.as_deref())?;
+                if cli.compact {
+                    println!("{}", serde_json::to_string(&res)?);
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+            }
+            SkillSubcommand::Print => {
+                print!("{SENTINEL_SKILL_MD}");
             }
         },
-        CliCommand::House { action } => {
-            init_tracing(&cfg.server.log_format, &cfg.server.log_level, true);
-            let app = compose_app(&cfg)?;
-            let actor = ActorContext::system("cli-house");
-            match action {
-                HouseSubcommand::Import { path, stage_only } => {
-                    if !path.exists() {
-                        anyhow::bail!("file not found: {}", path.display());
-                    }
-                    let is_zip = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-                    let filename = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("inventory")
-                        .to_string();
-                    if is_zip {
-                        let bytes = std::fs::read(&path)?;
-                        let summary = app
-                            .import_house_zip_bundle(&actor, filename, bytes, !stage_only)
-                            .await?;
-                        println!("{}", serde_json::to_string_pretty(&summary)?);
-                    } else {
-                        let raw = std::fs::read_to_string(&path)?;
-                        let staged = app
-                            .stage_house_inventory_json(&actor, &raw, Some(filename), path.parent())
-                            .await?;
-                        if stage_only {
-                            println!("{}", serde_json::to_string_pretty(&staged)?);
-                        } else {
-                            let committed = app
-                                .commit_house_import(&actor, &staged.import_run_id, None)
-                                .await?;
-                            println!("{}", serde_json::to_string_pretty(&committed)?);
-                        }
-                    }
+        CliCommand::Resources { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_resources(&client, action).await?;
+        }
+        CliCommand::Spaces { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_spaces(&client, action).await?;
+        }
+        CliCommand::Integrations { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_integrations(&client, action).await?;
+        }
+        CliCommand::Commands { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_commands(&client, action).await?;
+        }
+        CliCommand::Lights { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_lights(&client, action).await?;
+        }
+        CliCommand::Climate { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_climate(&client, action).await?;
+        }
+        CliCommand::Cameras { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_cameras(&client, action).await?;
+        }
+        CliCommand::Appliances { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_appliances(&client, action).await?;
+        }
+        CliCommand::Network { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_network(&client, action).await?;
+        }
+        CliCommand::Automations { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_automations(&client, action).await?;
+        }
+        CliCommand::Events { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_events(&client, action).await?;
+        }
+        CliCommand::Audit { limit } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_audit(&client, limit).await?;
+        }
+        CliCommand::Skins { action } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_skins(&client, action).await?;
+        }
+        CliCommand::Api { method, path, body } => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_raw_api(&client, &method, &path, body.as_deref()).await?;
+        }
+        CliCommand::House { action } => match action {
+            HouseSubcommand::Overview => {
+                let client =
+                    SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+                let val = client
+                    .request_json(HttpMethod::GET, "/api/v1/house/overview", None)
+                    .await?;
+                client.print_json(&val)?;
+            }
+            HouseSubcommand::Assets { system } => {
+                let client =
+                    SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+                let path = match system {
+                    Some(s) => format!("/api/v1/house/assets?system={s}"),
+                    None => "/api/v1/house/assets".to_string(),
+                };
+                let val = client.request_json(HttpMethod::GET, &path, None).await?;
+                client.print_json(&val)?;
+            }
+            HouseSubcommand::Circuits => {
+                let client =
+                    SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+                let val = client
+                    .request_json(HttpMethod::GET, "/api/v1/house/circuits", None)
+                    .await?;
+                client.print_json(&val)?;
+            }
+            HouseSubcommand::Documents => {
+                let client =
+                    SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+                let val = client
+                    .request_json(HttpMethod::GET, "/api/v1/house/documents", None)
+                    .await?;
+                client.print_json(&val)?;
+            }
+            HouseSubcommand::Search { query } => {
+                let client =
+                    SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+                let encoded = query.replace(' ', "%20");
+                let val = client
+                    .request_json(
+                        HttpMethod::GET,
+                        &format!("/api/v1/house/search?q={encoded}"),
+                        None,
+                    )
+                    .await?;
+                client.print_json(&val)?;
+            }
+            HouseSubcommand::Import { path, stage_only } => {
+                init_tracing(&cfg.server.log_format, &cfg.server.log_level, true);
+                let app = compose_app(&cfg)?;
+                let actor = ActorContext::system("cli-house");
+                if !path.exists() {
+                    anyhow::bail!("file not found: {}", path.display());
                 }
-                HouseSubcommand::RescanNas => {
-                    let result = app.rescan_house_nas_photos(&actor).await?;
-                    println!("{}", serde_json::to_string_pretty(&result)?);
+                let is_zip = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+                let filename = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("inventory")
+                    .to_string();
+                if is_zip {
+                    let bytes = std::fs::read(&path)?;
+                    let summary = app
+                        .import_house_zip_bundle(&actor, filename, bytes, !stage_only)
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    let raw = std::fs::read_to_string(&path)?;
+                    let staged = app
+                        .stage_house_inventory_json(&actor, &raw, Some(filename), path.parent())
+                        .await?;
+                    if stage_only {
+                        println!("{}", serde_json::to_string_pretty(&staged)?);
+                    } else {
+                        let committed = app
+                            .commit_house_import(&actor, &staged.import_run_id, None)
+                            .await?;
+                        println!("{}", serde_json::to_string_pretty(&committed)?);
+                    }
                 }
             }
-        }
-        CliCommand::Runtime { url, token } => {
-            run_remote_runtime_status(&url, &token).await?;
+            HouseSubcommand::RescanNas => {
+                init_tracing(&cfg.server.log_format, &cfg.server.log_level, true);
+                let app = compose_app(&cfg)?;
+                let actor = ActorContext::system("cli-house");
+                let result = app.rescan_house_nas_photos(&actor).await?;
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            }
+        },
+        CliCommand::Runtime => {
+            let client =
+                SentinelClient::resolve(cli.url.as_deref(), cli.token.as_deref(), cli.compact)?;
+            run_remote_runtime_status(&client).await?;
         }
         CliCommand::Init {
             output,

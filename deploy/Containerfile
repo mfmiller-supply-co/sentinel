@@ -7,7 +7,7 @@ RUN pnpm install --frozen-lockfile || pnpm install
 COPY dashboard/ ./
 RUN pnpm run build
 
-FROM rust:1.88-slim-bookworm AS backend
+FROM rust:slim-bookworm AS backend
 WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config ca-certificates \

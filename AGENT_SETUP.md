@@ -128,6 +128,20 @@ Find the host's LAN IP (`hostname -I | awk '{print $1}'` on Linux, `ipconfig get
   - Docker: edit `SENTINEL_PORT` in `.env` and run `docker compose up -d`.
   - Linux systemd: edit `bind_addr` / `port` in `/etc/sentinel/config.toml` and run `sudo systemctl restart sentinel`.
   - CLI override: `sentinel serve --port 9000` or `SENTINEL_PORT=9000 sentinel serve`.
+- **Install the Sentinel Agent Skill (so ANY AI agent can immediately control the home via CLI)**:
+  ```bash
+  # Installs SKILL.md into ~/.agents/skills/sentinel (and Claude/Cursor if detected)
+  sentinel skill install
+
+  # Or install directly from GitHub via the standard Skills CLI:
+  npx skills add thesandybridge/sentinel
+  ```
+- **Authenticate the CLI once for agent & terminal use**:
+  ```bash
+  sentinel tokens create --name "agent-cli" --agent-type "cli" --scopes "observe,control"
+  sentinel auth login --url http://127.0.0.1:<PORT> --token <token>
+  sentinel resources list
+  ```
 - **Connect Sentinel's MCP Server to the User's AI Assistant**:
   ```bash
   sentinel tokens create --name "my-agent" --agent-type "mcp" --scopes "observe,control"

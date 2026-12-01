@@ -152,25 +152,37 @@ pnpm --dir dashboard run build
 
 ---
 
-## CLI & MCP Examples
+## CLI, Agent Skill & MCP
+
+Sentinel ships a full `clap`-powered CLI covering the entire Command & Operations API (with resource lookup by UUID **or** display name, structured JSON output, saved `~/.config/sentinel/cli.toml` profiles, and a `gh api`-style raw HTTP escape hatch) plus a built-in **Agent Skill** installer:
 
 ```bash
-# Validate configuration
-sentinel config validate
+# Install the Sentinel Agent Skill for Claude Code, Codex, Cursor, Antigravity, etc.
+sentinel skill install
+# (Or directly from GitHub via Skills CLI: `npx skills add thesandybridge/sentinel`)
 
-# Export OpenAPI 3.1 schema
-sentinel openapi --output dashboard/openapi.json
+# Save your Sentinel URL & scoped token once
+sentinel auth login --url http://192.168.1.20:8443 --token snt_tok_...
 
-# Run local MCP stdio server with a scoped agent token
+# Control lights, climate, cameras, doorbells, appliances, network & skins
+sentinel lights on "Kitchen Island" --brightness 80
+sentinel climate set "Downstairs" --heat-f 70 --cool-f 74 --mode auto
+sentinel climate comfort "Downstairs" sleep
+sentinel cameras snapshot "Front Door" --out front.jpg
+sentinel cameras lcd "Front Door" --text "Leave packages at door" --duration-minutes 30
+sentinel cameras speak "Front Door" "Delivery welcome, thank you!" --volume 80
+sentinel house search "water heater"
+sentinel skins install https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json
+
+# Execute any canonical command or raw API endpoint
+sentinel commands list
+sentinel commands run light.set_brightness --resource "Porch" --input '{"brightness":60}'
+sentinel api GET /api/v1/security/posture
+
+# Generate a config file with custom port, validate, or run MCP stdio
+sentinel init --port 9000 --output sentinel.toml
+sentinel config validate --config sentinel.toml
 SENTINEL_AGENT_TOKEN=snt_tok_... sentinel mcp stdio
-
-# List resources or execute a canonical command
-sentinel resources list
-sentinel commands run floodlight.set_state --resource <id> --input '{"on":true,"brightness":80}'
-sentinel commands run camera.set_lcd_message --resource <id> --input '{"text":"Leave packages at door","duration_seconds":1800}'
-
-# Consistent online SQLite backup
-sentinel backup create --output ./backups/
 ```
 
 ---
