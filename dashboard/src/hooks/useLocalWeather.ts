@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Cloud, CloudLightning, CloudRain, CloudSnow, CloudSun, Sun, type LucideIcon } from "lucide-react";
 import { api } from "../api/client";
@@ -78,6 +79,28 @@ const UNCONFIGURED_LOCATION: WeatherLocationPref = {
     unit: "F",
 };
 
+function convertWeatherForecast(
+    raw: WeatherForecastData | undefined,
+    unit: "F" | "C",
+): WeatherForecastData | undefined {
+    if (!raw) return undefined;
+    const toUnit = (f: number) => (unit === "C" ? Math.round(((f - 32) * 5) / 9) : Math.round(f));
+    const toWind = (mph: number) => (unit === "C" ? Math.round(mph * 1.60934) : Math.round(mph));
+    return {
+        current: {
+            ...raw.current,
+            temperature: toUnit(raw.current.temperature),
+            apparentTemperature: toUnit(raw.current.apparentTemperature),
+            windSpeed: toWind(raw.current.windSpeed),
+        },
+        daily: raw.daily.map((d) => ({
+            ...d,
+            max: toUnit(d.max),
+            min: toUnit(d.min),
+        })),
+    };
+}
+
 /**
  * Shared TanStack Query weather hook (15 min cache) used by the Floating Command
  * Pill, Workspace Dashboard Weather card, Climate page, and Solar schedules.
@@ -108,13 +131,13 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
           }
         : UNCONFIGURED_LOCATION;
 
+    // Always fetch in canonical Fahrenheit + mph keyed ONLY by coordinates so
+    // toggling °F ↔ °C converts instantaneously in memory with zero refetch or flicker.
     const query = useQuery<WeatherForecastData>({
-        queryKey: ["sentinel-weather", loc.latitude, loc.longitude, loc.unit],
+        queryKey: ["sentinel-weather", loc.latitude, loc.longitude],
         enabled: configured,
         queryFn: async () => {
-            const tempUnit = loc.unit === "C" ? "celsius" : "fahrenheit";
-            const windUnit = loc.unit === "C" ? "kmh" : "mph";
-            const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&temperature_unit=${tempUnit}&wind_speed_unit=${windUnit}&timezone=auto`;
+            const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
             const resp = await fetch(url);
             if (!resp.ok) throw new Error("Weather service unavailable");
             const raw = (await resp.json()) as {
@@ -139,18 +162,16 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
             const mins = raw.daily?.temperature_2m_min ?? [];
             return {
                 current: {
-                    temperature: Math.round(raw.current.temperature_2m ?? 0),
-                    apparentTemperature: Math.round(
-                        raw.current.apparent_temperature ?? raw.current.temperature_2m ?? 0,
-                    ),
+                    temperature: raw.current.temperature_2m ?? 0,
+                    apparentTemperature: raw.current.apparent_temperature ?? raw.current.temperature_2m ?? 0,
                     humidity: Math.round(raw.current.relative_humidity_2m ?? 0),
-                    windSpeed: Math.round(raw.current.wind_speed_10m ?? 0),
+                    windSpeed: raw.current.wind_speed_10m ?? 0,
                     weatherCode: raw.current.weather_code ?? 0,
                 },
                 daily: times.map((date, idx) => ({
                     date,
-                    max: Math.round(maxes[idx] ?? 0),
-                    min: Math.round(mins[idx] ?? 0),
+                    max: maxes[idx] ?? 0,
+                    min: mins[idx] ?? 0,
                     weatherCode: codes[idx] ?? 0,
                 })),
             };
@@ -159,5 +180,8 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
         retry: 1,
     });
 
-    return { location: loc, configured, ...query };
+    const rawWeather = query.data;
+    const convertedData = useMemo(() => convertWeatherForecast(rawWeather, loc.unit), [loc.unit, rawWeather]);
+
+    return { location: loc, configured, ...query, data: convertedData };
 }

@@ -9,6 +9,7 @@ import {
     type GeocodingMatch,
 } from "../hooks/useLocalWeather";
 import { useUiStore, type WeatherLocationPref } from "../store/uiStore";
+import { SegmentedControl } from "./ui";
 
 function formatShortDay(isoDate: string, idx: number): string {
     if (idx === 0) return "Today";
@@ -91,22 +92,19 @@ export function WeatherPillPopover({ onClose }: { onClose: () => void }) {
                         <span className="text-[11px] text-[var(--text-muted)]">· Change</span>
                     </button>
 
-                    <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 text-[11px] font-semibold">
-                        {(["F", "C"] as const).map((u) => (
-                            <button
-                                key={u}
-                                type="button"
-                                onClick={() => setWeatherLocation({ ...location, unit: u })}
-                                className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
-                                    location.unit === u
-                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                °{u}
-                            </button>
-                        ))}
-                    </div>
+                    <SegmentedControl
+                        ariaLabel="Temperature unit"
+                        value={location.unit}
+                        onChange={(u) => setWeatherLocation({ ...location, unit: u })}
+                        tone="accent"
+                        size="xs"
+                        pill
+                        className="w-[74px] shrink-0"
+                        options={[
+                            { value: "F", label: "°F" },
+                            { value: "C", label: "°C" },
+                        ]}
+                    />
                 </div>
 
                 {editingLoc && (

@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { CheckCircle2, LayoutGrid, List, Plus, Search, Trash2, WifiOff, Zap } from "lucide-react";
 import { api, sentinelQueries, type HouseCircuit } from "../api/client";
 import { HouseSubNav } from "../components/house/HouseShared";
-import { Badge, Button, ModalDialog, PageHeader } from "../components/ui";
+import { Badge, Button, IosSwitch, ModalDialog, PageHeader, SegmentedControl } from "../components/ui";
 import { readOfflineAssets, readOfflineCircuits, saveOfflineCircuits } from "../pwa/offlineVault";
 import { toast } from "../store/toastStore";
 
@@ -487,32 +487,34 @@ export function HouseElectricalPage() {
                         ))}
                     </div>
 
-                    <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
-                        <button
-                            type="button"
-                            onClick={() => setViewMode("panel")}
-                            aria-label="Physical Panel View"
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ${
-                                viewMode === "panel"
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                    : "text-[var(--text-muted)]"
-                            }`}
-                        >
-                            <LayoutGrid className="h-3.5 w-3.5" /> Panel
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setViewMode("list")}
-                            aria-label="List View"
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ${
-                                viewMode === "list"
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                    : "text-[var(--text-muted)]"
-                            }`}
-                        >
-                            <List className="h-3.5 w-3.5" /> List
-                        </button>
-                    </div>
+                    <SegmentedControl
+                        ariaLabel="Electrical panel view mode"
+                        value={viewMode}
+                        onChange={setViewMode}
+                        tone="accent"
+                        size="sm"
+                        className="w-[176px]"
+                        options={[
+                            {
+                                value: "panel",
+                                label: (
+                                    <>
+                                        <LayoutGrid className="h-3.5 w-3.5" />
+                                        <span>Panel</span>
+                                    </>
+                                ),
+                            },
+                            {
+                                value: "list",
+                                label: (
+                                    <>
+                                        <List className="h-3.5 w-3.5" />
+                                        <span>List</span>
+                                    </>
+                                ),
+                            },
+                        ]}
+                    />
                 </div>
             </div>
 
@@ -725,30 +727,17 @@ export function HouseElectricalPage() {
                             <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                                 Breaker Type
                             </label>
-                            <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1">
-                                <button
-                                    type="button"
-                                    onClick={() => setPoleCount(1)}
-                                    className={`h-8 cursor-pointer rounded-lg text-xs font-semibold transition ${
-                                        poleCount === 1
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                            : "text-[var(--text-muted)]"
-                                    }`}
-                                >
-                                    1-Pole (120V)
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setPoleCount(2)}
-                                    className={`h-8 cursor-pointer rounded-lg text-xs font-semibold transition ${
-                                        poleCount === 2
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                            : "text-[var(--text-muted)]"
-                                    }`}
-                                >
-                                    2-Pole (240V)
-                                </button>
-                            </div>
+                            <SegmentedControl
+                                ariaLabel="Breaker pole type"
+                                value={String(poleCount)}
+                                onChange={(v) => setPoleCount(v === "2" ? 2 : 1)}
+                                tone="accent"
+                                size="sm"
+                                options={[
+                                    { value: "1", label: "1-Pole (120V)" },
+                                    { value: "2", label: "2-Pole (240V)" },
+                                ]}
+                            />
                         </div>
                     </div>
 
@@ -799,20 +788,20 @@ export function HouseElectricalPage() {
                         />
                     </div>
 
-                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3.5 py-2.5">
                         <div>
                             <div className="font-medium text-[var(--text-primary)]">Physically verified</div>
                             <div className="text-[11px] text-[var(--text-muted)]">
                                 Confirmed this breaker controls the labeled rooms or appliance
                             </div>
                         </div>
-                        <input
-                            type="checkbox"
+                        <IosSwitch
+                            size="sm"
                             checked={verified}
-                            onChange={(e) => setVerified(e.target.checked)}
-                            className="h-4 w-4 accent-[var(--accent)]"
+                            onChange={setVerified}
+                            ariaLabel="Physically verified breaker"
                         />
-                    </label>
+                    </div>
                 </div>
             </ModalDialog>
         </div>

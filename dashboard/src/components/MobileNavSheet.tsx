@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
@@ -245,9 +245,26 @@ export function MobileNavSheet({
         .filter((t): t is NonNullable<typeof t> => Boolean(t))
         .slice(0, 4);
 
+    // Compute subtle optical glass-edge magnification & refraction shift for each tab as the lens passes over it
+    const getOpticalSlotStyle = (slotIdx: number): CSSProperties | undefined => {
+        if (!isDragging) return undefined;
+        const delta = slotIdx - displayFloatIndex;
+        const absDelta = Math.abs(delta);
+        if (absDelta >= 0.9) return undefined;
+        // Center of lens magnifies smoothly; curved glass edge gently pushes/bends content outward
+        const centerProximity = Math.max(0, 1 - absDelta / 0.62);
+        const edgeBand = Math.sin(Math.min(1, absDelta / 0.85) * Math.PI);
+        const scale = 1 + centerProximity * 0.12;
+        const shiftX = Math.sign(delta) * edgeBand * 3.2;
+        return {
+            transform: `translate3d(${shiftX.toFixed(2)}px, 0, 0) scale(${scale.toFixed(3)})`,
+            transition: "none",
+        };
+    };
+
     return (
         <>
-            {/* Floating Liquid Glass Mobile Bottom Dock (Touch-Sliding Glass Lens) */}
+            {/* Floating Clear Refractive Liquid Glass Mobile Bottom Dock */}
             <nav
                 aria-label="Mobile navigation"
                 className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pt-1 pb-[max(0.6rem,calc(env(safe-area-inset-bottom,0px)-6px))] md:hidden"
@@ -269,9 +286,9 @@ export function MobileNavSheet({
                         gridTemplateColumns: `repeat(${slotCount}, minmax(0, 1fr))`,
                         touchAction: "pan-y",
                     }}
-                    className="sentinel-liquid-dock pointer-events-auto grid select-none rounded-[22px] p-1"
+                    className="sentinel-liquid-dock pointer-events-auto grid select-none rounded-full p-1"
                 >
-                    {/* Apple-style Liquid Glass Sliding Lens Thumb (tracks finger on touch, springs on settle) */}
+                    {/* Under-layer resting neutral glass pillow */}
                     <div
                         aria-hidden="true"
                         data-dragging={isDragging ? "true" : "false"}
@@ -279,7 +296,7 @@ export function MobileNavSheet({
                             width: `calc((100% - 8px) / ${slotCount})`,
                             transform: `translate3d(${displayFloatIndex * 100}%, 0, 0)`,
                         }}
-                        className="sentinel-liquid-thumb-track"
+                        className="sentinel-liquid-thumb-track z-0"
                     >
                         <div className="sentinel-liquid-thumb-lens" />
                     </div>
@@ -297,15 +314,16 @@ export function MobileNavSheet({
                                 onClick={() => {
                                     if (!active) hapticTap();
                                 }}
-                                className={`relative z-10 flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-1 rounded-[15px] px-1 py-1.5 text-[11px] transition-all duration-200 ${
+                                style={getOpticalSlotStyle(idx)}
+                                className={`relative z-10 flex min-h-[52px] min-w-0 flex-col items-center justify-center gap-1 rounded-full px-1 py-1.5 text-[11px] transition-all duration-200 ${
                                     highlighted
-                                        ? "font-semibold text-[var(--accent)]"
+                                        ? "font-semibold text-[var(--text-primary)]"
                                         : "font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                } ${isDragging && highlighted ? "scale-[1.08]" : "active:scale-[0.93]"}`}
+                                } ${!isDragging ? "active:scale-[0.93]" : ""}`}
                             >
                                 <Icon
-                                    className={`h-[20px] w-[20px] transition-transform duration-200 ${
-                                        highlighted ? "scale-[1.06]" : ""
+                                    className={`h-[20px] w-[20px] transition-colors duration-200 ${
+                                        highlighted ? "text-[var(--accent)]" : ""
                                     }`}
                                     aria-hidden="true"
                                 />
@@ -322,24 +340,38 @@ export function MobileNavSheet({
                         }}
                         aria-expanded={open}
                         aria-haspopup="dialog"
-                        className={`relative z-10 flex min-h-[54px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-[15px] px-1 py-1.5 text-[11px] transition-all duration-200 ${
+                        style={getOpticalSlotStyle(moreSlotIndex)}
+                        className={`relative z-10 flex min-h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-full px-1 py-1.5 text-[11px] transition-all duration-200 ${
                             highlightedSlotIndex === moreSlotIndex
-                                ? "font-semibold text-[var(--accent)]"
+                                ? "font-semibold text-[var(--text-primary)]"
                                 : "font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        } ${isDragging && highlightedSlotIndex === moreSlotIndex ? "scale-[1.08]" : "active:scale-[0.93]"}`}
+                        } ${!isDragging ? "active:scale-[0.93]" : ""}`}
                     >
                         <Menu
                             className={`h-[20px] w-[20px] transition-transform duration-200 ${
                                 open
-                                    ? "rotate-90 scale-90"
+                                    ? "rotate-90 scale-90 text-[var(--accent)]"
                                     : highlightedSlotIndex === moreSlotIndex
-                                      ? "scale-[1.06]"
+                                      ? "text-[var(--accent)]"
                                       : ""
                             }`}
                             aria-hidden="true"
                         />
                         <span className="truncate leading-none">More</span>
                     </button>
+
+                    {/* Foreground clear refractive glass lens cap passing OVER icons & text while touch-dragging */}
+                    <div
+                        aria-hidden="true"
+                        data-dragging={isDragging ? "true" : "false"}
+                        style={{
+                            width: `calc((100% - 8px) / ${slotCount})`,
+                            transform: `translate3d(${displayFloatIndex * 100}%, 0, 0)`,
+                        }}
+                        className="sentinel-liquid-thumb-track z-20"
+                    >
+                        <div className="sentinel-liquid-lens-cap" />
+                    </div>
                 </div>
             </nav>
 
