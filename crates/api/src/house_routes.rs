@@ -57,6 +57,11 @@ pub fn house_router() -> Router<ApiState> {
         .route("/house/documents/search", get(search_house_manual_pages))
         .route("/house/documents/import-url", post(import_house_manual_url))
         .route(
+            "/house/manuals/nas-folder",
+            put(put_house_manuals_nas_folder),
+        )
+        .route("/house/manuals/sync-nas", post(post_house_manuals_sync_nas))
+        .route(
             "/house/documents/ai-index",
             get(export_house_manuals_ai_index),
         )
@@ -416,6 +421,43 @@ async fn delete_house_document(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct NasManualsFolderPayload {
+    #[serde(default)]
+    manuals_folder_path: Option<String>,
+}
+
+async fn put_house_manuals_nas_folder(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<NasManualsFolderPayload>,
+) -> Result<Json<sentinel_application::NasBackupConfigView>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let view = state
+        .app
+        .set_nas_manuals_folder(&actor, body.manuals_folder_path)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(view))
+}
+
+async fn post_house_manuals_sync_nas(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<NasManualsFolderPayload>>,
+) -> Result<Json<sentinel_application::NasManualsSyncResult>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let override_folder = body.and_then(|Json(p)| p.manuals_folder_path);
+    let result = state
+        .app
+        .sync_house_manuals_with_nas(&actor, override_folder)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]

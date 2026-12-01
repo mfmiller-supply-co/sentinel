@@ -257,6 +257,7 @@ export interface NasBackupConfigView {
     username: string;
     has_password: boolean;
     folder_path: string;
+    manuals_folder_path?: string | null;
     accept_invalid_certs: boolean;
     auto_daily: boolean;
     keep_backups: number;
@@ -265,6 +266,8 @@ export interface NasBackupConfigView {
     last_backup_bytes?: number | null;
     last_status?: string | null;
     last_error?: string | null;
+    last_manuals_sync_at?: string | null;
+    last_manuals_sync_summary?: string | null;
 }
 export interface SaveNasBackupRequest {
     enabled: boolean;
@@ -273,6 +276,7 @@ export interface SaveNasBackupRequest {
     username: string;
     password?: string;
     folder_path: string;
+    manuals_folder_path?: string | null;
     accept_invalid_certs: boolean;
     auto_daily: boolean;
     keep_backups: number;
@@ -288,6 +292,16 @@ export interface NasBackupRunResult {
     destination: string;
     size_bytes: number;
     completed_at: string;
+}
+export interface NasManualsSyncResult {
+    ok: boolean;
+    folder_path: string;
+    imported_from_nas: number;
+    uploaded_to_nas: number;
+    skipped_existing: number;
+    total_remote_pdfs: number;
+    completed_at: string;
+    message: string;
 }
 export type ApiErrorEnvelope = components["schemas"]["ApiErrorEnvelope"];
 export type SubscriptionFilter = components["schemas"]["SubscriptionFilter"];
@@ -999,6 +1013,16 @@ export const api = {
         apiFetch<HouseDocument>("/api/v1/house/documents/import-url", {
             method: "POST",
             body: JSON.stringify(input),
+        }),
+    houseSetNasManualsFolder: (manuals_folder_path: string | null) =>
+        apiFetch<NasBackupConfigView>("/api/v1/house/manuals/nas-folder", {
+            method: "PUT",
+            body: JSON.stringify({ manuals_folder_path }),
+        }),
+    houseSyncManualsWithNas: (manuals_folder_path?: string | null) =>
+        apiFetch<NasManualsSyncResult>("/api/v1/house/manuals/sync-nas", {
+            method: "POST",
+            body: JSON.stringify({ manuals_folder_path: manuals_folder_path ?? null }),
         }),
     houseGetDocumentPages: (documentId: string, startPage?: number, endPage?: number) => {
         const params = new URLSearchParams();

@@ -1,6 +1,7 @@
 //! Off-box NAS backup engine supporting Synology DSM FileStation API (zero extra
 //! DSM packages required), WebDAV, and locally mounted SMB/NFS paths.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use chrono::Utc;
 use sentinel_core::{ActorContext, CorrelationId, DomainError, DomainResult, PermissionScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 use crate::service::AppService;
@@ -38,6 +40,8 @@ struct StoredNasBackupConfig {
     pub encrypted_password: Option<String>,
     #[serde(default = "default_folder_path")]
     pub folder_path: String,
+    #[serde(default)]
+    pub manuals_folder_path: Option<String>,
     #[serde(default = "default_true")]
     pub accept_invalid_certs: bool,
     #[serde(default = "default_true")]
@@ -54,6 +58,10 @@ struct StoredNasBackupConfig {
     pub last_status: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_manuals_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_manuals_sync_summary: Option<String>,
 }
 
 fn default_folder_path() -> String {
@@ -78,6 +86,7 @@ pub struct NasBackupConfigView {
     pub username: String,
     pub has_password: bool,
     pub folder_path: String,
+    pub manuals_folder_path: Option<String>,
     pub accept_invalid_certs: bool,
     pub auto_daily: bool,
     pub keep_backups: usize,
@@ -86,6 +95,8 @@ pub struct NasBackupConfigView {
     pub last_backup_bytes: Option<u64>,
     pub last_status: Option<String>,
     pub last_error: Option<String>,
+    pub last_manuals_sync_at: Option<String>,
+    pub last_manuals_sync_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -99,6 +110,8 @@ pub struct SaveNasBackupRequest {
     #[serde(default)]
     pub password: Option<String>,
     pub folder_path: String,
+    #[serde(default)]
+    pub manuals_folder_path: Option<String>,
     #[serde(default = "default_true")]
     pub accept_invalid_certs: bool,
     #[serde(default = "default_true")]
@@ -124,6 +137,18 @@ pub struct NasBackupRunResult {
     pub completed_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NasManualsSyncResult {
+    pub ok: bool,
+    pub folder_path: String,
+    pub imported_from_nas: usize,
+    pub uploaded_to_nas: usize,
+    pub skipped_existing: usize,
+    pub total_remote_pdfs: usize,
+    pub completed_at: String,
+    pub message: String,
+}
+
 impl StoredNasBackupConfig {
     fn into_view(self, configured: bool) -> NasBackupConfigView {
         NasBackupConfigView {
@@ -137,6 +162,7 @@ impl StoredNasBackupConfig {
                 .as_deref()
                 .is_some_and(|s| !s.is_empty()),
             folder_path: self.folder_path,
+            manuals_folder_path: self.manuals_folder_path,
             accept_invalid_certs: self.accept_invalid_certs,
             auto_daily: self.auto_daily,
             keep_backups: self.keep_backups.clamp(1, 90),
@@ -145,6 +171,8 @@ impl StoredNasBackupConfig {
             last_backup_bytes: self.last_backup_bytes,
             last_status: self.last_status,
             last_error: self.last_error,
+            last_manuals_sync_at: self.last_manuals_sync_at,
+            last_manuals_sync_summary: self.last_manuals_sync_summary,
         }
     }
 }
@@ -380,6 +408,95 @@ async fn synology_upload_file(
     Ok(())
 }
 
+async fn synology_list_pdfs(
+    client: &reqwest::Client,
+    base_url: &str,
+    sid: &str,
+    folder_path: &str,
+) -> DomainResult<Vec<(String, String)>> {
+    let base = base_url.trim_end_matches('/');
+    let resp = client
+        .get(format!("{base}/webapi/entry.cgi"))
+        .query(&[
+            ("api", "SYNO.FileStation.List"),
+            ("version", "2"),
+            ("method", "list"),
+            ("folder_path", folder_path),
+            ("_sid", sid),
+        ])
+        .send()
+        .await
+        .map_err(|e| DomainError::IntegrationUnavailable(format!("DSM list failed: {e}")))?;
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| DomainError::IntegrationUnavailable(format!("invalid DSM JSON: {e}")))?;
+    if body.get("success").and_then(Value::as_bool) != Some(true) {
+        let code = body
+            .pointer("/error/code")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        // 408 = folder does not exist yet (will be created on upload)
+        if code == 408 {
+            return Ok(Vec::new());
+        }
+        return Err(DomainError::IntegrationUnavailable(format!(
+            "Synology FileStation list returned error {code}"
+        )));
+    }
+    let files = body
+        .pointer("/data/files")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|f| f.get("isdir").and_then(Value::as_bool) != Some(true))
+                .filter_map(|f| {
+                    let name = f.get("name").and_then(Value::as_str)?;
+                    let path = f.get("path").and_then(Value::as_str)?;
+                    if name.to_ascii_lowercase().ends_with(".pdf") {
+                        Some((name.to_string(), path.to_string()))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(files)
+}
+
+async fn synology_download_file(
+    client: &reqwest::Client,
+    base_url: &str,
+    sid: &str,
+    remote_path: &str,
+) -> DomainResult<Vec<u8>> {
+    let base = base_url.trim_end_matches('/');
+    let resp = client
+        .get(format!("{base}/webapi/entry.cgi"))
+        .query(&[
+            ("api", "SYNO.FileStation.Download"),
+            ("version", "2"),
+            ("method", "download"),
+            ("mode", "download"),
+            ("path", remote_path),
+            ("_sid", sid),
+        ])
+        .send()
+        .await
+        .map_err(|e| DomainError::IntegrationUnavailable(format!("DSM download failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(DomainError::IntegrationUnavailable(format!(
+            "DSM download returned HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+    let bytes = resp.bytes().await.map_err(|e| {
+        DomainError::IntegrationUnavailable(format!("DSM download read error: {e}"))
+    })?;
+    Ok(bytes.to_vec())
+}
+
 async fn synology_rotate_backups(
     client: &reqwest::Client,
     base_url: &str,
@@ -527,6 +644,12 @@ impl AppService {
             _ => existing.encrypted_password,
         };
 
+        let manuals_folder_path = match req.manuals_folder_path {
+            Some(ref raw) if !raw.trim().is_empty() => Some(normalize_folder_path(raw, &req.mode)),
+            Some(_) => None,
+            None => existing.manuals_folder_path,
+        };
+
         let next = StoredNasBackupConfig {
             enabled: req.enabled,
             mode: req.mode,
@@ -534,6 +657,7 @@ impl AppService {
             username: req.username.trim().to_string(),
             encrypted_password,
             folder_path,
+            manuals_folder_path,
             accept_invalid_certs: req.accept_invalid_certs,
             auto_daily: req.auto_daily,
             keep_backups: req.keep_backups.clamp(1, 90),
@@ -542,6 +666,8 @@ impl AppService {
             last_backup_bytes: existing.last_backup_bytes,
             last_status: existing.last_status,
             last_error: None,
+            last_manuals_sync_at: existing.last_manuals_sync_at,
+            last_manuals_sync_summary: existing.last_manuals_sync_summary,
         };
         self.store_nas_config(&next).await?;
         let _ = self
@@ -906,6 +1032,337 @@ impl AppService {
         }
     }
 
+    /// Updates only the House Manuals NAS folder path on an existing NAS connection.
+    pub async fn set_nas_manuals_folder(
+        &self,
+        actor: &ActorContext,
+        manuals_folder_path: Option<String>,
+    ) -> DomainResult<NasBackupConfigView> {
+        if !actor.has_scope(PermissionScope::Control) {
+            return Err(DomainError::Forbidden("control scope required".into()));
+        }
+        let mut cfg = self.load_stored_nas_config().await?.ok_or_else(|| {
+            DomainError::Validation(
+                "Connect your Synology NAS under System → Off-Box NAS Backup first.".into(),
+            )
+        })?;
+        cfg.manuals_folder_path = manuals_folder_path
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| normalize_folder_path(&s, &cfg.mode));
+        self.store_nas_config(&cfg).await?;
+        let configured = !cfg.host_url.trim().is_empty() || cfg.mode == NasBackupMode::LocalMount;
+        Ok(cfg.into_view(configured))
+    }
+
+    /// Two-way PDF sync between Sentinel's House Manuals library and the configured NAS folder:
+    /// 1. Imports any new `.pdf` manuals dropped into the NAS folder (extracting text for search & AI).
+    /// 2. Mirrors Sentinel's archived PDF manuals up to the NAS folder (skipping files already there).
+    pub async fn sync_house_manuals_with_nas(
+        &self,
+        actor: &ActorContext,
+        override_folder: Option<String>,
+    ) -> DomainResult<NasManualsSyncResult> {
+        if !actor.has_scope(PermissionScope::Control) {
+            return Err(DomainError::Forbidden("control scope required".into()));
+        }
+        let mut cfg = self.load_stored_nas_config().await?.ok_or_else(|| {
+            DomainError::Validation(
+                "Connect your Synology NAS under System → Off-Box NAS Backup first.".into(),
+            )
+        })?;
+        if cfg.mode != NasBackupMode::LocalMount && cfg.host_url.trim().is_empty() {
+            return Err(DomainError::Validation(
+                "NAS URL is not configured yet. Connect your Synology NAS in System → Off-Box NAS Backup."
+                    .into(),
+            ));
+        }
+
+        let target_folder = if let Some(raw) = override_folder.as_deref().map(str::trim)
+            && !raw.is_empty()
+        {
+            let norm = normalize_folder_path(raw, &cfg.mode);
+            cfg.manuals_folder_path = Some(norm.clone());
+            norm
+        } else if let Some(existing) = cfg
+            .manuals_folder_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            normalize_folder_path(existing, &cfg.mode)
+        } else {
+            let base = cfg.folder_path.trim_end_matches('/');
+            let derived = format!("{base}/manuals");
+            cfg.manuals_folder_path = Some(derived.clone());
+            derived
+        };
+
+        let existing_attachments = self.list_house_attachments(actor, None).await?;
+        let mut known_hashes: HashSet<String> = HashSet::new();
+        let mut known_filenames: HashSet<String> = HashSet::new();
+        for att in &existing_attachments {
+            if let Some(h) = att.source_sha256.as_deref().filter(|s| !s.is_empty()) {
+                known_hashes.insert(h.to_ascii_lowercase());
+            }
+            if let Some(h) = att.discovered_sha256.as_deref().filter(|s| !s.is_empty()) {
+                known_hashes.insert(h.to_ascii_lowercase());
+            }
+            known_filenames.insert(att.filename.to_ascii_lowercase());
+        }
+
+        let docs = self.list_house_documents(actor).await?;
+        let mut local_pdfs: Vec<(String, PathBuf)> = Vec::new();
+        let mut seen_local_names: HashSet<String> = HashSet::new();
+        for doc in &docs {
+            let Some(att_id) = doc.attachment_id.as_deref() else {
+                continue;
+            };
+            let Ok((att, path)) = self.resolve_house_attachment_file(actor, att_id).await else {
+                continue;
+            };
+            let mut fname = att.filename.trim().to_string();
+            if fname.is_empty() {
+                fname = format!("{}.pdf", doc.id);
+            }
+            if !fname.to_ascii_lowercase().ends_with(".pdf") {
+                fname.push_str(".pdf");
+            }
+            let key = fname.to_ascii_lowercase();
+            if seen_local_names.insert(key) {
+                local_pdfs.push((fname, path));
+            }
+        }
+
+        let mut imported_from_nas = 0usize;
+        let mut uploaded_to_nas = 0usize;
+        let mut skipped_existing = 0usize;
+        let mut total_remote_pdfs = 0usize;
+
+        match cfg.mode {
+            NasBackupMode::SynologyDsm => {
+                let password = self.decrypt_nas_password(&cfg)?;
+                let client = build_http_client(cfg.accept_invalid_certs, 90)?;
+                let sid = synology_login(&client, &cfg.host_url, &cfg.username, &password).await?;
+
+                let sync_res: DomainResult<()> = async {
+                    let remote_files =
+                        synology_list_pdfs(&client, &cfg.host_url, &sid, &target_folder).await?;
+                    let mut remote_names: HashSet<String> = remote_files
+                        .iter()
+                        .map(|(n, _)| n.to_ascii_lowercase())
+                        .collect();
+
+                    // 1. Pull new PDFs from NAS -> Sentinel
+                    for (name, remote_path) in &remote_files {
+                        if known_filenames.contains(&name.to_ascii_lowercase()) {
+                            skipped_existing += 1;
+                            continue;
+                        }
+                        let bytes =
+                            synology_download_file(&client, &cfg.host_url, &sid, remote_path)
+                                .await?;
+                        if bytes.is_empty() || bytes.len() > 50 * 1024 * 1024 {
+                            continue;
+                        }
+                        if !bytes.starts_with(b"%PDF-") {
+                            continue;
+                        }
+                        let sha = hex::encode(Sha256::digest(&bytes));
+                        if known_hashes.contains(&sha) {
+                            skipped_existing += 1;
+                            continue;
+                        }
+                        let clean_title = name
+                            .trim_end_matches(".pdf")
+                            .trim_end_matches(".PDF")
+                            .replace(['_', '-'], " ");
+                        self.upload_house_attachment(
+                            actor,
+                            name,
+                            "application/pdf",
+                            bytes,
+                            None,
+                            Some("manual".into()),
+                            Some(clean_title),
+                            Some(format!("Imported from NAS folder {target_folder}")),
+                        )
+                        .await?;
+                        known_hashes.insert(sha);
+                        known_filenames.insert(name.to_ascii_lowercase());
+                        imported_from_nas += 1;
+                    }
+
+                    // 2. Push/mirror Sentinel PDFs -> NAS
+                    for (fname, local_path) in &local_pdfs {
+                        if remote_names.contains(&fname.to_ascii_lowercase()) {
+                            skipped_existing += 1;
+                            continue;
+                        }
+                        let Ok(bytes) = tokio::fs::read(local_path).await else {
+                            continue;
+                        };
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        synology_upload_file(
+                            &client,
+                            &cfg.host_url,
+                            &sid,
+                            &target_folder,
+                            fname,
+                            &bytes,
+                        )
+                        .await?;
+                        remote_names.insert(fname.to_ascii_lowercase());
+                        uploaded_to_nas += 1;
+                    }
+
+                    total_remote_pdfs = remote_names.len();
+                    Ok(())
+                }
+                .await;
+
+                synology_logout(&client, &cfg.host_url, &sid).await;
+                sync_res?;
+            }
+            NasBackupMode::LocalMount => {
+                let dir = Path::new(&target_folder);
+                tokio::fs::create_dir_all(dir)
+                    .await
+                    .map_err(|e| DomainError::Internal(format!("mkdir manuals folder: {e}")))?;
+                let mut remote_names: HashSet<String> = HashSet::new();
+                let mut entries = tokio::fs::read_dir(dir)
+                    .await
+                    .map_err(|e| DomainError::Internal(format!("read manuals folder: {e}")))?;
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let Some(name) = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string)
+                    else {
+                        continue;
+                    };
+                    if !name.to_ascii_lowercase().ends_with(".pdf") {
+                        continue;
+                    }
+                    remote_names.insert(name.to_ascii_lowercase());
+                    if known_filenames.contains(&name.to_ascii_lowercase()) {
+                        skipped_existing += 1;
+                        continue;
+                    }
+                    let Ok(bytes) = tokio::fs::read(&path).await else {
+                        continue;
+                    };
+                    if bytes.is_empty() || !bytes.starts_with(b"%PDF-") {
+                        continue;
+                    }
+                    let sha = hex::encode(Sha256::digest(&bytes));
+                    if known_hashes.contains(&sha) {
+                        skipped_existing += 1;
+                        continue;
+                    }
+                    let clean_title = name
+                        .trim_end_matches(".pdf")
+                        .trim_end_matches(".PDF")
+                        .replace(['_', '-'], " ");
+                    self.upload_house_attachment(
+                        actor,
+                        &name,
+                        "application/pdf",
+                        bytes,
+                        None,
+                        Some("manual".into()),
+                        Some(clean_title),
+                        Some(format!("Imported from local NAS folder {target_folder}")),
+                    )
+                    .await?;
+                    known_hashes.insert(sha);
+                    known_filenames.insert(name.to_ascii_lowercase());
+                    imported_from_nas += 1;
+                }
+                for (fname, local_path) in &local_pdfs {
+                    if remote_names.contains(&fname.to_ascii_lowercase()) {
+                        skipped_existing += 1;
+                        continue;
+                    }
+                    let dest = dir.join(fname);
+                    if tokio::fs::copy(local_path, &dest).await.is_ok() {
+                        remote_names.insert(fname.to_ascii_lowercase());
+                        uploaded_to_nas += 1;
+                    }
+                }
+                total_remote_pdfs = remote_names.len();
+            }
+            NasBackupMode::Webdav => {
+                let password = self.decrypt_nas_password(&cfg)?;
+                let client = build_http_client(cfg.accept_invalid_certs, 90)?;
+                let base_url = cfg.host_url.trim_end_matches('/');
+                let folder = target_folder.trim_matches('/');
+                let dir_url = if folder.is_empty() {
+                    base_url.to_string()
+                } else {
+                    format!("{base_url}/{folder}")
+                };
+                if let Ok(mkcol) = reqwest::Method::from_bytes(b"MKCOL") {
+                    let mut req = client.request(mkcol, &dir_url);
+                    if !cfg.username.is_empty() {
+                        req = req.basic_auth(&cfg.username, Some(&password));
+                    }
+                    let _ = req.send().await;
+                }
+                for (fname, local_path) in &local_pdfs {
+                    let Ok(bytes) = tokio::fs::read(local_path).await else {
+                        continue;
+                    };
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let put_url = format!("{dir_url}/{fname}");
+                    let mut req = client
+                        .put(&put_url)
+                        .header(reqwest::header::CONTENT_TYPE, "application/pdf")
+                        .body(bytes);
+                    if !cfg.username.is_empty() {
+                        req = req.basic_auth(&cfg.username, Some(&password));
+                    }
+                    let resp = req.send().await.map_err(|e| {
+                        DomainError::IntegrationUnavailable(format!(
+                            "WebDAV manual PUT failed: {e}"
+                        ))
+                    })?;
+                    if resp.status().is_success() {
+                        uploaded_to_nas += 1;
+                    }
+                }
+                total_remote_pdfs = uploaded_to_nas;
+            }
+        }
+
+        let now_str = Utc::now().to_rfc3339();
+        let message = format!(
+            "Synced with {target_folder}: {imported_from_nas} imported, {uploaded_to_nas} mirrored to NAS ({total_remote_pdfs} total PDFs on NAS)."
+        );
+        cfg.last_manuals_sync_at = Some(now_str.clone());
+        cfg.last_manuals_sync_summary = Some(message.clone());
+        let _ = self.store_nas_config(&cfg).await;
+
+        Ok(NasManualsSyncResult {
+            ok: true,
+            folder_path: target_folder,
+            imported_from_nas,
+            uploaded_to_nas,
+            skipped_existing,
+            total_remote_pdfs,
+            completed_at: now_str,
+            message,
+        })
+    }
+
     /// Called by the daily background supervisor task to mirror today's backup to the NAS if enabled.
     pub async fn maybe_run_daily_nas_backup(&self, local_backup: PathBuf) {
         let Ok(Some(cfg)) = self.load_stored_nas_config().await else {
@@ -925,6 +1382,25 @@ impl AppService {
             }
             Err(err) => {
                 tracing::warn!(error = %err, "Automated daily Synology NAS backup failed");
+            }
+        }
+        if cfg
+            .manuals_folder_path
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            match self.sync_house_manuals_with_nas(&actor, None).await {
+                Ok(res) => {
+                    tracing::info!(
+                        folder = %res.folder_path,
+                        imported = res.imported_from_nas,
+                        uploaded = res.uploaded_to_nas,
+                        "Synced daily House manuals with NAS"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "Automated daily House manuals NAS sync failed");
+                }
             }
         }
     }

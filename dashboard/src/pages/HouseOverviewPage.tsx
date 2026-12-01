@@ -1,4 +1,4 @@
-import { useDeferredValue, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -13,6 +13,7 @@ import {
     Search,
     Upload,
     Wrench,
+    Zap,
 } from "lucide-react";
 import { api, sentinelQueries, type HouseAsset, type HouseVerificationQuestion } from "../api/client";
 import {
@@ -27,6 +28,13 @@ import {
 } from "../components/house/HouseShared";
 import { Badge, Button, EmptyState, ModalDialog, PageHeader, Section } from "../components/ui";
 
+const PRO_REQUIRED_RE =
+    /electrician|bus rating|bonding|ct fit|voltage-reference|interior catalog|without removing covers|subpanel feeder|feeder actually supplies|starting-current|installer|commissioning|load calc/i;
+
+function isProQuestion(q: HouseVerificationQuestion): boolean {
+    return PRO_REQUIRED_RE.test(q.question);
+}
+
 export function HouseOverviewPage() {
     const queryClient = useQueryClient();
     const [selectedSystemId, setSelectedSystemId] = useState<string | null>(null);
@@ -34,6 +42,8 @@ export function HouseOverviewPage() {
     const deferredQuery = useDeferredValue(searchQuery.trim());
     const [importOpen, setImportOpen] = useState(false);
     const [storageOpen, setStorageOpen] = useState(false);
+    const [questionFilter, setQuestionFilter] = useState<"diy" | "pro" | "all">("diy");
+    const [showAllQuestions, setShowAllQuestions] = useState(false);
     const [mediaTarget, setMediaTarget] = useState<MediaPreviewTarget | null>(null);
     const [resolvingQuestion, setResolvingQuestion] = useState<HouseVerificationQuestion | null>(null);
     const [resolutionAnswer, setResolutionAnswer] = useState("");
@@ -51,6 +61,15 @@ export function HouseOverviewPage() {
         enabled: deferredQuery.length >= 2,
         staleTime: 10_000,
     });
+
+    const diyQuestions = useMemo(() => openQuestions.filter((q) => !isProQuestion(q)), [openQuestions]);
+    const proQuestions = useMemo(() => openQuestions.filter((q) => isProQuestion(q)), [openQuestions]);
+    const filteredQuestions = useMemo(() => {
+        const pool =
+            questionFilter === "diy" ? diyQuestions : questionFilter === "pro" ? proQuestions : openQuestions;
+        if (!selectedSystemId) return pool;
+        return pool.filter((q) => q.system_id === selectedSystemId);
+    }, [questionFilter, diyQuestions, proQuestions, openQuestions, selectedSystemId]);
 
     const rescanNasMutation = useMutation({
         mutationFn: api.houseRescanNas,
@@ -89,6 +108,22 @@ export function HouseOverviewPage() {
         },
     });
 
+    const dismissQuestionMutation = useMutation({
+        mutationFn: (questionId: string) =>
+            api.houseResolveQuestion(questionId, {
+                status: "dismissed",
+                resolution_answer: "Dismissed by homeowner",
+                resolution_evidence_ref: null,
+            }),
+        onSuccess: async () => {
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["house-questions"] }),
+                queryClient.invalidateQueries({ queryKey: ["house-overview"] }),
+                queryClient.invalidateQueries({ queryKey: ["house-asset"] }),
+            ]);
+        },
+    });
+
     const selectedSystem = overview?.systems.find((s) => s.system.id === selectedSystemId) ?? null;
 
     return (
@@ -96,41 +131,28 @@ export function HouseOverviewPage() {
             {/* Desktop Header (on mobile the top bar already shows "House Registry") */}
             <div className="hidden sm:block">
                 <PageHeader
-                    title="House Equipment & Infrastructure"
-                    description="Documented equipment, system dependencies, breaker schedules, manufacturer manuals, maintenance records, and open verification questions."
+                    title="House Registry"
+                    description="Your home's major equipment, searchable PDF manuals, breaker panel, and maintenance records."
                     actions={
                         <>
-                            <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={rescanNasMutation.isPending}
-                                onClick={() => rescanNasMutation.mutate()}
-                            >
-                                <RefreshCw
-                                    className={`h-3.5 w-3.5 ${rescanNasMutation.isPending ? "animate-spin" : ""}`}
-                                />
-                                Re-scan NAS
-                            </Button>
-                            <Button size="sm" variant="primary" onClick={() => setImportOpen(true)}>
-                                <Upload className="h-3.5 w-3.5" />
-                                Import Baseline
-                            </Button>
+                            <Link to="/house/manuals">
+                                <Button size="sm" variant="secondary">
+                                    <BookOpen className="h-3.5 w-3.5" />
+                                    Manuals &amp; NAS Sync
+                                </Button>
+                            </Link>
+                            <Link to="/house/electrical">
+                                <Button size="sm" variant="secondary">
+                                    <Zap className="h-3.5 w-3.5" />
+                                    Breakers
+                                </Button>
+                            </Link>
                         </>
                     }
                 />
             </div>
 
-            <HouseSubNav
-                rightSlot={
-                    overview?.latest_import ? (
-                        <Badge tone="info">
-                            {overview.latest_import.source_record_id} • rev {overview.latest_import.revision}
-                        </Badge>
-                    ) : (
-                        <Badge tone="warn">No baseline imported</Badge>
-                    )
-                }
-            />
+            <HouseSubNav />
 
             {/* Primary Search Bar (iOS-native 48px touch height) */}
             <div className="space-y-3">
@@ -274,6 +296,55 @@ export function HouseOverviewPage() {
                 </div>
             ) : overview ? (
                 <>
+                    {/* Clean 4-Tile Homeowner Summary Strip */}
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                        <div className="sentinel-surface-card rounded-xl p-3">
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">Equipment</div>
+                            <div className="mt-0.5 font-mono text-lg font-semibold text-[var(--text-primary)]">
+                                {overview.total_assets}
+                            </div>
+                        </div>
+                        <Link
+                            to="/house/manuals"
+                            className="sentinel-surface-card rounded-xl p-3 transition hover:border-[var(--accent)]"
+                        >
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                                PDF Manuals
+                            </div>
+                            <div className="mt-0.5 flex items-baseline justify-between">
+                                <span className="font-mono text-lg font-semibold text-[var(--text-primary)]">
+                                    {overview.archived_pdf_count}
+                                </span>
+                                <span className="text-[11px] font-medium text-[var(--accent)]">
+                                    Sync NAS →
+                                </span>
+                            </div>
+                        </Link>
+                        <Link
+                            to="/house/electrical"
+                            className="sentinel-surface-card rounded-xl p-3 transition hover:border-[var(--accent)]"
+                        >
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">Breakers</div>
+                            <div className="mt-0.5 flex items-baseline justify-between">
+                                <span className="font-mono text-lg font-semibold text-[var(--text-primary)]">
+                                    {overview.total_circuits}
+                                </span>
+                                <span className="text-[11px] font-medium text-[var(--accent)]">View →</span>
+                            </div>
+                        </Link>
+                        <div className="sentinel-surface-card rounded-xl p-3">
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">DIY Checks</div>
+                            <div className="mt-0.5 flex items-baseline justify-between">
+                                <span className="font-mono text-lg font-semibold text-[var(--text-primary)]">
+                                    {diyQuestions.length}
+                                </span>
+                                <span className="text-[11px] text-[var(--text-muted)]">
+                                    +{proQuestions.length} pro
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
                     {/* Mobile: Clean swipeable 5-system filter strip right above equipment! */}
                     <div
                         aria-label="Filter by house system"
@@ -356,18 +427,18 @@ export function HouseOverviewPage() {
                                         <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
                                             {s.system.description}
                                         </p>
-                                        <div className="mt-3 flex flex-wrap gap-1.5">
-                                            {s.needs_verification_count > 0 && (
-                                                <Badge tone="warn">{s.needs_verification_count} verify</Badge>
+                                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                                            {s.connected_count > 0 && (
+                                                <Badge tone="ok">{s.connected_count} live</Badge>
                                             )}
                                             {s.documented_count > 0 && (
-                                                <Badge tone="info">{s.documented_count} doc</Badge>
+                                                <Badge tone="info">{s.documented_count} verified</Badge>
                                             )}
-                                            <Badge tone="neutral">
-                                                {s.connected_count > 0
-                                                    ? `${s.connected_count} connected`
-                                                    : "Not connected"}
-                                            </Badge>
+                                            {s.needs_verification_count > 0 && (
+                                                <span className="text-[11px] text-[var(--text-muted)]">
+                                                    {s.needs_verification_count} to check
+                                                </span>
+                                            )}
                                         </div>
                                     </button>
                                 );
@@ -447,9 +518,17 @@ export function HouseOverviewPage() {
                                                     )}
                                                 </div>
 
-                                                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                                                    <Badge tone={eqMeta.tone}>{eqMeta.label}</Badge>
-                                                    <Badge tone={connMeta.tone}>{connMeta.label}</Badge>
+                                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                                    {asset.equipment_status !== "needs_verification" ? (
+                                                        <Badge tone={eqMeta.tone}>{eqMeta.label}</Badge>
+                                                    ) : (
+                                                        <span className="text-[11.5px] text-[var(--text-muted)]">
+                                                            Needs label/serial
+                                                        </span>
+                                                    )}
+                                                    {asset.connectivity_status !== "not_connected" && (
+                                                        <Badge tone={connMeta.tone}>{connMeta.label}</Badge>
+                                                    )}
                                                     {asset.location_text && (
                                                         <span className="hidden truncate text-[11px] text-[var(--text-muted)] sm:inline">
                                                             • {asset.location_text}
@@ -465,171 +544,169 @@ export function HouseOverviewPage() {
                         )}
                     </section>
 
-                    {/* Open Verification Questions */}
+                    {/* Homeowner Checklist (DIY vs Electrician/Pro) */}
                     <Section
-                        title={`Needs Verification (${openQuestions.length})`}
-                        subtitle="Items requiring nameplate inspection, breaker tracing, or installer confirmation."
+                        title="Homeowner Checklist"
+                        subtitle="Easy visual checks you can answer or dismiss yourself — pro/electrician items are separated out."
+                        actions={
+                            <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
+                                {(
+                                    [
+                                        { id: "diy", label: `DIY (${diyQuestions.length})` },
+                                        { id: "pro", label: `Pro (${proQuestions.length})` },
+                                        { id: "all", label: `All (${openQuestions.length})` },
+                                    ] as const
+                                ).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setQuestionFilter(opt.id);
+                                            setShowAllQuestions(false);
+                                        }}
+                                        className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
+                                            questionFilter === opt.id
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                        }
                     >
-                        {openQuestions.length === 0 ? (
+                        {filteredQuestions.length === 0 ? (
                             <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                                No open verification questions recorded.
+                                Nothing open in this view.
                             </p>
                         ) : (
-                            <div className="space-y-2.5">
-                                {openQuestions.slice(0, 8).map((q) => (
-                                    <div
-                                        key={q.id}
-                                        className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 sm:flex-row sm:items-start sm:justify-between sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
-                                    >
-                                        <div className="min-w-0 space-y-1.5">
-                                            <div className="flex items-start gap-2.5">
-                                                <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warn)] sm:h-3.5 sm:w-3.5" />
-                                                <span className="text-[14.5px] leading-relaxed text-[var(--text-primary)] sm:text-xs">
-                                                    {q.question}
-                                                </span>
+                            <div className="space-y-2">
+                                {(showAllQuestions ? filteredQuestions : filteredQuestions.slice(0, 5)).map(
+                                    (q) => (
+                                        <div
+                                            key={q.id}
+                                            className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 sm:flex-row sm:items-start sm:justify-between sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
+                                        >
+                                            <div className="min-w-0 space-y-1">
+                                                <div className="flex items-start gap-2">
+                                                    <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
+                                                    <span className="text-[14px] leading-relaxed text-[var(--text-primary)] sm:text-xs">
+                                                        {q.question}
+                                                    </span>
+                                                </div>
+                                                {q.asset_id && (
+                                                    <Link
+                                                        to="/house/assets/$assetId"
+                                                        params={{ assetId: q.asset_id }}
+                                                        className="inline-block pl-6 text-[13px] font-medium text-[var(--accent)] hover:underline sm:text-xs"
+                                                    >
+                                                        {q.asset_name ?? q.asset_id} →
+                                                    </Link>
+                                                )}
                                             </div>
-                                            {q.asset_id && (
-                                                <Link
-                                                    to="/house/assets/$assetId"
-                                                    params={{ assetId: q.asset_id }}
-                                                    className="inline-block pl-6 text-[13.5px] font-medium text-[var(--accent)] hover:underline sm:pl-6 sm:text-xs"
+                                            <div className="flex shrink-0 items-center gap-1.5">
+                                                <Button
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    onClick={() => {
+                                                        setResolvingQuestion(q);
+                                                        setResolutionAnswer("");
+                                                        setResolutionEvidence("");
+                                                    }}
                                                 >
-                                                    {q.asset_name ?? q.asset_id} →
-                                                </Link>
-                                            )}
+                                                    Mark Done
+                                                </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    disabled={dismissQuestionMutation.isPending}
+                                                    onClick={() => dismissQuestionMutation.mutate(q.id)}
+                                                    title="Dismiss this checklist item"
+                                                >
+                                                    Skip
+                                                </Button>
+                                            </div>
                                         </div>
+                                    ),
+                                )}
+                                {filteredQuestions.length > 5 && (
+                                    <div className="pt-1 text-center">
                                         <Button
                                             size="sm"
-                                            variant="secondary"
-                                            className="w-full sm:w-auto"
-                                            onClick={() => {
-                                                setResolvingQuestion(q);
-                                                setResolutionAnswer("");
-                                                setResolutionEvidence("");
-                                            }}
+                                            variant="ghost"
+                                            onClick={() => setShowAllQuestions((s) => !s)}
                                         >
-                                            Resolve with Evidence
+                                            {showAllQuestions
+                                                ? "Show fewer"
+                                                : `Show all ${filteredQuestions.length} items`}
                                         </Button>
                                     </div>
-                                ))}
-                                {openQuestions.length > 8 && (
-                                    <p className="pt-1 text-center text-[13px] text-[var(--text-muted)] sm:text-xs">
-                                        Showing 8 of {openQuestions.length} open questions — open any
-                                        equipment component to view and resolve all of its unknowns.
-                                    </p>
                                 )}
                             </div>
                         )}
                     </Section>
 
-                    {/* Calculated Nameplate Notes & Recent Maintenance */}
-                    <div className="grid gap-4 lg:grid-cols-2">
-                        {overview.calculations.length > 0 && (
-                            <Section
-                                title="Calculated Nameplate Notes"
-                                subtitle="Derived from nameplate ratings — not live telemetry."
+                    {/* Recent Maintenance & Tasks */}
+                    <Section
+                        title="Maintenance & Service Log"
+                        actions={
+                            <Link
+                                to="/house/manuals"
+                                className="text-[13.5px] font-medium text-[var(--accent)] hover:underline sm:text-xs"
                             >
-                                <div className="space-y-2.5">
-                                    {overview.calculations.map((calc, idx) => {
-                                        const id = String(calc.id ?? `calc-${idx}`);
-                                        const label = String(
-                                            calc.description ?? calc.name ?? calc.title ?? id,
-                                        );
-                                        const kw =
-                                            calc.power_kw ?? calc.combined_power_kw ?? calc.value ?? null;
-                                        const amps =
-                                            calc.current_a_at_240v ?? calc.combined_current_a_at_240v ?? null;
-                                        const note = String(calc.limitations ?? calc.note ?? "");
-                                        return (
-                                            <div
-                                                key={id}
-                                                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-3.5 sm:rounded-[var(--radius-sm)]"
-                                            >
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <span className="text-[14.5px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                                                        {label}
-                                                    </span>
-                                                    <Badge tone="info">Nameplate Calc</Badge>
-                                                </div>
-                                                <div className="mt-1.5 font-mono text-[16px] font-semibold text-[var(--text-primary)] sm:text-sm">
-                                                    {kw !== null ? `${String(kw)} kW` : ""}
-                                                    {amps !== null ? ` (${String(amps)} A @ 240V)` : ""}
-                                                </div>
-                                                {note && (
-                                                    <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
-                                                        {note}
-                                                    </p>
-                                                )}
+                                Manage tasks &amp; service →
+                            </Link>
+                        }
+                    >
+                        {overview.recent_maintenance.length === 0 && overview.upcoming_tasks.length === 0 ? (
+                            <div className="flex items-center gap-2.5 text-[14px] text-[var(--text-muted)] sm:text-xs">
+                                <Wrench className="h-4 w-4 shrink-0" />
+                                <span>No service logs or recurring maintenance reminders recorded yet.</span>
+                            </div>
+                        ) : (
+                            <div className="space-y-2.5">
+                                {overview.upcoming_tasks.slice(0, 4).map((t) => (
+                                    <div
+                                        key={t.id}
+                                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="truncate text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
+                                                {t.title}
                                             </div>
-                                        );
-                                    })}
-                                </div>
-                            </Section>
+                                            <div className="text-[13px] text-[var(--text-muted)] sm:text-[11px]">
+                                                {t.asset_name ?? t.asset_id}
+                                                {t.recurrence_days ? ` • every ${t.recurrence_days}d` : ""}
+                                            </div>
+                                        </div>
+                                        <Badge tone="info">{t.status}</Badge>
+                                    </div>
+                                ))}
+                                {overview.recent_maintenance.slice(0, 4).map((m) => (
+                                    <div
+                                        key={m.id}
+                                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
+                                                {m.work_performed}
+                                            </span>
+                                            <span className="shrink-0 font-mono text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
+                                                {m.service_date ?? "Date unknown"}
+                                            </span>
+                                        </div>
+                                        <div className="mt-0.5 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
+                                            {m.asset_name ?? m.asset_id}
+                                            {m.provider ? ` • ${m.provider}` : ""}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
                         )}
+                    </Section>
 
-                        <Section
-                            title="Recent Maintenance & Tasks"
-                            actions={
-                                <Link
-                                    to="/house/manuals"
-                                    className="text-[13.5px] font-medium text-[var(--accent)] hover:underline sm:text-xs"
-                                >
-                                    View all →
-                                </Link>
-                            }
-                        >
-                            {overview.recent_maintenance.length === 0 &&
-                            overview.upcoming_tasks.length === 0 ? (
-                                <div className="flex items-center gap-2.5 text-[14px] text-[var(--text-muted)] sm:text-xs">
-                                    <Wrench className="h-4 w-4 shrink-0" />
-                                    <span>No service logs or recurring tasks recorded yet.</span>
-                                </div>
-                            ) : (
-                                <div className="space-y-2.5">
-                                    {overview.upcoming_tasks.slice(0, 4).map((t) => (
-                                        <div
-                                            key={t.id}
-                                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
-                                        >
-                                            <div className="min-w-0">
-                                                <div className="truncate text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
-                                                    {t.title}
-                                                </div>
-                                                <div className="text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                                    {t.asset_name ?? t.asset_id}
-                                                    {t.recurrence_days
-                                                        ? ` • every ${t.recurrence_days}d`
-                                                        : ""}
-                                                </div>
-                                            </div>
-                                            <Badge tone="info">{t.status}</Badge>
-                                        </div>
-                                    ))}
-                                    {overview.recent_maintenance.slice(0, 4).map((m) => (
-                                        <div
-                                            key={m.id}
-                                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
-                                        >
-                                            <div className="flex items-center justify-between gap-2">
-                                                <span className="text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
-                                                    {m.work_performed}
-                                                </span>
-                                                <span className="shrink-0 font-mono text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
-                                                    {m.service_date ?? "Date unknown"}
-                                                </span>
-                                            </div>
-                                            <div className="mt-0.5 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                                {m.asset_name ?? m.asset_id}
-                                                {m.provider ? ` • ${m.provider}` : ""}
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                        </Section>
-                    </div>
-
-                    {/* Storage Roots, NAS Status & Import Tools (Collapsible on mobile to keep main view calm) */}
+                    {/* Advanced: Baseline Import, Local Storage Roots & Nameplate Calculations */}
                     <section className="sentinel-surface-card overflow-hidden rounded-xl sm:rounded-[var(--radius-md)]">
                         <button
                             type="button"
@@ -637,16 +714,16 @@ export function HouseOverviewPage() {
                             className="flex min-h-[54px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left sm:px-5"
                         >
                             <div className="flex items-center gap-2.5">
-                                <FolderOpen className="h-4.5 w-4.5 text-[var(--accent)] sm:h-4 sm:w-4" />
+                                <FolderOpen className="h-4.5 w-4.5 text-[var(--text-muted)] sm:h-4 sm:w-4" />
                                 <div>
-                                    <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-[13.5px]">
-                                        Storage Roots, NAS & Baseline Import
+                                    <div className="text-[14.5px] font-semibold text-[var(--text-primary)] sm:text-[13px]">
+                                        Advanced: Import, Local Storage &amp; Nameplate Notes
                                     </div>
-                                    <div className="text-[13px] text-[var(--text-muted)] sm:text-xs">
-                                        {overview.total_photos} photos • {overview.archived_pdf_count} PDFs •{" "}
+                                    <div className="text-[12.5px] text-[var(--text-muted)] sm:text-xs">
+                                        {overview.total_photos} photos • {overview.archived_pdf_count} PDFs
                                         {overview.latest_import
-                                            ? `rev ${overview.latest_import.revision}`
-                                            : "no import"}
+                                            ? ` • import rev ${overview.latest_import.revision}`
+                                            : ""}
                                     </div>
                                 </div>
                             </div>
@@ -658,7 +735,7 @@ export function HouseOverviewPage() {
                         </button>
 
                         {storageOpen && (
-                            <div className="space-y-3 border-t border-[var(--border-subtle)] p-4 sm:p-5">
+                            <div className="space-y-4 border-t border-[var(--border-subtle)] p-4 sm:p-5">
                                 <div className="grid grid-cols-2 gap-2 sm:flex">
                                     <Button
                                         size="sm"
@@ -672,7 +749,7 @@ export function HouseOverviewPage() {
                                                 rescanNasMutation.isPending ? "animate-spin" : ""
                                             }`}
                                         />
-                                        Re-scan NAS
+                                        Re-scan Local Mount
                                     </Button>
                                     <Button
                                         size="sm"
@@ -684,6 +761,46 @@ export function HouseOverviewPage() {
                                         Import Baseline
                                     </Button>
                                 </div>
+
+                                {overview.calculations.length > 0 && (
+                                    <div className="space-y-2">
+                                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                            Calculated Nameplate Notes
+                                        </div>
+                                        {overview.calculations.map((calc, idx) => {
+                                            const id = String(calc.id ?? `calc-${idx}`);
+                                            const label = String(
+                                                calc.description ?? calc.name ?? calc.title ?? id,
+                                            );
+                                            const kw =
+                                                calc.power_kw ?? calc.combined_power_kw ?? calc.value ?? null;
+                                            const amps =
+                                                calc.current_a_at_240v ??
+                                                calc.combined_current_a_at_240v ??
+                                                null;
+                                            const note = String(calc.limitations ?? calc.note ?? "");
+                                            return (
+                                                <div
+                                                    key={id}
+                                                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3"
+                                                >
+                                                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                                        {label}
+                                                    </div>
+                                                    <div className="mt-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                                        {kw !== null ? `${String(kw)} kW` : ""}
+                                                        {amps !== null ? ` (${String(amps)} A @ 240V)` : ""}
+                                                    </div>
+                                                    {note && (
+                                                        <p className="mt-1 text-[11.5px] text-[var(--text-secondary)]">
+                                                            {note}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
 
                                 <div className="space-y-2">
                                     {overview.storage_roots.map((root) => {

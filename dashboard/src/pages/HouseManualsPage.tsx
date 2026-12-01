@@ -10,6 +10,7 @@ import {
     Download,
     ExternalLink,
     FileSearch,
+    HardDrive,
     Link2,
     Loader2,
     Pin,
@@ -39,6 +40,128 @@ import {
     unpinManualOffline,
 } from "../pwa/offlineVault";
 import { toast } from "../store/toastStore";
+
+function NasManualsFolderBar() {
+    const queryClient = useQueryClient();
+    const { data: nas, isLoading } = useQuery({
+        queryKey: ["nas-backup"],
+        queryFn: api.getNasBackup,
+        retry: false,
+    });
+    const defaultDerived = nas?.folder_path
+        ? `${nas.folder_path.replace(/\/+$/, "")}/manuals`
+        : "/backups/sentinel/manuals";
+    const [folderDraft, setFolderDraft] = useState<string | null>(null);
+    const activeFolder = folderDraft ?? nas?.manuals_folder_path ?? defaultDerived;
+
+    const saveFolderMut = useMutation({
+        mutationFn: () => api.houseSetNasManualsFolder(activeFolder.trim() || null),
+        onSuccess: (updated) => {
+            setFolderDraft(null);
+            toast.ok(`Saved NAS manuals folder (${updated.manuals_folder_path ?? defaultDerived})`);
+            void queryClient.invalidateQueries({ queryKey: ["nas-backup"] });
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not save NAS manuals folder");
+        },
+    });
+
+    const syncMut = useMutation({
+        mutationFn: () => api.houseSyncManualsWithNas(activeFolder.trim() || null),
+        onSuccess: (res) => {
+            setFolderDraft(null);
+            toast.ok(res.message);
+            void Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["nas-backup"] }),
+                queryClient.invalidateQueries({ queryKey: ["house-documents"] }),
+                queryClient.invalidateQueries({ queryKey: ["house-overview"] }),
+            ]);
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "NAS manual sync failed");
+        },
+    });
+
+    if (isLoading) return null;
+
+    if (!nas?.configured) {
+        return (
+            <div className="sentinel-surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-3.5 sm:px-4">
+                <div className="flex items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                        <HardDrive className="h-4.5 w-4.5" />
+                    </span>
+                    <div className="text-[12.5px] text-[var(--text-secondary)]">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                            Synology NAS Manuals Sync:
+                        </span>{" "}
+                        Connect your NAS in System settings to mirror &amp; import PDF manuals from a shared
+                        folder.
+                    </div>
+                </div>
+                <Link to="/system" className="shrink-0">
+                    <Button size="sm" variant="secondary">
+                        Configure NAS
+                    </Button>
+                </Link>
+            </div>
+        );
+    }
+
+    return (
+        <div className="sentinel-surface-card space-y-2.5 rounded-2xl p-3.5 sm:p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <HardDrive className="h-4.5 w-4.5" />
+                    </span>
+                    <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[14px] font-semibold text-[var(--text-primary)]">
+                                Synology NAS Manuals Folder
+                            </span>
+                            <Badge tone="ok">NAS Connected</Badge>
+                        </div>
+                        <p className="text-[12px] text-[var(--text-muted)]">
+                            {nas.last_manuals_sync_summary
+                                ? nas.last_manuals_sync_summary
+                                : "Drop PDFs into this NAS folder to auto-import & index them, or mirror Sentinel's manuals to your NAS."}
+                        </p>
+                    </div>
+                </div>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                    type="text"
+                    value={activeFolder}
+                    onChange={(e) => setFolderDraft(e.target.value)}
+                    placeholder={defaultDerived}
+                    aria-label="Synology NAS manuals folder path"
+                    className="h-10 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9"
+                />
+                <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={saveFolderMut.isPending || syncMut.isPending}
+                        onClick={() => saveFolderMut.mutate()}
+                    >
+                        {saveFolderMut.isPending ? "Saving…" : "Save Folder"}
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={syncMut.isPending}
+                        onClick={() => syncMut.mutate()}
+                    >
+                        <RefreshCw className={`h-3.5 w-3.5 ${syncMut.isPending ? "animate-spin" : ""}`} />
+                        {syncMut.isPending ? "Syncing…" : "Sync with NAS"}
+                    </Button>
+                </div>
+            </div>
+        </div>
+    );
+}
 
 export function HouseManualsPage() {
     const queryClient = useQueryClient();
@@ -564,6 +687,9 @@ export function HouseManualsPage() {
                             </Button>
                         </div>
                     </div>
+
+                    {/* Synology NAS Manuals Folder Sync */}
+                    <NasManualsFolderBar />
 
                     {/* Full-text PDF Search */}
                     <div className="space-y-3">

@@ -47,6 +47,7 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
     const [username, setUsername] = useState(initial.username);
     const [password, setPassword] = useState("");
     const [folderPath, setFolderPath] = useState(initial.folder_path || "/backups/sentinel");
+    const [manualsFolderPath, setManualsFolderPath] = useState(initial.manuals_folder_path || "");
     const [acceptInvalidCerts, setAcceptInvalidCerts] = useState(initial.accept_invalid_certs);
     const [autoDaily, setAutoDaily] = useState(initial.auto_daily);
     const [keepBackups, setKeepBackups] = useState(initial.keep_backups || 14);
@@ -61,6 +62,7 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
         username: username.trim(),
         password: password.trim() ? password.trim() : undefined,
         folder_path: folderPath.trim() || "/backups/sentinel",
+        manuals_folder_path: manualsFolderPath.trim() ? manualsFolderPath.trim() : "",
         accept_invalid_certs: acceptInvalidCerts,
         auto_daily: autoDaily,
         keep_backups: Math.max(1, Math.min(90, keepBackups)),
@@ -112,6 +114,30 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
         },
         onError: (err) => {
             const msg = err instanceof Error ? err.message : "NAS backup failed";
+            setBanner({ tone: "err", text: msg });
+            toast.err(msg);
+        },
+    });
+
+    const syncManualsMut = useMutation({
+        mutationFn: async () => {
+            await api.saveNasBackup(buildPayload());
+            const target =
+                manualsFolderPath.trim() ||
+                `${(folderPath.trim() || "/backups/sentinel").replace(/\/+$/, "")}/manuals`;
+            return api.houseSyncManualsWithNas(target);
+        },
+        onSuccess: (res) => {
+            setPassword("");
+            setManualsFolderPath(res.folder_path);
+            setBanner({ tone: "ok", text: res.message });
+            toast.ok(res.message);
+            void qc.invalidateQueries({ queryKey: ["nas-backup"] });
+            void qc.invalidateQueries({ queryKey: ["house-documents"] });
+            void qc.invalidateQueries({ queryKey: ["house-overview"] });
+        },
+        onError: (err) => {
+            const msg = err instanceof Error ? err.message : "Manuals NAS sync failed";
             setBanner({ tone: "err", text: msg });
             toast.err(msg);
         },
@@ -235,9 +261,7 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
 
                     <div className={mode === "local_mount" ? "sm:col-span-2" : ""}>
                         <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                            {mode === "local_mount"
-                                ? "Mounted Backup Folder Path"
-                                : "Destination Shared Folder"}
+                            {mode === "local_mount" ? "Mounted Backup Folder Path" : "Backups Shared Folder"}
                         </label>
                         <input
                             type="text"
@@ -248,6 +272,31 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
                             }
                             className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                         />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                        <label className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                            <span>House Manuals Folder (PDF Sync)</span>
+                            <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                                Two-way sync with House → Manuals
+                            </span>
+                        </label>
+                        <input
+                            type="text"
+                            value={manualsFolderPath}
+                            onChange={(e) => setManualsFolderPath(e.target.value)}
+                            placeholder={
+                                mode === "local_mount"
+                                    ? "/mnt/synology/sentinel/manuals"
+                                    : `${(folderPath.trim() || "/backups/sentinel").replace(/\/+$/, "")}/manuals`
+                            }
+                            className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        {initial.last_manuals_sync_summary && (
+                            <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                                {initial.last_manuals_sync_summary}
+                            </p>
+                        )}
                     </div>
 
                     {mode !== "local_mount" && (
@@ -416,7 +465,21 @@ function SynologyBackupForm({ initial }: { initial: NasBackupConfigView }) {
                             ) : (
                                 <CloudUpload className="h-3.5 w-3.5" />
                             )}
-                            {runMut.isPending ? "Uploading..." : "Back Up to Synology Now"}
+                            {runMut.isPending ? "Uploading..." : "Back Up Now"}
+                        </Button>
+
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={syncManualsMut.isPending}
+                            onClick={() => syncManualsMut.mutate()}
+                        >
+                            {syncManualsMut.isPending ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                                <HardDrive className="h-3.5 w-3.5" />
+                            )}
+                            {syncManualsMut.isPending ? "Syncing Manuals..." : "Sync Manuals Folder"}
                         </Button>
                     </div>
 
@@ -475,7 +538,7 @@ export function SynologyBackupCard() {
                 <div className="h-36 animate-pulse rounded-xl bg-[var(--bg-subtle)]/40" />
             ) : (
                 <SynologyBackupForm
-                    key={`${data.configured}-${data.host_url}-${data.folder_path}-${data.last_backup_at ?? ""}`}
+                    key={`${data.configured}-${data.host_url}-${data.folder_path}-${data.manuals_folder_path ?? ""}-${data.last_backup_at ?? ""}-${data.last_manuals_sync_at ?? ""}`}
                     initial={data}
                 />
             )}
