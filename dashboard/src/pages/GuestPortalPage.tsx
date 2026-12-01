@@ -44,6 +44,26 @@ interface UniFiCaptiveContext {
     continueUrl?: string;
 }
 
+const OS_CAPTIVE_PROBE_HOSTS = [
+    "captive.apple.com",
+    "netcts.cdn-apple.com",
+    "connectivitycheck.gstatic.com",
+    "clients3.google.com",
+    "msftconnecttest.com",
+    "msftncsi.com",
+    "detectportal.firefox.com",
+    "neverssl.com",
+];
+
+function isOsCaptiveProbeUrl(urlStr: string): boolean {
+    try {
+        const host = new URL(urlStr).hostname.toLowerCase();
+        return OS_CAPTIVE_PROBE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+    } catch {
+        return true;
+    }
+}
+
 function readUniFiCaptiveContext(): UniFiCaptiveContext | null {
     if (typeof window === "undefined") return null;
     const params = new URLSearchParams(window.location.search);
@@ -54,7 +74,10 @@ function readUniFiCaptiveContext(): UniFiCaptiveContext | null {
     const apMac = params.get("ap")?.trim() || undefined;
     const ssid = params.get("ssid")?.trim() || undefined;
     const rawUrl = params.get("url")?.trim() || "";
-    const continueUrl = rawUrl.startsWith("http://") || rawUrl.startsWith("https://") ? rawUrl : undefined;
+    const continueUrl =
+        (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) && !isOsCaptiveProbeUrl(rawUrl)
+            ? rawUrl
+            : undefined;
     return {
         mac: rawMac.replaceAll("-", ":").toLowerCase(),
         apMac: apMac && /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(apMac) ? apMac : undefined,
@@ -492,7 +515,14 @@ export function GuestPortalPage() {
         const target = activeEngine.url.includes("%s")
             ? activeEngine.url.replaceAll("%s", encodeURIComponent(trimmed))
             : `${activeEngine.url}${encodeURIComponent(trimmed)}`;
-        window.open(target, "_blank", "noopener,noreferrer");
+        if (captiveCtx) {
+            window.location.assign(target);
+            return;
+        }
+        const opened = window.open(target, "_blank", "noopener,noreferrer");
+        if (!opened) {
+            window.location.assign(target);
+        }
     };
 
     const handleUnlock = (e: FormEvent) => {
@@ -626,25 +656,29 @@ export function GuestPortalPage() {
     const notes = portal.house_notes ?? [];
 
     return (
-        <div className="safe-pt safe-pb min-h-[var(--app-height)] overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-4xl space-y-6 pb-12">
+        <div
+            className={`safe-pb min-h-[var(--app-height)] overflow-y-auto px-3.5 pb-10 sm:px-6 sm:py-8 lg:px-8 ${
+                captiveCtx ? "pt-3" : "safe-pt pt-5"
+            }`}
+        >
+            <div className="mx-auto max-w-4xl space-y-5 pb-8 sm:space-y-6">
                 {/* Welcome Hero */}
-                <header className="sentinel-surface-card rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 p-6 shadow-[var(--shadow-sm)] sm:p-8">
-                    <div className="flex flex-wrap items-center justify-between gap-4">
-                        <div className="flex items-center gap-3.5">
-                            <SentinelLogo size={46} />
-                            <div>
-                                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]">
+                <header className="sentinel-surface-card rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/94 p-5 shadow-[var(--shadow-sm)] sm:rounded-3xl sm:p-7">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                            <SentinelLogo size={40} />
+                            <div className="min-w-0">
+                                <div className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--accent)]">
                                     <Sparkles className="h-3 w-3" />
-                                    Guest Access
+                                    {captiveCtx?.ssid || "Guest Access"}
                                 </div>
-                                <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+                                <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
                                     {portal.title}
                                 </h1>
                             </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 py-1.5 font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-1 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)]">
                                 {clock}
                             </span>
                             {portal.weather_location && <GuestWeatherBadge loc={portal.weather_location} />}
@@ -652,66 +686,78 @@ export function GuestPortalPage() {
                     </div>
 
                     {portal.subtitle && (
-                        <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">
+                        <p className="mt-2.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
                             {portal.subtitle}
                         </p>
                     )}
 
-                    {/* Native UniFi External Captive Portal Banner (replaces UniFi splash screen!) */}
+                    {/* Compact Native UniFi External Captive Portal Status Strip */}
                     {captiveCtx && (
-                        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-4 py-3.5">
-                            <div className="flex items-center gap-3">
-                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)]">
+                        <div
+                            className={`mt-3.5 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 ${
+                                captiveAuthorizedMins !== null
+                                    ? "border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)]/55"
+                                    : "border-[var(--accent)]/40 bg-[var(--accent-soft)]/50"
+                            }`}
+                        >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                                <div
+                                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                                        captiveAuthorizedMins !== null
+                                            ? "bg-[var(--status-ok)] text-[var(--accent-fg)]"
+                                            : "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    }`}
+                                >
                                     {captiveMut.isPending ? (
-                                        <Loader2 className="h-5 w-5 animate-spin" />
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
                                     ) : captiveAuthorizedMins !== null ? (
-                                        <Check className="h-5 w-5" />
+                                        <Check className="h-3.5 w-3.5" />
                                     ) : (
-                                        <Wifi className="h-5 w-5" />
+                                        <Wifi className="h-3.5 w-3.5" />
                                     )}
                                 </div>
-                                <div>
-                                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                                <div className="min-w-0">
+                                    <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
                                         {captiveMut.isPending
                                             ? `Connecting to ${captiveCtx.ssid || "Guest Wi-Fi"}…`
                                             : captiveAuthorizedMins !== null
-                                              ? `Connected to ${captiveCtx.ssid || "Guest Wi-Fi"}`
-                                              : `Tap to join ${captiveCtx.ssid || "Guest Wi-Fi"}`}
-                                    </div>
-                                    <div className="text-xs text-[var(--text-secondary)]">
-                                        {captiveError
-                                            ? captiveError
-                                            : captiveAuthorizedMins !== null
-                                              ? `Internet access active for ${
+                                              ? `Wi-Fi Connected · ${
                                                     captiveAuthorizedMins >= 60
                                                         ? `${Math.round(captiveAuthorizedMins / 60)}h`
                                                         : `${captiveAuthorizedMins}m`
-                                                }. You can browse freely or use the house portal below.`
-                                              : "One tap enables full internet access on this device."}
+                                                } pass`
+                                              : `Connect to ${captiveCtx.ssid || "Guest Wi-Fi"}`}
                                     </div>
+                                    {captiveError && (
+                                        <div className="text-[11px] text-[var(--status-err)]">
+                                            {captiveError}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex shrink-0 items-center gap-2">
                                 {captiveAuthorizedMins === null ? (
                                     <button
                                         type="button"
                                         disabled={captiveMut.isPending}
                                         onClick={triggerCaptiveAuthorize}
-                                        className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
                                     >
                                         <Wifi className="h-3.5 w-3.5" />
-                                        {captiveMut.isPending ? "Authorizing…" : "Connect to Wi-Fi"}
+                                        {captiveMut.isPending ? "Authorizing…" : "Connect"}
                                     </button>
+                                ) : captiveCtx.continueUrl ? (
+                                    <a
+                                        href={captiveCtx.continueUrl}
+                                        className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    >
+                                        Continue
+                                        <ExternalLink className="h-3 w-3" />
+                                    </a>
                                 ) : (
-                                    captiveCtx.continueUrl && (
-                                        <a
-                                            href={captiveCtx.continueUrl}
-                                            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                                        >
-                                            Continue to Web
-                                            <ExternalLink className="h-3.5 w-3.5" />
-                                        </a>
-                                    )
+                                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                                        Ready to browse
+                                    </span>
                                 )}
                             </div>
                         </div>
@@ -719,25 +765,25 @@ export function GuestPortalPage() {
 
                     {/* Network-Controlled Search Engine */}
                     {portal.search?.enabled && engines.length > 0 && (
-                        <form onSubmit={handleSearchSubmit} className="mt-5 space-y-2.5">
-                            <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1.5 shadow-xs focus-within:border-[var(--accent)]">
-                                <Search className="ml-2.5 h-4.5 w-4.5 shrink-0 text-[var(--text-muted)]" />
+                        <form onSubmit={handleSearchSubmit} className="mt-4 space-y-2">
+                            <div className="flex items-center gap-1.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1 shadow-xs focus-within:border-[var(--accent)]">
+                                <Search className="ml-2.5 h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                                 <input
                                     type="search"
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
-                                    placeholder={`Search with ${activeEngine?.name ?? "Web"}…`}
+                                    placeholder={`Search ${activeEngine?.name ?? "Web"}…`}
                                     className="h-10 min-w-0 flex-1 bg-transparent px-1 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                                 />
                                 <button
                                     type="submit"
-                                    className="h-10 shrink-0 cursor-pointer rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                                    className="h-9 shrink-0 cursor-pointer rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
                                 >
-                                    Search
+                                    Go
                                 </button>
                             </div>
                             {engines.length > 1 && (
-                                <div className="flex flex-wrap items-center gap-1.5">
+                                <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
                                     {engines.map((eng) => {
                                         const isSelected = activeEngine?.prefix === eng.prefix;
                                         return (
