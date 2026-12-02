@@ -1979,7 +1979,7 @@ async fn get_resource_stream(
         "-hide_banner",
         "-loglevel",
         "error",
-        "-rw_timeout",
+        "-timeout",
         "10000000",
         "-fflags",
         "nobuffer+discardcorrupt",
