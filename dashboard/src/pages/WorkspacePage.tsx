@@ -169,6 +169,152 @@ function heroColSpanClass(span: number, widgetType?: string): string {
     return `${mobileBase} sm:col-span-3`;
 }
 
+function SortableHeroWidgetCard({
+    item,
+    index,
+    total,
+    editMode,
+    workspaceName,
+    onMove,
+    onConfigure,
+    onToggleHidden,
+}: {
+    item: HeroWidgetItem;
+    index: number;
+    total: number;
+    editMode: boolean;
+    workspaceName: string;
+    onMove: (delta: -1 | 1) => void;
+    onConfigure: () => void;
+    onToggleHidden: () => void;
+}) {
+    const w = item.widget;
+    const { ref, handleRef, isDragging } = useSortable({
+        id: w.id,
+        index,
+        group: HERO_SECTION_ID,
+        type: "hero-widget",
+        disabled: !editMode,
+        transition: WORKSPACE_SORTABLE_TRANSITION,
+    });
+    const meta = getWidgetMeta(w.widget_type);
+    const Icon = meta.icon;
+    const isCompact = w.presentation === "compact";
+    const isExpanded = w.presentation === "expanded";
+
+    return (
+        <div
+            ref={ref}
+            className={`group relative flex min-w-0 items-center overflow-hidden rounded-2xl transition-[border-color,background-color,box-shadow] duration-150 ${heroColSpanClass(
+                w.col_span,
+                w.widget_type,
+            )} ${
+                isCompact
+                    ? "min-h-[62px] px-2.5 py-2 sm:min-h-[68px] sm:px-3"
+                    : isExpanded
+                      ? "min-h-[78px] px-3.5 py-3 sm:min-h-[92px] sm:px-5 sm:py-4"
+                      : "min-h-[70px] px-3 py-2.5 sm:min-h-[82px] sm:px-4 sm:py-3"
+            } ${
+                isDragging
+                    ? "border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)]/30 shadow-[inset_0_0_24px_var(--accent-soft)]"
+                    : editMode
+                      ? "sentinel-surface-card border-[var(--accent)]/45 ring-1 ring-[var(--accent)]/25"
+                      : "sentinel-surface-card hover:border-[var(--border-strong)]"
+            }`}
+        >
+            {/* Exact-size dotted dropzone label while dragging */}
+            {isDragging && (
+                <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-2">
+                    <div className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--bg-elevated)]/92 px-3 py-1 text-[11.5px] font-semibold text-[var(--accent)] shadow-sm backdrop-blur-md">
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">Drop {w.title || meta.name} here</span>
+                        <span className="shrink-0 font-mono text-[10.5px] opacity-75">{w.col_span}/12</span>
+                    </div>
+                </div>
+            )}
+
+            <div
+                className={`min-w-0 flex-1 ${isDragging ? "pointer-events-none invisible select-none" : ""}`}
+            >
+                {w.widget_type === "workspace_brand" ? (
+                    <WorkspaceBrandWidget
+                        widget={w}
+                        fallbackName={workspaceName}
+                        compact={isCompact || w.col_span <= 4}
+                    />
+                ) : w.widget_type === "flip_calendar" ? (
+                    <FlipCalendarWidget widget={w} compact={isCompact || w.col_span <= 4} />
+                ) : (
+                    <HeroWeatherCard widget={w} />
+                )}
+            </div>
+
+            {!isDragging &&
+                (editMode ? (
+                    <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 p-0.5 shadow-sm backdrop-blur-md">
+                        <button
+                            ref={handleRef}
+                            type="button"
+                            title="Drag to reorder"
+                            aria-label={`Drag ${w.title || meta.name}`}
+                            className="flex h-6 w-6 cursor-grab touch-none items-center justify-center rounded-md text-[var(--accent)] hover:bg-[var(--accent-soft)] active:cursor-grabbing"
+                        >
+                            <GripVertical className="h-3 w-3" />
+                        </button>
+                        <button
+                            type="button"
+                            disabled={index === 0}
+                            onClick={() => onMove(-1)}
+                            title="Move left"
+                            aria-label="Move hero widget left"
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                        >
+                            <ArrowLeft className="h-3 w-3" />
+                        </button>
+                        <button
+                            type="button"
+                            disabled={index === total - 1}
+                            onClick={() => onMove(1)}
+                            title="Move right"
+                            aria-label="Move hero widget right"
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                        >
+                            <ArrowRight className="h-3 w-3" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onConfigure}
+                            title="Customize widget"
+                            aria-label={`Customize ${w.title || meta.name}`}
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                        >
+                            <SlidersHorizontal className="h-3 w-3" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onToggleHidden}
+                            title="Hide widget"
+                            aria-label={`Hide ${w.title || meta.name}`}
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)]"
+                        >
+                            <EyeOff className="h-3 w-3" />
+                        </button>
+                    </div>
+                ) : (
+                    <button
+                        type="button"
+                        onClick={onConfigure}
+                        title="Customize widget"
+                        aria-label={`Customize ${w.title || meta.name}`}
+                        className="absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] group-hover:opacity-100"
+                    >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                ))}
+        </div>
+    );
+}
+
 function SortableWidgetCard({
     widget,
     index,
@@ -214,18 +360,33 @@ function SortableWidgetCard({
     return (
         <article
             ref={ref}
-            className={`widget-container sentinel-surface-card flex min-w-0 max-w-full flex-col overflow-hidden rounded-2xl transition-[border-color,opacity,box-shadow] duration-150 ${colSpanClass(
+            className={`widget-container relative flex min-w-0 max-w-full flex-col overflow-hidden rounded-2xl transition-[border-color,background-color,box-shadow] duration-150 ${colSpanClass(
                 widget.col_span,
             )} ${
                 isDragging
-                    ? "border-[var(--accent)] opacity-45 ring-2 ring-[var(--accent-soft)]"
+                    ? "border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)]/25 shadow-[inset_0_0_32px_var(--accent-soft)]"
                     : editMode
-                      ? "ring-1 ring-[var(--accent)]/30"
-                      : "hover:border-[var(--border-strong)]"
+                      ? "sentinel-surface-card ring-1 ring-[var(--accent)]/30"
+                      : "sentinel-surface-card hover:border-[var(--border-strong)]"
             }`}
         >
+            {/* Exact-size dotted dropzone indicator matching the dragged widget's footprint */}
+            {isDragging && (
+                <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-4 text-center">
+                    <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--accent)]/45 bg-[var(--bg-elevated)]/94 px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--accent)] shadow-md backdrop-blur-md">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="truncate">Drop &ldquo;{widget.title || meta.name}&rdquo; here</span>
+                        <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px]">
+                            {widget.col_span}/12
+                        </span>
+                    </div>
+                </div>
+            )}
+
             <div
                 className={`flex items-center justify-between gap-2 ${
+                    isDragging ? "pointer-events-none invisible select-none" : ""
+                } ${
                     editMode
                         ? "border-b border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/45 px-3 py-2 sm:px-3.5"
                         : "px-4 pt-3.5 pb-1.5 sm:px-4.5"
@@ -292,7 +453,7 @@ function SortableWidgetCard({
             <div
                 className={`sentinel-card-body flex flex-1 flex-col px-4 pb-4 sm:px-4.5 ${
                     editMode ? "pt-3" : "pt-1.5"
-                }`}
+                } ${isDragging ? "pointer-events-none invisible select-none" : ""}`}
             >
                 {renderWidgetBody(
                     widget,
@@ -327,6 +488,7 @@ export function WorkspacePage() {
         widget: WidgetInstance;
     } | null>(null);
     const [sceneBusy, setSceneBusy] = useState<string | null>(null);
+    const [draftHeroItems, setDraftHeroItems] = useState<HeroWidgetItem[] | null>(null);
     const { data: discoveredDevices = [] } = useQuery(sentinelQueries.discoveredDevices());
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
@@ -592,8 +754,9 @@ export function WorkspacePage() {
             : {};
 
     const rawHeroItems = heroPrefMap[activeWorkspace.id];
-    const heroItems: HeroWidgetItem[] =
+    const savedHeroItems: HeroWidgetItem[] =
         Array.isArray(rawHeroItems) && rawHeroItems.length > 0 ? rawHeroItems : defaultHeroWidgets();
+    const heroItems: HeroWidgetItem[] = draftHeroItems ?? savedHeroItems;
 
     const saveHeroItems = (nextItems: HeroWidgetItem[]) => {
         const nextMap = { ...heroPrefMap, [activeWorkspace.id]: nextItems };
@@ -1019,113 +1182,83 @@ export function WorkspacePage() {
 
                 {/* Customizable Top Hero Widget Row: Workspace Brand + Flip Calendar + Weather */}
                 {visibleHeroItems.length > 0 && (
-                    <div className="grid grid-cols-12 gap-2 sm:gap-2.5 md:gap-3">
-                        {heroItems.map((item, idx) => {
-                            if (item.hidden) return null;
-                            const w = item.widget;
-                            const isCompact = w.presentation === "compact";
-                            const isExpanded = w.presentation === "expanded";
-                            return (
-                                <div
-                                    key={w.id}
-                                    className={`sentinel-surface-card group relative flex min-w-0 items-center overflow-hidden rounded-2xl transition ${heroColSpanClass(
-                                        w.col_span,
-                                        w.widget_type,
-                                    )} ${
-                                        isCompact
-                                            ? "min-h-[62px] px-2.5 py-2 sm:min-h-[68px] sm:px-3"
-                                            : isExpanded
-                                              ? "min-h-[78px] px-3.5 py-3 sm:min-h-[92px] sm:px-5 sm:py-4"
-                                              : "min-h-[70px] px-3 py-2.5 sm:min-h-[82px] sm:px-4 sm:py-3"
-                                    } ${
-                                        editMode
-                                            ? "border-[var(--accent)]/45 ring-1 ring-[var(--accent)]/25"
-                                            : "hover:border-[var(--border-strong)]"
-                                    }`}
-                                >
-                                    <div className="min-w-0 flex-1">
-                                        {w.widget_type === "workspace_brand" ? (
-                                            <WorkspaceBrandWidget
-                                                widget={w}
-                                                fallbackName={activeWorkspace.name}
-                                                compact={isCompact || w.col_span <= 4}
-                                            />
-                                        ) : w.widget_type === "flip_calendar" ? (
-                                            <FlipCalendarWidget
-                                                widget={w}
-                                                compact={isCompact || w.col_span <= 4}
-                                            />
-                                        ) : (
-                                            <HeroWeatherCard widget={w} />
+                    <DragDropProvider
+                        sensors={WORKSPACE_DND_SENSORS}
+                        onDragOver={(event) => {
+                            if (!editMode || !isSortableOperation(event.operation)) return;
+                            const currentIds = visibleHeroItems.map((h) => h.widget.id);
+                            const nextIds = move(currentIds, event);
+                            const byId = new Map(visibleHeroItems.map((h) => [h.widget.id, h]));
+                            const nextVisible = nextIds
+                                .map((id) => byId.get(id))
+                                .filter((it): it is HeroWidgetItem => Boolean(it));
+                            const hiddenOnes = heroItems.filter((i) => i.hidden);
+                            setDraftHeroItems([
+                                ...nextVisible.map((it, i) => ({
+                                    ...it,
+                                    widget: { ...it.widget, order: i },
+                                })),
+                                ...hiddenOnes,
+                            ]);
+                        }}
+                        onDragEnd={(event) => {
+                            if (!editMode) return;
+                            if (event.canceled) {
+                                setDraftHeroItems(null);
+                                return;
+                            }
+                            if (draftHeroItems) {
+                                saveHeroItems(draftHeroItems);
+                                setDraftHeroItems(null);
+                            }
+                        }}
+                    >
+                        <div className="grid grid-cols-12 gap-2 sm:gap-2.5 md:gap-3">
+                            {visibleHeroItems.map((item, idx) => (
+                                <SortableHeroWidgetCard
+                                    key={item.widget.id}
+                                    item={item}
+                                    index={idx}
+                                    total={visibleHeroItems.length}
+                                    editMode={editMode}
+                                    workspaceName={activeWorkspace.name}
+                                    onMove={(delta) => {
+                                        const realIdx = heroItems.findIndex(
+                                            (h) => h.widget.id === item.widget.id,
+                                        );
+                                        if (realIdx >= 0) moveHeroItem(realIdx, delta);
+                                    }}
+                                    onConfigure={() =>
+                                        setEditingWidget({
+                                            sectionId: HERO_SECTION_ID,
+                                            widget: item.widget,
+                                        })
+                                    }
+                                    onToggleHidden={() => toggleHeroItemHidden(item.widget.id)}
+                                />
+                            ))}
+                        </div>
+                        <DragOverlay dropAnimation={WORKSPACE_DROP_ANIMATION}>
+                            {(source) => {
+                                const found = heroItems.find((h) => h.widget.id === String(source.id));
+                                const w = found?.widget;
+                                const meta = w ? getWidgetMeta(w.widget_type) : null;
+                                const Icon = meta?.icon ?? GripVertical;
+                                return (
+                                    <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)]/96 px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
+                                        <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                        <Icon className="h-4 w-4 text-[var(--accent)]" />
+                                        <span>{w?.title || meta?.name || "Header Widget"}</span>
+                                        {w && (
+                                            <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)]">
+                                                {w.col_span}/12
+                                            </span>
                                         )}
                                     </div>
-
-                                    {editMode ? (
-                                        <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 p-0.5 shadow-sm backdrop-blur-md">
-                                            <button
-                                                type="button"
-                                                disabled={idx === 0}
-                                                onClick={() => moveHeroItem(idx, -1)}
-                                                title="Move left"
-                                                aria-label="Move hero widget left"
-                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                                            >
-                                                <ArrowLeft className="h-3 w-3" />
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={idx === heroItems.length - 1}
-                                                onClick={() => moveHeroItem(idx, 1)}
-                                                title="Move right"
-                                                aria-label="Move hero widget right"
-                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                                            >
-                                                <ArrowRight className="h-3 w-3" />
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    setEditingWidget({
-                                                        sectionId: HERO_SECTION_ID,
-                                                        widget: w,
-                                                    })
-                                                }
-                                                title="Customize widget"
-                                                aria-label={`Customize ${w.title || w.widget_type}`}
-                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                                            >
-                                                <SlidersHorizontal className="h-3 w-3" />
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => toggleHeroItemHidden(w.id)}
-                                                title="Hide widget"
-                                                aria-label={`Hide ${w.title || w.widget_type}`}
-                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)]"
-                                            >
-                                                <EyeOff className="h-3 w-3" />
-                                            </button>
-                                        </div>
-                                    ) : (
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                setEditingWidget({
-                                                    sectionId: HERO_SECTION_ID,
-                                                    widget: w,
-                                                })
-                                            }
-                                            title="Customize widget"
-                                            aria-label={`Customize ${w.title || w.widget_type}`}
-                                            className="absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] group-hover:opacity-100"
-                                        >
-                                            <SlidersHorizontal className="h-3.5 w-3.5" />
-                                        </button>
-                                    )}
-                                </div>
-                            );
-                        })}
-                    </div>
+                                );
+                            }}
+                        </DragOverlay>
+                    </DragDropProvider>
                 )}
 
                 {editMode && hiddenHeroItems.length > 0 && (
@@ -1575,13 +1708,19 @@ export function WorkspacePage() {
                         const widget = activeWorkspace.sections
                             .flatMap((s) => s.widgets)
                             .find((w) => w.id === String(source.id));
-                        const title = widget
-                            ? widget.title || getWidgetMeta(widget.widget_type).name
-                            : "Widget";
+                        const meta = widget ? getWidgetMeta(widget.widget_type) : null;
+                        const Icon = meta?.icon ?? GripVertical;
+                        const title = widget ? widget.title || meta?.name || "Widget" : "Widget";
                         return (
-                            <div className="pointer-events-none inline-flex items-center gap-2 rounded-xl border border-[var(--accent)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text-primary)] shadow-[var(--shadow-md)]">
+                            <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)]/96 px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
                                 <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <Icon className="h-4 w-4 text-[var(--accent)]" />
                                 <span>{title}</span>
+                                {widget && (
+                                    <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)]">
+                                        {widget.col_span}/12
+                                    </span>
+                                )}
                             </div>
                         );
                     }}
