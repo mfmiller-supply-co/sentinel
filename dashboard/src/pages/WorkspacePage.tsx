@@ -160,6 +160,15 @@ function colSpanClass(span: number): string {
     return "col-span-12 sm:col-span-6 xl:col-span-3";
 }
 
+function heroColSpanClass(span: number, widgetType?: string): string {
+    const mobileBase = widgetType === "workspace_brand" ? "col-span-12" : "col-span-6";
+    if (span >= 12) return "col-span-12";
+    if (span >= 8) return "col-span-12 sm:col-span-8";
+    if (span >= 6) return "col-span-12 sm:col-span-6";
+    if (span >= 4) return `${mobileBase} sm:col-span-4`;
+    return `${mobileBase} sm:col-span-3`;
+}
+
 function SortableWidgetCard({
     widget,
     index,
@@ -318,7 +327,6 @@ export function WorkspacePage() {
         widget: WidgetInstance;
     } | null>(null);
     const [sceneBusy, setSceneBusy] = useState<string | null>(null);
-    const [nowDate, setNowDate] = useState(() => new Date());
     const { data: discoveredDevices = [] } = useQuery(sentinelQueries.discoveredDevices());
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
@@ -341,11 +349,6 @@ export function WorkspacePage() {
     const newLanDevices = discoveredDevices.filter(
         (d) => !d.already_configured && d.setup_flow !== "info_only",
     );
-
-    useEffect(() => {
-        const id = window.setInterval(() => setNowDate(new Date()), 60_000);
-        return () => window.clearInterval(id);
-    }, []);
 
     const addAppMutation = useMutation({
         mutationFn: api.upsertLauncherApp,
@@ -578,13 +581,6 @@ export function WorkspacePage() {
         sectionWidgetMap[sec.id] = sec.widgets;
     }
 
-    const hour = nowDate.getHours();
-    const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-    const dateLabel = nowDate.toLocaleDateString([], {
-        weekday: "long",
-        month: "long",
-        day: "numeric",
-    });
     const showWorkspaceTabs = workspaces.length > 1 || editMode;
 
     const heroPrefMap: Record<string, HeroWidgetItem[]> =
@@ -770,9 +766,32 @@ export function WorkspacePage() {
             {!editMode ? (
                 <>
                     <div className="flex items-center justify-between gap-2 md:hidden">
-                        <div className="min-w-0 truncate text-[13.5px] font-medium text-[var(--text-secondary)]">
-                            {greeting} · {dateLabel}
-                        </div>
+                        {workspaces.length > 1 ? (
+                            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+                                {workspaces.map((ws) => {
+                                    const active = ws.id === activeWorkspace.id;
+                                    return (
+                                        <button
+                                            key={ws.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setDraftWorkspace(null);
+                                                void navigate({ to: "/", search: { ws: ws.slug } });
+                                            }}
+                                            className={`h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[12px] font-medium transition-colors ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                            }`}
+                                        >
+                                            {ws.name}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <div className="min-w-0 flex-1" />
+                        )}
                         <button
                             type="button"
                             onClick={() => setEditMode(true)}
@@ -783,31 +802,6 @@ export function WorkspacePage() {
                             <span>Edit</span>
                         </button>
                     </div>
-
-                    {workspaces.length > 1 && (
-                        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5 md:hidden">
-                            {workspaces.map((ws) => {
-                                const active = ws.id === activeWorkspace.id;
-                                return (
-                                    <button
-                                        key={ws.id}
-                                        type="button"
-                                        onClick={() => {
-                                            setDraftWorkspace(null);
-                                            void navigate({ to: "/", search: { ws: ws.slug } });
-                                        }}
-                                        className={`h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[12px] font-medium transition-colors ${
-                                            active
-                                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                                        }`}
-                                    >
-                                        {ws.name}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
                 </>
             ) : (
                 <div className="sentinel-surface-card space-y-2 rounded-2xl border-[var(--accent)]/35 p-2.5 md:hidden">
@@ -909,9 +903,9 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {/* Calm Architectural Header: Workspace Tabs + Actions + Customizable Hero Widget Trio */}
-            <div className="hidden space-y-3 md:block">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Calm Architectural Header: Desktop Workspace Tabs/Actions + All-Viewport Customizable Hero Widget Trio */}
+            <div className="space-y-2.5 md:space-y-3">
+                <div className="hidden flex-wrap items-center justify-between gap-3 md:flex">
                     {showWorkspaceTabs ? (
                         <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto py-0.5 [scrollbar-width:none]">
                             {workspaces.map((ws) => {
@@ -1025,22 +1019,25 @@ export function WorkspacePage() {
 
                 {/* Customizable Top Hero Widget Row: Workspace Brand + Flip Calendar + Weather */}
                 {visibleHeroItems.length > 0 && (
-                    <div
-                        className={`grid gap-3 ${
-                            visibleHeroItems.length === 1
-                                ? "grid-cols-1"
-                                : visibleHeroItems.length === 2
-                                  ? "grid-cols-2"
-                                  : "grid-cols-3"
-                        }`}
-                    >
+                    <div className="grid grid-cols-12 gap-2 sm:gap-2.5 md:gap-3">
                         {heroItems.map((item, idx) => {
                             if (item.hidden) return null;
                             const w = item.widget;
+                            const isCompact = w.presentation === "compact";
+                            const isExpanded = w.presentation === "expanded";
                             return (
                                 <div
                                     key={w.id}
-                                    className={`sentinel-surface-card group relative flex min-h-[82px] min-w-0 items-center overflow-hidden rounded-2xl px-4 py-3 transition ${
+                                    className={`sentinel-surface-card group relative flex min-w-0 items-center overflow-hidden rounded-2xl transition ${heroColSpanClass(
+                                        w.col_span,
+                                        w.widget_type,
+                                    )} ${
+                                        isCompact
+                                            ? "min-h-[62px] px-2.5 py-2 sm:min-h-[68px] sm:px-3"
+                                            : isExpanded
+                                              ? "min-h-[78px] px-3.5 py-3 sm:min-h-[92px] sm:px-5 sm:py-4"
+                                              : "min-h-[70px] px-3 py-2.5 sm:min-h-[82px] sm:px-4 sm:py-3"
+                                    } ${
                                         editMode
                                             ? "border-[var(--accent)]/45 ring-1 ring-[var(--accent)]/25"
                                             : "hover:border-[var(--border-strong)]"
@@ -1051,10 +1048,13 @@ export function WorkspacePage() {
                                             <WorkspaceBrandWidget
                                                 widget={w}
                                                 fallbackName={activeWorkspace.name}
-                                                compact
+                                                compact={isCompact || w.col_span <= 4}
                                             />
                                         ) : w.widget_type === "flip_calendar" ? (
-                                            <FlipCalendarWidget widget={w} compact />
+                                            <FlipCalendarWidget
+                                                widget={w}
+                                                compact={isCompact || w.col_span <= 4}
+                                            />
                                         ) : (
                                             <HeroWeatherCard widget={w} />
                                         )}

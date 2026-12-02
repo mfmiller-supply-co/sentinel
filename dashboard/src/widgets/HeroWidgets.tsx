@@ -269,15 +269,26 @@ export function HeroWeatherCard({ widget }: { widget: WidgetInstance }) {
     const CondIcon = cond.Icon;
     const today = data.daily[0];
     const showDetails = widget.config.show_details !== false;
+    const isCompact = widget.presentation === "compact";
+    const isExpanded = widget.presentation === "expanded";
+    const windUnit = location.unit === "C" ? "km/h" : "mph";
 
     return (
-        <div className="flex min-w-0 items-center gap-3">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)]">
-                <CondIcon className="h-6 w-6" />
+        <div className={`flex min-w-0 items-center ${isCompact ? "gap-2.5" : "gap-3"}`}>
+            <span
+                className={`flex shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] ${
+                    isCompact ? "h-10 w-10" : isExpanded ? "h-13 w-13" : "h-12 w-12"
+                }`}
+            >
+                <CondIcon className={isCompact ? "h-5 w-5" : "h-6 w-6"} />
             </span>
             <div className="min-w-0 flex-1 leading-tight">
                 <div className="flex items-baseline gap-1.5">
-                    <span className="font-mono text-[20px] font-semibold tabular-nums text-[var(--text-primary)]">
+                    <span
+                        className={`font-mono font-semibold tabular-nums text-[var(--text-primary)] ${
+                            isCompact ? "text-[18px]" : isExpanded ? "text-[23px]" : "text-[20px]"
+                        }`}
+                    >
                         {data.current.temperature}°{location.unit}
                     </span>
                     <span className="truncate text-[12.5px] font-medium text-[var(--text-secondary)]">
@@ -288,6 +299,9 @@ export function HeroWeatherCard({ widget }: { widget: WidgetInstance }) {
                     <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
                         {location.label}
                         {today ? ` · H ${today.max}° L ${today.min}°` : ""}
+                        {isExpanded
+                            ? ` · Feels ${data.current.apparentTemperature}° · ${data.current.windSpeed} ${windUnit}`
+                            : ""}
                     </div>
                 )}
             </div>
