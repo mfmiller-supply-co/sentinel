@@ -23,6 +23,7 @@ import { Badge, Button, MetricStrip, ModalDialog, Section, formatBytes } from ".
 import { GuestPortalAdminCard } from "../components/GuestPortalAdminCard";
 import { HouseholdPresenceCard } from "../components/HouseholdPresenceCard";
 import { HouseholdUsersCard } from "../components/HouseholdUsersCard";
+import { LinkedDevicesPanel } from "../components/LinkedDevicesPanel";
 import { OnboardingWizard } from "../components/OnboardingWizard";
 import { PwaAppCard } from "../components/PwaManager";
 import { RolesManagerCard } from "../components/RolesManagerCard";
@@ -243,6 +244,7 @@ export function SystemPage() {
 
             {activeTab === "household" && (
                 <div className="space-y-5">
+                    <LinkedDevicesPanel showHouseholdToggle />
                     <HouseholdUsersCard />
                     <HouseholdPresenceCard />
                     <section className="sentinel-surface-card overflow-hidden rounded-2xl">

@@ -305,8 +305,70 @@ export interface NasManualsSyncResult {
 }
 export type ApiErrorEnvelope = components["schemas"]["ApiErrorEnvelope"];
 export type SubscriptionFilter = components["schemas"]["SubscriptionFilter"];
-export type WsClientMessage = components["schemas"]["WsClientMessage"];
-export type WsServerMessage = components["schemas"]["WsServerMessage"];
+export interface DevicePresenceWsMessage {
+    type: "device_presence";
+    device_id: string;
+    device_name: string;
+    device_kind: string;
+    platform?: string | null;
+    browser?: string | null;
+    is_pwa: boolean;
+    current_route: string;
+    visibility: "visible" | "hidden";
+    kiosk_mode?: boolean;
+}
+export interface DeviceCommandWsMessage {
+    type: "device_command";
+    target_device_id: string;
+    action: string;
+    payload: Record<string, unknown>;
+    from_device_name?: string | null;
+    timestamp: string;
+}
+export type WsClientMessage = components["schemas"]["WsClientMessage"] | DevicePresenceWsMessage;
+export type WsServerMessage = components["schemas"]["WsServerMessage"] | DeviceCommandWsMessage;
+
+export interface LinkedDeviceSummary {
+    id: string;
+    user_id: string;
+    user_label: string;
+    device_name: string;
+    device_kind: string;
+    platform?: string | null;
+    browser?: string | null;
+    is_pwa: boolean;
+    last_ip?: string | null;
+    push_muted: boolean;
+    default_route?: string | null;
+    online: boolean;
+    visibility?: "visible" | "hidden" | string | null;
+    current_route?: string | null;
+    kiosk_mode: boolean;
+    active_connections: number;
+    connected_at?: string | null;
+    last_seen_at: string;
+    created_at: string;
+}
+
+export interface UpdateLinkedDeviceRequest {
+    device_name?: string;
+    device_kind?: string;
+    push_muted?: boolean;
+    default_route?: string;
+}
+
+export interface SendDeviceCommandRequest {
+    action: "navigate" | "wall_mode" | "reload" | "ping";
+    path?: string;
+    enabled?: boolean;
+    from_device_name?: string;
+}
+
+export interface SendDeviceCommandResponse {
+    device_id: string;
+    action: string;
+    delivered_live: boolean;
+}
 
 // ── Personal Workspace, Launcher, Theme Engine & RSS Types ───────────────────
 
@@ -615,6 +677,31 @@ export const api = {
             method: "POST",
             body: JSON.stringify(payload),
         }),
+
+    listLinkedDevices: (scope: "mine" | "household" = "mine") =>
+        apiFetch<LinkedDeviceSummary[]>(
+            scope === "household" ? "/api/v1/auth/devices?scope=household" : "/api/v1/auth/devices",
+        ),
+    updateLinkedDevice: (deviceId: string, payload: UpdateLinkedDeviceRequest) =>
+        apiFetch<LinkedDeviceSummary>(`/api/v1/auth/devices/${encodeURIComponent(deviceId)}`, {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+        }),
+    sendLinkedDeviceCommand: (deviceId: string, payload: SendDeviceCommandRequest) =>
+        apiFetch<SendDeviceCommandResponse>(`/api/v1/auth/devices/${encodeURIComponent(deviceId)}/command`, {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    revokeLinkedDevice: (deviceId: string) =>
+        apiFetch<{ device_id: string; revoked: boolean }>(
+            `/api/v1/auth/devices/${encodeURIComponent(deviceId)}/revoke`,
+            { method: "POST" },
+        ),
+    deleteLinkedDevice: (deviceId: string) =>
+        apiFetch<{ device_id: string; deleted: boolean }>(
+            `/api/v1/auth/devices/${encodeURIComponent(deviceId)}`,
+            { method: "DELETE" },
+        ),
 
     listResources: () => apiFetch<Resource[]>("/api/v1/resources"),
     getResource: (id: string) => apiFetch<Resource>(`/api/v1/resources/${encodeURIComponent(id)}`),

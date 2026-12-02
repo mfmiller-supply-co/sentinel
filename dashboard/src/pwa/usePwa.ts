@@ -324,6 +324,11 @@ export function initPwa(): void {
     // Listen for live doorbell rings dispatched by wsClient
     window.addEventListener("sentinel:doorbell-ring", (event) => {
         if (!snapshot.doorbellAlertsEnabled) return;
+        try {
+            if (window.localStorage.getItem("sentinel.device.push_muted") === "1") return;
+        } catch {
+            // ignore storage errors
+        }
         const custom = event as CustomEvent<{
             payload?: { name?: string; camera_name?: string; resource_name?: string };
         }>;

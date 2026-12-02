@@ -20,8 +20,8 @@ use crate::pool::{Database, StorageError, StorageResult};
 use crate::schema::{
     access_tokens, admin_users, audit_records, automation_runs, automations, command_executions,
     domain_events, homekit_bridge_state, homekit_pairings, homekit_published_accessories,
-    integrations, push_subscriptions, relationships, resources, roles, sessions, spaces,
-    user_passkeys, user_preferences,
+    integrations, linked_devices, push_subscriptions, relationships, resources, roles, sessions,
+    spaces, user_passkeys, user_preferences,
 };
 
 fn parse_dt(s: &str) -> DateTime<Utc> {
@@ -135,6 +135,48 @@ pub struct UserPasskeyRecord {
     pub transports: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkedDeviceRecord {
+    pub id: String,
+    pub user_id: ActorId,
+    pub device_name: String,
+    pub device_kind: String,
+    pub platform: Option<String>,
+    pub browser: Option<String>,
+    pub is_pwa: bool,
+    pub user_agent: Option<String>,
+    pub last_ip: Option<String>,
+    pub session_token_hash: Option<String>,
+    pub push_muted: bool,
+    pub default_route: Option<String>,
+    pub revoked: bool,
+    pub last_seen_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertLinkedDeviceRecord {
+    pub id: String,
+    pub user_id: ActorId,
+    pub device_name: String,
+    pub device_kind: String,
+    pub platform: Option<String>,
+    pub browser: Option<String>,
+    pub is_pwa: bool,
+    pub user_agent: Option<String>,
+    pub last_ip: Option<String>,
+    pub session_token_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateLinkedDevicePatch {
+    pub device_name: Option<String>,
+    pub device_kind: Option<String>,
+    pub push_muted: Option<bool>,
+    pub default_route: Option<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -2085,6 +2127,412 @@ impl Store {
                     user_passkeys::table.filter(user_passkeys::credential_id.eq(&credential_id)),
                 )
                 .execute(conn)?;
+                Ok(())
+            })
+            .await
+    }
+
+    // ── Linked Client Devices ────────────────────────────────────────────────
+
+    pub async fn upsert_linked_device(
+        &self,
+        input: UpsertLinkedDeviceRecord,
+    ) -> StorageResult<LinkedDeviceRecord> {
+        let now = Utc::now();
+        let now_str = fmt_dt(now);
+        let uid = input.user_id.to_string();
+        let is_pwa_i = i32::from(input.is_pwa);
+        self.db
+            .run(move |conn| {
+                type DevRow = (
+                    String,
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    i32,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    i32,
+                    Option<String>,
+                    i32,
+                    String,
+                    String,
+                    String,
+                );
+                let existing: Option<DevRow> = linked_devices::table
+                    .filter(linked_devices::id.eq(&input.id))
+                    .select((
+                        linked_devices::id,
+                        linked_devices::user_id,
+                        linked_devices::device_name,
+                        linked_devices::device_kind,
+                        linked_devices::platform,
+                        linked_devices::browser,
+                        linked_devices::is_pwa,
+                        linked_devices::user_agent,
+                        linked_devices::last_ip,
+                        linked_devices::session_token_hash,
+                        linked_devices::push_muted,
+                        linked_devices::default_route,
+                        linked_devices::revoked,
+                        linked_devices::last_seen_at,
+                        linked_devices::created_at,
+                        linked_devices::updated_at,
+                    ))
+                    .first(conn)
+                    .optional()?;
+
+                if let Some(row) = existing {
+                    let same_user = row.1 == uid;
+                    let was_revoked = row.12 != 0;
+                    let same_session = input.session_token_hash.is_some()
+                        && row.9.as_deref() == input.session_token_hash.as_deref();
+
+                    if same_user && was_revoked && same_session {
+                        return Ok(LinkedDeviceRecord {
+                            id: row.0,
+                            user_id: row.1.parse().unwrap_or_default(),
+                            device_name: row.2,
+                            device_kind: row.3,
+                            platform: row.4,
+                            browser: row.5,
+                            is_pwa: row.6 != 0,
+                            user_agent: row.7,
+                            last_ip: row.8,
+                            session_token_hash: row.9,
+                            push_muted: row.10 != 0,
+                            default_route: row.11,
+                            revoked: true,
+                            last_seen_at: parse_dt(&row.13),
+                            created_at: parse_dt(&row.14),
+                            updated_at: parse_dt(&row.15),
+                        });
+                    }
+
+                    let final_name = if same_user && !row.2.trim().is_empty() {
+                        row.2
+                    } else {
+                        input.device_name.clone()
+                    };
+                    let final_kind = if same_user && !row.3.trim().is_empty() {
+                        row.3
+                    } else {
+                        input.device_kind.clone()
+                    };
+                    let final_push_muted = if same_user { row.10 != 0 } else { false };
+                    let final_default_route = if same_user { row.11 } else { None };
+                    let final_session_hash = input.session_token_hash.or(row.9);
+
+                    diesel::update(linked_devices::table.filter(linked_devices::id.eq(&input.id)))
+                        .set((
+                            linked_devices::user_id.eq(&uid),
+                            linked_devices::device_name.eq(&final_name),
+                            linked_devices::device_kind.eq(&final_kind),
+                            linked_devices::platform.eq(&input.platform),
+                            linked_devices::browser.eq(&input.browser),
+                            linked_devices::is_pwa.eq(is_pwa_i),
+                            linked_devices::user_agent.eq(&input.user_agent),
+                            linked_devices::last_ip.eq(&input.last_ip),
+                            linked_devices::session_token_hash.eq(&final_session_hash),
+                            linked_devices::push_muted.eq(i32::from(final_push_muted)),
+                            linked_devices::default_route.eq(&final_default_route),
+                            linked_devices::revoked.eq(0),
+                            linked_devices::last_seen_at.eq(&now_str),
+                            linked_devices::updated_at.eq(&now_str),
+                        ))
+                        .execute(conn)?;
+
+                    Ok(LinkedDeviceRecord {
+                        id: input.id,
+                        user_id: input.user_id,
+                        device_name: final_name,
+                        device_kind: final_kind,
+                        platform: input.platform,
+                        browser: input.browser,
+                        is_pwa: input.is_pwa,
+                        user_agent: input.user_agent,
+                        last_ip: input.last_ip,
+                        session_token_hash: final_session_hash,
+                        push_muted: final_push_muted,
+                        default_route: final_default_route,
+                        revoked: false,
+                        last_seen_at: now,
+                        created_at: parse_dt(&row.14),
+                        updated_at: now,
+                    })
+                } else {
+                    diesel::insert_into(linked_devices::table)
+                        .values((
+                            linked_devices::id.eq(&input.id),
+                            linked_devices::user_id.eq(&uid),
+                            linked_devices::device_name.eq(&input.device_name),
+                            linked_devices::device_kind.eq(&input.device_kind),
+                            linked_devices::platform.eq(&input.platform),
+                            linked_devices::browser.eq(&input.browser),
+                            linked_devices::is_pwa.eq(is_pwa_i),
+                            linked_devices::user_agent.eq(&input.user_agent),
+                            linked_devices::last_ip.eq(&input.last_ip),
+                            linked_devices::session_token_hash.eq(&input.session_token_hash),
+                            linked_devices::push_muted.eq(0),
+                            linked_devices::default_route.eq::<Option<String>>(None),
+                            linked_devices::revoked.eq(0),
+                            linked_devices::last_seen_at.eq(&now_str),
+                            linked_devices::created_at.eq(&now_str),
+                            linked_devices::updated_at.eq(&now_str),
+                        ))
+                        .execute(conn)?;
+
+                    Ok(LinkedDeviceRecord {
+                        id: input.id,
+                        user_id: input.user_id,
+                        device_name: input.device_name,
+                        device_kind: input.device_kind,
+                        platform: input.platform,
+                        browser: input.browser,
+                        is_pwa: input.is_pwa,
+                        user_agent: input.user_agent,
+                        last_ip: input.last_ip,
+                        session_token_hash: input.session_token_hash,
+                        push_muted: false,
+                        default_route: None,
+                        revoked: false,
+                        last_seen_at: now,
+                        created_at: now,
+                        updated_at: now,
+                    })
+                }
+            })
+            .await
+    }
+
+    pub async fn list_linked_devices(
+        &self,
+        user_id: Option<ActorId>,
+    ) -> StorageResult<Vec<LinkedDeviceRecord>> {
+        let uid_filter = user_id.map(|id| id.to_string());
+        self.db
+            .run(move |conn| {
+                type DevRow = (
+                    String,
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    i32,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    i32,
+                    Option<String>,
+                    i32,
+                    String,
+                    String,
+                    String,
+                );
+                let mut query = linked_devices::table.into_boxed();
+                if let Some(uid) = uid_filter {
+                    query = query.filter(linked_devices::user_id.eq(uid));
+                }
+                let rows: Vec<DevRow> = query
+                    .filter(linked_devices::revoked.eq(0))
+                    .order(linked_devices::last_seen_at.desc())
+                    .select((
+                        linked_devices::id,
+                        linked_devices::user_id,
+                        linked_devices::device_name,
+                        linked_devices::device_kind,
+                        linked_devices::platform,
+                        linked_devices::browser,
+                        linked_devices::is_pwa,
+                        linked_devices::user_agent,
+                        linked_devices::last_ip,
+                        linked_devices::session_token_hash,
+                        linked_devices::push_muted,
+                        linked_devices::default_route,
+                        linked_devices::revoked,
+                        linked_devices::last_seen_at,
+                        linked_devices::created_at,
+                        linked_devices::updated_at,
+                    ))
+                    .load(conn)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| LinkedDeviceRecord {
+                        id: r.0,
+                        user_id: r.1.parse().unwrap_or_default(),
+                        device_name: r.2,
+                        device_kind: r.3,
+                        platform: r.4,
+                        browser: r.5,
+                        is_pwa: r.6 != 0,
+                        user_agent: r.7,
+                        last_ip: r.8,
+                        session_token_hash: r.9,
+                        push_muted: r.10 != 0,
+                        default_route: r.11,
+                        revoked: r.12 != 0,
+                        last_seen_at: parse_dt(&r.13),
+                        created_at: parse_dt(&r.14),
+                        updated_at: parse_dt(&r.15),
+                    })
+                    .collect())
+            })
+            .await
+    }
+
+    pub async fn find_linked_device(
+        &self,
+        device_id: String,
+    ) -> StorageResult<Option<LinkedDeviceRecord>> {
+        self.db
+            .run(move |conn| {
+                type DevRow = (
+                    String,
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    i32,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    i32,
+                    Option<String>,
+                    i32,
+                    String,
+                    String,
+                    String,
+                );
+                let row: Option<DevRow> = linked_devices::table
+                    .filter(linked_devices::id.eq(&device_id))
+                    .select((
+                        linked_devices::id,
+                        linked_devices::user_id,
+                        linked_devices::device_name,
+                        linked_devices::device_kind,
+                        linked_devices::platform,
+                        linked_devices::browser,
+                        linked_devices::is_pwa,
+                        linked_devices::user_agent,
+                        linked_devices::last_ip,
+                        linked_devices::session_token_hash,
+                        linked_devices::push_muted,
+                        linked_devices::default_route,
+                        linked_devices::revoked,
+                        linked_devices::last_seen_at,
+                        linked_devices::created_at,
+                        linked_devices::updated_at,
+                    ))
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(|r| LinkedDeviceRecord {
+                    id: r.0,
+                    user_id: r.1.parse().unwrap_or_default(),
+                    device_name: r.2,
+                    device_kind: r.3,
+                    platform: r.4,
+                    browser: r.5,
+                    is_pwa: r.6 != 0,
+                    user_agent: r.7,
+                    last_ip: r.8,
+                    session_token_hash: r.9,
+                    push_muted: r.10 != 0,
+                    default_route: r.11,
+                    revoked: r.12 != 0,
+                    last_seen_at: parse_dt(&r.13),
+                    created_at: parse_dt(&r.14),
+                    updated_at: parse_dt(&r.15),
+                }))
+            })
+            .await
+    }
+
+    pub async fn update_linked_device(
+        &self,
+        device_id: String,
+        patch: UpdateLinkedDevicePatch,
+    ) -> StorageResult<Option<LinkedDeviceRecord>> {
+        let now_str = fmt_dt(Utc::now());
+        let id_c = device_id.clone();
+        self.db
+            .run(move |conn| {
+                let Some(existing) = linked_devices::table
+                    .filter(linked_devices::id.eq(&id_c))
+                    .select((
+                        linked_devices::device_name,
+                        linked_devices::device_kind,
+                        linked_devices::push_muted,
+                        linked_devices::default_route,
+                    ))
+                    .first::<(String, String, i32, Option<String>)>(conn)
+                    .optional()?
+                else {
+                    return Ok(());
+                };
+
+                let next_name = patch.device_name.unwrap_or(existing.0);
+                let next_kind = patch.device_kind.unwrap_or(existing.1);
+                let next_muted = patch.push_muted.map_or(existing.2, i32::from);
+                let next_route = match patch.default_route {
+                    Some(v) => v,
+                    None => existing.3,
+                };
+
+                diesel::update(linked_devices::table.filter(linked_devices::id.eq(&id_c)))
+                    .set((
+                        linked_devices::device_name.eq(&next_name),
+                        linked_devices::device_kind.eq(&next_kind),
+                        linked_devices::push_muted.eq(next_muted),
+                        linked_devices::default_route.eq(&next_route),
+                        linked_devices::updated_at.eq(&now_str),
+                    ))
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await?;
+        self.find_linked_device(device_id).await
+    }
+
+    pub async fn touch_linked_device_seen(&self, device_id: String) -> StorageResult<()> {
+        let now_str = fmt_dt(Utc::now());
+        self.db
+            .run(move |conn| {
+                diesel::update(linked_devices::table.filter(linked_devices::id.eq(&device_id)))
+                    .set((
+                        linked_devices::last_seen_at.eq(&now_str),
+                        linked_devices::updated_at.eq(&now_str),
+                    ))
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn revoke_linked_device(&self, device_id: String) -> StorageResult<()> {
+        let now_str = fmt_dt(Utc::now());
+        self.db
+            .run(move |conn| {
+                diesel::update(linked_devices::table.filter(linked_devices::id.eq(&device_id)))
+                    .set((
+                        linked_devices::revoked.eq(1),
+                        linked_devices::updated_at.eq(&now_str),
+                    ))
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn delete_linked_device(&self, device_id: String) -> StorageResult<()> {
+        self.db
+            .run(move |conn| {
+                diesel::delete(linked_devices::table.filter(linked_devices::id.eq(&device_id)))
+                    .execute(conn)?;
                 Ok(())
             })
             .await

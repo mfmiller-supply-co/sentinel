@@ -1,3 +1,4 @@
+pub mod devices_service;
 pub mod house_api;
 pub mod house_files;
 pub mod launcher_api;
@@ -6,6 +7,11 @@ pub mod nas_backup;
 pub mod pwa_service;
 pub mod runtime_state;
 pub mod service;
+
+pub use devices_service::{
+    DevicePresenceInput, SendDeviceCommandRequest, SendDeviceCommandResponse,
+    UpdateLinkedDeviceRequest, hash_session_token,
+};
 
 pub use house_api::{
     CompleteMaintenanceTaskInput, CompleteMaintenanceTaskResult, CreateHouseCircuitInput,
@@ -24,7 +30,9 @@ pub use pwa_service::{
     PasskeySummary, PushDispatchReport, PushNotificationPayload, PushSubscriptionSummary,
     StartPasskeyLoginRequest, SubscribePushRequest, VapidPublicKeyResponse,
 };
-pub use runtime_state::{RuntimeHub, RuntimeSignal};
+pub use runtime_state::{
+    AggregatedLiveDevice, LiveDeviceSession, RuntimeHub, RuntimeSignal, TargetedDeviceCommand,
+};
 pub use sentinel_integrations::CameraTimelineEvent;
 pub use service::{
     AppService, AuthSessionInfo, CreatedToken, DatabaseHealthSummary, EventBus, RoleSummary,

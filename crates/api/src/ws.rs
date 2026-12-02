@@ -14,7 +14,7 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
-use sentinel_application::{AppService, RuntimeSignal};
+use sentinel_application::{AppService, DevicePresenceInput, RuntimeSignal};
 use sentinel_core::{
     ActorContext, DomainError, RelationshipKind, Resource, ResourceId, SubscriptionFilter,
     WsClientMessage, WsServerMessage,
@@ -22,13 +22,27 @@ use sentinel_core::{
 
 const CLIENT_QUEUE_CAPACITY: usize = 128;
 
+#[derive(Debug, Clone, Default)]
+pub struct WsClientMeta {
+    pub client_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub session_token_hash: Option<String>,
+}
+
 enum OutboundFrame {
     Json(Box<WsServerMessage>),
     Ping,
 }
 
-pub async fn handle_ws_session(socket: WebSocket, app: AppService, actor: ActorContext) {
+pub async fn handle_ws_session(
+    socket: WebSocket,
+    app: AppService,
+    actor: ActorContext,
+    meta: WsClientMeta,
+) {
     app.runtime().ws_connected();
+    let connection_id = uuid::Uuid::new_v4().to_string();
+    let mut registered_device_id: Option<String> = None;
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<OutboundFrame>(CLIENT_QUEUE_CAPACITY);
 
@@ -73,6 +87,7 @@ pub async fn handle_ws_session(socket: WebSocket, app: AppService, actor: ActorC
 
     let mut subscriptions: HashMap<String, SubscriptionFilter> = HashMap::new();
     let mut sig_rx = app.runtime().subscribe_signals();
+    let mut device_cmd_rx = app.runtime().subscribe_device_commands();
     let mut health_tick = tokio::time::interval(Duration::from_secs(5));
     health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     health_tick.tick().await;
@@ -97,15 +112,22 @@ pub async fn handle_ws_session(socket: WebSocket, app: AppService, actor: ActorC
                     Message::Text(text) => {
                         match serde_json::from_str::<WsClientMessage>(&text) {
                             Ok(client_msg) => {
-                                handle_client_message(
+                                let should_close = handle_client_message(
                                     client_msg,
                                     &app,
                                     &actor,
+                                    &meta,
+                                    &connection_id,
+                                    &mut registered_device_id,
                                     &out_tx,
                                     &mut subscriptions,
                                     &mut resource_cache,
                                 )
                                 .await;
+                                if should_close {
+                                    tokio::time::sleep(Duration::from_millis(60)).await;
+                                    break;
+                                }
                             }
                             Err(err) => {
                                 enqueue_nonblocking(
@@ -126,6 +148,34 @@ pub async fn handle_ws_session(socket: WebSocket, app: AppService, actor: ActorC
                     Message::Ping(_) | Message::Pong(_) => {}
                     Message::Close(_) => break,
                     _ => {}
+                }
+            }
+            cmd = device_cmd_rx.recv() => {
+                match cmd {
+                    Ok(dc) => {
+                        if registered_device_id.as_deref() == Some(dc.target_device_id.as_str())
+                            && dc.user_id == actor.actor_id
+                        {
+                            let is_revoke = dc.action == "revoke";
+                            enqueue_nonblocking(
+                                &out_tx,
+                                app.runtime(),
+                                WsServerMessage::DeviceCommand {
+                                    target_device_id: dc.target_device_id,
+                                    action: dc.action,
+                                    payload: dc.payload,
+                                    from_device_name: dc.from_device_name,
+                                    timestamp: dc.timestamp,
+                                },
+                            );
+                            if is_revoke {
+                                tokio::time::sleep(Duration::from_millis(80)).await;
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             signal = sig_rx.recv() => {
@@ -189,17 +239,22 @@ pub async fn handle_ws_session(socket: WebSocket, app: AppService, actor: ActorC
     if !writer_task.is_finished() {
         let _ = writer_task.await;
     }
+    app.disconnect_device_connection(&connection_id).await;
     app.runtime().ws_disconnected(remaining_subs);
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_client_message(
     msg: WsClientMessage,
     app: &AppService,
     actor: &ActorContext,
+    meta: &WsClientMeta,
+    connection_id: &str,
+    registered_device_id: &mut Option<String>,
     out_tx: &mpsc::Sender<OutboundFrame>,
     subscriptions: &mut HashMap<String, SubscriptionFilter>,
     resource_cache: &mut ResourceFilterIndex,
-) {
+) -> bool {
     match msg {
         WsClientMessage::Ping { ts } => {
             enqueue_nonblocking(
@@ -324,7 +379,62 @@ async fn handle_client_message(
                 enqueue_domain_error(out_tx, app.runtime(), Some(request_id), err);
             }
         }
+        WsClientMessage::DevicePresence {
+            device_id,
+            device_name,
+            device_kind,
+            platform,
+            browser,
+            is_pwa,
+            current_route,
+            visibility,
+            kiosk_mode,
+        } => {
+            match app
+                .record_device_presence(
+                    actor,
+                    DevicePresenceInput {
+                        connection_id: connection_id.to_string(),
+                        device_id,
+                        device_name,
+                        device_kind,
+                        platform,
+                        browser,
+                        is_pwa,
+                        current_route,
+                        visibility,
+                        kiosk_mode,
+                        user_agent: meta.user_agent.clone(),
+                        client_ip: meta.client_ip.clone(),
+                        session_token_hash: meta.session_token_hash.clone(),
+                    },
+                )
+                .await
+            {
+                Ok(rec) => {
+                    if rec.revoked {
+                        enqueue_nonblocking(
+                            out_tx,
+                            app.runtime(),
+                            WsServerMessage::DeviceCommand {
+                                target_device_id: rec.id,
+                                action: "revoke".to_string(),
+                                payload: serde_json::json!({ "reason": "Device access revoked" }),
+                                from_device_name: None,
+                                timestamp: Utc::now(),
+                            },
+                        );
+                        return true;
+                    }
+                    *registered_device_id = Some(rec.id);
+                }
+                Err(err) => {
+                    enqueue_domain_error(out_tx, app.runtime(), None, err);
+                }
+            }
+        }
     }
+    false
 }
 
 fn enqueue_nonblocking(
@@ -412,6 +522,16 @@ fn actor_authorized_for_signal(
             .get(resource_id)
             .is_none_or(|r| r.trust_state.allows_observation()),
         RuntimeSignal::Event { event, .. } => {
+            if event.event_type == "device.presence_changed" {
+                if actor.has_scope(PermissionScope::Admin) {
+                    return true;
+                }
+                return event
+                    .payload
+                    .get("user_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|uid| uid == actor.actor_id.to_string());
+            }
             if event.event_type.starts_with("security.")
                 && !actor.has_scope(PermissionScope::Security)
             {

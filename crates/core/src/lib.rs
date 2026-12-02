@@ -48,7 +48,7 @@ pub use resource::{
     ResourceHealth, ResourceKind, Space, SpaceKind, TrustState,
 };
 pub use runtime::{
-    AutomationStatsSummary, LatencyDistribution, LiveResourceState, ResourceFreshnessSummary,
-    RuntimeErrorEntry, RuntimeIntrospection, StateFreshness, SubscriptionFilter,
-    SupervisedTaskInfo, TaskLifecycleState, WsClientMessage, WsServerMessage,
+    AutomationStatsSummary, LatencyDistribution, LinkedDeviceSummary, LiveResourceState,
+    ResourceFreshnessSummary, RuntimeErrorEntry, RuntimeIntrospection, StateFreshness,
+    SubscriptionFilter, SupervisedTaskInfo, TaskLifecycleState, WsClientMessage, WsServerMessage,
 };

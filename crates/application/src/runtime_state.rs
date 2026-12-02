@@ -9,12 +9,46 @@ use tokio::sync::{Mutex, RwLock, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
-    AutomationStatsSummary, CommandExecution, CommandExecutionId, CorrelationId,
+    ActorId, AutomationStatsSummary, CommandExecution, CommandExecutionId, CorrelationId,
     DiscoveredNetworkDevice, DomainEvent, IntegrationHealthStatus, IntegrationInstanceId,
     LatencyDistribution, LiveResourceState, Resource, ResourceFreshnessSummary, ResourceHealth,
     ResourceId, RuntimeErrorEntry, RuntimeIntrospection, StateFreshness, SupervisedTaskInfo,
     TaskLifecycleState,
 };
+
+/// Active WebSocket presence record for a single client tab / PWA connection.
+#[derive(Debug, Clone)]
+pub struct LiveDeviceSession {
+    pub connection_id: String,
+    pub device_id: String,
+    pub user_id: ActorId,
+    pub current_route: String,
+    pub visibility: String,
+    pub kiosk_mode: bool,
+    pub connected_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Aggregated live presence across one or more open connections for a single linked device.
+#[derive(Debug, Clone)]
+pub struct AggregatedLiveDevice {
+    pub current_route: String,
+    pub visibility: String,
+    pub kiosk_mode: bool,
+    pub active_connections: usize,
+    pub connected_at: DateTime<Utc>,
+}
+
+/// Real-time command dispatched from one device (or admin) to another online linked device.
+#[derive(Debug, Clone)]
+pub struct TargetedDeviceCommand {
+    pub user_id: ActorId,
+    pub target_device_id: String,
+    pub action: String,
+    pub payload: Value,
+    pub from_device_name: Option<String>,
+    pub timestamp: DateTime<Utc>,
+}
 
 #[derive(Debug, Clone)]
 pub enum RuntimeSignal {
@@ -67,6 +101,8 @@ pub struct RuntimeHub {
     signals_tx: broadcast::Sender<RuntimeSignal>,
     restart_tx: broadcast::Sender<IntegrationInstanceId>,
     discovery_scan_tx: broadcast::Sender<()>,
+    device_cmd_tx: broadcast::Sender<TargetedDeviceCommand>,
+    live_devices: Arc<RwLock<HashMap<String, LiveDeviceSession>>>,
     discovered_devices: Arc<RwLock<BTreeMap<String, DiscoveredNetworkDevice>>>,
     tasks: Arc<RwLock<BTreeMap<String, SupervisedTaskInfo>>>,
     recent_errors: Arc<RwLock<VecDeque<RuntimeErrorEntry>>>,
@@ -87,6 +123,7 @@ impl RuntimeHub {
         let (signals_tx, _) = broadcast::channel(1024);
         let (restart_tx, _) = broadcast::channel(64);
         let (discovery_scan_tx, _) = broadcast::channel(16);
+        let (device_cmd_tx, _) = broadcast::channel(128);
         Self {
             started_at: Instant::now(),
             seq: Arc::new(AtomicU64::new(0)),
@@ -96,6 +133,8 @@ impl RuntimeHub {
             signals_tx,
             restart_tx,
             discovery_scan_tx,
+            device_cmd_tx,
+            live_devices: Arc::new(RwLock::new(HashMap::new())),
             discovered_devices: Arc::new(RwLock::new(BTreeMap::new())),
             tasks: Arc::new(RwLock::new(BTreeMap::new())),
             recent_errors: Arc::new(RwLock::new(VecDeque::with_capacity(50))),
@@ -141,6 +180,66 @@ impl RuntimeHub {
 
     pub fn trigger_discovery_scan(&self) {
         let _ = self.discovery_scan_tx.send(());
+    }
+
+    #[must_use]
+    pub fn subscribe_device_commands(&self) -> broadcast::Receiver<TargetedDeviceCommand> {
+        self.device_cmd_tx.subscribe()
+    }
+
+    pub fn send_device_command(&self, cmd: TargetedDeviceCommand) {
+        let _ = self.device_cmd_tx.send(cmd);
+    }
+
+    pub async fn register_device_presence(&self, session: LiveDeviceSession) {
+        let mut map = self.live_devices.write().await;
+        if let Some(existing) = map.get(&session.connection_id) {
+            let mut updated = session;
+            updated.connected_at = existing.connected_at;
+            map.insert(updated.connection_id.clone(), updated);
+        } else {
+            map.insert(session.connection_id.clone(), session);
+        }
+    }
+
+    pub async fn unregister_device_connection(
+        &self,
+        connection_id: &str,
+    ) -> Option<LiveDeviceSession> {
+        self.live_devices.write().await.remove(connection_id)
+    }
+
+    pub async fn live_device_presence(&self) -> HashMap<String, AggregatedLiveDevice> {
+        let map = self.live_devices.read().await;
+        let mut out: HashMap<String, AggregatedLiveDevice> = HashMap::new();
+        for sess in map.values() {
+            out.entry(sess.device_id.clone())
+                .and_modify(|agg| {
+                    agg.active_connections += 1;
+                    if sess.connected_at < agg.connected_at {
+                        agg.connected_at = sess.connected_at;
+                    }
+                    let incoming_visible = sess.visibility == "visible";
+                    let existing_visible = agg.visibility == "visible";
+                    if (incoming_visible && !existing_visible)
+                        || (incoming_visible == existing_visible)
+                    {
+                        agg.current_route = sess.current_route.clone();
+                        agg.visibility = sess.visibility.clone();
+                    }
+                    if sess.kiosk_mode {
+                        agg.kiosk_mode = true;
+                    }
+                })
+                .or_insert_with(|| AggregatedLiveDevice {
+                    current_route: sess.current_route.clone(),
+                    visibility: sess.visibility.clone(),
+                    kiosk_mode: sess.kiosk_mode,
+                    active_connections: 1,
+                    connected_at: sess.connected_at,
+                });
+        }
+        out
     }
 
     /// Upserts a discovered LAN device into the live discovery registry.

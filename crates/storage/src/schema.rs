@@ -209,6 +209,27 @@ diesel::table! {
 }
 
 diesel::table! {
+    linked_devices (id) {
+        id -> Text,
+        user_id -> Text,
+        device_name -> Text,
+        device_kind -> Text,
+        platform -> Nullable<Text>,
+        browser -> Nullable<Text>,
+        is_pwa -> Integer,
+        user_agent -> Nullable<Text>,
+        last_ip -> Nullable<Text>,
+        session_token_hash -> Nullable<Text>,
+        push_muted -> Integer,
+        default_route -> Nullable<Text>,
+        revoked -> Integer,
+        last_seen_at -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
     access_tokens (id) {
         id -> Text,
         name -> Text,
@@ -692,6 +713,7 @@ diesel::joinable!(automation_runs -> automations (automation_id));
 diesel::joinable!(sessions -> admin_users (user_id));
 diesel::joinable!(push_subscriptions -> admin_users (user_id));
 diesel::joinable!(user_passkeys -> admin_users (user_id));
+diesel::joinable!(linked_devices -> admin_users (user_id));
 diesel::joinable!(homekit_published_accessories -> resources (resource_id));
 diesel::joinable!(launcher_apps -> resources (resource_id));
 diesel::joinable!(feed_articles -> feed_subscriptions (feed_id));
@@ -728,6 +750,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     sessions,
     push_subscriptions,
     user_passkeys,
+    linked_devices,
     access_tokens,
     homekit_bridge_state,
     homekit_pairings,

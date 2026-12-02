@@ -19,13 +19,15 @@ import {
     Search,
     Users,
 } from "lucide-react";
-import { api, sentinelQueries, type AuthSessionInfo } from "../api/client";
+import { api, sentinelQueries, type AuthSessionInfo, type DeviceCommandWsMessage } from "../api/client";
 import type { SentinelWsClient, WsStatusSnapshot } from "../api/wsClient";
 import { useSession } from "../auth/useSession";
 import { formatShortcutParts, resolveShortcutKey, type ShortcutOverrides } from "../hotkeys/registry";
 import { getVisibleNavItems, recordRecentDestination, type NavItem } from "../navigation/registry";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
+import { formatRouteLabel, getLocalDeviceIdentity } from "../pwa/deviceIdentity";
 import { promptNativeInstall, usePwa } from "../pwa/usePwa";
+import { toast } from "../store/toastStore";
 import { useUiStore } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
 import { CommandPalette } from "./CommandPalette";
@@ -264,6 +266,66 @@ export function AppShell({
             recordRecentDestination(currentNav.path, currentNav.label);
         }
     }, [currentNav]);
+
+    // Broadcast this device's live presence (route, PWA mode, Wall Mode) over /api/v1/ws
+    useEffect(() => {
+        const identity = getLocalDeviceIdentity();
+        wsClient.setDevicePresence({
+            ...identity,
+            is_pwa: pwa.isStandalone || identity.is_pwa,
+            current_route: pathname || "/",
+            kiosk_mode: kioskMode,
+        });
+    }, [wsClient, pathname, kioskMode, pwa.isStandalone]);
+
+    // Handle remote device handoff & sign-out commands targeting this device
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const myId = getLocalDeviceIdentity().device_id;
+        const onDeviceCommand = (ev: Event) => {
+            const detail = (ev as CustomEvent<DeviceCommandWsMessage>).detail;
+            if (!detail || detail.target_device_id !== myId) return;
+            const sender = detail.from_device_name?.trim() || "another device";
+            switch (detail.action) {
+                case "navigate": {
+                    const targetPath =
+                        typeof detail.payload?.path === "string" && detail.payload.path.startsWith("/")
+                            ? detail.payload.path
+                            : "/";
+                    if (useUiStore.getState().kioskMode) {
+                        useUiStore.getState().setKioskMode(false);
+                    }
+                    void navigate({ to: targetPath });
+                    toast.info(`Opened ${formatRouteLabel(targetPath)} · sent from ${sender}`);
+                    break;
+                }
+                case "wall_mode": {
+                    const enabled = Boolean(detail.payload?.enabled);
+                    useUiStore.getState().setKioskMode(enabled);
+                    toast.info(
+                        enabled
+                            ? `Wall Dashboard enabled by ${sender}`
+                            : `Wall Dashboard closed by ${sender}`,
+                    );
+                    break;
+                }
+                case "reload":
+                    window.location.reload();
+                    break;
+                case "ping":
+                    toast.info(`Ping from ${sender}`, 4000);
+                    break;
+                case "revoke":
+                    toast.err("This device was signed out remotely.", 5000);
+                    onLogout();
+                    break;
+                default:
+                    break;
+            }
+        };
+        window.addEventListener("sentinel:device-command", onDeviceCommand);
+        return () => window.removeEventListener("sentinel:device-command", onDeviceCommand);
+    }, [navigate, onLogout]);
 
     // Centralized keyboard shortcuts via @tanstack/react-hotkeys
     useHotkey(resolveShortcutKey("command_palette.open", overrides), () => togglePalette(), {

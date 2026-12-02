@@ -824,3 +824,214 @@ async fn guest_portal_sandbox_and_isolated_listener_work() {
     .unwrap();
     assert!(rot["pass_token"].as_str().unwrap().len() >= 16);
 }
+
+#[tokio::test]
+async fn linked_devices_presence_rename_handoff_and_revoke() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(&DatabaseConfig::file(dir.path().join("devices.sqlite"))).unwrap();
+    let store = Store::new(db, SecretBox::new(MasterKey::generate()));
+    let reg = IntegrationRegistry::new();
+    let hk = HomeKitBridge::new(store.clone(), false, "ffmpeg");
+    let app = AppService::new(store, Arc::new(reg), hk, 24);
+
+    app.bootstrap_admin("owner", "StrongPass123!")
+        .await
+        .unwrap();
+    let (raw_session, info) = app.login_admin("owner", "StrongPass123!").await.unwrap();
+    let (actor, _) = app.authenticate_session(&raw_session).await.unwrap();
+
+    let (ipad_session, _) = app.login_admin("owner", "StrongPass123!").await.unwrap();
+    let ipad_hash = sentinel_application::hash_session_token(&ipad_session);
+
+    // Record live presence for iPhone and iPad on the same account
+    app.record_device_presence(
+        &actor,
+        sentinel_application::DevicePresenceInput {
+            connection_id: "conn-iphone".into(),
+            device_id: "dev-iphone-001".into(),
+            device_name: "iPhone".into(),
+            device_kind: "iphone".into(),
+            platform: Some("iOS".into()),
+            browser: Some("Safari".into()),
+            is_pwa: true,
+            current_route: "/".into(),
+            visibility: "visible".into(),
+            kiosk_mode: false,
+            user_agent: Some("iPhone".into()),
+            client_ip: Some("192.168.1.50".into()),
+            session_token_hash: Some(sentinel_application::hash_session_token(&raw_session)),
+        },
+    )
+    .await
+    .unwrap();
+
+    app.record_device_presence(
+        &actor,
+        sentinel_application::DevicePresenceInput {
+            connection_id: "conn-ipad".into(),
+            device_id: "dev-ipad-002".into(),
+            device_name: "iPad".into(),
+            device_kind: "ipad".into(),
+            platform: Some("iPadOS".into()),
+            browser: Some("Safari".into()),
+            is_pwa: true,
+            current_route: "/security".into(),
+            visibility: "visible".into(),
+            kiosk_mode: true,
+            user_agent: Some("iPad".into()),
+            client_ip: Some("192.168.1.51".into()),
+            session_token_hash: Some(ipad_hash),
+        },
+    )
+    .await
+    .unwrap();
+
+    let router = build_router(
+        ApiState {
+            app: app.clone(),
+            backup_dir: dir.path().join("backups"),
+        },
+        64,
+        false,
+    );
+
+    let cookie = format!("sentinel_session={raw_session}");
+
+    // 1. GET /api/v1/auth/devices returns both online devices with live routes
+    let list_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/devices")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let devices: Vec<Value> = serde_json::from_slice(
+        &axum::body::to_bytes(list_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(devices.len(), 2);
+    let ipad = devices.iter().find(|d| d["id"] == "dev-ipad-002").unwrap();
+    assert_eq!(ipad["online"], true);
+    assert_eq!(ipad["is_pwa"], true);
+    assert_eq!(ipad["current_route"], "/security");
+    assert_eq!(ipad["kiosk_mode"], true);
+
+    // 2. PATCH /api/v1/auth/devices/{id} renames and mutes alerts
+    let patch_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/auth/devices/dev-ipad-002")
+                .header(header::COOKIE, &cookie)
+                .header("X-CSRF-Token", &info.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "device_name": "Kitchen Wall iPad",
+                        "push_muted": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+    let patched: Value = serde_json::from_slice(
+        &axum::body::to_bytes(patch_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(patched["device_name"], "Kitchen Wall iPad");
+    assert_eq!(patched["push_muted"], true);
+
+    // Subsequent heartbeat preserves custom nickname
+    let again = app
+        .record_device_presence(
+            &actor,
+            sentinel_application::DevicePresenceInput {
+                connection_id: "conn-ipad".into(),
+                device_id: "dev-ipad-002".into(),
+                device_name: "iPad".into(),
+                device_kind: "ipad".into(),
+                platform: Some("iPadOS".into()),
+                browser: Some("Safari".into()),
+                is_pwa: true,
+                current_route: "/lights".into(),
+                visibility: "visible".into(),
+                kiosk_mode: false,
+                user_agent: None,
+                client_ip: None,
+                session_token_hash: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.device_name, "Kitchen Wall iPad");
+    assert!(again.push_muted);
+
+    // 3. POST /api/v1/auth/devices/{id}/command delivers remote handoff live
+    let mut cmd_rx = app.runtime().subscribe_device_commands();
+    let cmd_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/devices/dev-ipad-002/command")
+                .header(header::COOKIE, &cookie)
+                .header("X-CSRF-Token", &info.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "action": "navigate",
+                        "path": "/climate",
+                        "from_device_name": "iPhone"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cmd_resp.status(), StatusCode::OK);
+    let cmd_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(cmd_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cmd_json["delivered_live"], true);
+    let dispatched = cmd_rx.try_recv().unwrap();
+    assert_eq!(dispatched.target_device_id, "dev-ipad-002");
+    assert_eq!(dispatched.action, "navigate");
+    assert_eq!(dispatched.payload["path"], "/climate");
+
+    // 4. POST /api/v1/auth/devices/{id}/revoke invalidates iPad session & dispatches revoke
+    let revoke_resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/devices/dev-ipad-002/revoke")
+                .header(header::COOKIE, &cookie)
+                .header("X-CSRF-Token", &info.csrf_token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoke_resp.status(), StatusCode::OK);
+    let revoke_cmd = cmd_rx.try_recv().unwrap();
+    assert_eq!(revoke_cmd.action, "revoke");
+    assert!(app.authenticate_session(&ipad_session).await.is_err());
+    // Owner's iPhone session remains completely untouched
+    assert!(app.authenticate_session(&raw_session).await.is_ok());
+}

@@ -9,5 +9,6 @@ pub use crypto::{CryptoError, MasterKey, SecretBox, redact_json};
 pub use pool::{Database, DatabaseConfig, DatabaseDiagnostics, StorageError, StorageResult};
 pub use repositories::{
     AdminUserRecord, AuditRecord, HomeKitBridgeRecord, HomeKitPairingRecord,
-    HomeKitPublishedAccessory, PushSubscriptionRecord, SessionRecord, Store, UserPasskeyRecord,
+    HomeKitPublishedAccessory, LinkedDeviceRecord, PushSubscriptionRecord, SessionRecord, Store,
+    UpdateLinkedDevicePatch, UpsertLinkedDeviceRecord, UserPasskeyRecord,
 };

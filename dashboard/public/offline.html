@@ -23,10 +23,12 @@
             body {
                 margin: 0;
                 min-height: 100dvh;
-                background: radial-gradient(ellipse 85% 45% at 50% -10%, rgba(254, 128, 25, 0.16), transparent 70%),
+                background:
+                    radial-gradient(ellipse 85% 45% at 50% -10%, rgba(254, 128, 25, 0.16), transparent 70%),
                     var(--bg);
                 color: var(--fg);
-                font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+                font-family:
+                    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
                 display: flex;
                 align-items: center;
                 justify-content: center;
@@ -71,7 +73,9 @@
                 padding: 13px 20px;
                 width: 100%;
                 cursor: pointer;
-                transition: transform 120ms ease, opacity 120ms ease;
+                transition:
+                    transform 120ms ease,
+                    opacity 120ms ease;
             }
             button:active {
                 transform: scale(0.98);
@@ -87,9 +91,22 @@
     </head>
     <body>
         <main class="card">
-            <svg class="crest" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+            <svg
+                class="crest"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 128 128"
+                fill="none"
+                aria-hidden="true"
+            >
                 <defs>
-                    <linearGradient id="off-accent" x1="24" y1="16" x2="104" y2="112" gradientUnits="userSpaceOnUse">
+                    <linearGradient
+                        id="off-accent"
+                        x1="24"
+                        y1="16"
+                        x2="104"
+                        y2="112"
+                        gradientUnits="userSpaceOnUse"
+                    >
                         <stop offset="0%" stop-color="#fabd2f" />
                         <stop offset="52%" stop-color="#fe8019" />
                         <stop offset="100%" stop-color="#d65d0e" />
@@ -122,7 +139,22 @@
             </svg>
             <h1>Can&rsquo;t reach Sentinel</h1>
             <p>Your device appears offline or unable to reach your home server right now.</p>
-            <a href="/" id="retry-btn" style="display:block;text-decoration:none;border-radius:14px;background:var(--accent);color:var(--accent-fg);font-size:15px;font-weight:600;padding:13px 20px;width:100%;">Try Again</a>
+            <a
+                href="/"
+                id="retry-btn"
+                style="
+                    display: block;
+                    text-decoration: none;
+                    border-radius: 14px;
+                    background: var(--accent);
+                    color: var(--accent-fg);
+                    font-size: 15px;
+                    font-weight: 600;
+                    padding: 13px 20px;
+                    width: 100%;
+                "
+                >Try Again</a
+            >
             <div class="hint">Make sure you&rsquo;re on home Wi-Fi or connected to Tailscale.</div>
         </main>
         <script src="/offline.js"></script>

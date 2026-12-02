@@ -1,4 +1,4 @@
-const CACHE_NAME = "sentinel-shell-v59";
+const CACHE_NAME = "sentinel-shell-v60";
 const RUNTIME_ASSET_CACHE = "sentinel-assets-v35";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
@@ -107,9 +107,7 @@ self.addEventListener("activate", (event) => {
                     keys
                         .filter(
                             (k) =>
-                                k !== CACHE_NAME &&
-                                k !== RUNTIME_ASSET_CACHE &&
-                                k !== OFFLINE_MANUALS_CACHE,
+                                k !== CACHE_NAME && k !== RUNTIME_ASSET_CACHE && k !== OFFLINE_MANUALS_CACHE,
                         )
                         .map((k) => caches.delete(k)),
                 ),
@@ -220,40 +218,38 @@ self.addEventListener("notificationclick", (event) => {
         });
 
     event.waitUntil(
-        self.clients
-            .matchAll({ type: "window", includeUncontrolled: true })
-            .then(async (clientList) => {
-                const sameOrigin = clientList.filter(
-                    (c) => typeof c.url === "string" && c.url.startsWith(self.location.origin),
-                );
-                const targetClient =
-                    sameOrigin.find((c) => c.focused || c.visibilityState === "visible") || sameOrigin[0];
+        self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clientList) => {
+            const sameOrigin = clientList.filter(
+                (c) => typeof c.url === "string" && c.url.startsWith(self.location.origin),
+            );
+            const targetClient =
+                sameOrigin.find((c) => c.focused || c.visibilityState === "visible") || sameOrigin[0];
 
-                if (targetClient) {
-                    if ("focus" in targetClient && typeof targetClient.focus === "function") {
-                        await targetClient.focus().catch(() => undefined);
-                    }
-                    const handledBySpa = await navigateViaMessage(targetClient);
-                    if (handledBySpa) {
-                        return targetClient;
-                    }
-                    if ("navigate" in targetClient && typeof targetClient.navigate === "function") {
-                        try {
-                            const navigated = await targetClient.navigate(absoluteTarget);
-                            if (navigated && "focus" in navigated) {
-                                await navigated.focus().catch(() => undefined);
-                            }
-                            return navigated;
-                        } catch {
-                            // Fall through to openWindow if iOS/Safari rejects client.navigate
+            if (targetClient) {
+                if ("focus" in targetClient && typeof targetClient.focus === "function") {
+                    await targetClient.focus().catch(() => undefined);
+                }
+                const handledBySpa = await navigateViaMessage(targetClient);
+                if (handledBySpa) {
+                    return targetClient;
+                }
+                if ("navigate" in targetClient && typeof targetClient.navigate === "function") {
+                    try {
+                        const navigated = await targetClient.navigate(absoluteTarget);
+                        if (navigated && "focus" in navigated) {
+                            await navigated.focus().catch(() => undefined);
                         }
+                        return navigated;
+                    } catch {
+                        // Fall through to openWindow if iOS/Safari rejects client.navigate
                     }
                 }
-                if (self.clients.openWindow) {
-                    return self.clients.openWindow(absoluteTarget);
-                }
-                return undefined;
-            }),
+            }
+            if (self.clients.openWindow) {
+                return self.clients.openWindow(absoluteTarget);
+            }
+            return undefined;
+        }),
     );
 });
 

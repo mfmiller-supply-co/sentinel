@@ -16,7 +16,7 @@ use axum::extract::{Extension, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use rust_embed::Embed;
@@ -39,8 +39,9 @@ use sentinel_application::{
     FinishPasskeyLoginRequest, FinishPasskeyRegisterRequest, NasBackupConfigView,
     NasBackupRunResult, NasBackupTestResult, PasskeyChallengeResponse, PasskeySummary,
     PushDispatchReport, PushSubscriptionSummary, RoleSummary, SaveNasBackupRequest,
-    SaveRoleRequest, SecurityPosture, StartPasskeyLoginRequest, SubscribePushRequest,
-    SystemDiagnostics, UpdateUserProfileRequest, UserAccountSummary, VapidPublicKeyResponse,
+    SaveRoleRequest, SecurityPosture, SendDeviceCommandRequest, SendDeviceCommandResponse,
+    StartPasskeyLoginRequest, SubscribePushRequest, SystemDiagnostics, UpdateLinkedDeviceRequest,
+    UpdateUserProfileRequest, UserAccountSummary, VapidPublicKeyResponse, hash_session_token,
 };
 use sentinel_core::{
     AccessTokenSummary, ActorContext, ActorId, AppleHomeMode, AutomationAction,
@@ -50,11 +51,11 @@ use sentinel_core::{
     DiscoveredNetworkDevice, DomainError, DomainEvent, DryRunIssue, DryRunResult, EventSeverity,
     ExecutionLocality, ExecutionPolicy, FailurePolicy, IntegrationDescriptor,
     IntegrationHealthStatus, IntegrationInstance, IntegrationInstanceId, LatencyDistribution,
-    LiveResourceState, NativeAppleHomeSupport, NetworkRequirement, PermissionScope, Relationship,
-    RelationshipKind, Resource, ResourceFreshnessSummary, ResourceHealth, ResourceId, ResourceKind,
-    RuntimeErrorEntry, RuntimeIntrospection, Space, SpaceId, SpaceKind, StateFreshness,
-    SubscriptionFilter, SupervisedTaskInfo, TaskLifecycleState, TokenId, TransportKind, TrustState,
-    WsClientMessage, WsServerMessage,
+    LinkedDeviceSummary, LiveResourceState, NativeAppleHomeSupport, NetworkRequirement,
+    PermissionScope, Relationship, RelationshipKind, Resource, ResourceFreshnessSummary,
+    ResourceHealth, ResourceId, ResourceKind, RuntimeErrorEntry, RuntimeIntrospection, Space,
+    SpaceId, SpaceKind, StateFreshness, SubscriptionFilter, SupervisedTaskInfo, TaskLifecycleState,
+    TokenId, TransportKind, TrustState, WsClientMessage, WsServerMessage,
 };
 use sentinel_homekit::HomeKitStatus;
 
@@ -672,6 +673,16 @@ pub fn build_router_with_guest_info(
             "/auth/passkey/login/finish",
             post(post_passkey_login_finish),
         )
+        .route("/auth/devices", get(list_linked_devices))
+        .route(
+            "/auth/devices/{id}",
+            patch(patch_linked_device).delete(delete_linked_device),
+        )
+        .route(
+            "/auth/devices/{id}/command",
+            post(post_linked_device_command),
+        )
+        .route("/auth/devices/{id}/revoke", post(post_revoke_linked_device))
         .route("/pwa/vapid-key", get(get_vapid_public_key))
         .route("/pwa/push/subscriptions", get(list_my_push_subscriptions))
         .route("/pwa/push/subscribe", post(post_push_subscribe))
@@ -1247,6 +1258,93 @@ async fn delete_my_passkey(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(json!({ "deleted": true })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct LinkedDevicesQuery {
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+async fn list_linked_devices(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(query): Query<LinkedDevicesQuery>,
+) -> Result<Json<Vec<LinkedDeviceSummary>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let include_household = query
+        .scope
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("household") || s.eq_ignore_ascii_case("all"));
+    let devices = state
+        .app
+        .list_linked_devices(&actor, include_household)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(devices))
+}
+
+async fn patch_linked_device(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateLinkedDeviceRequest>,
+) -> Result<Json<LinkedDeviceSummary>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .update_linked_device(&actor, &id, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+async fn post_linked_device_command(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(req): Json<SendDeviceCommandRequest>,
+) -> Result<Json<SendDeviceCommandResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let resp = state
+        .app
+        .send_linked_device_command(&actor, &id, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(resp))
+}
+
+async fn post_revoke_linked_device(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    state
+        .app
+        .revoke_linked_device(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "device_id": id, "revoked": true })))
+}
+
+async fn delete_linked_device(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    state
+        .app
+        .delete_linked_device(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "device_id": id, "deleted": true })))
 }
 
 async fn post_passkey_login_start(
@@ -2244,6 +2342,24 @@ async fn cancel_command(
     Ok(Json(json!({"execution_id": id, "cancelled": cancelled})))
 }
 
+fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(xff.to_string());
+    }
+    headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 async fn ws_upgrade(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -2251,8 +2367,17 @@ async fn ws_upgrade(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let meta = ws::WsClientMeta {
+        client_ip: extract_client_ip(&headers),
+        user_agent: headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+        session_token_hash: extract_cookie(&headers, SESSION_COOKIE)
+            .map(|raw| hash_session_token(&raw)),
+    };
     let app = state.app.clone();
-    Ok(ws.on_upgrade(move |socket| ws::handle_ws_session(socket, app, actor)))
+    Ok(ws.on_upgrade(move |socket| ws::handle_ws_session(socket, app, actor, meta)))
 }
 
 #[utoipa::path(get, path = "/api/v1/runtime/introspection", responses((status = 200, body = RuntimeIntrospection)))]

@@ -1,9 +1,10 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { Camera, Fingerprint, Trash2, Upload, User } from "lucide-react";
+import { Camera, Fingerprint, Laptop, Trash2, Upload, User } from "lucide-react";
 import type { UpdateUserProfileRequest } from "../api/client";
+import { LinkedDevicesPanel } from "./LinkedDevicesPanel";
 import { PasskeyManagementPanel, PushAlertsPanel } from "./PwaManager";
 import { UserAvatar } from "./UserAvatar";
-import { Button, ModalDialog } from "./ui";
+import { Button, ModalDialog, SegmentedControl } from "./ui";
 
 async function resizeAvatarToDataUrl(file: File): Promise<string> {
     const imgUrl = URL.createObjectURL(file);
@@ -243,7 +244,7 @@ export function ProfileEditorModal({
     initialAvatarUrl?: string | null;
     onSave: (payload: UpdateUserProfileRequest) => Promise<void>;
 }) {
-    const [tab, setTab] = useState<"profile" | "security">("profile");
+    const [tab, setTab] = useState<"profile" | "devices" | "security">("profile");
 
     return (
         <ModalDialog
@@ -255,7 +256,7 @@ export function ProfileEditorModal({
             title={title}
             description={
                 allowDeviceSecurity
-                    ? "Manage your profile, Face ID / Touch ID passkeys, and push alerts on this device."
+                    ? "Manage your profile, linked devices, Face ID / Touch ID passkeys, and alerts."
                     : "Update your display name, login username, and profile picture."
             }
             size={allowDeviceSecurity ? "md" : "sm"}
@@ -263,32 +264,41 @@ export function ProfileEditorModal({
             {open && (
                 <div className="space-y-4">
                     {allowDeviceSecurity && (
-                        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-1">
-                            <button
-                                type="button"
-                                onClick={() => setTab("profile")}
-                                className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold transition-colors ${
-                                    tab === "profile"
-                                        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
-                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <User className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                Profile
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setTab("security")}
-                                className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold transition-colors ${
-                                    tab === "security"
-                                        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
-                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <Fingerprint className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                Face ID &amp; Alerts
-                            </button>
-                        </div>
+                        <SegmentedControl
+                            ariaLabel="Profile sections"
+                            value={tab}
+                            onChange={setTab}
+                            size="sm"
+                            options={[
+                                {
+                                    value: "profile",
+                                    label: (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <User className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                            Profile
+                                        </span>
+                                    ),
+                                },
+                                {
+                                    value: "devices",
+                                    label: (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <Laptop className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                            Devices
+                                        </span>
+                                    ),
+                                },
+                                {
+                                    value: "security",
+                                    label: (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <Fingerprint className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                            Security
+                                        </span>
+                                    ),
+                                },
+                            ]}
+                        />
                     )}
 
                     <div className={!allowDeviceSecurity || tab === "profile" ? "" : "hidden"}>
@@ -301,6 +311,16 @@ export function ProfileEditorModal({
                             onSave={onSave}
                         />
                     </div>
+                    {allowDeviceSecurity && tab === "devices" && (
+                        <div className="space-y-3">
+                            <LinkedDevicesPanel compact showHouseholdToggle />
+                            <div className="flex justify-end pt-1">
+                                <Button variant="ghost" onClick={() => onOpenChange(false)}>
+                                    Done
+                                </Button>
+                            </div>
+                        </div>
+                    )}
                     {allowDeviceSecurity && tab === "security" && (
                         <div className="space-y-3">
                             <PasskeyManagementPanel />

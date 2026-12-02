@@ -6,7 +6,9 @@ use utoipa::ToSchema;
 
 use crate::command::{CommandExecution, CommandRequest};
 use crate::event::DomainEvent;
-use crate::id::{CommandExecutionId, CorrelationId, IntegrationInstanceId, ResourceId, SpaceId};
+use crate::id::{
+    ActorId, CommandExecutionId, CorrelationId, IntegrationInstanceId, ResourceId, SpaceId,
+};
 use crate::integration::IntegrationHealthStatus;
 use crate::resource::{CapabilityKind, ResourceHealth};
 
@@ -167,6 +169,48 @@ pub enum WsClientMessage {
     RequestRuntimeIntrospection {
         request_id: String,
     },
+    DevicePresence {
+        device_id: String,
+        device_name: String,
+        device_kind: String,
+        #[serde(default)]
+        platform: Option<String>,
+        #[serde(default)]
+        browser: Option<String>,
+        #[serde(default)]
+        is_pwa: bool,
+        #[serde(default)]
+        current_route: String,
+        #[serde(default)]
+        visibility: String,
+        #[serde(default)]
+        kiosk_mode: bool,
+    },
+}
+
+/// Summary of a user's linked client device (iPhone, iPad, Mac, browser) combining
+/// durable profile metadata with live WebSocket presence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema, JsonSchema)]
+pub struct LinkedDeviceSummary {
+    pub id: String,
+    pub user_id: ActorId,
+    pub user_label: String,
+    pub device_name: String,
+    pub device_kind: String,
+    pub platform: Option<String>,
+    pub browser: Option<String>,
+    pub is_pwa: bool,
+    pub last_ip: Option<String>,
+    pub push_muted: bool,
+    pub default_route: Option<String>,
+    pub online: bool,
+    pub visibility: Option<String>,
+    pub current_route: Option<String>,
+    pub kiosk_mode: bool,
+    pub active_connections: usize,
+    pub connected_at: Option<DateTime<Utc>>,
+    pub last_seen_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 /// Versioned bidirectional WebSocket protocol: Sentinel Runtime -> Client.
@@ -228,6 +272,13 @@ pub enum WsServerMessage {
         sequence: u64,
         request_id: Option<String>,
         introspection: RuntimeIntrospection,
+        timestamp: DateTime<Utc>,
+    },
+    DeviceCommand {
+        target_device_id: String,
+        action: String,
+        payload: Value,
+        from_device_name: Option<String>,
         timestamp: DateTime<Utc>,
     },
     Error {

@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type {
     CommandExecution,
+    DevicePresenceWsMessage,
     DomainEvent,
     LiveResourceState,
     Resource,
@@ -48,6 +49,7 @@ export class SentinelWsClient {
     private stopped = false;
     private lifecycleAttached = false;
     private checkingAuth = false;
+    private devicePresence: Omit<DevicePresenceWsMessage, "type" | "visibility"> | null = null;
 
     public constructor(queryClient: QueryClient) {
         this.queryClient = queryClient;
@@ -100,6 +102,8 @@ export class SentinelWsClient {
                 });
             }
             this.startHeartbeat();
+            // Announce this device's identity & active route immediately on connect
+            this.sendDevicePresence();
             // Immediate ping so RTT displays quickly and validates end-to-end framing
             this.sendPingWithWatchdog(PONG_TIMEOUT_MS);
         };
@@ -199,6 +203,22 @@ export class SentinelWsClient {
         }
     }
 
+    public setDevicePresence(presence: Omit<DevicePresenceWsMessage, "type" | "visibility">): void {
+        this.devicePresence = presence;
+        this.sendDevicePresence();
+    }
+
+    private sendDevicePresence(): void {
+        if (!this.devicePresence || this.ws?.readyState !== WebSocket.OPEN) return;
+        const visibility: "visible" | "hidden" =
+            typeof document !== "undefined" && document.visibilityState === "hidden" ? "hidden" : "visible";
+        this.send({
+            type: "device_presence",
+            ...this.devicePresence,
+            visibility,
+        });
+    }
+
     private readonly handleResume = (): void => {
         if (this.stopped) return;
         if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -219,11 +239,13 @@ export class SentinelWsClient {
     private readonly handleVisibilityChange = (): void => {
         if (this.stopped) return;
         if (document.visibilityState === "hidden") {
-            // Avoid spurious pong timeouts while iOS Safari suspends background timers
+            // Notify peers that this device moved to background and pause pong watchdog
+            this.sendDevicePresence();
             this.clearPongTimer();
             return;
         }
         this.handleResume();
+        this.sendDevicePresence();
     };
 
     private readonly handleOnline = (): void => {
@@ -295,6 +317,10 @@ export class SentinelWsClient {
                 break;
             case "event":
                 this.trackSequence(msg.sequence);
+                if (msg.event.event_type === "device.presence_changed") {
+                    void this.queryClient.invalidateQueries({ queryKey: ["linked-devices"] });
+                    break;
+                }
                 this.queryClient.setQueryData<DomainEvent[]>(["events"], (prev) => {
                     const existing = prev ?? [];
                     if (existing.some((e) => e.id === msg.event.id)) {
@@ -381,6 +407,11 @@ export class SentinelWsClient {
                     ["runtime-introspection"],
                     msg.introspection,
                 );
+                break;
+            case "device_command":
+                if (typeof window !== "undefined") {
+                    window.dispatchEvent(new CustomEvent("sentinel:device-command", { detail: msg }));
+                }
                 break;
             default:
                 break;
