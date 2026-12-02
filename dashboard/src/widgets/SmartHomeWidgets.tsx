@@ -3,8 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Lightbulb, Minus, Network, PlugZap, Plus, SunDim, Thermometer, Timer } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
-import { Badge, Button, IosSwitch, StatusDot } from "../components/ui";
 import { isLightGroupReachable, isLightReachable } from "../components/LightControls";
+import { Badge, Button, IosSwitch, StatusDot } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
 
