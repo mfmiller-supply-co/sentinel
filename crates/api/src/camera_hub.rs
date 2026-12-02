@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -30,12 +30,24 @@ const HUB_IDLE_TTL: Duration = Duration::from_secs(300);
 const MAX_GOP_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum top-level MP4 box size we will buffer in RAM (guard against corrupt framing).
 const MAX_MP4_BOX_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum time a WebSocket write may block before assuming a dead mobile/proxy socket.
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(8);
+/// If ffmpeg stops emitting fMP4 fragments for this long, kill & auto-heal the RTSP session.
+const WORKER_STALL_TIMEOUT_MAIN: Duration = Duration::from_secs(20);
+const WORKER_STALL_TIMEOUT_PACKAGE: Duration = Duration::from_secs(35);
 
 #[derive(Debug, Clone)]
 pub struct Fmp4Init {
     pub mime: String,
     pub segment: Bytes,
     pub video_track_id: u32,
+}
+
+#[derive(Debug, Clone)]
+struct LiveFragment {
+    data: Bytes,
+    is_keyframe: bool,
+    generation: u64,
 }
 
 #[derive(Debug)]
@@ -50,6 +62,11 @@ impl GopCache {
             fragments: Vec::new(),
             total_bytes: 0,
         }
+    }
+
+    fn clear(&mut self) {
+        self.fragments.clear();
+        self.total_bytes = 0;
     }
 
     fn push(&mut self, fragment: Bytes, is_keyframe: bool) {
@@ -76,19 +93,20 @@ impl GopCache {
 
 struct CameraChannel {
     resource_id: ResourceId,
-    init: RwLock<Option<Fmp4Init>>,
+    init: RwLock<Option<(u64, Fmp4Init)>>,
     init_notify: Notify,
     gop: RwLock<GopCache>,
-    tx: broadcast::Sender<Bytes>,
+    tx: broadcast::Sender<LiveFragment>,
     viewers: AtomicUsize,
     last_touch: Mutex<Instant>,
     keep_warm: AtomicBool,
     alive: AtomicBool,
+    generation: AtomicU64,
 }
 
 impl CameraChannel {
     fn new(resource_id: ResourceId, keep_warm: bool) -> Self {
-        let (tx, _) = broadcast::channel(64);
+        let (tx, _) = broadcast::channel(96);
         Self {
             resource_id,
             init: RwLock::new(None),
@@ -99,6 +117,7 @@ impl CameraChannel {
             last_touch: Mutex::new(Instant::now()),
             keep_warm: AtomicBool::new(keep_warm),
             alive: AtomicBool::new(true),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -106,7 +125,7 @@ impl CameraChannel {
         *self.last_touch.lock().await = Instant::now();
     }
 
-    async fn wait_for_init(&self, timeout: Duration) -> Option<Fmp4Init> {
+    async fn wait_for_init(&self, timeout: Duration) -> Option<(u64, Fmp4Init)> {
         if let Some(init) = self.init.read().await.clone() {
             return Some(init);
         }
@@ -235,6 +254,9 @@ impl CameraStreamHub {
             loop {
                 let started = Instant::now();
                 run_ffmpeg_fmp4_worker(worker_ch.clone(), package_lens, rtsp_url.clone()).await;
+                // Clear stale GOP frames between worker generations so new viewers never get pre-crash fragments.
+                worker_ch.gop.write().await.clear();
+                *worker_ch.init.write().await = None;
                 if !worker_ch.keep_warm.load(Ordering::Acquire) {
                     break;
                 }
@@ -310,17 +332,20 @@ impl CameraStreamHub {
         let _viewer_guard = ViewerGuard::attach(channel.clone());
         channel.touch().await;
 
-        let Some(init) = channel.wait_for_init(Duration::from_secs(12)).await else {
-            let _ = socket
-                .send(Message::Text(
+        let Some((init_generation, init)) = channel.wait_for_init(Duration::from_secs(12)).await
+        else {
+            let _ = tokio::time::timeout(
+                WS_SEND_TIMEOUT,
+                socket.send(Message::Text(
                     json!({
                         "type": "error",
                         "message": "Camera live fMP4 stream timed out waiting for init segment"
                     })
                     .to_string()
                     .into(),
-                ))
-                .await;
+                )),
+            )
+            .await;
             return;
         };
 
@@ -329,45 +354,64 @@ impl CameraStreamHub {
         let mut rx = channel.tx.subscribe();
         let gop_burst = channel.gop.read().await.snapshot();
 
-        if socket
-            .send(Message::Text(
+        if !send_ws_bounded(
+            &mut socket,
+            Message::Text(
                 json!({
                     "type": "init",
                     "mime": init.mime,
                 })
                 .to_string()
                 .into(),
-            ))
-            .await
-            .is_err()
+            ),
+        )
+        .await
         {
             return;
         }
 
-        if socket.send(Message::Binary(init.segment)).await.is_err() {
+        if !send_ws_bounded(&mut socket, Message::Binary(init.segment)).await {
             return;
         }
 
         for frag in gop_burst {
-            if socket.send(Message::Binary(frag)).await.is_err() {
+            if !send_ws_bounded(&mut socket, Message::Binary(frag)).await {
                 return;
             }
         }
 
         let mut keepalive = tokio::time::interval(Duration::from_secs(20));
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut awaiting_keyframe = false;
 
         loop {
             tokio::select! {
                 recv = rx.recv() => {
                     match recv {
                         Ok(frag) => {
-                            if socket.send(Message::Binary(frag)).await.is_err() {
+                            if frag.generation != init_generation {
+                                // Camera worker auto-healed with a fresh ftyp+moov init segment;
+                                // notify client to crossfade cleanly onto the new generation.
+                                let _ = send_ws_bounded(
+                                    &mut socket,
+                                    Message::Text(json!({"type": "reset"}).to_string().into()),
+                                )
+                                .await;
+                                break;
+                            }
+                            if awaiting_keyframe {
+                                if !frag.is_keyframe {
+                                    continue;
+                                }
+                                awaiting_keyframe = false;
+                            }
+                            if !send_ws_bounded(&mut socket, Message::Binary(frag.data)).await {
                                 break;
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            debug!(%resource_id, skipped, "live fMP4 viewer lagged; continuing on live edge");
+                            debug!(%resource_id, skipped, "live fMP4 viewer lagged; waiting for next keyframe");
+                            awaiting_keyframe = true;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             break;
@@ -377,7 +421,7 @@ impl CameraStreamHub {
                 incoming = socket.next() => {
                     match incoming {
                         Some(Ok(Message::Ping(payload))) => {
-                            if socket.send(Message::Pong(payload)).await.is_err() {
+                            if !send_ws_bounded(&mut socket, Message::Pong(payload)).await {
                                 break;
                             }
                         }
@@ -391,10 +435,21 @@ impl CameraStreamHub {
                     if !channel.alive.load(Ordering::Acquire) {
                         break;
                     }
+                    // Active WebSocket Ping keeps mobile/reverse-proxy paths alive and prunes zombie sockets.
+                    if !send_ws_bounded(&mut socket, Message::Ping(Bytes::from_static(b"k"))).await {
+                        break;
+                    }
                 }
             }
         }
     }
+}
+
+async fn send_ws_bounded(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(
+        tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(msg)).await,
+        Ok(Ok(()))
+    )
 }
 
 async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool, rtsp_url: String) {
@@ -414,6 +469,8 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
             "-hide_banner",
             "-loglevel",
             "error",
+            "-rw_timeout",
+            "10000000",
             "-probesize",
             "1000000",
             "-analyzeduration",
@@ -444,6 +501,8 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
             "-hide_banner",
             "-loglevel",
             "error",
+            "-rw_timeout",
+            "10000000",
             "-probesize",
             "131072",
             "-analyzeduration",
@@ -515,6 +574,13 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
     let mut read_buf = vec![0u8; 64 * 1024];
     let mut idle_tick = tokio::time::interval(Duration::from_secs(10));
     idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let stall_timeout = if package_lens {
+        WORKER_STALL_TIMEOUT_PACKAGE
+    } else {
+        WORKER_STALL_TIMEOUT_MAIN
+    };
+    let mut last_activity_at = Instant::now();
+    let generation = channel.generation.fetch_add(1, Ordering::AcqRel) + 1;
 
     loop {
         tokio::select! {
@@ -525,6 +591,7 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
                         break;
                     }
                     Ok(n) => {
+                        last_activity_at = Instant::now();
                         for event in parser.push(&read_buf[..n]) {
                             match event {
                                 Mp4Event::Init(init) => {
@@ -533,14 +600,19 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
                                         mime = %init.mime,
                                         init_bytes = init.segment.len(),
                                         video_track_id = init.video_track_id,
+                                        generation,
                                         "Zero-transcode fMP4 init segment ready"
                                     );
-                                    *channel.init.write().await = Some(init);
+                                    *channel.init.write().await = Some((generation, init));
                                     channel.init_notify.notify_waiters();
                                 }
                                 Mp4Event::Fragment { data, is_keyframe } => {
                                     channel.gop.write().await.push(data.clone(), is_keyframe);
-                                    let _ = channel.tx.send(data);
+                                    let _ = channel.tx.send(LiveFragment {
+                                        data,
+                                        is_keyframe,
+                                        generation,
+                                    });
                                 }
                             }
                         }
@@ -552,6 +624,15 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
                 }
             }
             _ = idle_tick.tick() => {
+                if last_activity_at.elapsed() >= stall_timeout {
+                    warn!(
+                        resource_id = %channel.resource_id,
+                        package_lens,
+                        stalled_secs = last_activity_at.elapsed().as_secs(),
+                        "ffmpeg fMP4 worker stalled with no output; restarting RTSP session"
+                    );
+                    break;
+                }
                 if !channel.keep_warm.load(Ordering::Acquire)
                     && channel.viewers.load(Ordering::Acquire) == 0
                 {

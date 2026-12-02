@@ -121,6 +121,11 @@ function H264LiveSlot({
         // Background stall watchdog + live stream telemetry sampler (latency / FPS / bitrate)
         const stallWatchdog = window.setInterval(() => {
             if (disposed || !hasSignaledReady) return;
+            // Browsers intentionally throttle hidden video frames; pause stall detection while backgrounded.
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+                lastFrameAdvanceAt = Date.now();
+                return;
+            }
             const video = videoRef.current;
             if (!video) return;
             if (video.currentTime !== lastObservedTime) {
@@ -381,6 +386,10 @@ function H264LiveSlot({
                     const msg = JSON.parse(event.data) as { type?: string; mime?: string };
                     if (msg.type === "init" && msg.mime) {
                         attachMediaSource(msg.mime);
+                    } else if (msg.type === "reset") {
+                        // Server worker auto-healed with a fresh ftyp+moov init segment;
+                        // silently crossfade onto a fresh standby slot with zero black flash.
+                        callbacksRef.current.onStalled();
                     } else if (msg.type === "error") {
                         fail();
                     }
@@ -402,8 +411,12 @@ function H264LiveSlot({
                 if (firstFragmentAt === 0) {
                     firstFragmentAt = Date.now();
                 }
-                if (queue.length > 120) {
-                    queue.splice(0, queue.length - 40);
+                // Never slice mid-GOP out of the queue (would corrupt H.264 decoding);
+                // if browser fell far behind, trigger clean standby-slot crossfade instead.
+                if (queue.length > 80) {
+                    queue.length = 0;
+                    fail();
+                    return;
                 }
                 queue.push(chunk);
                 pumpQueue();
@@ -451,10 +464,43 @@ function H264LiveSlot({
         video?.addEventListener("playing", onPlaying);
         video?.addEventListener("loadeddata", onLoadedData);
 
+        // Instant wake recovery when returning to tab / unlocking iPhone PWA or regaining Wi-Fi
+        const handleWake = () => {
+            if (disposed) return;
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            lastFrameAdvanceAt = Date.now();
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                fail();
+                return;
+            }
+            const vid = videoRef.current;
+            if (vid && vid.buffered.length > 0) {
+                const start = vid.buffered.start(0);
+                const end = vid.buffered.end(vid.buffered.length - 1);
+                if (end - vid.currentTime > 2.2 || vid.currentTime < start) {
+                    try {
+                        vid.currentTime = Math.max(start, end - TARGET_LATENCY_S);
+                    } catch {
+                        // ignore seek race
+                    }
+                }
+                vid.playbackRate = 1.0;
+                if (vid.paused) {
+                    void vid.play().catch(() => {
+                        fail();
+                    });
+                }
+            }
+        };
+        document.addEventListener("visibilitychange", handleWake);
+        window.addEventListener("online", handleWake);
+
         return () => {
             disposed = true;
             window.clearTimeout(startupTimeout);
             window.clearInterval(stallWatchdog);
+            document.removeEventListener("visibilitychange", handleWake);
+            window.removeEventListener("online", handleWake);
             video?.removeEventListener("playing", onPlaying);
             video?.removeEventListener("loadeddata", onLoadedData);
             cleanupMedia();
@@ -526,6 +572,7 @@ export function LiveCameraPlayer({
     const observerRef = useRef<HTMLDivElement | null>(null);
     const nextSlotIdRef = useRef(2);
     const lastRecoveryRef = useRef(0);
+    const initialRetryCountRef = useRef(0);
 
     const onTransportRef = useRef(onTransportChange);
     const onReadyRef = useRef(onReady);
@@ -582,6 +629,7 @@ export function LiveCameraPlayer({
     }, []);
 
     const handleActiveReady = useCallback(() => {
+        initialRetryCountRef.current = 0;
         setFirstFramePainted(true);
         onTransportRef.current?.("h264");
         onReadyRef.current?.();
@@ -589,6 +637,7 @@ export function LiveCameraPlayer({
 
     const handleStandbyReady = useCallback((readyId: number) => {
         // Atomic crossfade swap: promote freshly buffered background slot to active
+        initialRetryCountRef.current = 0;
         setActiveSlotId(readyId);
         setStandbySlotId(null);
         setFirstFramePainted(true);
@@ -598,11 +647,40 @@ export function LiveCameraPlayer({
 
     const handleFatalError = useCallback(() => {
         if (!firstFramePainted) {
+            // Give initial H.264 startup one clean fast retry before downgrading to MJPEG
+            if (initialRetryCountRef.current < 1 && getMseConstructor()) {
+                initialRetryCountRef.current += 1;
+                window.setTimeout(() => {
+                    setActiveSlotId(nextSlotIdRef.current++);
+                }, 1_200);
+                return;
+            }
             setUseFallbackMjpeg(true);
         } else {
             scheduleBackgroundRecovery();
         }
     }, [firstFramePainted, scheduleBackgroundRecovery]);
+
+    // If a transient hiccup forced MJPEG fallback on an MSE-capable browser, automatically
+    // attempt upgrading back to hardware H.264 on wake/online or after 30s.
+    useEffect(() => {
+        if (!useFallbackMjpeg || effectivelyPaused || !getMseConstructor()) return;
+        const tryUpgradeH264 = () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            initialRetryCountRef.current = 0;
+            setFirstFramePainted(false);
+            setActiveSlotId(nextSlotIdRef.current++);
+            setUseFallbackMjpeg(false);
+        };
+        const timer = window.setTimeout(tryUpgradeH264, 30_000);
+        document.addEventListener("visibilitychange", tryUpgradeH264);
+        window.addEventListener("online", tryUpgradeH264);
+        return () => {
+            window.clearTimeout(timer);
+            document.removeEventListener("visibilitychange", tryUpgradeH264);
+            window.removeEventListener("online", tryUpgradeH264);
+        };
+    }, [useFallbackMjpeg, effectivelyPaused]);
 
     const handleVideoMount = useCallback((el: HTMLVideoElement | null) => {
         onVideoElementRef.current?.(el);
