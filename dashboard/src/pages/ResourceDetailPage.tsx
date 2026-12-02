@@ -54,6 +54,7 @@ import {
     formatAppleHomeMode,
     healthTone,
 } from "../components/ui";
+import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { readFavorites, recordRecentResource, toggleFavoriteResource } from "../navigation/registry";
 import { toast } from "../store/toastStore";
 
@@ -114,14 +115,11 @@ function LightHeroControl({
     const supportsCT = hasCap(resource, "color_temp_control");
     const supportsColor = hasCap(resource, "color_control");
 
-    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
-    const [optBri, setOptBri] = useState<{ val: number; base: number } | null>(null);
-    const [optScene, setOptScene] = useState<{ val: string; base: string | null } | null>(null);
+    const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
+    const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
+    const [selectedScene, setOptScene] = useOptimisticValue<string | null>(activeScene, 2200);
 
-    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
-    const effectiveOn = reachable && isOn;
-    const brightness = optBri && optBri.base === serverBriRounded ? optBri.val : serverBriRounded;
-    const selectedScene = optScene && optScene.base === activeScene ? optScene.val : activeScene;
+    const effectiveOn = isOn;
 
     const rgb = resolveLightRgb({ ...resource, state: stateObj });
     const [r, g, b] = rgb;
@@ -196,8 +194,8 @@ function LightHeroControl({
                     checked={effectiveOn}
                     ariaLabel={`Toggle ${resource.name}`}
                     onChange={(next) => {
-                        setOptOn({ val: next, base: serverOn });
-                        if (next && brightness === 0) setOptBri({ val: 100, base: serverBriRounded });
+                        setOptOn(next);
+                        if (next && brightness === 0) setOptBri(100);
                         onCommand("switch.set_state", { on: next });
                     }}
                 />
@@ -211,8 +209,8 @@ function LightHeroControl({
                         label={resource.name}
                         rgb={rgb}
                         onCommit={(next) => {
-                            setOptBri({ val: next, base: serverBriRounded });
-                            setOptOn({ val: next > 0, base: serverOn });
+                            setOptBri(next);
+                            setOptOn(next > 0);
                             onCommand("light.set_brightness", { brightness: next });
                         }}
                     />
@@ -222,8 +220,8 @@ function LightHeroControl({
                                 key={pct}
                                 type="button"
                                 onClick={() => {
-                                    setOptBri({ val: pct, base: serverBriRounded });
-                                    setOptOn({ val: true, base: serverOn });
+                                    setOptBri(pct);
+                                    setOptOn(true);
                                     onCommand("light.set_brightness", { brightness: pct });
                                 }}
                                 className={`min-h-[36px] cursor-pointer rounded-xl border font-mono text-xs font-semibold transition active:scale-95 ${
@@ -244,7 +242,7 @@ function LightHeroControl({
                     <SpectrumColorBar
                         label={resource.name}
                         onCommitHue={(hue) => {
-                            setOptOn({ val: true, base: serverOn });
+                            setOptOn(true);
                             onCommand("light.set_color", { hue, saturation: 92 });
                         }}
                     />
@@ -254,7 +252,7 @@ function LightHeroControl({
                                 key={sw.name}
                                 type="button"
                                 onClick={() => {
-                                    setOptOn({ val: true, base: serverOn });
+                                    setOptOn(true);
                                     onCommand("light.set_color", { hue: sw.hue, saturation: sw.sat });
                                 }}
                                 className="flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
@@ -276,7 +274,7 @@ function LightHeroControl({
                         currentK={colorTempK}
                         label={resource.name}
                         onCommitK={(k) => {
-                            setOptOn({ val: true, base: serverOn });
+                            setOptOn(true);
                             onCommand("light.set_color_temp", { color_temp_k: k });
                         }}
                     />
@@ -286,7 +284,7 @@ function LightHeroControl({
                                 key={ct.k}
                                 type="button"
                                 onClick={() => {
-                                    setOptOn({ val: true, base: serverOn });
+                                    setOptOn(true);
                                     onCommand("light.set_color_temp", { color_temp_k: ct.k });
                                 }}
                                 className="flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
@@ -317,8 +315,8 @@ function LightHeroControl({
                                     key={sc.id}
                                     type="button"
                                     onClick={() => {
-                                        setOptOn({ val: true, base: serverOn });
-                                        setOptScene({ val: sc.id, base: activeScene });
+                                        setOptOn(true);
+                                        setOptScene(sc.id);
                                         onCommand("scene.activate", { scene_id: sc.id });
                                     }}
                                     className={`inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-full border px-3.5 text-xs font-semibold transition active:scale-95 ${
@@ -361,8 +359,7 @@ function PlugHeroControl({
     onCommand: (command_name: string, input: Record<string, unknown>) => void;
 }) {
     const serverOn = asBool(stateObj.on) ?? false;
-    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
-    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
+    const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
     const watts = asNum(stateObj.power_watts);
     const volts = asNum(stateObj.voltage_v);
 
@@ -401,7 +398,7 @@ function PlugHeroControl({
                 checked={isOn}
                 ariaLabel={`Toggle ${resource.name}`}
                 onChange={(next) => {
-                    setOptOn({ val: next, base: serverOn });
+                    setOptOn(next);
                     onCommand("switch.set_state", { on: next });
                 }}
             />
@@ -425,11 +422,10 @@ function ThermostatHeroControl({
     const mode = typeof stateObj.mode === "string" ? stateObj.mode.toLowerCase() : "heat";
     const hvacState = typeof stateObj.hvac_state === "string" ? stateObj.hvac_state.toLowerCase() : "idle";
     const humidity = asNum(stateObj.humidity_pct);
-    const [optTarget, setOptTarget] = useState<{ val: number; base: number } | null>(null);
-    const targetF = optTarget && optTarget.base === serverTarget ? optTarget.val : serverTarget;
+    const [targetF, setOptTarget] = useOptimisticValue<number>(serverTarget, 3000);
 
     const commit = (next: number) => {
-        setOptTarget({ val: next, base: serverTarget });
+        setOptTarget(next);
         onCommand("climate.set_target_temperature", { target_temp_f: next });
     };
 
@@ -495,8 +491,7 @@ function ApplianceHeroControl({
     const isFanLike = appType === "air_purifier" || appType === "fan";
     const isHumidifierLike = appType === "dehumidifier" || appType === "humidifier";
     const serverOn = asBool(stateObj.on) ?? stateObj.operation_state === "running";
-    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
-    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
+    const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
     const fanPct = asNum(stateObj.percentage);
     const presetMode = typeof stateObj.preset_mode === "string" ? stateObj.preset_mode : null;
     const presetModes = Array.isArray(stateObj.preset_modes)
@@ -553,7 +548,7 @@ function ApplianceHeroControl({
                         checked={isOn}
                         ariaLabel={`Toggle ${resource.name}`}
                         onChange={(next) => {
-                            setOptOn({ val: next, base: serverOn });
+                            setOptOn(next);
                             onCommand("switch.set_state", { on: next });
                         }}
                     />

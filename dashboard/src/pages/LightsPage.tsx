@@ -39,6 +39,7 @@ import {
 } from "../components/LightControls";
 import { Badge, Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
+import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { toast } from "../store/toastStore";
 
 const LIGHT_DND_SENSORS = [
@@ -89,13 +90,11 @@ function LampTile({
     const supportsColor = hasCap(light, "color_control");
 
     const serverBriRounded = Math.round(serverBri);
-    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
-    const [optBri, setOptBri] = useState<{ val: number; base: number } | null>(null);
+    const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
+    const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
     const [expandedColor, setExpandedColor] = useState(!nested && supportsColor);
 
-    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
-    const effectiveOn = reachable && isOn;
-    const brightness = optBri && optBri.base === serverBriRounded ? optBri.val : serverBriRounded;
+    const effectiveOn = isOn;
     const rgb = resolveLightRgb(light);
     const [r, g, b] = rgb;
     const glowOpacity = effectiveOn ? Math.max(0.08, (brightness / 100) * 0.22) : 0;
@@ -183,8 +182,8 @@ function LampTile({
                         checked={effectiveOn}
                         ariaLabel={`Toggle ${light.name}`}
                         onChange={(next) => {
-                            setOptOn({ val: next, base: serverOn });
-                            if (next && brightness === 0) setOptBri({ val: 100, base: serverBriRounded });
+                            setOptOn(next);
+                            if (next && brightness === 0) setOptBri(100);
                             onCommand("switch.set_state", { on: next });
                         }}
                     />
@@ -199,8 +198,8 @@ function LampTile({
                     rgb={rgb}
                     compact
                     onCommit={(next) => {
-                        setOptBri({ val: next, base: serverBriRounded });
-                        setOptOn({ val: next > 0, base: serverOn });
+                        setOptBri(next);
+                        setOptOn(next > 0);
                         onCommand("light.set_brightness", { brightness: next });
                     }}
                 />
@@ -213,7 +212,7 @@ function LampTile({
                             <SpectrumColorBar
                                 label={light.name}
                                 onCommitHue={(hue) => {
-                                    setOptOn({ val: true, base: serverOn });
+                                    setOptOn(true);
                                     onCommand("light.set_color", { hue, saturation: 92 });
                                 }}
                             />
@@ -223,7 +222,7 @@ function LampTile({
                                         key={sw.name}
                                         type="button"
                                         onClick={() => {
-                                            setOptOn({ val: true, base: serverOn });
+                                            setOptOn(true);
                                             onCommand("light.set_color", {
                                                 hue: sw.hue,
                                                 saturation: sw.sat,
@@ -246,7 +245,7 @@ function LampTile({
                             currentK={colorTempK}
                             label={light.name}
                             onCommitK={(k) => {
-                                setOptOn({ val: true, base: serverOn });
+                                setOptOn(true);
                                 onCommand("light.set_color_temp", { color_temp_k: k });
                             }}
                         />
@@ -296,14 +295,10 @@ function RoomContainerCard({
     const supportsCT = hasCap(room, "color_temp_control");
 
     const serverBriRounded = Math.round(serverBrightness);
-    const [optOn, setOptOn] = useState<{ val: boolean; base: boolean } | null>(null);
-    const [optBri, setOptBri] = useState<{ val: number; base: number } | null>(null);
-    const [optScene, setOptScene] = useState<{ val: string; base: string | null } | null>(null);
+    const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
+    const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
+    const [selectedScene, setOptScene] = useOptimisticValue<string | null>(activeScene, 2200);
     const [showLamps, setShowLamps] = useState(true);
-
-    const isOn = optOn && optOn.base === serverOn ? optOn.val : serverOn;
-    const brightness = optBri && optBri.base === serverBriRounded ? optBri.val : serverBriRounded;
-    const selectedScene = optScene && optScene.base === activeScene ? optScene.val : activeScene;
 
     // Derive room ambient glow from first lit color member light (or warm amber default)
     const activeColorMember =
@@ -422,8 +417,8 @@ function RoomContainerCard({
                         checked={isOn}
                         ariaLabel={`Toggle ${room.name}`}
                         onChange={(next) => {
-                            setOptOn({ val: next, base: serverOn });
-                            if (next && brightness === 0) setOptBri({ val: 100, base: serverBriRounded });
+                            setOptOn(next);
+                            if (next && brightness === 0) setOptBri(100);
                             onCommand(room.id, "switch.set_state", { on: next });
                         }}
                     />
@@ -440,8 +435,8 @@ function RoomContainerCard({
                             label={room.name}
                             rgb={rgb}
                             onCommit={(next) => {
-                                setOptBri({ val: next, base: serverBriRounded });
-                                setOptOn({ val: next > 0, base: serverOn });
+                                setOptBri(next);
+                                setOptOn(next > 0);
                                 onCommand(room.id, "light.set_brightness", { brightness: next });
                             }}
                         />
@@ -451,8 +446,8 @@ function RoomContainerCard({
                                     key={pct}
                                     type="button"
                                     onClick={() => {
-                                        setOptBri({ val: pct, base: serverBriRounded });
-                                        setOptOn({ val: true, base: serverOn });
+                                        setOptBri(pct);
+                                        setOptOn(true);
                                         onCommand(room.id, "light.set_brightness", { brightness: pct });
                                     }}
                                     className={`min-h-[32px] cursor-pointer rounded-xl border font-mono text-[11px] font-semibold transition active:scale-95 ${
@@ -475,7 +470,7 @@ function RoomContainerCard({
                                     key={ct.k}
                                     type="button"
                                     onClick={() => {
-                                        setOptOn({ val: true, base: serverOn });
+                                        setOptOn(true);
                                         onCommand(room.id, "light.set_color_temp", { color_temp_k: ct.k });
                                     }}
                                     className="flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
@@ -506,8 +501,8 @@ function RoomContainerCard({
                                             key={sc.id}
                                             type="button"
                                             onClick={() => {
-                                                setOptOn({ val: true, base: serverOn });
-                                                setOptScene({ val: sc.id, base: activeScene });
+                                                setOptOn(true);
+                                                setOptScene(sc.id);
                                                 onCommand(room.id, "scene.activate", { scene_id: sc.id });
                                             }}
                                             className={`inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-full border px-3.5 text-xs font-semibold transition active:scale-95 ${

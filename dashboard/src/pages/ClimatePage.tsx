@@ -52,6 +52,7 @@ import { ClimateOrbDial } from "../components/ClimateOrbDial";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import { Badge, Button, EmptyState, ModalDialog, SegmentedControl } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
+import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { toast } from "../store/toastStore";
 
@@ -385,16 +386,10 @@ function EcobeeConsoleCard({
     const supportsResumeSchedule = asBool(st.supports_resume_schedule) === true;
 
     const serverTargetRounded = Math.round(serverTargetF);
-    const [optTarget, setOptTarget] = useState<{ val: number; base: number } | null>(null);
-    const [optHeat, setOptHeat] = useState<{ val: number; base: number } | null>(null);
-    const [optCool, setOptCool] = useState<{ val: number; base: number } | null>(null);
-    const [optMode, setOptMode] = useState<{ val: string; base: string } | null>(null);
-
-    const activeMode = optMode && optMode.base === mode ? optMode.val : mode;
-    const displayTargetF =
-        optTarget && optTarget.base === serverTargetRounded ? optTarget.val : serverTargetRounded;
-    const displayHeatF = optHeat && optHeat.base === serverHeatF ? optHeat.val : serverHeatF;
-    const displayCoolF = optCool && optCool.base === serverCoolF ? optCool.val : serverCoolF;
+    const [displayTargetF, setOptTarget] = useOptimisticValue<number>(serverTargetRounded, 3000);
+    const [displayHeatF, setOptHeat] = useOptimisticValue<number>(serverHeatF, 3000);
+    const [displayCoolF, setOptCool] = useOptimisticValue<number>(serverCoolF, 3000);
+    const [activeMode, setOptMode] = useOptimisticValue<string>(mode, 3000);
 
     const isHeating = hvacState === "heating";
     const isCooling = hvacState === "cooling";
@@ -412,7 +407,7 @@ function EcobeeConsoleCard({
             : "var(--status-warn)";
 
     const commitTarget = (finalTemp: number) => {
-        setOptTarget({ val: finalTemp, base: serverTargetRounded });
+        setOptTarget(finalTemp);
         onCommand("climate.set_target_temperature", { target_temp_f: finalTemp });
     };
 
@@ -423,18 +418,18 @@ function EcobeeConsoleCard({
 
     const stepHeatBand = (delta: number) => {
         const next = Math.max(CLIMATE_MIN_TEMP_F, Math.min(displayCoolF - 2, displayHeatF + delta));
-        setOptHeat({ val: next, base: serverHeatF });
+        setOptHeat(next);
         onCommand("climate.set_target_temperature", { heat_setpoint_f: next });
     };
 
     const stepCoolBand = (delta: number) => {
         const next = Math.max(displayHeatF + 2, Math.min(CLIMATE_MAX_TEMP_F, displayCoolF + delta));
-        setOptCool({ val: next, base: serverCoolF });
+        setOptCool(next);
         onCommand("climate.set_target_temperature", { cool_setpoint_f: next });
     };
 
     const selectMode = (nextMode: string) => {
-        setOptMode({ val: nextMode, base: mode });
+        setOptMode(nextMode);
         onCommand("climate.set_mode", { mode: nextMode });
     };
 

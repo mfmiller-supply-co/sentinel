@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Palette, SunDim } from "lucide-react";
 import type { Resource } from "../api/client";
+import { useOptimisticValue } from "../hooks/useOptimisticValue";
 
 export interface HueScene {
     id: string;
@@ -111,30 +112,14 @@ export function LuminousBrightnessBar({
     onCommit: (nextBrightness: number) => void;
 }) {
     const trackRef = useRef<HTMLDivElement | null>(null);
-    const fillRef = useRef<HTMLDivElement | null>(null);
-    const pctTextRef = useRef<HTMLSpanElement | null>(null);
     const rectRef = useRef<{ left: number; width: number } | null>(null);
-    const dragValRef = useRef<number | null>(null);
-    const [pendingCommit, setPendingCommit] = useState<{ val: number; base: number } | null>(null);
+    const [dragPct, setDragPct] = useState<number | null>(null);
 
     const effective = isOn ? (value > 0 ? Math.min(100, Math.round(value)) : 100) : 0;
-    const shown = pendingCommit && pendingCommit.base === effective ? pendingCommit.val : effective;
+    const [optShown, setOptShown] = useOptimisticValue<number>(effective, 2200);
+    const shown = dragPct ?? optShown;
     const [r, g, b] = rgb;
     const fillBg = `linear-gradient(90deg, rgba(${r},${g},${b},0.28) 0%, rgba(${r},${g},${b},0.72) 100%)`;
-
-    const applyDirectVisual = (pct: number) => {
-        if (fillRef.current) {
-            fillRef.current.style.transition = "none";
-            fillRef.current.style.transform = `scaleX(${pct / 100})`;
-            fillRef.current.style.background = pct > 0 ? fillBg : "transparent";
-        }
-        if (pctTextRef.current) {
-            pctTextRef.current.textContent = pct > 0 ? `${pct}%` : "Off";
-        }
-        if (trackRef.current) {
-            trackRef.current.setAttribute("aria-valuenow", String(pct));
-        }
-    };
 
     const calcPct = (clientX: number): number => {
         const rect = rectRef.current;
@@ -151,29 +136,23 @@ export function LuminousBrightnessBar({
             rectRef.current = { left: rect.left, width: rect.width };
         }
         e.currentTarget.setPointerCapture(e.pointerId);
-        const pct = calcPct(e.clientX);
-        dragValRef.current = pct;
-        applyDirectVisual(pct);
+        setDragPct(calcPct(e.clientX));
     };
 
     const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-        if (dragValRef.current === null) return;
+        if (dragPct === null) return;
         const pct = calcPct(e.clientX);
-        if (pct !== dragValRef.current) {
-            dragValRef.current = pct;
-            applyDirectVisual(pct);
+        if (pct !== dragPct) {
+            setDragPct(pct);
         }
     };
 
     const onUp = () => {
-        if (dragValRef.current === null) return;
-        const finalVal = dragValRef.current;
-        dragValRef.current = null;
+        if (dragPct === null) return;
+        const finalVal = dragPct;
+        setDragPct(null);
         rectRef.current = null;
-        if (fillRef.current) {
-            fillRef.current.style.transition = "";
-        }
-        setPendingCommit({ val: finalVal, base: effective });
+        setOptShown(finalVal);
         onCommit(finalVal);
     };
 
@@ -195,8 +174,9 @@ export function LuminousBrightnessBar({
             }`}
         >
             <div
-                ref={fillRef}
-                className="h-full w-full origin-left transition-transform duration-150 ease-out will-change-transform"
+                className={`h-full w-full origin-left will-change-transform ${
+                    dragPct !== null ? "" : "transition-transform duration-150 ease-out"
+                }`}
                 style={{
                     transform: `scaleX(${shown / 100})`,
                     background: shown > 0 ? fillBg : "transparent",
@@ -210,10 +190,7 @@ export function LuminousBrightnessBar({
                     />
                     {compact ? "Dimmer" : "Brightness"}
                 </span>
-                <span
-                    ref={pctTextRef}
-                    className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)]"
-                >
+                <span className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)]">
                     {shown > 0 ? `${shown}%` : "Off"}
                 </span>
             </div>
