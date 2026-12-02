@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { X } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { ChevronLeft, X } from "lucide-react";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { hapticTap } from "../pwa/nativeCapabilities";
 
@@ -313,6 +314,57 @@ export function Button({
             {...props}
             className={`sentinel-btn inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border font-medium disabled:cursor-not-allowed disabled:opacity-45 ${variantCls} ${sizeCls} ${className}`}
         />
+    );
+}
+
+/**
+ * Consistent, tactile back navigation control used across detail pages.
+ * Renders a crisp pill button with keyboard-only focus ring and optional
+ * muted breadcrumb trail beside it so hover/focus bounds stay clean.
+ */
+export function BackLink({
+    to,
+    onClick,
+    label,
+    trail,
+    className = "",
+}: {
+    to?: string;
+    onClick?: () => void;
+    label: string;
+    trail?: string;
+    className?: string;
+}) {
+    const pillCls =
+        "sentinel-btn group inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3.5 pl-2.5 text-[13.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.08)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:border-[var(--accent)]/60 focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 focus-visible:shadow-none sm:h-8 sm:pr-3 sm:pl-2 sm:text-[12.5px]";
+
+    const inner = (
+        <>
+            <ChevronLeft className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-hover:-translate-x-0.5 group-hover:text-[var(--text-primary)] sm:h-3.5 sm:w-3.5" />
+            <span>{label}</span>
+        </>
+    );
+
+    return (
+        <div className={`inline-flex min-w-0 items-center gap-2 ${className}`}>
+            {to ? (
+                <Link to={to} className={pillCls}>
+                    {inner}
+                </Link>
+            ) : (
+                <button type="button" onClick={onClick} className={pillCls}>
+                    {inner}
+                </button>
+            )}
+            {trail && (
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] text-[var(--text-muted)] sm:text-[12.5px]">
+                    <span aria-hidden="true" className="opacity-45">
+                        /
+                    </span>
+                    <span className="truncate font-medium text-[var(--text-secondary)]">{trail}</span>
+                </span>
+            )}
+        </div>
     );
 }
 

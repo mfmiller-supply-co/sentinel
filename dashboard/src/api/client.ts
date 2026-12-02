@@ -1121,7 +1121,12 @@ export const api = {
         }),
     houseCompleteMaintenanceTask: (
         taskId: string,
-        input?: { notes?: string | null; provider?: string | null; cost_cents?: number | null },
+        input?: {
+            service_date?: string | null;
+            notes?: string | null;
+            provider?: string | null;
+            cost_cents?: number | null;
+        },
     ) =>
         apiFetch<{ task: HouseMaintenanceTask; entry: HouseMaintenanceEntry }>(
             `/api/v1/house/maintenance/tasks/${encodeURIComponent(taskId)}/complete`,
@@ -1130,6 +1135,10 @@ export const api = {
                 body: JSON.stringify(input ?? {}),
             },
         ),
+    houseDeleteMaintenanceTask: (taskId: string) =>
+        apiFetch<void>(`/api/v1/house/maintenance/tasks/${encodeURIComponent(taskId)}`, {
+            method: "DELETE",
+        }),
     houseListQuestions: (params?: { status?: string | null; asset_id?: string | null }) => {
         const qs = new URLSearchParams();
         if (params?.status) qs.set("status", params.status);

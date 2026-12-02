@@ -3,7 +3,6 @@ import { useHotkey } from "@tanstack/react-hotkeys";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-    ArrowLeft,
     Bookmark,
     CheckCheck,
     Download,
@@ -16,7 +15,7 @@ import {
     Upload,
 } from "lucide-react";
 import { api, sentinelQueries, type FeedArticle } from "../api/client";
-import { Badge, Button, EmptyState, ModalDialog, PageHeader } from "../components/ui";
+import { BackLink, Badge, Button, EmptyState, ModalDialog, PageHeader } from "../components/ui";
 
 type SmartFilter = "unread" | "all" | "saved";
 
@@ -458,14 +457,11 @@ export function ReaderPage() {
                     {activeArticle ? (
                         <>
                             <div className="border-b border-[var(--border-subtle)] p-4">
-                                <button
-                                    type="button"
+                                <BackLink
                                     onClick={() => setMobileReading(false)}
-                                    className="mb-3 inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 text-[14px] font-medium text-[var(--accent)] lg:hidden"
-                                >
-                                    <ArrowLeft className="h-4 w-4" />
-                                    Back to articles
-                                </button>
+                                    label="Articles"
+                                    className="mb-3 lg:hidden"
+                                />
                                 <h2 className="text-[17px] font-semibold leading-snug text-[var(--text-primary)] sm:text-base">
                                     {activeArticle.title}
                                 </h2>

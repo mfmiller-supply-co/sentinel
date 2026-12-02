@@ -168,7 +168,7 @@ export function HouseSubNav({ rightSlot }: { rightSlot?: ReactNode }) {
                         <Link
                             key={t.to}
                             to={t.to}
-                            className={`inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-[14px] font-medium whitespace-nowrap transition-all active:scale-[0.97] sm:min-h-0 sm:rounded-[var(--radius-sm)] sm:px-3 sm:py-1.5 sm:text-xs ${
+                            className={`inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-[14px] font-medium whitespace-nowrap transition-all active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 focus-visible:shadow-none sm:min-h-0 sm:rounded-[var(--radius-sm)] sm:px-3 sm:py-1.5 sm:text-xs ${
                                 active
                                     ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:border-transparent sm:bg-transparent"

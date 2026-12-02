@@ -384,6 +384,12 @@ function buildRouter(onLogout: () => void) {
     const houseManualsRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/house/manuals",
+        validateSearch: (search: Record<string, unknown>) => ({
+            tab:
+                search.tab === "manuals" || search.tab === "maintenance" || search.tab === "tasks"
+                    ? search.tab
+                    : undefined,
+        }),
         component: HouseManualsPage,
     });
     const labRoute = createRoute({

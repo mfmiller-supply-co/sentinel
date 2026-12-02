@@ -23,14 +23,24 @@ import {
     WifiOff,
     Wrench,
 } from "lucide-react";
-import { api, sentinelQueries } from "../api/client";
+import { api, sentinelQueries, type HouseMaintenanceTask } from "../api/client";
 import {
     HouseMediaViewerModal,
     HouseSubNav,
     matchScopeMeta,
     type MediaPreviewTarget,
 } from "../components/house/HouseShared";
-import { Badge, Button, EmptyState, ModalDialog, PageHeader, Section } from "../components/ui";
+import { MaintenanceTaskModal } from "../components/house/MaintenanceTaskModal";
+import { MaintenanceTaskCard, formatShortDate } from "../components/house/UpcomingMaintenanceCard";
+import {
+    Badge,
+    Button,
+    EmptyState,
+    ModalDialog,
+    PageHeader,
+    Section,
+    SegmentedControl,
+} from "../components/ui";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import {
     listPinnedManualIds,
@@ -165,7 +175,14 @@ function NasManualsFolderBar() {
 
 export function HouseManualsPage() {
     const queryClient = useQueryClient();
-    const [tab, setTab] = useState<"manuals" | "maintenance" | "tasks">("manuals");
+    const [tab, setTab] = useState<"manuals" | "maintenance" | "tasks">(() => {
+        if (typeof window === "undefined") return "manuals";
+        const q = new URLSearchParams(window.location.search).get("tab");
+        if (q === "maintenance" || q === "tasks" || q === "manuals") return q;
+        return "manuals";
+    });
+    const [nowMs] = useState(() => Date.now());
+    const [editingTask, setEditingTask] = useState<HouseMaintenanceTask | null>(null);
     const [archiveFilter, setArchiveFilter] = useState<"all" | "pdf" | "link">("all");
     const [pdfSearch, setPdfSearch] = useState(() =>
         typeof window !== "undefined" ? (new URLSearchParams(window.location.search).get("q") ?? "") : "",
@@ -204,11 +221,6 @@ export function HouseManualsPage() {
     const [svcDate, setSvcDate] = useState("");
     const [svcProvider, setSvcProvider] = useState("");
     const [svcNotes, setSvcNotes] = useState("");
-
-    const [taskAssetId, setTaskAssetId] = useState("");
-    const [taskTitle, setTaskTitle] = useState("");
-    const [taskDays, setTaskDays] = useState("180");
-    const [taskDesc, setTaskDesc] = useState("");
 
     const {
         data: liveDocuments,
@@ -516,22 +528,17 @@ export function HouseManualsPage() {
         },
     });
 
-    const createTaskMutation = useMutation({
-        mutationFn: async () => {
-            const days = Number.parseInt(taskDays, 10);
-            return api.houseUpsertMaintenanceTask({
-                asset_id: taskAssetId,
-                title: taskTitle.trim(),
-                description: taskDesc.trim() || null,
-                recurrence_days: Number.isNaN(days) ? null : days,
-                status: "active",
-            });
-        },
-        onSuccess: async () => {
-            setTaskOpen(false);
-            setTaskTitle("");
-            setTaskDesc("");
+    const completeTaskMutation = useMutation({
+        mutationFn: (task: HouseMaintenanceTask) =>
+            api.houseCompleteMaintenanceTask(task.id).then((res) => ({ res, title: task.title })),
+        onSuccess: async ({ res, title }) => {
+            hapticTap();
+            const nextDate = formatShortDate(res.task.next_due_at);
+            toast.ok(nextDate ? `Logged "${title}" · next due ${nextDate}` : `Marked "${title}" complete`);
             await refresh();
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not complete maintenance task");
         },
     });
 
@@ -558,7 +565,7 @@ export function HouseManualsPage() {
                                 size="sm"
                                 variant="secondary"
                                 onClick={() => {
-                                    setTaskAssetId(assets[0]?.id ?? "");
+                                    setEditingTask(null);
                                     setTaskOpen(true);
                                 }}
                             >
@@ -593,42 +600,20 @@ export function HouseManualsPage() {
                 </div>
             )}
 
-            {/* Clean Full-Width 3-Segment Control */}
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 sm:inline-grid sm:w-auto">
-                <button
-                    type="button"
-                    onClick={() => setTab("manuals")}
-                    className={`min-h-[42px] cursor-pointer rounded-lg px-3 text-[13.5px] font-semibold transition-colors sm:min-h-0 sm:py-1.5 sm:text-xs ${
-                        tab === "manuals"
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-secondary)]"
-                    }`}
-                >
-                    Manuals ({documents.length})
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setTab("maintenance")}
-                    className={`min-h-[42px] cursor-pointer rounded-lg px-3 text-[13.5px] font-semibold transition-colors sm:min-h-0 sm:py-1.5 sm:text-xs ${
-                        tab === "maintenance"
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-secondary)]"
-                    }`}
-                >
-                    Service ({entries.length})
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setTab("tasks")}
-                    className={`min-h-[42px] cursor-pointer rounded-lg px-3 text-[13.5px] font-semibold transition-colors sm:min-h-0 sm:py-1.5 sm:text-xs ${
-                        tab === "tasks"
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-secondary)]"
-                    }`}
-                >
-                    Tasks ({tasks.length})
-                </button>
-            </div>
+            {/* Clean Sliding 3-Segment Control */}
+            <SegmentedControl<"manuals" | "maintenance" | "tasks">
+                value={tab}
+                onChange={setTab}
+                size="md"
+                tone="accent"
+                ariaLabel="Manuals and maintenance sections"
+                className="w-full sm:w-auto"
+                options={[
+                    { value: "manuals", label: `Manuals (${documents.length})` },
+                    { value: "maintenance", label: `Service (${entries.length})` },
+                    { value: "tasks", label: `Tasks (${tasks.length})` },
+                ]}
+            />
 
             {tab === "manuals" && (
                 <div className="space-y-4 sm:space-y-5">
@@ -766,25 +751,19 @@ export function HouseManualsPage() {
                     </div>
 
                     {/* Filter Pills */}
-                    <div className="grid grid-cols-3 gap-1.5 sm:flex">
-                        {(
-                            [
-                                ["all", "All"],
-                                ["pdf", "Archived PDFs"],
-                                ["link", "External Links"],
-                            ] as const
-                        ).map(([k, label]) => (
-                            <Button
-                                key={k}
-                                size="sm"
-                                variant={archiveFilter === k ? "primary" : "secondary"}
-                                className="w-full sm:w-auto"
-                                onClick={() => setArchiveFilter(k)}
-                            >
-                                {label}
-                            </Button>
-                        ))}
-                    </div>
+                    <SegmentedControl<"all" | "pdf" | "link">
+                        value={archiveFilter}
+                        onChange={setArchiveFilter}
+                        size="sm"
+                        tone="surface"
+                        ariaLabel="Manual archive filter"
+                        className="w-full sm:w-auto"
+                        options={[
+                            { value: "all", label: "All" },
+                            { value: "pdf", label: "Archived PDFs" },
+                            { value: "link", label: "External Links" },
+                        ]}
+                    />
 
                     {/* Document Catalog */}
                     {docsLoading ? (
@@ -1084,12 +1063,13 @@ export function HouseManualsPage() {
             {tab === "tasks" && (
                 <Section
                     title={`Recurring Maintenance Tasks (${tasks.length})`}
+                    subtitle="Edit cadence, next due dates, and steps, pause reminders, or mark tasks done in one tap."
                     actions={
                         <Button
                             size="sm"
                             variant="primary"
                             onClick={() => {
-                                setTaskAssetId(assets[0]?.id ?? "");
+                                setEditingTask(null);
                                 setTaskOpen(true);
                             }}
                         >
@@ -1104,34 +1084,22 @@ export function HouseManualsPage() {
                             description="Schedule reminders for HVAC filter replacements, septic inspections, well water testing, or anode rod checks."
                         />
                     ) : (
-                        <div className="space-y-2.5">
+                        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                             {tasks.map((t) => (
-                                <div
+                                <MaintenanceTaskCard
                                     key={t.id}
-                                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5"
-                                >
-                                    <div>
-                                        <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                                            {t.title}
-                                        </div>
-                                        <div className="mt-0.5 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                            <Link
-                                                to="/house/assets/$assetId"
-                                                params={{ assetId: t.asset_id }}
-                                                className="font-medium text-[var(--accent)] hover:underline"
-                                            >
-                                                {t.asset_name ?? assetMap.get(t.asset_id) ?? t.asset_id}
-                                            </Link>
-                                            {t.recurrence_days ? ` • Every ${t.recurrence_days} days` : ""}
-                                        </div>
-                                        {t.description && (
-                                            <p className="mt-1 text-[13.5px] text-[var(--text-secondary)] sm:text-xs">
-                                                {t.description}
-                                            </p>
-                                        )}
-                                    </div>
-                                    <Badge tone="info">{t.status}</Badge>
-                                </div>
+                                    task={t}
+                                    nowMs={nowMs}
+                                    busy={
+                                        completeTaskMutation.isPending &&
+                                        completeTaskMutation.variables?.id === t.id
+                                    }
+                                    onComplete={(task) => completeTaskMutation.mutate(task)}
+                                    onEdit={(task) => {
+                                        setEditingTask(task);
+                                        setTaskOpen(true);
+                                    }}
+                                />
                             ))}
                         </div>
                     )}
@@ -1215,69 +1183,15 @@ export function HouseManualsPage() {
                 </div>
             </ModalDialog>
 
-            <ModalDialog
+            <MaintenanceTaskModal
                 open={taskOpen}
-                onOpenChange={setTaskOpen}
-                title="Add Recurring Maintenance Task"
-                footer={
-                    <>
-                        <Button variant="ghost" onClick={() => setTaskOpen(false)}>
-                            Cancel
-                        </Button>
-                        <Button
-                            variant="primary"
-                            disabled={!taskAssetId || !taskTitle.trim() || createTaskMutation.isPending}
-                            onClick={() => createTaskMutation.mutate()}
-                        >
-                            Save Task
-                        </Button>
-                    </>
-                }
-            >
-                <div className="space-y-3 text-[14px] sm:text-xs">
-                    <label className="block space-y-1">
-                        <span className="font-medium">Equipment Asset</span>
-                        <select
-                            value={taskAssetId}
-                            onChange={(e) => setTaskAssetId(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        >
-                            {assets.map((a) => (
-                                <option key={a.id} value={a.id}>
-                                    {a.name}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label className="block space-y-1">
-                        <span className="font-medium">Task Title</span>
-                        <input
-                            type="text"
-                            value={taskTitle}
-                            onChange={(e) => setTaskTitle(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        />
-                    </label>
-                    <label className="block space-y-1">
-                        <span className="font-medium">Recurrence Interval (days)</span>
-                        <input
-                            type="number"
-                            value={taskDays}
-                            onChange={(e) => setTaskDays(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        />
-                    </label>
-                    <label className="block space-y-1">
-                        <span className="font-medium">Procedure / Notes</span>
-                        <textarea
-                            rows={2}
-                            value={taskDesc}
-                            onChange={(e) => setTaskDesc(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] sm:p-2.5 sm:text-xs"
-                        />
-                    </label>
-                </div>
-            </ModalDialog>
+                onOpenChange={(open) => {
+                    setTaskOpen(open);
+                    if (!open) setEditingTask(null);
+                }}
+                task={editingTask}
+                defaultAssetId={assets[0]?.id}
+            />
 
             <ModalDialog
                 open={addOpen}

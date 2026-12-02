@@ -103,6 +103,10 @@ pub fn house_router() -> Router<ApiState> {
             get(list_house_maintenance_tasks).post(upsert_house_maintenance_task),
         )
         .route(
+            "/house/maintenance/tasks/{id}",
+            delete(delete_house_maintenance_task),
+        )
+        .route(
             "/house/maintenance/tasks/{id}/complete",
             post(complete_house_maintenance_task),
         )
@@ -813,6 +817,21 @@ async fn upsert_house_maintenance_task(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(saved))
+}
+
+async fn delete_house_maintenance_task(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    state
+        .app
+        .delete_house_maintenance_task(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn complete_house_maintenance_task(

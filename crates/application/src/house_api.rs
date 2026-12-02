@@ -245,6 +245,7 @@ pub struct UpsertMaintenanceTaskInput {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct CompleteMaintenanceTaskInput {
+    pub service_date: Option<String>,
     pub notes: Option<String>,
     pub provider: Option<String>,
     pub cost_cents: Option<i64>,
@@ -1408,33 +1409,85 @@ impl AppService {
         if input.title.trim().is_empty() {
             return Err(DomainError::Validation("task title is required".into()));
         }
-        let now = Utc::now();
-        let next_due_at = input
-            .next_due_at
+        let existing_id = input
+            .id
             .as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.with_timezone(&Utc))
-            .or_else(|| {
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let existing = match existing_id.as_deref() {
+            Some(id) => self
+                .store()
+                .get_house_maintenance_task(id)
+                .await
+                .map_err(map_storage)?,
+            None => None,
+        };
+
+        let status = match input
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some("active") | None => existing
+                .as_ref()
+                .map(|t| t.status.clone())
+                .filter(|_| input.status.is_none())
+                .unwrap_or_else(|| "active".into()),
+            Some("paused") => "paused".into(),
+            Some("completed") => "completed".into(),
+            Some(other) => {
+                return Err(DomainError::Validation(format!(
+                    "invalid maintenance task status: {other}"
+                )));
+            }
+        };
+
+        let now = Utc::now();
+        let parse_due = |raw: &str| -> Option<chrono::DateTime<Utc>> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+                return Some(dt.with_timezone(&Utc));
+            }
+            if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+                return date
+                    .and_hms_opt(12, 0, 0)
+                    .map(|ndt| chrono::DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+            }
+            None
+        };
+
+        let next_due_at = match input.next_due_at.as_deref() {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => Some(parse_due(raw).ok_or_else(|| {
+                DomainError::Validation(
+                    "next_due_at must be YYYY-MM-DD or RFC3339 timestamp".into(),
+                )
+            })?),
+            None => existing.as_ref().and_then(|t| t.next_due_at).or_else(|| {
                 input
                     .recurrence_days
                     .filter(|&d| d > 0)
                     .map(|d| now + chrono::Duration::days(i64::from(d)))
-            });
+            }),
+        };
+
         let task = HouseMaintenanceTask {
-            id: input
-                .id
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| format!("htask-{}", uuid::Uuid::now_v7())),
+            id: existing_id.unwrap_or_else(|| format!("htask-{}", uuid::Uuid::now_v7())),
             asset_id: input.asset_id,
             asset_name: None,
             title: input.title.trim().to_string(),
             description: input.description.and_then(non_empty),
-            recurrence_days: input.recurrence_days,
+            recurrence_days: input.recurrence_days.filter(|&d| d > 0),
             recurrence_rule: input.recurrence_rule.and_then(non_empty),
-            last_completed_at: None,
+            last_completed_at: existing.as_ref().and_then(|t| t.last_completed_at),
             next_due_at,
-            status: input.status.unwrap_or_else(|| "active".into()),
-            created_at: now,
+            status,
+            created_at: existing.as_ref().map(|t| t.created_at).unwrap_or(now),
             updated_at: now,
         };
         let saved = self
@@ -1447,6 +1500,27 @@ impl AppService {
         Ok(saved)
     }
 
+    pub async fn delete_house_maintenance_task(
+        &self,
+        actor: &ActorContext,
+        task_id: &str,
+    ) -> DomainResult<()> {
+        require_scope(actor, PermissionScope::Control)?;
+        let deleted = self
+            .store()
+            .delete_house_maintenance_task(task_id)
+            .await
+            .map_err(map_storage)?;
+        if !deleted {
+            return Err(DomainError::NotFound(format!(
+                "maintenance task {task_id} not found"
+            )));
+        }
+        self.emit_house_event("house.task_deleted", json!({"task_id": task_id}))
+            .await;
+        Ok(())
+    }
+
     /// One-tap completion for a recurring (or one-off) maintenance task:
     /// logs a service history entry and automatically advances `next_due_at` by `recurrence_days`.
     pub async fn complete_house_maintenance_task(
@@ -1456,21 +1530,35 @@ impl AppService {
         input: CompleteMaintenanceTaskInput,
     ) -> DomainResult<CompleteMaintenanceTaskResult> {
         require_scope(actor, PermissionScope::Control)?;
-        let tasks = self
+        let mut task = self
             .store()
-            .list_house_maintenance_tasks(None)
+            .get_house_maintenance_task(task_id)
             .await
-            .map_err(map_storage)?;
-        let mut task = tasks.into_iter().find(|t| t.id == task_id).ok_or_else(|| {
-            DomainError::NotFound(format!("maintenance task {task_id} not found"))
-        })?;
+            .map_err(map_storage)?
+            .ok_or_else(|| {
+                DomainError::NotFound(format!("maintenance task {task_id} not found"))
+            })?;
 
         let now = Utc::now();
+        let completion_dt = input
+            .service_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+            .map(|ndt| chrono::DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc))
+            .unwrap_or(now);
+        let service_date = input
+            .service_date
+            .and_then(non_empty)
+            .unwrap_or_else(|| completion_dt.format("%Y-%m-%d").to_string());
+
         let entry = HouseMaintenanceEntry {
             id: format!("hmaint-{}", uuid::Uuid::now_v7()),
             asset_id: task.asset_id.clone(),
             asset_name: task.asset_name.clone(),
-            service_date: Some(now.format("%Y-%m-%d").to_string()),
+            service_date: Some(service_date),
             work_performed: task.title.clone(),
             provider: input.provider.and_then(non_empty),
             cost_cents: input.cost_cents,
@@ -1485,10 +1573,10 @@ impl AppService {
             .await
             .map_err(map_storage)?;
 
-        task.last_completed_at = Some(now);
+        task.last_completed_at = Some(completion_dt);
         task.updated_at = now;
         if let Some(days) = task.recurrence_days.filter(|&d| d > 0) {
-            task.next_due_at = Some(now + chrono::Duration::days(i64::from(days)));
+            task.next_due_at = Some(completion_dt + chrono::Duration::days(i64::from(days)));
             task.status = "active".into();
         } else {
             task.next_due_at = None;

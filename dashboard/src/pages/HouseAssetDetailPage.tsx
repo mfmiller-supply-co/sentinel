@@ -4,7 +4,6 @@ import { Link } from "@tanstack/react-router";
 import {
     Activity,
     AlertTriangle,
-    ArrowLeft,
     BookOpen,
     Camera,
     CheckCircle2,
@@ -17,7 +16,13 @@ import {
     Upload,
     Wrench,
 } from "lucide-react";
-import { api, sentinelQueries, type HouseAttachment, type HouseVerificationQuestion } from "../api/client";
+import {
+    api,
+    sentinelQueries,
+    type HouseAttachment,
+    type HouseMaintenanceTask,
+    type HouseVerificationQuestion,
+} from "../api/client";
 import {
     HouseMediaViewerModal,
     HouseSubNav,
@@ -30,7 +35,19 @@ import {
     verificationStatusMeta,
     type MediaPreviewTarget,
 } from "../components/house/HouseShared";
-import { Badge, Button, ModalDialog, Section, formatBytes } from "../components/ui";
+import { MaintenanceTaskModal } from "../components/house/MaintenanceTaskModal";
+import { MaintenanceTaskCard, formatShortDate } from "../components/house/UpcomingMaintenanceCard";
+import {
+    BackLink,
+    Badge,
+    Button,
+    ModalDialog,
+    Section,
+    SegmentedControl,
+    formatBytes,
+} from "../components/ui";
+import { hapticTap } from "../pwa/nativeCapabilities";
+import { toast } from "../store/toastStore";
 
 export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
     const queryClient = useQueryClient();
@@ -43,6 +60,8 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
     const [specOpen, setSpecOpen] = useState(false);
     const [serviceOpen, setServiceOpen] = useState(false);
     const [taskOpen, setTaskOpen] = useState(false);
+    const [editingTask, setEditingTask] = useState<HouseMaintenanceTask | null>(null);
+    const [nowMs] = useState(() => Date.now());
     const [uploadOpen, setUploadOpen] = useState(false);
     const [relOpen, setRelOpen] = useState(false);
     const [resolvingQ, setResolvingQ] = useState<HouseVerificationQuestion | null>(null);
@@ -69,10 +88,6 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
     const [svcWork, setSvcWork] = useState("");
     const [svcProvider, setSvcProvider] = useState("");
     const [svcNotes, setSvcNotes] = useState("");
-
-    const [taskTitle, setTaskTitle] = useState("");
-    const [taskDesc, setTaskDesc] = useState("");
-    const [taskDays, setTaskDays] = useState("180");
 
     const [uploadFiles, setUploadFiles] = useState<File[]>([]);
     const [uploadTitle, setUploadTitle] = useState("");
@@ -170,22 +185,21 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
         },
     });
 
-    const createTaskMutation = useMutation({
-        mutationFn: async () => {
-            const days = Number.parseInt(taskDays, 10);
-            return api.houseUpsertMaintenanceTask({
-                asset_id: assetId,
-                title: taskTitle.trim(),
-                description: taskDesc.trim() || null,
-                recurrence_days: Number.isNaN(days) ? null : days,
-                status: "active",
-            });
+    const completeTaskMutation = useMutation({
+        mutationFn: (task: HouseMaintenanceTask) =>
+            api.houseCompleteMaintenanceTask(task.id).then((res) => ({ res, title: task.title })),
+        onSuccess: async ({ res, title }) => {
+            hapticTap();
+            const nextDate = formatShortDate(res.task.next_due_at);
+            toast.ok(nextDate ? `Logged "${title}" · next due ${nextDate}` : `Marked "${title}" complete`);
+            await Promise.all([
+                refreshAll(),
+                queryClient.invalidateQueries({ queryKey: ["house-maintenance-tasks"] }),
+                queryClient.invalidateQueries({ queryKey: ["house-maintenance-entries"] }),
+            ]);
         },
-        onSuccess: async () => {
-            setTaskOpen(false);
-            setTaskTitle("");
-            setTaskDesc("");
-            await refreshAll();
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not complete maintenance task");
         },
     });
 
@@ -368,16 +382,9 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
 
     return (
         <div className="space-y-4 sm:space-y-5">
-            {/* Back Pill + Breadcrumb */}
+            {/* Crisp Back Pill + System Trail */}
             <div className="flex items-center justify-between gap-2">
-                <Link
-                    to="/house"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-[14px] font-medium text-[var(--text-primary)] active:scale-[0.97] hover:border-[var(--accent)] sm:min-h-0 sm:border-transparent sm:bg-transparent sm:px-0 sm:text-xs sm:text-[var(--text-muted)]"
-                >
-                    <ArrowLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                    <span>House</span>
-                    <span className="text-[var(--text-muted)]">/ {system.name}</span>
-                </Link>
+                <BackLink to="/house" label="House" trail={system.name} />
             </div>
 
             {/* Hero Header */}
@@ -433,38 +440,30 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                     </Button>
                 </div>
 
-                {/* Clean 4-Tab Bar to Keep Details Scannable */}
-                <div className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
-                    {(
-                        [
-                            { id: "overview", label: "Overview" },
+                {/* Clean 4-Tab Sliding Bar */}
+                <div className="no-scrollbar overflow-x-auto pb-0.5">
+                    <SegmentedControl<"overview" | "files" | "service" | "checklist">
+                        value={activeTab}
+                        onChange={setActiveTab}
+                        size="md"
+                        tone="surface"
+                        ariaLabel="Equipment detail tabs"
+                        options={[
+                            { value: "overview", label: "Overview" },
                             {
-                                id: "files",
-                                label: `Files & Manuals (${detail.attachments.length + detail.documents.length})`,
+                                value: "files",
+                                label: `Files (${detail.attachments.length + detail.documents.length})`,
                             },
                             {
-                                id: "service",
+                                value: "service",
                                 label: `Service (${detail.maintenance_entries.length + detail.maintenance_tasks.length})`,
                             },
                             {
-                                id: "checklist",
+                                value: "checklist",
                                 label: `Checklist (${detail.questions.filter((q) => q.status === "open").length})`,
                             },
-                        ] as const
-                    ).map((t) => (
-                        <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => setActiveTab(t.id)}
-                            className={`min-h-[38px] shrink-0 cursor-pointer rounded-xl px-3.5 text-[13px] font-semibold whitespace-nowrap transition ${
-                                activeTab === t.id
-                                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            {t.label}
-                        </button>
-                    ))}
+                        ]}
+                    />
                 </div>
             </div>
 
@@ -1092,46 +1091,59 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
             {/* Service & Tasks Tab */}
             {activeTab === "service" && (
                 <Section
-                    title="Service History & Maintenance Tasks"
+                    title="Service History & Recurring Tasks"
+                    subtitle="Mark recurring tasks done to log history and roll the next due date forward, or tap Edit to change schedule & steps."
                     actions={
                         <div className="flex gap-1.5">
-                            <Button size="sm" variant="secondary" onClick={() => setTaskOpen(true)}>
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => {
+                                    setEditingTask(null);
+                                    setTaskOpen(true);
+                                }}
+                            >
                                 <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                                Task
+                                Add Task
                             </Button>
                             <Button size="sm" variant="secondary" onClick={() => setServiceOpen(true)}>
                                 <Wrench className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                                Service
+                                Log Service
                             </Button>
                         </div>
                     }
                 >
-                    <div className="space-y-3">
-                        {detail.maintenance_tasks.length > 0 && (
-                            <div className="space-y-2">
-                                <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    Recurring Tasks
-                                </div>
-                                {detail.maintenance_tasks.map((t) => (
-                                    <div
-                                        key={t.id}
-                                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
-                                    >
-                                        <div>
-                                            <div className="text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
-                                                {t.title}
-                                            </div>
-                                            <div className="text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                                {t.recurrence_days
-                                                    ? `Every ${t.recurrence_days} days`
-                                                    : "Ad-hoc"}
-                                            </div>
-                                        </div>
-                                        <Badge tone="info">{t.status}</Badge>
-                                    </div>
-                                ))}
+                    <div className="space-y-4">
+                        <div className="space-y-2.5">
+                            <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Recurring Service Tasks ({detail.maintenance_tasks.length})
                             </div>
-                        )}
+                            {detail.maintenance_tasks.length === 0 ? (
+                                <p className="text-[13.5px] text-[var(--text-muted)] sm:text-xs">
+                                    No recurring maintenance tasks scheduled for this equipment yet.
+                                </p>
+                            ) : (
+                                <div className="grid gap-3 md:grid-cols-2">
+                                    {detail.maintenance_tasks.map((t) => (
+                                        <MaintenanceTaskCard
+                                            key={t.id}
+                                            task={t}
+                                            nowMs={nowMs}
+                                            hideAssetLink
+                                            busy={
+                                                completeTaskMutation.isPending &&
+                                                completeTaskMutation.variables?.id === t.id
+                                            }
+                                            onComplete={(task) => completeTaskMutation.mutate(task)}
+                                            onEdit={(task) => {
+                                                setEditingTask(task);
+                                                setTaskOpen(true);
+                                            }}
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                        </div>
 
                         <div className="space-y-2">
                             <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -1444,56 +1456,15 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                 </div>
             </ModalDialog>
 
-            <ModalDialog
+            <MaintenanceTaskModal
                 open={taskOpen}
-                onOpenChange={setTaskOpen}
-                title="Add Recurring Maintenance Task"
-                footer={
-                    <>
-                        <Button variant="ghost" onClick={() => setTaskOpen(false)}>
-                            Cancel
-                        </Button>
-                        <Button
-                            variant="primary"
-                            disabled={!taskTitle.trim() || createTaskMutation.isPending}
-                            onClick={() => createTaskMutation.mutate()}
-                        >
-                            Save Task
-                        </Button>
-                    </>
-                }
-            >
-                <div className="space-y-3 text-[14px] sm:text-xs">
-                    <label className="block space-y-1">
-                        <span className="font-medium">Task Title</span>
-                        <input
-                            type="text"
-                            value={taskTitle}
-                            onChange={(e) => setTaskTitle(e.target.value)}
-                            placeholder="e.g. Replace 1-inch pleated air filter"
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        />
-                    </label>
-                    <label className="block space-y-1">
-                        <span className="font-medium">Recurrence Interval (days)</span>
-                        <input
-                            type="number"
-                            value={taskDays}
-                            onChange={(e) => setTaskDays(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        />
-                    </label>
-                    <label className="block space-y-1">
-                        <span className="font-medium">Procedure / Notes</span>
-                        <textarea
-                            rows={2}
-                            value={taskDesc}
-                            onChange={(e) => setTaskDesc(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] sm:p-2.5 sm:text-xs"
-                        />
-                    </label>
-                </div>
-            </ModalDialog>
+                onOpenChange={(open) => {
+                    setTaskOpen(open);
+                    if (!open) setEditingTask(null);
+                }}
+                task={editingTask}
+                lockedAssetId={assetId}
+            />
 
             <ModalDialog
                 open={uploadOpen}

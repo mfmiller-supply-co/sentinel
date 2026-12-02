@@ -553,13 +553,18 @@ export function HouseOverviewPage() {
                         )}
                     </section>
 
-                    {/* Recurring Maintenance Schedule with 1-tap Mark Done */}
-                    <UpcomingMaintenanceCard variant="full" maxItems={6} />
+                    {/* Recurring Maintenance Schedule with 1-tap Mark Done & full editor */}
+                    <UpcomingMaintenanceCard
+                        variant="full"
+                        maxItems={6}
+                        filterAssetIds={selectedSystemId ? new Set(assets.map((a) => a.id)) : null}
+                        defaultAssetId={assets[0]?.id}
+                    />
 
                     {/* Homeowner Checklist (DIY vs Electrician/Pro) */}
                     <Section
-                        title="Homeowner Checklist"
-                        subtitle="Easy visual checks you can answer or dismiss yourself — pro/electrician items are separated out."
+                        title="Homeowner Verification Checklist"
+                        subtitle="Open questions about your home's labels, specs, or wiring. Record what you confirm or skip items you don't need."
                         actions={
                             <SegmentedControl<"diy" | "pro" | "all">
                                 value={questionFilter}
@@ -580,57 +585,66 @@ export function HouseOverviewPage() {
                     >
                         {filteredQuestions.length === 0 ? (
                             <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                                Nothing open in this view.
+                                All clear — nothing open in this checklist view.
                             </p>
                         ) : (
-                            <div className="space-y-2">
+                            <div className="space-y-2.5">
                                 {(showAllQuestions ? filteredQuestions : filteredQuestions.slice(0, 5)).map(
-                                    (q) => (
-                                        <div
-                                            key={q.id}
-                                            className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5 sm:flex-row sm:items-start sm:justify-between sm:rounded-[var(--radius-sm)] sm:bg-[var(--bg-surface)] sm:p-3"
-                                        >
-                                            <div className="min-w-0 space-y-1">
-                                                <div className="flex items-start gap-2">
-                                                    <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
-                                                    <span className="text-[14px] leading-relaxed text-[var(--text-primary)] sm:text-xs">
-                                                        {q.question}
-                                                    </span>
+                                    (q) => {
+                                        const pro = isProQuestion(q);
+                                        return (
+                                            <div
+                                                key={q.id}
+                                                className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)]/85 bg-[var(--bg-surface)]/80 p-3.5 sm:flex-row sm:items-start sm:justify-between"
+                                            >
+                                                <div className="min-w-0 space-y-1.5">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <Badge tone={pro ? "warn" : "accent"}>
+                                                            {pro ? "Electrician / Pro" : "DIY Check"}
+                                                        </Badge>
+                                                        {q.asset_id && (
+                                                            <Link
+                                                                to="/house/assets/$assetId"
+                                                                params={{ assetId: q.asset_id }}
+                                                                className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                                                            >
+                                                                <Wrench className="h-3 w-3 opacity-75" />
+                                                                {q.asset_name ?? q.asset_id}
+                                                            </Link>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-start gap-2">
+                                                        <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)] sm:h-3.5 sm:w-3.5" />
+                                                        <span className="text-[13.5px] leading-relaxed text-[var(--text-primary)] sm:text-[13px]">
+                                                            {q.question}
+                                                        </span>
+                                                    </div>
                                                 </div>
-                                                {q.asset_id && (
-                                                    <Link
-                                                        to="/house/assets/$assetId"
-                                                        params={{ assetId: q.asset_id }}
-                                                        className="inline-block pl-6 text-[13px] font-medium text-[var(--accent)] hover:underline sm:text-xs"
+                                                <div className="flex shrink-0 items-center gap-1.5 sm:pt-0.5">
+                                                    <Button
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        onClick={() => {
+                                                            setResolvingQuestion(q);
+                                                            setResolutionAnswer("");
+                                                            setResolutionEvidence("");
+                                                        }}
                                                     >
-                                                        {q.asset_name ?? q.asset_id} →
-                                                    </Link>
-                                                )}
+                                                        Answer
+                                                    </Button>
+                                                    <Button
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        disabled={dismissQuestionMutation.isPending}
+                                                        onClick={() => dismissQuestionMutation.mutate(q.id)}
+                                                        title="Dismiss this checklist item"
+                                                    >
+                                                        Skip
+                                                    </Button>
+                                                </div>
                                             </div>
-                                            <div className="flex shrink-0 items-center gap-1.5">
-                                                <Button
-                                                    size="sm"
-                                                    variant="secondary"
-                                                    onClick={() => {
-                                                        setResolvingQuestion(q);
-                                                        setResolutionAnswer("");
-                                                        setResolutionEvidence("");
-                                                    }}
-                                                >
-                                                    Mark Done
-                                                </Button>
-                                                <Button
-                                                    size="sm"
-                                                    variant="ghost"
-                                                    disabled={dismissQuestionMutation.isPending}
-                                                    onClick={() => dismissQuestionMutation.mutate(q.id)}
-                                                    title="Dismiss this checklist item"
-                                                >
-                                                    Skip
-                                                </Button>
-                                            </div>
-                                        </div>
-                                    ),
+                                        );
+                                    },
                                 )}
                                 {filteredQuestions.length > 5 && (
                                     <div className="pt-1 text-center">
@@ -649,58 +663,52 @@ export function HouseOverviewPage() {
                         )}
                     </Section>
 
-                    {/* Recent Maintenance & Tasks */}
+                    {/* Recent Completed Service History (distinct from Recurring Maintenance Schedule above) */}
                     <Section
-                        title="Maintenance & Service Log"
+                        title="Recent Service History"
+                        subtitle="Completed repairs, filter changes, and technician visits logged for your home."
                         actions={
                             <Link
                                 to="/house/manuals"
+                                search={{ tab: "maintenance" }}
                                 className="text-[13.5px] font-medium text-[var(--accent)] hover:underline sm:text-xs"
                             >
-                                Manage tasks &amp; service →
+                                Full service log →
                             </Link>
                         }
                     >
-                        {overview.recent_maintenance.length === 0 && overview.upcoming_tasks.length === 0 ? (
+                        {overview.recent_maintenance.length === 0 ? (
                             <div className="flex items-center gap-2.5 text-[14px] text-[var(--text-muted)] sm:text-xs">
                                 <Wrench className="h-4 w-4 shrink-0" />
-                                <span>No service logs or recurring maintenance reminders recorded yet.</span>
+                                <span>
+                                    No service visits logged yet — tap Mark Done on any recurring task above
+                                    or log a service entry under an equipment page.
+                                </span>
                             </div>
                         ) : (
-                            <div className="space-y-2.5">
-                                {overview.upcoming_tasks.slice(0, 4).map((t) => (
-                                    <div
-                                        key={t.id}
-                                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
-                                    >
-                                        <div className="min-w-0">
-                                            <div className="truncate text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
-                                                {t.title}
-                                            </div>
-                                            <div className="text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                                {t.asset_name ?? t.asset_id}
-                                                {t.recurrence_days ? ` • every ${t.recurrence_days}d` : ""}
-                                            </div>
-                                        </div>
-                                        <Badge tone="info">{t.status}</Badge>
-                                    </div>
-                                ))}
-                                {overview.recent_maintenance.slice(0, 4).map((m) => (
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                                {overview.recent_maintenance.slice(0, 6).map((m) => (
                                     <div
                                         key={m.id}
-                                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
+                                        className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/35 px-3.5 py-2.5"
                                     >
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="text-[14.5px] font-medium text-[var(--text-primary)] sm:text-xs">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <span className="text-[13.5px] font-semibold text-[var(--text-primary)] sm:text-[13px]">
                                                 {m.work_performed}
                                             </span>
-                                            <span className="shrink-0 font-mono text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
+                                            <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)]">
                                                 {m.service_date ?? "Date unknown"}
                                             </span>
                                         </div>
-                                        <div className="mt-0.5 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                            {m.asset_name ?? m.asset_id}
-                                            {m.provider ? ` • ${m.provider}` : ""}
+                                        <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[12px] text-[var(--text-muted)] sm:text-[11.5px]">
+                                            <Link
+                                                to="/house/assets/$assetId"
+                                                params={{ assetId: m.asset_id }}
+                                                className="font-medium text-[var(--accent)] hover:underline"
+                                            >
+                                                {m.asset_name ?? m.asset_id}
+                                            </Link>
+                                            {m.provider && <span>· {m.provider}</span>}
                                         </div>
                                     </div>
                                 ))}

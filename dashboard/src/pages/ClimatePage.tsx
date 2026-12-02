@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useMemo, useState } from "react";
 import { DragDropProvider, DragOverlay, KeyboardSensor, PointerSensor } from "@dnd-kit/react";
 import { isSortableOperation, useSortable } from "@dnd-kit/react/sortable";
 import { move } from "@dnd-kit/helpers";
@@ -48,18 +48,12 @@ import {
     type ComfortSetting,
     type ThermostatComfortOverride,
 } from "../climate/comfortSettings";
+import { ClimateOrbDial } from "../components/ClimateOrbDial";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import { Badge, Button, EmptyState, ModalDialog, SegmentedControl } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { toast } from "../store/toastStore";
-
-const ARC_START_DEG = 135;
-const ARC_SWEEP_DEG = 270;
-const TICK_TEMPS = Array.from(
-    { length: CLIMATE_MAX_TEMP_F - CLIMATE_MIN_TEMP_F + 1 },
-    (_, i) => CLIMATE_MIN_TEMP_F + i,
-);
 
 const CLIMATE_DND_SENSORS = [
     PointerSensor.configure({
@@ -101,20 +95,6 @@ function asStr(v: unknown): string | null {
 
 function asBool(v: unknown): boolean | null {
     return typeof v === "boolean" ? v : null;
-}
-
-function tempToAngleDeg(tempF: number): number {
-    const clamped = Math.max(CLIMATE_MIN_TEMP_F, Math.min(CLIMATE_MAX_TEMP_F, tempF));
-    const ratio = (clamped - CLIMATE_MIN_TEMP_F) / (CLIMATE_MAX_TEMP_F - CLIMATE_MIN_TEMP_F);
-    return ARC_START_DEG + ratio * ARC_SWEEP_DEG;
-}
-
-function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
-    const rad = (angleDeg * Math.PI) / 180;
-    return {
-        x: cx + r * Math.cos(rad),
-        y: cy + r * Math.sin(rad),
-    };
 }
 
 function formatRelativeShort(iso: string): string {
@@ -405,17 +385,14 @@ function EcobeeConsoleCard({
     const supportsResumeSchedule = asBool(st.supports_resume_schedule) === true;
 
     const serverTargetRounded = Math.round(serverTargetF);
-    const [dragTarget, setDragTarget] = useState<number | null>(null);
     const [optTarget, setOptTarget] = useState<{ val: number; base: number } | null>(null);
     const [optHeat, setOptHeat] = useState<{ val: number; base: number } | null>(null);
     const [optCool, setOptCool] = useState<{ val: number; base: number } | null>(null);
     const [optMode, setOptMode] = useState<{ val: string; base: string } | null>(null);
-    const svgRef = useRef<SVGSVGElement | null>(null);
 
     const activeMode = optMode && optMode.base === mode ? optMode.val : mode;
     const displayTargetF =
-        dragTarget ??
-        (optTarget && optTarget.base === serverTargetRounded ? optTarget.val : serverTargetRounded);
+        optTarget && optTarget.base === serverTargetRounded ? optTarget.val : serverTargetRounded;
     const displayHeatF = optHeat && optHeat.base === serverHeatF ? optHeat.val : serverHeatF;
     const displayCoolF = optCool && optCool.base === serverCoolF ? optCool.val : serverCoolF;
 
@@ -434,58 +411,14 @@ function EcobeeConsoleCard({
             ? coolColor
             : "var(--status-warn)";
 
-    const cx = 130;
-    const cy = 130;
-    const tickOuterR = 112;
-    const trackR = 104;
-    const targetAngle = tempToAngleDeg(displayTargetF);
-    const currentAngle = curF !== null ? tempToAngleDeg(curF) : null;
-    const knobPos = polarToCartesian(cx, cy, trackR, targetAngle);
-    const minLabelPos = polarToCartesian(cx, cy, 88, ARC_START_DEG + 4);
-    const maxLabelPos = polarToCartesian(cx, cy, 88, ARC_START_DEG + ARC_SWEEP_DEG - 4);
-
-    const computeTempFromPointer = (clientX: number, clientY: number): number | null => {
-        const svg = svgRef.current;
-        if (!svg) return null;
-        const rect = svg.getBoundingClientRect();
-        const x = ((clientX - rect.left) / rect.width) * 260 - cx;
-        const y = ((clientY - rect.top) / rect.height) * 260 - cy;
-        let deg = (Math.atan2(y, x) * 180) / Math.PI;
-        if (deg < 0) deg += 360;
-        let rel = deg - ARC_START_DEG;
-        if (rel < 0) rel += 360;
-        if (rel > ARC_SWEEP_DEG) {
-            rel = rel > ARC_SWEEP_DEG + (360 - ARC_SWEEP_DEG) / 2 ? 0 : ARC_SWEEP_DEG;
-        }
-        const ratio = Math.max(0, Math.min(1, rel / ARC_SWEEP_DEG));
-        return Math.round(CLIMATE_MIN_TEMP_F + ratio * (CLIMATE_MAX_TEMP_F - CLIMATE_MIN_TEMP_F));
-    };
-
-    const handlePointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
-        if (reorderMode || isOff || activeMode === "auto") return;
-        e.currentTarget.setPointerCapture(e.pointerId);
-        const next = computeTempFromPointer(e.clientX, e.clientY);
-        if (next !== null) setDragTarget(next);
-    };
-
-    const handlePointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-        if (dragTarget === null) return;
-        const next = computeTempFromPointer(e.clientX, e.clientY);
-        if (next !== null) setDragTarget(next);
-    };
-
-    const handlePointerUp = () => {
-        if (dragTarget === null) return;
-        const finalTemp = dragTarget;
-        setDragTarget(null);
+    const commitTarget = (finalTemp: number) => {
         setOptTarget({ val: finalTemp, base: serverTargetRounded });
         onCommand("climate.set_target_temperature", { target_temp_f: finalTemp });
     };
 
     const stepTarget = (delta: number) => {
         const next = Math.max(CLIMATE_MIN_TEMP_F, Math.min(CLIMATE_MAX_TEMP_F, displayTargetF + delta));
-        setOptTarget({ val: next, base: serverTargetRounded });
-        onCommand("climate.set_target_temperature", { target_temp_f: next });
+        commitTarget(next);
     };
 
     const stepHeatBand = (delta: number) => {
@@ -504,16 +437,6 @@ function EcobeeConsoleCard({
         setOptMode({ val: nextMode, base: mode });
         onCommand("climate.set_mode", { mode: nextMode });
     };
-
-    const statusBadgeText = isHeating
-        ? "Heating"
-        : isCooling
-          ? "Cooling"
-          : isOff
-            ? "Off"
-            : activeMode === "auto"
-              ? "Auto"
-              : "Holding";
 
     const statusLine = isHeating
         ? `Heating to ${displayTargetF}°`
@@ -660,238 +583,20 @@ function EcobeeConsoleCard({
                 )}
             </div>
 
-            {/* Precision Machined 270° Radial Tick Dial */}
-            <div className="relative my-3 flex flex-col items-center justify-center">
-                <div className="relative w-full max-w-[262px]">
-                    <svg
-                        ref={svgRef}
-                        viewBox="0 0 260 248"
-                        className={`w-full select-none ${
-                            reorderMode || isOff || activeMode === "auto"
-                                ? ""
-                                : "cursor-grab active:cursor-grabbing"
-                        }`}
-                        style={{ touchAction: reorderMode ? "auto" : "none" }}
-                        onPointerDown={handlePointerDown}
-                        onPointerMove={handlePointerMove}
-                        onPointerUp={handlePointerUp}
-                        onPointerCancel={handlePointerUp}
-                        role="slider"
-                        aria-label={`${thermostat.name} target temperature`}
-                        aria-valuemin={CLIMATE_MIN_TEMP_F}
-                        aria-valuemax={CLIMATE_MAX_TEMP_F}
-                        aria-valuenow={displayTargetF}
-                    >
-                        {/* Subtle inner machined bezel ring */}
-                        <circle
-                            cx={cx}
-                            cy={cy}
-                            r={84}
-                            fill="var(--bg-canvas)"
-                            fillOpacity={0.35}
-                            stroke="var(--border-subtle)"
-                            strokeOpacity={0.6}
-                            strokeWidth={1}
-                        />
-
-                        {/* 39 Precision Radial Ticks (50° to 88° in 1° steps) */}
-                        {TICK_TEMPS.map((temp) => {
-                            const angle = tempToAngleDeg(temp);
-                            const isMajor = temp % 5 === 0;
-                            const isSelectedTick =
-                                !isOff &&
-                                (activeMode === "auto"
-                                    ? temp === displayHeatF || temp === displayCoolF
-                                    : temp === displayTargetF);
-
-                            let active = false;
-                            let strokeColor = "var(--border-strong)";
-                            let tickOpacity = isMajor ? 0.55 : 0.28;
-
-                            if (!isOff) {
-                                if (activeMode === "auto") {
-                                    if (temp <= displayHeatF) {
-                                        active = true;
-                                        strokeColor = heatColor;
-                                        tickOpacity = isMajor ? 0.95 : 0.78;
-                                    } else if (temp >= displayCoolF) {
-                                        active = true;
-                                        strokeColor = coolColor;
-                                        tickOpacity = isMajor ? 0.95 : 0.78;
-                                    }
-                                } else if (activeMode === "cool") {
-                                    if (temp >= displayTargetF) {
-                                        active = true;
-                                        strokeColor = coolColor;
-                                        tickOpacity = isMajor ? 0.95 : 0.78;
-                                    }
-                                } else if (temp <= displayTargetF) {
-                                    active = true;
-                                    strokeColor = activeTone;
-                                    tickOpacity = isMajor ? 0.95 : 0.78;
-                                }
-                            }
-
-                            const innerR = isSelectedTick
-                                ? tickOuterR - 17
-                                : isMajor
-                                  ? tickOuterR - 13
-                                  : tickOuterR - 8;
-                            const p1 = polarToCartesian(cx, cy, innerR, angle);
-                            const p2 = polarToCartesian(cx, cy, tickOuterR, angle);
-
-                            return (
-                                <line
-                                    key={temp}
-                                    x1={p1.x}
-                                    y1={p1.y}
-                                    x2={p2.x}
-                                    y2={p2.y}
-                                    stroke={strokeColor}
-                                    strokeWidth={isSelectedTick ? 3 : isMajor ? 2.1 : 1.35}
-                                    strokeLinecap="round"
-                                    opacity={active || isSelectedTick ? tickOpacity : tickOpacity}
-                                />
-                            );
-                        })}
-
-                        {/* Current ambient temperature marker dot on inner bezel */}
-                        {currentAngle !== null &&
-                            !isOff &&
-                            (() => {
-                                const pOuter = polarToCartesian(cx, cy, 90, currentAngle);
-                                const pInner = polarToCartesian(cx, cy, 80, currentAngle);
-                                return (
-                                    <line
-                                        x1={pInner.x}
-                                        y1={pInner.y}
-                                        x2={pOuter.x}
-                                        y2={pOuter.y}
-                                        stroke="var(--text-primary)"
-                                        strokeWidth={2.5}
-                                        strokeLinecap="round"
-                                        opacity={0.9}
-                                    />
-                                );
-                            })()}
-
-                        {/* Precision Draggable Thumb */}
-                        {!isOff && activeMode !== "auto" && (
-                            <g>
-                                <circle
-                                    cx={knobPos.x}
-                                    cy={knobPos.y}
-                                    r={12}
-                                    fill={activeTone}
-                                    opacity={dragTarget !== null ? 0.28 : 0.16}
-                                />
-                                <circle
-                                    cx={knobPos.x}
-                                    cy={knobPos.y}
-                                    r={7.5}
-                                    fill="var(--bg-surface-solid)"
-                                    stroke={activeTone}
-                                    strokeWidth={3}
-                                />
-                            </g>
-                        )}
-
-                        {/* Subtle min/max scale endpoint labels */}
-                        <text
-                            x={minLabelPos.x - 10}
-                            y={minLabelPos.y + 18}
-                            textAnchor="middle"
-                            fill="var(--text-muted)"
-                            fontSize="9.5"
-                            fontWeight="600"
-                            fontFamily="var(--font-mono)"
-                            opacity={0.7}
-                        >
-                            {CLIMATE_MIN_TEMP_F}°
-                        </text>
-                        <text
-                            x={maxLabelPos.x + 10}
-                            y={maxLabelPos.y + 18}
-                            textAnchor="middle"
-                            fill="var(--text-muted)"
-                            fontSize="9.5"
-                            fontWeight="600"
-                            fontFamily="var(--font-mono)"
-                            opacity={0.7}
-                        >
-                            {CLIMATE_MAX_TEMP_F}°
-                        </text>
-                    </svg>
-
-                    {/* Crisp Real-HTML Centerpiece Readout */}
-                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-3">
-                        <span
-                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em]"
-                            style={{
-                                color: isHeating || isCooling ? activeTone : "var(--text-muted)",
-                                backgroundColor:
-                                    isHeating || isCooling
-                                        ? "color-mix(in srgb, var(--bg-canvas) 75%, transparent)"
-                                        : "transparent",
-                            }}
-                        >
-                            {statusBadgeText}
-                        </span>
-                        <div className="mt-1 font-sans text-[44px] leading-none font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
-                            {curF !== null ? curF.toFixed(1) : "--"}
-                            <span className="align-top text-[22px] font-medium text-[var(--text-muted)]">
-                                °
-                            </span>
-                        </div>
-                        <div className="mt-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                            {isOff
-                                ? "Tap mode below"
-                                : activeMode === "auto"
-                                  ? `Band ${displayHeatF}°–${displayCoolF}°`
-                                  : dragTarget !== null
-                                    ? `Release for ${displayTargetF}°`
-                                    : "Room temp"}
-                        </div>
-                    </div>
-
-                    {/* Integrated Bottom Target Stepper Pill (inside the 270° arc opening) */}
-                    {activeMode !== "auto" && (
-                        <div className="pointer-events-auto absolute inset-x-0 bottom-0 flex justify-center">
-                            <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1 shadow-[var(--shadow-sm)] backdrop-blur-md">
-                                <button
-                                    type="button"
-                                    aria-label={`Decrease ${thermostat.name} temperature`}
-                                    onClick={() => stepTarget(-1)}
-                                    disabled={isPending || isOff || reorderMode}
-                                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] active:scale-90 disabled:opacity-35"
-                                >
-                                    <Minus className="h-4 w-4" />
-                                </button>
-                                <div className="min-w-[82px] px-1 text-center">
-                                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                        {dragTarget !== null ? "Setting" : "Target"}
-                                    </div>
-                                    <div
-                                        className="font-mono text-[15px] leading-tight font-bold tabular-nums"
-                                        style={{ color: isOff ? "var(--text-muted)" : activeTone }}
-                                    >
-                                        {isOff ? "OFF" : `${displayTargetF}°F`}
-                                    </div>
-                                </div>
-                                <button
-                                    type="button"
-                                    aria-label={`Increase ${thermostat.name} temperature`}
-                                    onClick={() => stepTarget(1)}
-                                    disabled={isPending || isOff || reorderMode}
-                                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] active:scale-90 disabled:opacity-35"
-                                >
-                                    <Plus className="h-4 w-4" />
-                                </button>
-                            </div>
-                        </div>
-                    )}
-                </div>
-            </div>
+            {/* 3D Sculpted SVG Thermal Orb Dial + Live Heating/Cooling Particles */}
+            <ClimateOrbDial
+                name={thermostat.name}
+                currentTempF={curF}
+                targetTempF={displayTargetF}
+                heatSetpointF={displayHeatF}
+                coolSetpointF={displayCoolF}
+                mode={activeMode}
+                hvacState={hvacState}
+                disabled={isPending}
+                reorderMode={reorderMode}
+                onCommitTarget={commitTarget}
+                onStepTarget={stepTarget}
+            />
 
             {/* Native Ecobee Resume Schedule / Comfort Strip (shown when HAP exposes vendor chars) */}
             {(supportsResumeSchedule || holdActive || supportsNativeComfort) && !reorderMode && (

@@ -2103,6 +2103,7 @@ impl Store {
                     .on_conflict(house_maintenance_tasks::id)
                     .do_update()
                     .set((
+                        house_maintenance_tasks::asset_id.eq(&t.asset_id),
                         house_maintenance_tasks::title.eq(&t.title),
                         house_maintenance_tasks::description.eq(&t.description),
                         house_maintenance_tasks::recurrence_days.eq(t.recurrence_days),
@@ -2117,7 +2118,49 @@ impl Store {
                     .find(&t.id)
                     .select(HouseMaintenanceTaskRow::as_select())
                     .first::<HouseMaintenanceTaskRow>(conn)?;
-                Ok(row.into())
+                let mut saved: HouseMaintenanceTask = row.into();
+                saved.asset_name = house_assets::table
+                    .find(&saved.asset_id)
+                    .select(house_assets::name)
+                    .first::<String>(conn)
+                    .optional()?;
+                Ok(saved)
+            })
+            .await
+    }
+
+    pub async fn get_house_maintenance_task(
+        &self,
+        id: &str,
+    ) -> StorageResult<Option<HouseMaintenanceTask>> {
+        let id = id.to_string();
+        self.database()
+            .run(move |conn| {
+                let Some(row) = house_maintenance_tasks::table
+                    .find(&id)
+                    .select(HouseMaintenanceTaskRow::as_select())
+                    .first::<HouseMaintenanceTaskRow>(conn)
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let mut task: HouseMaintenanceTask = row.into();
+                task.asset_name = house_assets::table
+                    .find(&task.asset_id)
+                    .select(house_assets::name)
+                    .first::<String>(conn)
+                    .optional()?;
+                Ok(Some(task))
+            })
+            .await
+    }
+
+    pub async fn delete_house_maintenance_task(&self, id: &str) -> StorageResult<bool> {
+        let id = id.to_string();
+        self.database()
+            .run(move |conn| {
+                let n = diesel::delete(house_maintenance_tasks::table.find(&id)).execute(conn)?;
+                Ok(n > 0)
             })
             .await
     }

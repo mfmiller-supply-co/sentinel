@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import {
     ChevronDown,
-    ChevronLeft,
     ChevronRight,
     Droplets,
     Fan,
@@ -22,6 +20,7 @@ import {
     Zap,
 } from "lucide-react";
 import { api, SentinelApiError, type Resource, type TrustState } from "../api/client";
+import { ClimateOrbDial } from "../components/ClimateOrbDial";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import {
     DoorbellMessageSheet,
@@ -44,11 +43,13 @@ import {
     type HueScene,
 } from "../components/LightControls";
 import {
+    BackLink,
     Badge,
     Button,
     IosSwitch,
     ModalDialog,
     Section,
+    SegmentedControl,
     formatAppleHomeMode,
     healthTone,
 } from "../components/ui";
@@ -408,82 +409,74 @@ function PlugHeroControl({
 }
 
 function ThermostatHeroControl({
+    name,
     stateObj,
     onCommand,
 }: {
+    name: string;
     stateObj: Record<string, unknown>;
     onCommand: (command_name: string, input: Record<string, unknown>) => void;
 }) {
     const curF = asNum(stateObj.current_temp_f);
     const serverTarget = Math.round(asNum(stateObj.target_temp_f) ?? 70);
+    const heatSetpointF = Math.round(asNum(stateObj.heat_setpoint_f) ?? 68);
+    const coolSetpointF = Math.round(asNum(stateObj.cool_setpoint_f) ?? 74);
     const mode = typeof stateObj.mode === "string" ? stateObj.mode.toLowerCase() : "heat";
+    const hvacState = typeof stateObj.hvac_state === "string" ? stateObj.hvac_state.toLowerCase() : "idle";
     const humidity = asNum(stateObj.humidity_pct);
     const [optTarget, setOptTarget] = useState<{ val: number; base: number } | null>(null);
     const targetF = optTarget && optTarget.base === serverTarget ? optTarget.val : serverTarget;
 
-    const step = (delta: number) => {
-        const next = Math.max(50, Math.min(88, targetF + delta));
+    const commit = (next: number) => {
         setOptTarget({ val: next, base: serverTarget });
         onCommand("climate.set_target_temperature", { target_temp_f: next });
     };
 
+    const step = (delta: number) => {
+        commit(Math.max(50, Math.min(88, targetF + delta)));
+    };
+
     return (
-        <section className="space-y-4 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Thermometer className="h-7 w-7" />
-                    </div>
-                    <div>
-                        <div className="font-mono text-[28px] font-light leading-none tabular-nums text-[var(--text-primary)]">
-                            {curF !== null ? `${curF.toFixed(1)}°F` : "--°F"}
-                        </div>
-                        <p className="mt-1 text-xs text-[var(--text-muted)]">
-                            Mode: <span className="capitalize text-[var(--text-secondary)]">{mode}</span>
-                            {humidity !== null ? ` · ${Math.round(humidity)}% RH` : ""}
-                        </p>
-                    </div>
+        <section className="sentinel-surface-card space-y-5 overflow-hidden rounded-[26px] p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                    <Thermometer className="h-4 w-4 text-[var(--accent)]" />
+                    <span className="font-medium capitalize text-[var(--text-secondary)]">{mode} mode</span>
+                    {humidity !== null && <span>· {Math.round(humidity)}% RH</span>}
                 </div>
-
-                <div className="inline-flex items-center gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1">
-                    <button
-                        type="button"
-                        onClick={() => step(-1)}
-                        aria-label="Decrease target temperature"
-                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
-                    >
-                        <Minus className="h-4 w-4" />
-                    </button>
-                    <span className="min-w-[54px] text-center font-mono text-lg font-semibold tabular-nums text-[var(--accent)]">
-                        {targetF}°F
-                    </span>
-                    <button
-                        type="button"
-                        onClick={() => step(1)}
-                        aria-label="Increase target temperature"
-                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
-                    >
-                        <Plus className="h-4 w-4" />
-                    </button>
-                </div>
+                {hvacState !== "idle" && (
+                    <Badge tone={hvacState === "heating" ? "accent" : "info"}>{hvacState}</Badge>
+                )}
             </div>
 
-            <div className="grid grid-cols-4 gap-2">
-                {(["heat", "cool", "auto", "off"] as const).map((m) => (
-                    <button
-                        key={m}
-                        type="button"
-                        onClick={() => onCommand("climate.set_mode", { mode: m })}
-                        className={`min-h-[38px] cursor-pointer rounded-xl border text-xs font-semibold capitalize transition ${
-                            mode === m
-                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        {m}
-                    </button>
-                ))}
-            </div>
+            <ClimateOrbDial
+                name={name}
+                currentTempF={curF}
+                targetTempF={targetF}
+                heatSetpointF={heatSetpointF}
+                coolSetpointF={coolSetpointF}
+                mode={mode}
+                hvacState={hvacState}
+                onCommitTarget={commit}
+                onStepTarget={step}
+            />
+
+            <SegmentedControl<"heat" | "cool" | "auto" | "off">
+                value={
+                    mode === "heat" || mode === "cool" || mode === "auto" || mode === "off" ? mode : "heat"
+                }
+                onChange={(m) => onCommand("climate.set_mode", { mode: m })}
+                size="md"
+                tone="accent"
+                ariaLabel="Thermostat mode"
+                className="w-full"
+                options={[
+                    { value: "heat", label: "Heat" },
+                    { value: "cool", label: "Cool" },
+                    { value: "auto", label: "Auto" },
+                    { value: "off", label: "Off" },
+                ]}
+            />
         </section>
     );
 }
@@ -789,14 +782,8 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         <div className="mx-auto max-w-5xl space-y-5 pb-6">
             {/* Clean Back Navigation & Header */}
             <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 space-y-1">
-                    <Link
-                        to={back.to}
-                        className="-ml-1 inline-flex items-center gap-0.5 text-[14px] font-medium text-[var(--accent)] hover:opacity-80"
-                    >
-                        <ChevronLeft className="h-4.5 w-4.5" />
-                        {back.label}
-                    </Link>
+                <div className="min-w-0 space-y-2">
+                    <BackLink to={back.to} label={back.label} />
                     <h1 className="truncate text-[24px] font-bold tracking-tight text-[var(--text-primary)]">
                         {resource.name}
                     </h1>
@@ -830,7 +817,9 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             {isApplianceKind && (
                 <ApplianceHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />
             )}
-            {isThermostatKind && <ThermostatHeroControl stateObj={stateObj} onCommand={dispatch} />}
+            {isThermostatKind && (
+                <ThermostatHeroControl name={resource.name} stateObj={stateObj} onCommand={dispatch} />
+            )}
             {isDoorbellMsgKind && (
                 <section className="sentinel-surface-card space-y-4 rounded-[24px] p-5 sm:p-6">
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/90 px-4 py-3.5 text-white ring-1 ring-white/10">
