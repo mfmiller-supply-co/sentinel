@@ -1119,6 +1119,17 @@ export const api = {
             method: "POST",
             body: JSON.stringify(input),
         }),
+    houseCompleteMaintenanceTask: (
+        taskId: string,
+        input?: { notes?: string | null; provider?: string | null; cost_cents?: number | null },
+    ) =>
+        apiFetch<{ task: HouseMaintenanceTask; entry: HouseMaintenanceEntry }>(
+            `/api/v1/house/maintenance/tasks/${encodeURIComponent(taskId)}/complete`,
+            {
+                method: "POST",
+                body: JSON.stringify(input ?? {}),
+            },
+        ),
     houseListQuestions: (params?: { status?: string | null; asset_id?: string | null }) => {
         const qs = new URLSearchParams();
         if (params?.status) qs.set("status", params.status);

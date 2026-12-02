@@ -1107,6 +1107,25 @@ impl AppService {
             pwa_service::dispatch_web_push(&self.store, &self.push_http, targets, &payload).await;
     }
 
+    /// Sends a household-wide Web Push notification (e.g. house maintenance reminders)
+    /// to every subscribed device that has push alerts enabled.
+    pub(crate) async fn dispatch_household_push(&self, payload: &PushNotificationPayload) -> usize {
+        let Ok(all_subs) = self.store.list_push_subscriptions(None).await else {
+            return 0;
+        };
+        let targets: Vec<PushSubscriptionRecord> = all_subs
+            .into_iter()
+            .filter(|s| s.notify_doorbell || s.notify_detections)
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        match pwa_service::dispatch_web_push(&self.store, &self.push_http, targets, payload).await {
+            Ok(report) => report.delivered,
+            Err(_) => 0,
+        }
+    }
+
     pub async fn has_any_passkeys(&self) -> DomainResult<bool> {
         let all = self
             .store

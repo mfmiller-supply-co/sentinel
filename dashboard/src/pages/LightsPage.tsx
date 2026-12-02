@@ -37,7 +37,7 @@ import {
     resolveLightRgb,
     type HueScene,
 } from "../components/LightControls";
-import { Badge, Button, EmptyState, IosSwitch } from "../components/ui";
+import { Badge, Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { toast } from "../store/toastStore";
 
@@ -682,11 +682,11 @@ export function LightsPage() {
     const litLights = lights.filter((l) => isLightReachable(l) && asBool(asState(l).on) === true);
 
     return (
-        <div className="mx-auto max-w-6xl space-y-4 sm:space-y-5">
+        <div className="w-full space-y-4 sm:space-y-5">
             {/* Calm, Human Header */}
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                    <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block">
+                    <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
                         Lights
                     </h1>
                     {lights.length > 0 && (
@@ -709,7 +709,7 @@ export function LightsPage() {
                             type="button"
                             disabled={masterBusy}
                             onClick={() => void setAllLights(true)}
-                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] transition active:scale-95 disabled:opacity-50"
+                            className="sentinel-btn sentinel-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
                         >
                             <Sun className="h-3.5 w-3.5" /> All On
                         </button>
@@ -717,7 +717,7 @@ export function LightsPage() {
                             type="button"
                             disabled={masterBusy}
                             onClick={() => void setAllLights(false)}
-                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)] disabled:opacity-50"
+                            className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
                         >
                             <MoonStar className="h-3.5 w-3.5" /> All Off
                         </button>
@@ -725,7 +725,7 @@ export function LightsPage() {
                             type="button"
                             disabled={masterBusy}
                             onClick={() => void setCozyEvening()}
-                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)] disabled:opacity-50"
+                            className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
                         >
                             <Flame className="h-3.5 w-3.5 text-[var(--accent)]" /> Cozy
                         </button>
@@ -733,36 +733,25 @@ export function LightsPage() {
                 )}
             </div>
 
-            {/* Clean iOS-Style Segmented Control */}
+            {/* Animated Sliding Segmented Control */}
             {(rooms.length > 0 || lights.length > 0) && (
                 <div className="flex items-center justify-between gap-2">
-                    <div className="grid flex-1 grid-cols-4 rounded-2xl bg-[var(--bg-surface)] p-1 sm:inline-flex sm:flex-initial">
-                        {(
-                            [
-                                { id: "rooms", label: "Rooms" },
-                                { id: "grid", label: "Lamps" },
-                                { id: "on", label: `On (${lightsOnCount})` },
-                                {
-                                    id: "schedules",
-                                    label:
-                                        lightScheduleCount > 0 ? `Timers (${lightScheduleCount})` : "Timers",
-                                },
-                            ] as const
-                        ).map((item) => (
-                            <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => setViewMode(item.id)}
-                                className={`min-h-[34px] cursor-pointer rounded-xl px-2.5 text-xs font-semibold transition sm:px-3.5 ${
-                                    viewMode === item.id
-                                        ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                {item.label}
-                            </button>
-                        ))}
-                    </div>
+                    <SegmentedControl
+                        ariaLabel="Lights view"
+                        value={viewMode}
+                        onChange={setViewMode}
+                        tone="accent"
+                        className="w-full sm:w-auto sm:min-w-[380px]"
+                        options={[
+                            { value: "rooms", label: "Rooms" },
+                            { value: "grid", label: "Lamps" },
+                            { value: "on", label: `On (${lightsOnCount})` },
+                            {
+                                value: "schedules",
+                                label: lightScheduleCount > 0 ? `Timers (${lightScheduleCount})` : "Timers",
+                            },
+                        ]}
+                    />
 
                     {viewMode === "rooms" && rooms.length > 1 && (
                         <Button

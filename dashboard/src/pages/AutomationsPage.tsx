@@ -42,7 +42,7 @@ import {
 } from "../api/client";
 import { HouseholdPresenceCard } from "../components/HouseholdPresenceCard";
 import { SmartRecipesPanel } from "../components/SmartRecipesPanel";
-import { Badge, Button, IosSwitch, healthTone } from "../components/ui";
+import { Badge, Button, IosSwitch, SegmentedControl, healthTone } from "../components/ui";
 import { SENTINEL_FLOW_NODE_TYPES } from "../components/automation/FlowNodes";
 import { NodeInspector } from "../components/automation/NodeInspector";
 import {
@@ -424,11 +424,11 @@ export function AutomationsPage() {
     const actionCount = nodes.filter((n) => n.data.role === "action").length;
 
     return (
-        <div className="mx-auto max-w-[1480px] space-y-5 pb-8">
-            {/* Clean Native Automations Header + Mode Switcher */}
+        <div className="w-full space-y-5 pb-8">
+            {/* Clean Native Automations Header + Animated Mode Switcher */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                    <h1 className="hidden text-[26px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
+                    <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
                         Automations
                     </h1>
                     <p className="text-[13px] text-[var(--text-muted)] md:mt-0.5">
@@ -436,28 +436,18 @@ export function AutomationsPage() {
                     </p>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1 rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
-                    {(
-                        [
-                            { id: "recipes", label: "Recipes" },
-                            { id: "rules", label: `My Rules (${automations.length})` },
-                            { id: "studio", label: "Flow Studio" },
-                        ] as const
-                    ).map((tab) => (
-                        <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => setPageMode(tab.id)}
-                            className={`min-h-[38px] cursor-pointer rounded-xl px-3.5 text-[13px] font-semibold transition active:scale-[0.98] ${
-                                pageMode === tab.id
-                                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            {tab.label}
-                        </button>
-                    ))}
-                </div>
+                <SegmentedControl
+                    ariaLabel="Automations view"
+                    value={pageMode}
+                    onChange={setPageMode}
+                    tone="surface"
+                    className="w-full sm:w-auto sm:min-w-[340px]"
+                    options={[
+                        { value: "recipes", label: "Recipes" },
+                        { value: "rules", label: `My Rules (${automations.length})` },
+                        { value: "studio", label: "Flow Studio" },
+                    ]}
+                />
             </div>
 
             {pageMode === "recipes" && (

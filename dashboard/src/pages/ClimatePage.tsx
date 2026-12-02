@@ -49,7 +49,7 @@ import {
     type ThermostatComfortOverride,
 } from "../climate/comfortSettings";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
-import { Badge, Button, EmptyState, ModalDialog } from "../components/ui";
+import { Badge, Button, EmptyState, ModalDialog, SegmentedControl } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { toast } from "../store/toastStore";
@@ -1422,55 +1422,48 @@ export function ClimatePage() {
 
             {/* Full-Width Top Control Bar */}
             <div className="sentinel-surface-card flex w-full flex-col gap-2.5 rounded-2xl p-2 sm:p-2.5 lg:flex-row lg:items-center lg:justify-between">
-                {/* Primary Section Tabs — stretch evenly on mobile/tablet, crisp segment on desktop */}
-                <div className="grid w-full grid-cols-3 gap-1 rounded-xl bg-[var(--bg-canvas)]/70 p-1 lg:w-auto lg:min-w-[340px]">
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setTab("controls");
-                        }}
-                        className={`inline-flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                            tab === "controls"
-                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <Thermometer className="h-3.5 w-3.5 shrink-0" />
-                        <span>Climate</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setTab("comfort");
-                            setReorderMode(false);
-                        }}
-                        className={`inline-flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                            tab === "comfort"
-                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">Comfort</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setTab("schedules");
-                            setReorderMode(false);
-                        }}
-                        className={`inline-flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                            tab === "schedules"
-                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <Clock className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">
-                            Timers{climateScheduleCount > 0 ? ` (${climateScheduleCount})` : ""}
-                        </span>
-                    </button>
-                </div>
+                {/* Animated Sliding Primary Section Tabs */}
+                <SegmentedControl
+                    ariaLabel="Climate view"
+                    value={tab}
+                    onChange={(next) => {
+                        setTab(next);
+                        if (next !== "controls") setReorderMode(false);
+                    }}
+                    tone="accent"
+                    className="w-full lg:w-auto lg:min-w-[350px]"
+                    options={[
+                        {
+                            value: "controls",
+                            label: (
+                                <>
+                                    <Thermometer className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Climate</span>
+                                </>
+                            ),
+                        },
+                        {
+                            value: "comfort",
+                            label: (
+                                <>
+                                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">Comfort</span>
+                                </>
+                            ),
+                        },
+                        {
+                            value: "schedules",
+                            label: (
+                                <>
+                                    <Clock className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">
+                                        Timers{climateScheduleCount > 0 ? ` (${climateScheduleCount})` : ""}
+                                    </span>
+                                </>
+                            ),
+                        },
+                    ]}
+                />
 
                 {/* Quick Comfort Settings + Reorder Toggle (full-width responsive) */}
                 {thermostats.length > 0 && tab === "controls" && (

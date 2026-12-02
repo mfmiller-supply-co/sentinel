@@ -243,6 +243,19 @@ pub struct UpsertMaintenanceTaskInput {
     pub status: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct CompleteMaintenanceTaskInput {
+    pub notes: Option<String>,
+    pub provider: Option<String>,
+    pub cost_cents: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CompleteMaintenanceTaskResult {
+    pub task: HouseMaintenanceTask,
+    pub entry: HouseMaintenanceEntry,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ResolveQuestionInput {
     pub status: String,
@@ -1432,6 +1445,179 @@ impl AppService {
         self.emit_house_event("house.task_updated", json!({"task_id": saved.id}))
             .await;
         Ok(saved)
+    }
+
+    /// One-tap completion for a recurring (or one-off) maintenance task:
+    /// logs a service history entry and automatically advances `next_due_at` by `recurrence_days`.
+    pub async fn complete_house_maintenance_task(
+        &self,
+        actor: &ActorContext,
+        task_id: &str,
+        input: CompleteMaintenanceTaskInput,
+    ) -> DomainResult<CompleteMaintenanceTaskResult> {
+        require_scope(actor, PermissionScope::Control)?;
+        let tasks = self
+            .store()
+            .list_house_maintenance_tasks(None)
+            .await
+            .map_err(map_storage)?;
+        let mut task = tasks.into_iter().find(|t| t.id == task_id).ok_or_else(|| {
+            DomainError::NotFound(format!("maintenance task {task_id} not found"))
+        })?;
+
+        let now = Utc::now();
+        let entry = HouseMaintenanceEntry {
+            id: format!("hmaint-{}", uuid::Uuid::now_v7()),
+            asset_id: task.asset_id.clone(),
+            asset_name: task.asset_name.clone(),
+            service_date: Some(now.format("%Y-%m-%d").to_string()),
+            work_performed: task.title.clone(),
+            provider: input.provider.and_then(non_empty),
+            cost_cents: input.cost_cents,
+            notes: input.notes.and_then(non_empty),
+            attachment_ids: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        let saved_entry = self
+            .store()
+            .upsert_house_maintenance_entry(&entry)
+            .await
+            .map_err(map_storage)?;
+
+        task.last_completed_at = Some(now);
+        task.updated_at = now;
+        if let Some(days) = task.recurrence_days.filter(|&d| d > 0) {
+            task.next_due_at = Some(now + chrono::Duration::days(i64::from(days)));
+            task.status = "active".into();
+        } else {
+            task.next_due_at = None;
+            task.status = "completed".into();
+        }
+
+        let saved_task = self
+            .store()
+            .upsert_house_maintenance_task(&task)
+            .await
+            .map_err(map_storage)?;
+
+        self.emit_house_event(
+            "house.maintenance_completed",
+            json!({
+                "task_id": saved_task.id,
+                "entry_id": saved_entry.id,
+                "asset_id": saved_task.asset_id,
+                "title": saved_task.title,
+            }),
+        )
+        .await;
+
+        Ok(CompleteMaintenanceTaskResult {
+            task: saved_task,
+            entry: saved_entry,
+        })
+    }
+
+    /// Background check called by the supervisor maintenance tick:
+    /// sends a single grouped Web Push reminder during daytime hours (9 AM–8 PM local)
+    /// when any active house maintenance task is overdue or due within 3 days, throttled
+    /// to at most once every 3 days per task so it never nags.
+    pub async fn maybe_dispatch_maintenance_reminders(&self) {
+        use chrono::Timelike;
+        let local_hour = chrono::Local::now().hour();
+        if !(9..20).contains(&local_hour) {
+            return;
+        }
+        let Ok(tasks) = self.store().list_house_maintenance_tasks(None).await else {
+            return;
+        };
+        let now = Utc::now();
+        let horizon = now + chrono::Duration::days(3);
+        let due_tasks: Vec<HouseMaintenanceTask> = tasks
+            .into_iter()
+            .filter(|t| t.status == "active")
+            .filter(|t| t.next_due_at.is_some_and(|d| d <= horizon))
+            .collect();
+        if due_tasks.is_empty() {
+            return;
+        }
+
+        let mut sent_map: serde_json::Map<String, Value> = self
+            .store()
+            .get_preference("maintenance_reminder_last_sent")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+
+        let cooldown_cutoff = now - chrono::Duration::days(3);
+        let mut to_notify: Vec<&HouseMaintenanceTask> = Vec::new();
+        for t in &due_tasks {
+            let recently_sent = sent_map
+                .get(&t.id)
+                .and_then(Value::as_str)
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .is_some_and(|ts| ts.with_timezone(&Utc) > cooldown_cutoff);
+            if !recently_sent {
+                to_notify.push(t);
+            }
+        }
+        if to_notify.is_empty() {
+            return;
+        }
+
+        let overdue_count = to_notify
+            .iter()
+            .filter(|t| t.next_due_at.is_some_and(|d| d < now))
+            .count();
+        let title = if overdue_count > 0 {
+            format!("House Maintenance Overdue ({})", to_notify.len())
+        } else if to_notify.len() == 1 {
+            "House Maintenance Due Soon".to_string()
+        } else {
+            format!("House Maintenance Due ({})", to_notify.len())
+        };
+        let first = to_notify[0];
+        let body = if to_notify.len() == 1 {
+            format!("{}. Tap to mark done or log service.", first.title)
+        } else {
+            format!(
+                "{} (+{} more). Tap to review upcoming tasks.",
+                first.title,
+                to_notify.len() - 1
+            )
+        };
+
+        let payload = crate::pwa_service::PushNotificationPayload {
+            title,
+            body,
+            url: "/house".into(),
+            tag: "sentinel-house-maintenance".into(),
+            badge_increment: 1,
+            image: None,
+            event_type: Some("house.maintenance_due".into()),
+        };
+
+        let delivered = self.dispatch_household_push(&payload).await;
+        if delivered > 0 {
+            let stamp = now.to_rfc3339();
+            for t in &to_notify {
+                sent_map.insert(t.id.clone(), Value::String(stamp.clone()));
+            }
+            let _ = self
+                .store()
+                .set_preference(
+                    "maintenance_reminder_last_sent".to_string(),
+                    Value::Object(sent_map),
+                )
+                .await;
+            tracing::info!(
+                tasks = to_notify.len(),
+                delivered,
+                "Dispatched house maintenance reminder push notification"
+            );
+        }
     }
 
     pub async fn list_house_questions(

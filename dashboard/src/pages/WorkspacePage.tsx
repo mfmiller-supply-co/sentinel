@@ -44,6 +44,7 @@ import {
 import { AppEditorModal, createEmptyLauncherApp } from "../components/AppEditorModal";
 import { RouteSkeleton } from "../components/StateScreens";
 import { WidgetSettingsModal } from "../components/WidgetSettingsModal";
+import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
 import { Badge, Button, ModalDialog } from "../components/ui";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { toast } from "../store/toastStore";
@@ -1148,6 +1149,9 @@ export function WorkspacePage() {
                     {notice}
                 </div>
             )}
+
+            {/* Compact Upcoming Maintenance Strip (only shown when tasks are due within 30d) */}
+            {!editMode && <UpcomingMaintenanceCard variant="compact" />}
 
             {/* Modern @dnd-kit/react Drag-and-Drop Workspace Grid */}
             <DragDropProvider

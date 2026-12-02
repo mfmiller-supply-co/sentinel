@@ -102,6 +102,10 @@ pub fn house_router() -> Router<ApiState> {
             "/house/maintenance/tasks",
             get(list_house_maintenance_tasks).post(upsert_house_maintenance_task),
         )
+        .route(
+            "/house/maintenance/tasks/{id}/complete",
+            post(complete_house_maintenance_task),
+        )
         .route("/house/questions", get(list_house_questions))
         .route(
             "/house/questions/{id}/resolve",
@@ -809,6 +813,23 @@ async fn upsert_house_maintenance_task(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(saved))
+}
+
+async fn complete_house_maintenance_task(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    body: Option<Json<sentinel_application::CompleteMaintenanceTaskInput>>,
+) -> Result<Json<sentinel_application::CompleteMaintenanceTaskResult>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let input = body.map(|Json(v)| v).unwrap_or_default();
+    let res = state
+        .app
+        .complete_house_maintenance_task(&actor, &id, input)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
 }
 
 #[derive(Deserialize)]

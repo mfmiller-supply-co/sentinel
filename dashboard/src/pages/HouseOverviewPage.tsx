@@ -26,7 +26,16 @@ import {
     systemIcon,
     type MediaPreviewTarget,
 } from "../components/house/HouseShared";
-import { Badge, Button, EmptyState, ModalDialog, PageHeader, Section } from "../components/ui";
+import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
+import {
+    Badge,
+    Button,
+    EmptyState,
+    ModalDialog,
+    PageHeader,
+    Section,
+    SegmentedControl,
+} from "../components/ui";
 
 const PRO_REQUIRED_RE =
     /electrician|bus rating|bonding|ct fit|voltage-reference|interior catalog|without removing covers|subpanel feeder|feeder actually supplies|starting-current|installer|commissioning|load calc/i;
@@ -544,36 +553,29 @@ export function HouseOverviewPage() {
                         )}
                     </section>
 
+                    {/* Recurring Maintenance Schedule with 1-tap Mark Done */}
+                    <UpcomingMaintenanceCard variant="full" maxItems={6} />
+
                     {/* Homeowner Checklist (DIY vs Electrician/Pro) */}
                     <Section
                         title="Homeowner Checklist"
                         subtitle="Easy visual checks you can answer or dismiss yourself — pro/electrician items are separated out."
                         actions={
-                            <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
-                                {(
-                                    [
-                                        { id: "diy", label: `DIY (${diyQuestions.length})` },
-                                        { id: "pro", label: `Pro (${proQuestions.length})` },
-                                        { id: "all", label: `All (${openQuestions.length})` },
-                                    ] as const
-                                ).map((opt) => (
-                                    <button
-                                        key={opt.id}
-                                        type="button"
-                                        onClick={() => {
-                                            setQuestionFilter(opt.id);
-                                            setShowAllQuestions(false);
-                                        }}
-                                        className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
-                                            questionFilter === opt.id
-                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        {opt.label}
-                                    </button>
-                                ))}
-                            </div>
+                            <SegmentedControl<"diy" | "pro" | "all">
+                                value={questionFilter}
+                                onChange={(id) => {
+                                    setQuestionFilter(id);
+                                    setShowAllQuestions(false);
+                                }}
+                                size="xs"
+                                tone="accent"
+                                ariaLabel="Checklist filter"
+                                options={[
+                                    { value: "diy", label: `DIY (${diyQuestions.length})` },
+                                    { value: "pro", label: `Pro (${proQuestions.length})` },
+                                    { value: "all", label: `All (${openQuestions.length})` },
+                                ]}
+                            />
                         }
                     >
                         {filteredQuestions.length === 0 ? (

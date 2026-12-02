@@ -336,6 +336,7 @@ impl RuntimeSupervisor {
                             }
                             Ok(None) => {}
                         }
+                        app_prune.maybe_dispatch_maintenance_reminders().await;
                     }
                 }
             }
