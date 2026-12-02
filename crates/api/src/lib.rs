@@ -2218,11 +2218,17 @@ async fn post_cameras_warm(
         resources
             .into_iter()
             .filter(|r| {
-                r.kind == ResourceKind::Camera
+                let is_camera = r.kind == ResourceKind::Camera
                     || r.kind == ResourceKind::Doorbell
                     || r.capabilities
                         .iter()
-                        .any(|c| c.kind == CapabilityKind::Streamable)
+                        .any(|c| c.kind == CapabilityKind::Streamable);
+                let is_battery = r
+                    .metadata
+                    .get("is_battery")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                is_camera && !is_battery
             })
             .take(6)
             .map(|r| r.id)

@@ -10,5 +10,6 @@ pub use mock::MockHouseholdProvider;
 pub use providers::{
     BlueairProvider, BoschHomeConnectProvider, EcobeeProvider, FrigidaireProvider,
     HomeAssistantProvider, HuePairingResult, LgThinQProvider, PhilipsHueProvider,
-    SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider, pair_hue_bridge,
+    RtspCamerasProvider, SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider,
+    pair_hue_bridge,
 };

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+    Camera,
     CheckCircle2,
     ChevronDown,
     Lightbulb,
@@ -20,10 +21,23 @@ import { api, sentinelQueries, type DiscoveredNetworkDevice } from "../api/clien
 import { Badge, Button, EmptyState, ModalDialog, PageHeader, Section, healthTone } from "../components/ui";
 import { toast } from "../store/toastStore";
 
+type RtspSourceMode = "wyze_bridge" | "go2rtc" | "frigate" | "manual";
+
+interface ManualRtspCameraDraft {
+    id: string;
+    name: string;
+    rtsp_url: string;
+    snapshot_url: string;
+    username: string;
+    password: string;
+    is_doorbell: boolean;
+}
+
 const DEFAULT_NAMES: Record<string, string> = {
     ecobee: "Ecobee Smart Thermostat Premium",
     philips_hue: "Philips Hue Bridge",
     unifi_protect: "Main UniFi Protect",
+    rtsp_cameras: "Wyze & RTSP Cameras",
     unifi_network: "UniFi OS Network",
     smart_outlets: "Smart Outlet",
     bosch_home_connect: "Bosch Home Connect",
@@ -81,6 +95,21 @@ export function IntegrationsPage() {
     const [boschClientSecret, setBoschClientSecret] = useState("");
     const [lgCountry, setLgCountry] = useState("US");
     const [lgRegion, setLgRegion] = useState("aic");
+    const [rtspSourceMode, setRtspSourceMode] = useState<RtspSourceMode>("wyze_bridge");
+    const [rtspBridgeUrl, setRtspBridgeUrl] = useState("");
+    const [rtspHostOverride, setRtspHostOverride] = useState("");
+    const [rtspPort, setRtspPort] = useState("8554");
+    const [rtspCameras, setRtspCameras] = useState<ManualRtspCameraDraft[]>([
+        {
+            id: "cam-1",
+            name: "",
+            rtsp_url: "",
+            snapshot_url: "",
+            username: "",
+            password: "",
+            is_doorbell: false,
+        },
+    ]);
     const [formError, setFormError] = useState<string | null>(null);
     const [formSuccess, setFormSuccess] = useState<string | null>(null);
     const [addOpen, setAddOpen] = useState(false);
@@ -308,6 +337,50 @@ export function IntegrationsPage() {
                 country: lgCountry.trim().toUpperCase() || "US",
                 region: lgRegion,
             };
+        } else if (selectedProvider === "rtsp_cameras") {
+            const cleanedCameras = rtspCameras
+                .filter((c) => c.name.trim() || c.rtsp_url.trim())
+                .map((c) => ({
+                    name: c.name.trim(),
+                    rtsp_url: c.rtsp_url.trim(),
+                    snapshot_url: c.snapshot_url.trim() || undefined,
+                    username: c.username.trim() || undefined,
+                    password: c.password || undefined,
+                    is_doorbell: c.is_doorbell,
+                }));
+
+            if (rtspSourceMode === "manual") {
+                if (cleanedCameras.length === 0) {
+                    setFormError("Add at least one camera with a name and rtsp:// URL.");
+                    return;
+                }
+                config = {
+                    source_mode: "manual",
+                    cameras: cleanedCameras,
+                    verify_tls: !acceptInvalidCerts,
+                };
+            } else {
+                const bridge = rtspBridgeUrl.trim();
+                if (!bridge) {
+                    setFormError("Enter the local Bridge URL (for example http://192.168.1.50:5000).");
+                    return;
+                }
+                const normalizedBridge =
+                    bridge.startsWith("http://") || bridge.startsWith("https://")
+                        ? bridge
+                        : `http://${bridge}`;
+                config = {
+                    source_mode: rtspSourceMode,
+                    bridge_url: normalizedBridge,
+                    api_key: apiKey.trim() || undefined,
+                    rtsp_host: rtspHostOverride.trim() || undefined,
+                    rtsp_port: Number(rtspPort) || 8554,
+                    username: username.trim() || undefined,
+                    password: password || undefined,
+                    verify_tls: !acceptInvalidCerts,
+                    cameras: cleanedCameras.length > 0 ? cleanedCameras : undefined,
+                };
+            }
         }
 
         createMut.mutate({
@@ -379,9 +452,13 @@ export function IntegrationsPage() {
                                                 const hostVal =
                                                     typeof cfg?.host === "string"
                                                         ? cfg.host
-                                                        : typeof cfg?.bridge_ip === "string"
-                                                          ? cfg.bridge_ip
-                                                          : null;
+                                                        : typeof cfg?.bridge_url === "string"
+                                                          ? cfg.bridge_url
+                                                          : typeof cfg?.bridge_ip === "string"
+                                                            ? cfg.bridge_ip
+                                                            : Array.isArray(cfg?.cameras)
+                                                              ? `${cfg.cameras.length} RTSP ${cfg.cameras.length === 1 ? "camera" : "cameras"}`
+                                                              : null;
                                                 return hostVal ? (
                                                     <span className="mr-2 font-mono">{hostVal} ·</span>
                                                 ) : null;
@@ -669,6 +746,331 @@ export function IntegrationsPage() {
                                     className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                 />
                             </div>
+                        </div>
+                    )}
+
+                    {/* ── RTSP, Wyze Bridge, go2rtc & Frigate Cameras ── */}
+                    {selectedProvider === "rtsp_cameras" && (
+                        <div className="space-y-3 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/20 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                <Camera className="h-4 w-4 text-[var(--accent)]" />
+                                Wyze Bridge &amp; Generic RTSP Cameras
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                {(
+                                    [
+                                        { id: "wyze_bridge", label: "Wyze Bridge" },
+                                        { id: "go2rtc", label: "go2rtc" },
+                                        { id: "frigate", label: "Frigate" },
+                                        { id: "manual", label: "Direct RTSP" },
+                                    ] as const
+                                ).map((preset) => (
+                                    <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setRtspSourceMode(preset.id);
+                                            setFormError(null);
+                                            if (preset.id === "wyze_bridge") {
+                                                setName("Wyze Bridge Cameras");
+                                                setRtspPort("8554");
+                                            } else if (preset.id === "go2rtc") {
+                                                setName("go2rtc Cameras");
+                                                setRtspPort("8554");
+                                            } else if (preset.id === "frigate") {
+                                                setName("Frigate Cameras");
+                                                setRtspPort("8554");
+                                            } else {
+                                                setName("Direct RTSP Cameras");
+                                            }
+                                        }}
+                                        className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-center text-[11.5px] font-semibold transition ${
+                                            rtspSourceMode === preset.id
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                ))}
+                            </div>
+
+                            {rtspSourceMode !== "manual" ? (
+                                <>
+                                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                        {rtspSourceMode === "wyze_bridge" ? (
+                                            <>
+                                                Point Sentinel at your local{" "}
+                                                <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                                    docker-wyze-bridge
+                                                </code>{" "}
+                                                container to auto-discover every Wyze Cam v2/v3/v4, Pan,
+                                                Outdoor, and Doorbell with zero firmware flashing.
+                                            </>
+                                        ) : rtspSourceMode === "go2rtc" ? (
+                                            <>
+                                                Auto-discovers every configured stream from{" "}
+                                                <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                                    /api/streams
+                                                </code>{" "}
+                                                with instant JPEG snapshots and RTSP relay.
+                                            </>
+                                        ) : (
+                                            <>
+                                                Auto-discovers enabled cameras from Frigate&apos;s{" "}
+                                                <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                                    /api/config
+                                                </code>{" "}
+                                                and pulls RTSP + live snapshots over your LAN.
+                                            </>
+                                        )}
+                                    </p>
+
+                                    <div className="grid grid-cols-3 gap-2">
+                                        <div className="col-span-2">
+                                            <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                                Bridge URL
+                                            </label>
+                                            <input
+                                                value={rtspBridgeUrl}
+                                                onChange={(e) => setRtspBridgeUrl(e.target.value)}
+                                                placeholder={
+                                                    rtspSourceMode === "go2rtc"
+                                                        ? "http://192.168.1.50:1984"
+                                                        : "http://192.168.1.50:5000"
+                                                }
+                                                required
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                                RTSP Port
+                                            </label>
+                                            <input
+                                                value={rtspPort}
+                                                onChange={(e) => setRtspPort(e.target.value)}
+                                                placeholder="8554"
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                Bridge / RTSP Username (optional)
+                                            </label>
+                                            <input
+                                                value={username}
+                                                onChange={(e) => setUsername(e.target.value)}
+                                                placeholder="wb"
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                Bridge / RTSP Password (optional)
+                                            </label>
+                                            <input
+                                                type="password"
+                                                value={password}
+                                                onChange={(e) => setPassword(e.target.value)}
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                API Key / WB_API (optional)
+                                            </label>
+                                            <input
+                                                type="password"
+                                                value={apiKey}
+                                                onChange={(e) => setApiKey(e.target.value)}
+                                                placeholder="Leave blank if open on LAN"
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                RTSP Host Override (optional)
+                                            </label>
+                                            <input
+                                                value={rtspHostOverride}
+                                                onChange={(e) => setRtspHostOverride(e.target.value)}
+                                                placeholder="Same as Bridge URL host"
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                        Add any local RTSP camera directly — Wyze with Thingino /{" "}
+                                        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                            wz_mini_hacks
+                                        </code>
+                                        , Reolink, TP-Link Tapo, Amcrest, Hikvision, or Dahua. H.265/HEVC and
+                                        PCM audio are converted automatically for browser playback.
+                                    </p>
+
+                                    <div className="max-h-64 space-y-2.5 overflow-y-auto pr-0.5">
+                                        {rtspCameras.map((cam, idx) => (
+                                            <div
+                                                key={cam.id}
+                                                className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                                                        Camera #{idx + 1}
+                                                    </span>
+                                                    <div className="flex items-center gap-3">
+                                                        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={cam.is_doorbell}
+                                                                onChange={(e) =>
+                                                                    setRtspCameras((prev) =>
+                                                                        prev.map((row) =>
+                                                                            row.id === cam.id
+                                                                                ? {
+                                                                                      ...row,
+                                                                                      is_doorbell:
+                                                                                          e.target.checked,
+                                                                                  }
+                                                                                : row,
+                                                                        ),
+                                                                    )
+                                                                }
+                                                            />
+                                                            Doorbell
+                                                        </label>
+                                                        {rtspCameras.length > 1 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setRtspCameras((prev) =>
+                                                                        prev.filter(
+                                                                            (row) => row.id !== cam.id,
+                                                                        ),
+                                                                    )
+                                                                }
+                                                                className="cursor-pointer text-[11px] font-medium text-[var(--status-err)] hover:underline"
+                                                            >
+                                                                Remove
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                                    <input
+                                                        value={cam.name}
+                                                        onChange={(e) =>
+                                                            setRtspCameras((prev) =>
+                                                                prev.map((row) =>
+                                                                    row.id === cam.id
+                                                                        ? { ...row, name: e.target.value }
+                                                                        : row,
+                                                                ),
+                                                            )
+                                                        }
+                                                        placeholder="Name (e.g. Front Porch)"
+                                                        required
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                                                    />
+                                                    <input
+                                                        value={cam.rtsp_url}
+                                                        onChange={(e) =>
+                                                            setRtspCameras((prev) =>
+                                                                prev.map((row) =>
+                                                                    row.id === cam.id
+                                                                        ? { ...row, rtsp_url: e.target.value }
+                                                                        : row,
+                                                                ),
+                                                            )
+                                                        }
+                                                        placeholder="rtsp://192.168.1.90/ch0"
+                                                        required
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                                                    />
+                                                </div>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <input
+                                                        value={cam.username}
+                                                        onChange={(e) =>
+                                                            setRtspCameras((prev) =>
+                                                                prev.map((row) =>
+                                                                    row.id === cam.id
+                                                                        ? { ...row, username: e.target.value }
+                                                                        : row,
+                                                                ),
+                                                            )
+                                                        }
+                                                        placeholder="Username (optional)"
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                                                    />
+                                                    <input
+                                                        type="password"
+                                                        value={cam.password}
+                                                        onChange={(e) =>
+                                                            setRtspCameras((prev) =>
+                                                                prev.map((row) =>
+                                                                    row.id === cam.id
+                                                                        ? { ...row, password: e.target.value }
+                                                                        : row,
+                                                                ),
+                                                            )
+                                                        }
+                                                        placeholder="Password (optional)"
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                                                    />
+                                                </div>
+                                                <input
+                                                    value={cam.snapshot_url}
+                                                    onChange={(e) =>
+                                                        setRtspCameras((prev) =>
+                                                            prev.map((row) =>
+                                                                row.id === cam.id
+                                                                    ? { ...row, snapshot_url: e.target.value }
+                                                                    : row,
+                                                            ),
+                                                        )
+                                                    }
+                                                    placeholder="Optional Snapshot URL (auto-grabs frame from RTSP if blank)"
+                                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                                                />
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="secondary"
+                                        onClick={() =>
+                                            setRtspCameras((prev) => [
+                                                ...prev,
+                                                {
+                                                    id: `cam-${Date.now()}-${prev.length + 1}`,
+                                                    name: "",
+                                                    rtsp_url: "",
+                                                    snapshot_url: "",
+                                                    username: "",
+                                                    password: "",
+                                                    is_doorbell: false,
+                                                },
+                                            ])
+                                        }
+                                    >
+                                        <Plus className="h-3.5 w-3.5" /> Add Another Camera
+                                    </Button>
+                                </>
+                            )}
                         </div>
                     )}
 

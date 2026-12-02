@@ -159,6 +159,12 @@ function resourceHasPackageCamera(cam: Resource): boolean {
     return model.includes("doorbell pro");
 }
 
+function resourceSupportsTimeline(cam?: Resource | null): boolean {
+    if (!cam) return true;
+    const meta = (cam.metadata ?? {}) as Record<string, unknown>;
+    return meta.supports_timeline !== false;
+}
+
 const QUICK_INTERCOM_PHRASES = [
     { label: "Be right there", text: "Hi! We will be right there." },
     { label: "Leave package", text: "Please leave the package at the door. Thank you!" },
@@ -335,7 +341,8 @@ function CameraFullscreenPlayer({
     onOpenMessages?: (tab: "screen" | "voice") => void;
     onClose: () => void;
 }) {
-    const [mode, setMode] = useState<"live" | "timeline">(initialMode);
+    const supportsTimeline = resourceSupportsTimeline(cameraResource);
+    const [mode, setMode] = useState<"live" | "timeline">(supportsTimeline ? initialMode : "live");
     const [activeLens, setActiveLens] = useState<CameraLens>(hasPackageCamera ? initialLens : "main");
     const [pipCollapsed, setPipCollapsed] = useState(false);
     const [controlsOpen, setControlsOpen] = useState(false);
@@ -464,7 +471,7 @@ function CameraFullscreenPlayer({
     } = useQuery({
         queryKey: ["camera-timeline", cam.id, windowStart, windowEnd],
         queryFn: () => api.cameraTimeline(cam.id, windowStart, windowEnd),
-        enabled: mode === "timeline",
+        enabled: supportsTimeline && mode === "timeline",
         staleTime: 25_000,
         retry: false,
     });
@@ -704,7 +711,7 @@ function CameraFullscreenPlayer({
                     setDefaultMuted(next);
                     return next;
                 });
-            } else if (e.key === "l" || e.key === "L") {
+            } else if ((e.key === "l" || e.key === "L") && supportsTimeline) {
                 setMode((prev) => {
                     if (prev === "live") {
                         setAnchorNow(Date.now());
@@ -739,7 +746,7 @@ function CameraFullscreenPlayer({
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [jumpDetection, mode, onClose, seekClipBy, setDefaultMuted]);
+    }, [jumpDetection, mode, onClose, seekClipBy, setDefaultMuted, supportsTimeline]);
 
     const handleShareClip = async () => {
         if (!clipUrl || savingClip) return;
@@ -932,21 +939,23 @@ function CameraFullscreenPlayer({
                                 <Radio className="h-3 w-3" />
                                 <span>Live</span>
                             </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setAnchorNow(Date.now());
-                                    setMode("timeline");
-                                }}
-                                className={`flex min-h-[30px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11.5px] font-semibold transition-colors sm:px-2.5 sm:text-[12px] ${
-                                    mode === "timeline"
-                                        ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <History className="h-3 w-3" />
-                                <span>Timeline</span>
-                            </button>
+                            {supportsTimeline && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setAnchorNow(Date.now());
+                                        setMode("timeline");
+                                    }}
+                                    className={`flex min-h-[30px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11.5px] font-semibold transition-colors sm:px-2.5 sm:text-[12px] ${
+                                        mode === "timeline"
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <History className="h-3 w-3" />
+                                    <span>Timeline</span>
+                                </button>
+                            )}
                         </div>
                     </div>
 
@@ -1079,21 +1088,23 @@ function CameraFullscreenPlayer({
                                     <Radio className="h-3.5 w-3.5" />
                                     <span>Live</span>
                                 </button>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setAnchorNow(Date.now());
-                                        setMode("timeline");
-                                    }}
-                                    className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
-                                        mode === "timeline"
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    <History className="h-3.5 w-3.5" />
-                                    <span>Timeline</span>
-                                </button>
+                                {supportsTimeline && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setAnchorNow(Date.now());
+                                            setMode("timeline");
+                                        }}
+                                        className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                                            mode === "timeline"
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        <History className="h-3.5 w-3.5" />
+                                        <span>Timeline</span>
+                                    </button>
+                                )}
                             </div>
 
                             {mode === "live" && (
@@ -2094,14 +2105,16 @@ function SortableCameraTile({
                                 <span className="hidden sm:inline">Message</span>
                             </button>
                         )}
-                        <button
-                            type="button"
-                            onClick={() => onOpen("timeline")}
-                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95"
-                        >
-                            <History className="h-3.5 w-3.5" />
-                            <span>Timeline</span>
-                        </button>
+                        {resourceSupportsTimeline(cam) && (
+                            <button
+                                type="button"
+                                onClick={() => onOpen("timeline")}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95"
+                            >
+                                <History className="h-3.5 w-3.5" />
+                                <span>Timeline</span>
+                            </button>
+                        )}
                         <Link
                             to="/resources/$resourceId"
                             params={{ resourceId: cam.id }}
@@ -2333,6 +2346,7 @@ export function SecurityPage() {
         return map;
     }, [events, pageOpenedAt]);
     const { orderedCameras: cameras, saveOrder, isSaving } = useCameraOrder(rawCameras);
+    const timelineCameras = useMemo(() => cameras.filter((c) => resourceSupportsTimeline(c)), [cameras]);
     const doorbells = useMemo(
         () => (canUseDoorbellMessages ? cameras.filter((c) => resourceSupportsMessages(c)) : []),
         [cameras, canUseDoorbellMessages],
@@ -2504,7 +2518,7 @@ export function SecurityPage() {
                                 <span>Messages</span>
                             </button>
                         )}
-                        {cameras.length > 1 && (
+                        {timelineCameras.length > 1 && (
                             <button
                                 type="button"
                                 onClick={() => setSyncOpen(true)}
@@ -2581,7 +2595,7 @@ export function SecurityPage() {
             ) : cameras.length === 0 ? (
                 <EmptyState
                     title="No cameras discovered"
-                    description="Connect a UniFi Protect controller in Integrations to view live feeds and timeline recordings."
+                    description="Connect UniFi Protect, Wyze Bridge, go2rtc, Frigate, or RTSP IP cameras in Integrations to view live feeds and recordings."
                 />
             ) : (
                 <DragDropProvider
@@ -2893,7 +2907,7 @@ export function SecurityPage() {
                         setExpandedCam({
                             id: nextCam.id,
                             name: nextCam.name,
-                            mode: currentMode,
+                            mode: resourceSupportsTimeline(nextCam) ? currentMode : "live",
                             lens: "main",
                             initialTimestampMs: null,
                             initialEventId: null,
@@ -2910,9 +2924,9 @@ export function SecurityPage() {
                 />
             )}
 
-            {syncOpen && cameras.length > 1 && (
+            {syncOpen && timelineCameras.length > 1 && (
                 <MultiCamSyncModal
-                    cameras={cameras}
+                    cameras={timelineCameras}
                     onOpenCameraAt={(cam, tsMs, eventId) => {
                         setSyncOpen(false);
                         const hasPkg = resourceHasPackageCamera(cam);

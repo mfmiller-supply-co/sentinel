@@ -24,7 +24,8 @@ use sentinel_integration_protect::UniFiProtectProvider;
 use sentinel_integrations::{
     BlueairProvider, BoschHomeConnectProvider, EcobeeProvider, FrigidaireProvider,
     HomeAssistantProvider, IntegrationRegistry, LgThinQProvider, MockHouseholdProvider,
-    PhilipsHueProvider, SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider,
+    PhilipsHueProvider, RtspCamerasProvider, SmartOutletsProvider, TuyaSmartLifeProvider,
+    UniFiNetworkProvider,
 };
 use sentinel_runtime::{RuntimeConfig, RuntimeSupervisor};
 use sentinel_storage::{Database, DatabaseConfig, MasterKey, SecretBox, Store};
@@ -397,6 +398,7 @@ fn compose_app(cfg: &SentinelConfig) -> anyhow::Result<AppService> {
     // Compile-time provider registration at composition root
     let mut registry = IntegrationRegistry::new();
     registry.register(Arc::new(UniFiProtectProvider::new()));
+    registry.register(Arc::new(RtspCamerasProvider::new()));
     registry.register(Arc::new(UniFiNetworkProvider::new()));
     registry.register(Arc::new(EcobeeProvider::new()));
     registry.register(Arc::new(PhilipsHueProvider::new()));

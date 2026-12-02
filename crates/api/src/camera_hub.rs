@@ -251,12 +251,46 @@ impl CameraStreamHub {
         let worker_ch = channel.clone();
         tokio::spawn(async move {
             let mut backoff_secs = 1u64;
+            let mut mode = if package_lens {
+                Fmp4WorkerMode::CopyVideoOnly
+            } else {
+                Fmp4WorkerMode::CopyWithAudio
+            };
             loop {
                 let started = Instant::now();
-                run_ffmpeg_fmp4_worker(worker_ch.clone(), package_lens, rtsp_url.clone()).await;
+                let outcome =
+                    run_ffmpeg_fmp4_worker(worker_ch.clone(), package_lens, mode, rtsp_url.clone())
+                        .await;
                 // Clear stale GOP frames between worker generations so new viewers never get pre-crash fragments.
                 worker_ch.gop.write().await.clear();
                 *worker_ch.init.write().await = None;
+
+                // Automatic codec/audio fallback for third-party RTSP cameras (Wyze, Tapo, Reolink, etc.):
+                // 1) If audio m-line stalled/failed before init, drop audio and retry immediately at 0% video CPU.
+                // 2) If video codec isn't browser-universal H.264 (e.g. H.265/HEVC or MJPEG), transcode to H.264.
+                let next_fallback = match outcome {
+                    WorkerOutcome::NonAvcCodec => Some(Fmp4WorkerMode::TranscodeH264),
+                    WorkerOutcome::FailedBeforeInit => match mode {
+                        Fmp4WorkerMode::CopyWithAudio => Some(Fmp4WorkerMode::CopyVideoOnly),
+                        Fmp4WorkerMode::CopyVideoOnly => Some(Fmp4WorkerMode::TranscodeH264),
+                        Fmp4WorkerMode::TranscodeH264 => None,
+                    },
+                    WorkerOutcome::Streamed => None,
+                };
+
+                if let Some(fallback_mode) = next_fallback
+                    && fallback_mode != mode
+                {
+                    warn!(
+                        resource_id = %worker_ch.resource_id,
+                        from_mode = ?mode,
+                        to_mode = ?fallback_mode,
+                        "RTSP camera failed init or used non-H.264 codec; retrying with compatibility fallback"
+                    );
+                    mode = fallback_mode;
+                    continue;
+                }
+
                 if !worker_ch.keep_warm.load(Ordering::Acquire) {
                     break;
                 }
@@ -267,6 +301,7 @@ impl CameraStreamHub {
                 warn!(
                     resource_id = %worker_ch.resource_id,
                     package_lens,
+                    ?mode,
                     backoff_secs,
                     "Persistent live fMP4 worker exited; auto-healing stream"
                 );
@@ -452,93 +487,155 @@ async fn send_ws_bounded(socket: &mut WebSocket, msg: Message) -> bool {
     )
 }
 
-async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool, rtsp_url: String) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fmp4WorkerMode {
+    CopyWithAudio,
+    CopyVideoOnly,
+    TranscodeH264,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerOutcome {
+    Streamed,
+    FailedBeforeInit,
+    NonAvcCodec,
+}
+
+async fn run_ffmpeg_fmp4_worker(
+    channel: Arc<CameraChannel>,
+    package_lens: bool,
+    mode: Fmp4WorkerMode,
+    rtsp_url: String,
+) -> WorkerOutcome {
     info!(
         resource_id = %channel.resource_id,
         package_lens,
-        "Starting zero-transcode fMP4 live camera hub"
+        ?mode,
+        "Starting fMP4 live camera hub"
     );
 
-    // Secondary doorbell package lenses typically run at ~2 fps and either have no
-    // audio or advertise an SDP audio m-line that emits 0 packets. Mapping audio on
-    // those channels causes ffmpeg to abort with "at least one of its streams
-    // received no packets", and a 350ms analyze window is shorter than 1 frame at 2 fps.
     let mut cmd = tokio::process::Command::new("ffmpeg");
-    if package_lens {
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-timeout",
-            "10000000",
-            "-probesize",
-            "1000000",
-            "-analyzeduration",
-            "2500000",
-            "-fflags",
-            "+nobuffer+genpts+discardcorrupt",
-            "-flags",
-            "low_delay",
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-            &rtsp_url,
-            "-map",
-            "0:v:0",
-            "-an",
-            "-c:v",
-            "copy",
-            "-movflags",
-            "+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
-            "-flush_packets",
-            "1",
-            "-f",
-            "mp4",
-            "-",
-        ]);
-    } else {
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-timeout",
-            "10000000",
-            "-probesize",
-            "131072",
-            "-analyzeduration",
-            "350000",
-            "-fflags",
-            "+nobuffer+genpts+discardcorrupt",
-            "-flags",
-            "low_delay",
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-            &rtsp_url,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-ar",
-            "48000",
-            "-ac",
-            "1",
-            "-b:a",
-            "64k",
-            "-movflags",
-            "+empty_moov+default_base_moof+omit_tfhd_offset",
-            "-frag_duration",
-            "250000",
-            "-flush_packets",
-            "1",
-            "-f",
-            "mp4",
-            "-",
-        ]);
+    match mode {
+        Fmp4WorkerMode::CopyVideoOnly => {
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-timeout",
+                "10000000",
+                "-probesize",
+                "1000000",
+                "-analyzeduration",
+                "2500000",
+                "-fflags",
+                "+nobuffer+genpts+discardcorrupt",
+                "-flags",
+                "low_delay",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                &rtsp_url,
+                "-map",
+                "0:v:0",
+                "-an",
+                "-c:v",
+                "copy",
+                "-movflags",
+                "+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp4",
+                "-",
+            ]);
+        }
+        Fmp4WorkerMode::CopyWithAudio => {
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-timeout",
+                "10000000",
+                "-probesize",
+                "524288",
+                "-analyzeduration",
+                "1200000",
+                "-fflags",
+                "+nobuffer+genpts+discardcorrupt",
+                "-flags",
+                "low_delay",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                &rtsp_url,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-b:a",
+                "64k",
+                "-movflags",
+                "+empty_moov+default_base_moof+omit_tfhd_offset",
+                "-frag_duration",
+                "250000",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp4",
+                "-",
+            ]);
+        }
+        Fmp4WorkerMode::TranscodeH264 => {
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-timeout",
+                "10000000",
+                "-probesize",
+                "1000000",
+                "-analyzeduration",
+                "2500000",
+                "-fflags",
+                "+nobuffer+genpts+discardcorrupt",
+                "-flags",
+                "low_delay",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                &rtsp_url,
+                "-map",
+                "0:v:0",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-pix_fmt",
+                "yuv420p",
+                "-profile:v",
+                "main",
+                "-g",
+                "30",
+                "-movflags",
+                "+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp4",
+                "-",
+            ]);
+        }
     }
 
     let mut child = match cmd
@@ -550,13 +647,13 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
     {
         Ok(c) => c,
         Err(err) => {
-            warn!(resource_id = %channel.resource_id, package_lens, error = %err, "Failed to spawn ffmpeg fMP4 hub");
-            return;
+            warn!(resource_id = %channel.resource_id, package_lens, ?mode, error = %err, "Failed to spawn ffmpeg fMP4 hub");
+            return WorkerOutcome::FailedBeforeInit;
         }
     };
 
     let Some(mut stdout) = child.stdout.take() else {
-        return;
+        return WorkerOutcome::FailedBeforeInit;
     };
     let stderr_handle = child.stderr.take().map(|mut err_pipe| {
         tokio::spawn(async move {
@@ -581,6 +678,8 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
     };
     let mut last_activity_at = Instant::now();
     let generation = channel.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    let mut got_init = false;
+    let mut non_avc = false;
 
     loop {
         tokio::select! {
@@ -595,13 +694,28 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
                         for event in parser.push(&read_buf[..n]) {
                             match event {
                                 Mp4Event::Init(init) => {
+                                    // If stream is H.265/HEVC (hev1/hvc1) instead of browser-universal H.264 (avc1),
+                                    // switch immediately to H.264 transcode fallback so Firefox/Chrome/Safari all play.
+                                    if mode != Fmp4WorkerMode::TranscodeH264
+                                        && !init.mime.contains("avc1")
+                                    {
+                                        warn!(
+                                            resource_id = %channel.resource_id,
+                                            mime = %init.mime,
+                                            "Non-H.264 camera stream detected; switching to H.264 transcode"
+                                        );
+                                        non_avc = true;
+                                        break;
+                                    }
+                                    got_init = true;
                                     info!(
                                         resource_id = %channel.resource_id,
                                         mime = %init.mime,
                                         init_bytes = init.segment.len(),
                                         video_track_id = init.video_track_id,
                                         generation,
-                                        "Zero-transcode fMP4 init segment ready"
+                                        ?mode,
+                                        "fMP4 init segment ready"
                                     );
                                     *channel.init.write().await = Some((generation, init));
                                     channel.init_notify.notify_waiters();
@@ -615,6 +729,9 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
                                     });
                                 }
                             }
+                        }
+                        if non_avc {
+                            break;
                         }
                     }
                     Err(err) => {
@@ -652,7 +769,15 @@ async fn run_ffmpeg_fmp4_worker(channel: Arc<CameraChannel>, package_lens: bool,
             .await
             .unwrap_or(Ok(None))
     {
-        warn!(resource_id = %channel.resource_id, stderr = %last_err, "ffmpeg fMP4 worker stderr");
+        warn!(resource_id = %channel.resource_id, ?mode, stderr = %last_err, "ffmpeg fMP4 worker stderr");
+    }
+
+    if non_avc {
+        WorkerOutcome::NonAvcCodec
+    } else if got_init {
+        WorkerOutcome::Streamed
+    } else {
+        WorkerOutcome::FailedBeforeInit
     }
 }
 
