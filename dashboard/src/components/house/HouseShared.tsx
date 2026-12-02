@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
@@ -13,9 +13,12 @@ import {
     Flame,
     GitBranch,
     Home,
+    Maximize2,
+    Minimize2,
     Network,
     Upload,
     Waves,
+    X,
     Zap,
 } from "lucide-react";
 import { api, type HouseAttachment, type HouseDocument, type StageImportPreview } from "../../api/client";
@@ -192,6 +195,189 @@ export interface MediaPreviewTarget {
     page?: number;
     attachment?: HouseAttachment;
     document?: HouseDocument;
+}
+
+function useDesktopSplitViewport(): boolean {
+    const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+        typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
+    );
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const mq = window.matchMedia("(min-width: 1024px)");
+        const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+        mq.addEventListener("change", onChange);
+        return () => mq.removeEventListener("change", onChange);
+    }, []);
+    return isDesktop;
+}
+
+/**
+ * Split-pane layout for House Registry pages:
+ * - On desktop/landscape tablet (`lg+`), opens any selected PDF manual in a sticky,
+ *   scrollable right-hand column right beside the equipment/maintenance record on the left.
+ * - On mobile / narrow portrait screens (`< lg`), falls back cleanly to the mobile modal launcher.
+ */
+export function HousePdfSplitLayout({
+    pdfTarget,
+    onClosePdf,
+    children,
+}: {
+    pdfTarget: MediaPreviewTarget | null;
+    onClosePdf: () => void;
+    children: ReactNode;
+}) {
+    const isDesktop = useDesktopSplitViewport();
+    const [widePane, setWidePane] = useState(false);
+
+    const activePdf = pdfTarget && pdfTarget.kind === "pdf" ? pdfTarget : null;
+    const showSidePane = Boolean(activePdf && isDesktop);
+
+    const baseUrl = activePdf
+        ? `/api/v1/house/attachments/${encodeURIComponent(activePdf.attachmentId)}`
+        : "";
+    const contentUrl = activePdf
+        ? activePdf.page && activePdf.page > 0
+            ? `${baseUrl}/content#page=${activePdf.page}`
+            : `${baseUrl}/content`
+        : "";
+    const downloadUrl = activePdf ? `${baseUrl}/download` : "";
+
+    return (
+        <>
+            <div
+                className={
+                    showSidePane
+                        ? `grid items-start gap-5 ${
+                              widePane
+                                  ? "lg:grid-cols-[minmax(0,1fr)_minmax(520px,58%)]"
+                                  : "lg:grid-cols-[minmax(0,1fr)_minmax(440px,48%)]"
+                          }`
+                        : ""
+                }
+            >
+                <div className="min-w-0">{children}</div>
+
+                {showSidePane && activePdf && (
+                    <aside
+                        aria-label={`PDF Viewer: ${activePdf.title}`}
+                        className="sentinel-surface-card sticky top-2 flex h-[calc(100dvh-6.25rem)] min-w-0 flex-col overflow-hidden rounded-2xl border-[var(--border-strong)] shadow-xl"
+                    >
+                        {/* Viewer Toolbar */}
+                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 px-3.5 py-2.5">
+                            <div className="flex min-w-0 items-center gap-2">
+                                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                                    <BookOpen className="h-3.5 w-3.5" />
+                                </span>
+                                <div className="min-w-0">
+                                    <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        {activePdf.title}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                        <span>PDF Manual</span>
+                                        {activePdf.page && activePdf.page > 0 && (
+                                            <span className="font-mono font-semibold text-[var(--accent)]">
+                                                · Page {activePdf.page}
+                                            </span>
+                                        )}
+                                        {activePdf.attachment?.byte_size ? (
+                                            <span>· {formatBytes(activePdf.attachment.byte_size)}</span>
+                                        ) : null}
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setWidePane((w) => !w)}
+                                    title={widePane ? "Standard split width" : "Wider PDF view"}
+                                    aria-label={widePane ? "Standard split width" : "Wider PDF view"}
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                    {widePane ? (
+                                        <Minimize2 className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <Maximize2 className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                                <a
+                                    href={contentUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title="Open PDF in new tab"
+                                    aria-label="Open PDF in new tab"
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                                <a
+                                    href={downloadUrl}
+                                    title="Download original PDF"
+                                    aria-label="Download original PDF"
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                    <Download className="h-3.5 w-3.5" />
+                                </a>
+                                <button
+                                    type="button"
+                                    onClick={onClosePdf}
+                                    title="Close PDF viewer"
+                                    aria-label="Close PDF viewer"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+                        </div>
+
+                        {activePdf.document?.revision_match_to_owner_paperwork === false && (
+                            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--status-warn)]/30 bg-[var(--status-warn-bg)] px-3.5 py-2 text-[11.5px] text-[var(--status-warn)]">
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">
+                                    Archived rev{" "}
+                                    <code className="font-mono">
+                                        {activePdf.document.archived_revision ?? "unknown"}
+                                    </code>{" "}
+                                    differs from on-site booklet{" "}
+                                    <code className="font-mono">
+                                        {activePdf.document.owner_paperwork_revision ?? "unknown"}
+                                    </code>
+                                    .
+                                </span>
+                            </div>
+                        )}
+
+                        {/* Native Scrollable PDF Viewer */}
+                        <object
+                            key={contentUrl}
+                            data={contentUrl}
+                            type="application/pdf"
+                            aria-label={activePdf.title}
+                            className="min-h-0 w-full flex-1 bg-[var(--bg-canvas)]"
+                        >
+                            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-xs text-[var(--text-secondary)]">
+                                <p>
+                                    Inline PDF preview is unavailable in this browser. Open in a new tab or
+                                    download the manual.
+                                </p>
+                                <a
+                                    href={contentUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] px-3.5 py-2 font-medium text-[var(--accent-fg)]"
+                                >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    Open PDF{activePdf.page ? ` (Page ${activePdf.page})` : ""}
+                                </a>
+                            </div>
+                        </object>
+                    </aside>
+                )}
+            </div>
+
+            {activePdf && !isDesktop && <HouseMediaViewerModal target={activePdf} onClose={onClosePdf} />}
+        </>
+    );
 }
 
 export function HouseMediaViewerModal({

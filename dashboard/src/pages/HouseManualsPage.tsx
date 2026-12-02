@@ -26,6 +26,7 @@ import {
 import { api, sentinelQueries, type HouseMaintenanceTask } from "../api/client";
 import {
     HouseMediaViewerModal,
+    HousePdfSplitLayout,
     HouseSubNav,
     matchScopeMeta,
     type MediaPreviewTarget,
@@ -543,813 +544,842 @@ export function HouseManualsPage() {
     });
 
     return (
-        <div className="space-y-4 sm:space-y-5">
-            <div className="hidden sm:block">
-                <PageHeader
-                    title="Manuals Vault, AI Index & Maintenance"
-                    description="Upload or archive manufacturer PDFs in one place, search across every page, and expose structured citations to AI assistants via MCP or Markdown export."
-                    actions={
-                        <>
+        <HousePdfSplitLayout
+            pdfTarget={mediaTarget?.kind === "pdf" ? mediaTarget : null}
+            onClosePdf={() => setMediaTarget(null)}
+        >
+            <div className="space-y-4 sm:space-y-5">
+                <div className="hidden sm:block">
+                    <PageHeader
+                        title="Manuals Vault, AI Index & Maintenance"
+                        description="Upload or archive manufacturer PDFs in one place, search across every page, and expose structured citations to AI assistants via MCP or Markdown export."
+                        actions={
+                            <>
+                                <Button
+                                    size="sm"
+                                    variant="primary"
+                                    onClick={() => {
+                                        setAddMode("upload");
+                                        setAddOpen(true);
+                                    }}
+                                >
+                                    <Upload className="h-3.5 w-3.5" />
+                                    Add Manual
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                        setEditingTask(null);
+                                        setTaskOpen(true);
+                                    }}
+                                >
+                                    <Calendar className="h-3.5 w-3.5" />
+                                    New Task
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                        setSvcAssetId(assets[0]?.id ?? "");
+                                        setServiceOpen(true);
+                                    }}
+                                >
+                                    <Wrench className="h-3.5 w-3.5" />
+                                    Record Service
+                                </Button>
+                            </>
+                        }
+                    />
+                </div>
+
+                <HouseSubNav />
+
+                {usingOfflineDocs && (
+                    <div className="flex items-center gap-2 rounded-xl border border-[var(--status-info)]/35 bg-[var(--status-info-bg)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--status-info)]">
+                        <WifiOff className="h-4 w-4 shrink-0" />
+                        <span>
+                            Viewing cached Offline Manuals Vault ({pinnedManualIds.length} PDF
+                            {pinnedManualIds.length === 1 ? "" : "s"} pinned for offline reading).
+                        </span>
+                    </div>
+                )}
+
+                {/* Clean Sliding 3-Segment Control */}
+                <SegmentedControl<"manuals" | "maintenance" | "tasks">
+                    value={tab}
+                    onChange={setTab}
+                    size="md"
+                    tone="accent"
+                    ariaLabel="Manuals and maintenance sections"
+                    className="w-full sm:w-auto"
+                    options={[
+                        { value: "manuals", label: `Manuals (${documents.length})` },
+                        { value: "maintenance", label: `Service (${entries.length})` },
+                        { value: "tasks", label: `Tasks (${tasks.length})` },
+                    ]}
+                />
+
+                {tab === "manuals" && (
+                    <div className="space-y-4 sm:space-y-5">
+                        {/* Manuals Vault & AI Knowledge Index Bar */}
+                        <div className="sentinel-surface-card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+                            <div className="flex min-w-0 items-start gap-3">
+                                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                    <Sparkles className="h-5 w-5" />
+                                </span>
+                                <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                                            AI-Indexed Manuals Vault
+                                        </span>
+                                        <Badge tone="ok">MCP Ready</Badge>
+                                    </div>
+                                    <div className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                                        {vaultStats.archivedPdfs} PDFs archived · {vaultStats.totalPages}{" "}
+                                        pages indexed for instant ⌘K &amp; AI retrieval
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                    size="sm"
+                                    variant="primary"
+                                    onClick={() => {
+                                        setAddMode("upload");
+                                        setAddOpen(true);
+                                    }}
+                                >
+                                    <Upload className="h-3.5 w-3.5" />
+                                    Add Manual
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={exportingAi}
+                                    onClick={() => void handleCopyAllAiIndex(false)}
+                                >
+                                    {exportingAi ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                    Copy AI Index
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={exportingAi}
+                                    onClick={() => void handleCopyAllAiIndex(true)}
+                                >
+                                    <Download className="h-3.5 w-3.5" />
+                                    .md
+                                </Button>
+                            </div>
+                        </div>
+
+                        {/* Synology NAS Manuals Folder Sync */}
+                        <NasManualsFolderBar />
+
+                        {/* Full-text PDF Search */}
+                        <div className="space-y-3">
+                            <div className="relative">
+                                <FileSearch className="pointer-events-none absolute top-1/2 left-3.5 h-5 w-5 -translate-y-1/2 text-[var(--text-muted)] sm:h-4 sm:w-4" />
+                                <input
+                                    type="search"
+                                    value={pdfSearch}
+                                    onChange={(e) => setPdfSearch(e.target.value)}
+                                    placeholder="Search inside archived PDF manuals…"
+                                    className="h-12 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 pl-11 text-[16px] text-[var(--text-primary)] shadow-[var(--shadow-sm)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-10 sm:rounded-[var(--radius-sm)] sm:pl-10 sm:text-sm"
+                                />
+                            </div>
+
+                            {deferredPdfSearch.length >= 2 && (
+                                <div className="sentinel-surface-card space-y-2.5 rounded-xl p-3.5 sm:rounded-[var(--radius-md)] sm:p-4">
+                                    {searchingPages ? (
+                                        <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
+                                            Searching manual pages…
+                                        </p>
+                                    ) : pageHits.length === 0 ? (
+                                        <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
+                                            No extracted PDF text matches "{deferredPdfSearch}".
+                                        </p>
+                                    ) : (
+                                        <div className="grid gap-2.5 md:grid-cols-2">
+                                            {pageHits.map((hit) => {
+                                                const scopeMeta = matchScopeMeta(hit.match_scope);
+                                                const doc = documents.find((d) => d.id === hit.document_id);
+                                                return (
+                                                    <button
+                                                        key={`${hit.document_id}-p${hit.page_number}`}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            if (hit.attachment_id) {
+                                                                setMediaTarget({
+                                                                    kind: "pdf",
+                                                                    attachmentId: hit.attachment_id,
+                                                                    title: hit.document_title,
+                                                                    page: hit.page_number,
+                                                                    document: doc,
+                                                                });
+                                                            }
+                                                        }}
+                                                        className="cursor-pointer rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3.5 text-left active:scale-[0.99] hover:border-[var(--accent)]"
+                                                    >
+                                                        <div className="flex items-start justify-between gap-2">
+                                                            <span className="text-[14.5px] font-semibold leading-snug text-[var(--text-primary)] sm:text-xs">
+                                                                {hit.document_title}
+                                                            </span>
+                                                            <Badge tone="accent" className="shrink-0">
+                                                                p.{hit.page_number}
+                                                            </Badge>
+                                                        </div>
+                                                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                                            <Badge tone={scopeMeta.tone}>
+                                                                {scopeMeta.label}
+                                                            </Badge>
+                                                            {hit.revision_match_to_owner_paperwork ===
+                                                                false && (
+                                                                <Badge tone="warn">
+                                                                    Rev {hit.archived_revision} ≠{" "}
+                                                                    {hit.owner_paperwork_revision}
+                                                                </Badge>
+                                                            )}
+                                                        </div>
+                                                        <p className="mt-2 line-clamp-3 text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
+                                                            {hit.snippet}
+                                                        </p>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Filter Pills */}
+                        <SegmentedControl<"all" | "pdf" | "link">
+                            value={archiveFilter}
+                            onChange={setArchiveFilter}
+                            size="sm"
+                            tone="surface"
+                            ariaLabel="Manual archive filter"
+                            className="w-full sm:w-auto"
+                            options={[
+                                { value: "all", label: "All" },
+                                { value: "pdf", label: "Archived PDFs" },
+                                { value: "link", label: "External Links" },
+                            ]}
+                        />
+
+                        {/* Document Catalog */}
+                        {docsLoading ? (
+                            <p className="py-8 text-center text-[14.5px] text-[var(--text-muted)] sm:text-xs">
+                                Loading documents…
+                            </p>
+                        ) : filteredDocs.length === 0 ? (
+                            <EmptyState
+                                title="No manuals in this category"
+                                description="Import your House baseline ZIP bundle to archive and index manufacturer PDFs."
+                            />
+                        ) : (
+                            <div className="grid gap-3 lg:grid-cols-2">
+                                {filteredDocs.map((doc) => {
+                                    const scopeMeta = matchScopeMeta(doc.match_scope);
+                                    const isViewing =
+                                        mediaTarget?.kind === "pdf" &&
+                                        Boolean(doc.attachment_id) &&
+                                        mediaTarget.attachmentId === doc.attachment_id;
+                                    return (
+                                        <div
+                                            key={doc.id}
+                                            className={`sentinel-surface-card flex flex-col justify-between gap-3 rounded-xl p-4 transition sm:rounded-[var(--radius-md)] sm:p-4 ${
+                                                isViewing
+                                                    ? "border-[var(--accent)] ring-1 ring-[var(--accent)]/40"
+                                                    : ""
+                                            }`}
+                                        >
+                                            <div className="space-y-2">
+                                                <div className="text-[15.5px] font-semibold leading-snug text-[var(--text-primary)] sm:text-[13.5px]">
+                                                    {doc.title}
+                                                </div>
+
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    <Badge
+                                                        tone={
+                                                            doc.archive_status ===
+                                                                "downloaded_original_pdf" ||
+                                                            doc.archive_status === "user_uploaded"
+                                                                ? "ok"
+                                                                : "neutral"
+                                                        }
+                                                    >
+                                                        {doc.archive_status === "downloaded_original_pdf"
+                                                            ? "Archived PDF"
+                                                            : doc.archive_status === "user_uploaded"
+                                                              ? "Uploaded PDF"
+                                                              : "External Link"}
+                                                    </Badge>
+                                                    <Badge tone={scopeMeta.tone}>{scopeMeta.label}</Badge>
+                                                    {doc.archived_revision && (
+                                                        <Badge tone="neutral">
+                                                            Rev {doc.archived_revision}
+                                                        </Badge>
+                                                    )}
+                                                    {doc.extracted_text_status === "indexed" && (
+                                                        <Badge tone="info">
+                                                            Searchable ({doc.page_count ?? "?"}p)
+                                                        </Badge>
+                                                    )}
+                                                </div>
+
+                                                {doc.revision_match_to_owner_paperwork === false && (
+                                                    <div className="flex items-start gap-2 rounded-lg bg-[var(--status-warn-bg)] px-3 py-2 text-[13px] text-[var(--status-warn)] sm:text-[11px]">
+                                                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                                                        <span>
+                                                            Archived rev{" "}
+                                                            <code className="font-mono">
+                                                                {doc.archived_revision}
+                                                            </code>{" "}
+                                                            differs from photographed booklet{" "}
+                                                            <code className="font-mono">
+                                                                {doc.owner_paperwork_revision}
+                                                            </code>
+                                                        </span>
+                                                    </div>
+                                                )}
+
+                                                {doc.applicability && (
+                                                    <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
+                                                        {doc.applicability}
+                                                    </p>
+                                                )}
+                                            </div>
+
+                                            <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+                                                {doc.linked_asset_ids.length > 0 && (
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        {doc.linked_asset_ids.map((aid) => (
+                                                            <Link
+                                                                key={aid}
+                                                                to="/house/assets/$assetId"
+                                                                params={{ assetId: aid }}
+                                                                className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--accent)] hover:underline sm:text-[11px]"
+                                                            >
+                                                                {assetMap.get(aid) ?? aid}
+                                                            </Link>
+                                                        ))}
+                                                    </div>
+                                                )}
+
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    {doc.attachment_id ? (
+                                                        <>
+                                                            <Button
+                                                                size="sm"
+                                                                variant="primary"
+                                                                onClick={() =>
+                                                                    setMediaTarget({
+                                                                        kind: "pdf",
+                                                                        attachmentId: doc.attachment_id ?? "",
+                                                                        title: doc.title,
+                                                                        document: doc,
+                                                                    })
+                                                                }
+                                                            >
+                                                                <BookOpen className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                                                Read PDF
+                                                                {doc.page_count
+                                                                    ? ` (${doc.page_count}p)`
+                                                                    : ""}
+                                                            </Button>
+                                                            <Button
+                                                                size="sm"
+                                                                variant={
+                                                                    pinnedSet.has(doc.id)
+                                                                        ? "secondary"
+                                                                        : "ghost"
+                                                                }
+                                                                disabled={busyDocId === doc.id}
+                                                                title={
+                                                                    pinnedSet.has(doc.id)
+                                                                        ? "Saved offline on this device — tap to unpin"
+                                                                        : "Save PDF on this device for offline reading"
+                                                                }
+                                                                onClick={() =>
+                                                                    void handleTogglePinOffline(
+                                                                        doc.id,
+                                                                        doc.attachment_id ?? "",
+                                                                        doc.title,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {pinnedSet.has(doc.id) ? (
+                                                                    <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                                                ) : (
+                                                                    <Pin className="h-3.5 w-3.5" />
+                                                                )}
+                                                                {pinnedSet.has(doc.id)
+                                                                    ? "Saved Offline"
+                                                                    : "Save Offline"}
+                                                            </Button>
+                                                            <Button
+                                                                size="sm"
+                                                                variant="ghost"
+                                                                disabled={busyDocId === doc.id}
+                                                                onClick={() => void handleShareManual(doc)}
+                                                            >
+                                                                <Share2 className="h-3.5 w-3.5" />
+                                                                Share
+                                                            </Button>
+                                                            <Button
+                                                                size="sm"
+                                                                variant="secondary"
+                                                                disabled={busyDocId === doc.id}
+                                                                onClick={() =>
+                                                                    void handleCopyManualForAi(
+                                                                        doc.id,
+                                                                        doc.title,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {busyDocId === doc.id ? (
+                                                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                                ) : (
+                                                                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                                )}
+                                                                Copy for AI
+                                                            </Button>
+                                                            <Button
+                                                                size="sm"
+                                                                variant="ghost"
+                                                                title="Re-extract searchable PDF text"
+                                                                disabled={busyDocId === doc.id}
+                                                                onClick={() => void handleReindexDoc(doc.id)}
+                                                            >
+                                                                <RefreshCw className="h-3.5 w-3.5" />
+                                                                Re-index
+                                                            </Button>
+                                                        </>
+                                                    ) : doc.url ? (
+                                                        <>
+                                                            <a
+                                                                href={doc.url}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-3 text-[13px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)] sm:min-h-0 sm:h-8 sm:text-xs"
+                                                            >
+                                                                Open Reference
+                                                                <ExternalLink className="h-3.5 w-3.5" />
+                                                            </a>
+                                                            <Button
+                                                                size="sm"
+                                                                variant="secondary"
+                                                                disabled={busyDocId === doc.id}
+                                                                onClick={() =>
+                                                                    void handleArchiveLinkDoc(
+                                                                        doc.id,
+                                                                        doc.url ?? "",
+                                                                        doc.title,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {busyDocId === doc.id ? (
+                                                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                                ) : (
+                                                                    <Download className="h-3.5 w-3.5" />
+                                                                )}
+                                                                Archive PDF
+                                                            </Button>
+                                                            <Button
+                                                                size="sm"
+                                                                variant="ghost"
+                                                                onClick={() => void handleShareManual(doc)}
+                                                            >
+                                                                <Share2 className="h-3.5 w-3.5" />
+                                                                Share
+                                                            </Button>
+                                                        </>
+                                                    ) : null}
+                                                    {doc.archive_status === "user_uploaded" && (
+                                                        <Button
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            aria-label={`Delete ${doc.title}`}
+                                                            disabled={busyDocId === doc.id}
+                                                            onClick={() =>
+                                                                void handleDeleteDoc(doc.id, doc.title)
+                                                            }
+                                                            className="ml-auto text-[var(--text-muted)] hover:text-[var(--status-err)]"
+                                                        >
+                                                            <Trash2 className="h-3.5 w-3.5" />
+                                                        </Button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {tab === "maintenance" && (
+                    <Section
+                        title={`Service History (${entries.length})`}
+                        subtitle="Unknown service dates remain explicitly blank."
+                        actions={
                             <Button
                                 size="sm"
                                 variant="primary"
-                                onClick={() => {
-                                    setAddMode("upload");
-                                    setAddOpen(true);
-                                }}
-                            >
-                                <Upload className="h-3.5 w-3.5" />
-                                Add Manual
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => {
-                                    setEditingTask(null);
-                                    setTaskOpen(true);
-                                }}
-                            >
-                                <Calendar className="h-3.5 w-3.5" />
-                                New Task
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="secondary"
                                 onClick={() => {
                                     setSvcAssetId(assets[0]?.id ?? "");
                                     setServiceOpen(true);
                                 }}
                             >
-                                <Wrench className="h-3.5 w-3.5" />
-                                Record Service
+                                <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                Log Service
                             </Button>
-                        </>
-                    }
-                />
-            </div>
-
-            <HouseSubNav />
-
-            {usingOfflineDocs && (
-                <div className="flex items-center gap-2 rounded-xl border border-[var(--status-info)]/35 bg-[var(--status-info-bg)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--status-info)]">
-                    <WifiOff className="h-4 w-4 shrink-0" />
-                    <span>
-                        Viewing cached Offline Manuals Vault ({pinnedManualIds.length} PDF
-                        {pinnedManualIds.length === 1 ? "" : "s"} pinned for offline reading).
-                    </span>
-                </div>
-            )}
-
-            {/* Clean Sliding 3-Segment Control */}
-            <SegmentedControl<"manuals" | "maintenance" | "tasks">
-                value={tab}
-                onChange={setTab}
-                size="md"
-                tone="accent"
-                ariaLabel="Manuals and maintenance sections"
-                className="w-full sm:w-auto"
-                options={[
-                    { value: "manuals", label: `Manuals (${documents.length})` },
-                    { value: "maintenance", label: `Service (${entries.length})` },
-                    { value: "tasks", label: `Tasks (${tasks.length})` },
-                ]}
-            />
-
-            {tab === "manuals" && (
-                <div className="space-y-4 sm:space-y-5">
-                    {/* Manuals Vault & AI Knowledge Index Bar */}
-                    <div className="sentinel-surface-card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
-                        <div className="flex min-w-0 items-start gap-3">
-                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                <Sparkles className="h-5 w-5" />
-                            </span>
-                            <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                                        AI-Indexed Manuals Vault
-                                    </span>
-                                    <Badge tone="ok">MCP Ready</Badge>
-                                </div>
-                                <div className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                                    {vaultStats.archivedPdfs} PDFs archived · {vaultStats.totalPages} pages
-                                    indexed for instant ⌘K &amp; AI retrieval
-                                </div>
+                        }
+                    >
+                        {entries.length === 0 ? (
+                            <EmptyState
+                                title="No service entries yet"
+                                description="Log filter changes, tank flushes, septic pumpouts, HVAC tune-ups, or electrical work."
+                            />
+                        ) : (
+                            <div className="space-y-2.5">
+                                {entries.map((e) => (
+                                    <div
+                                        key={e.id}
+                                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5"
+                                    >
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
+                                                {e.work_performed}
+                                            </div>
+                                            <span className="font-mono text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
+                                                {e.service_date ?? "Date unknown"}
+                                            </span>
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
+                                            <Link
+                                                to="/house/assets/$assetId"
+                                                params={{ assetId: e.asset_id }}
+                                                className="font-medium text-[var(--accent)] hover:underline"
+                                            >
+                                                {e.asset_name ?? assetMap.get(e.asset_id) ?? e.asset_id}
+                                            </Link>
+                                            {e.provider && <span>• {e.provider}</span>}
+                                        </div>
+                                        {e.notes && (
+                                            <p className="mt-1.5 text-[14px] text-[var(--text-secondary)] sm:text-xs">
+                                                {e.notes}
+                                            </p>
+                                        )}
+                                    </div>
+                                ))}
                             </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        )}
+                    </Section>
+                )}
+
+                {tab === "tasks" && (
+                    <Section
+                        title={`Recurring Maintenance Tasks (${tasks.length})`}
+                        subtitle="Edit cadence, next due dates, and steps, pause reminders, or mark tasks done in one tap."
+                        actions={
                             <Button
                                 size="sm"
                                 variant="primary"
                                 onClick={() => {
-                                    setAddMode("upload");
-                                    setAddOpen(true);
+                                    setEditingTask(null);
+                                    setTaskOpen(true);
                                 }}
                             >
-                                <Upload className="h-3.5 w-3.5" />
-                                Add Manual
+                                <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                Add Task
                             </Button>
-                            <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={exportingAi}
-                                onClick={() => void handleCopyAllAiIndex(false)}
-                            >
-                                {exportingAi ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                    <Copy className="h-3.5 w-3.5" />
-                                )}
-                                Copy AI Index
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={exportingAi}
-                                onClick={() => void handleCopyAllAiIndex(true)}
-                            >
-                                <Download className="h-3.5 w-3.5" />
-                                .md
-                            </Button>
-                        </div>
-                    </div>
-
-                    {/* Synology NAS Manuals Folder Sync */}
-                    <NasManualsFolderBar />
-
-                    {/* Full-text PDF Search */}
-                    <div className="space-y-3">
-                        <div className="relative">
-                            <FileSearch className="pointer-events-none absolute top-1/2 left-3.5 h-5 w-5 -translate-y-1/2 text-[var(--text-muted)] sm:h-4 sm:w-4" />
-                            <input
-                                type="search"
-                                value={pdfSearch}
-                                onChange={(e) => setPdfSearch(e.target.value)}
-                                placeholder="Search inside archived PDF manuals…"
-                                className="h-12 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 pl-11 text-[16px] text-[var(--text-primary)] shadow-[var(--shadow-sm)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-10 sm:rounded-[var(--radius-sm)] sm:pl-10 sm:text-sm"
+                        }
+                    >
+                        {tasks.length === 0 ? (
+                            <EmptyState
+                                title="No recurring tasks yet"
+                                description="Schedule reminders for HVAC filter replacements, septic inspections, well water testing, or anode rod checks."
                             />
-                        </div>
-
-                        {deferredPdfSearch.length >= 2 && (
-                            <div className="sentinel-surface-card space-y-2.5 rounded-xl p-3.5 sm:rounded-[var(--radius-md)] sm:p-4">
-                                {searchingPages ? (
-                                    <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                                        Searching manual pages…
-                                    </p>
-                                ) : pageHits.length === 0 ? (
-                                    <p className="text-[14px] text-[var(--text-muted)] sm:text-xs">
-                                        No extracted PDF text matches "{deferredPdfSearch}".
-                                    </p>
-                                ) : (
-                                    <div className="grid gap-2.5 md:grid-cols-2">
-                                        {pageHits.map((hit) => {
-                                            const scopeMeta = matchScopeMeta(hit.match_scope);
-                                            const doc = documents.find((d) => d.id === hit.document_id);
-                                            return (
-                                                <button
-                                                    key={`${hit.document_id}-p${hit.page_number}`}
-                                                    type="button"
-                                                    onClick={() => {
-                                                        if (hit.attachment_id) {
-                                                            setMediaTarget({
-                                                                kind: "pdf",
-                                                                attachmentId: hit.attachment_id,
-                                                                title: hit.document_title,
-                                                                page: hit.page_number,
-                                                                document: doc,
-                                                            });
-                                                        }
-                                                    }}
-                                                    className="cursor-pointer rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3.5 text-left active:scale-[0.99] hover:border-[var(--accent)]"
-                                                >
-                                                    <div className="flex items-start justify-between gap-2">
-                                                        <span className="text-[14.5px] font-semibold leading-snug text-[var(--text-primary)] sm:text-xs">
-                                                            {hit.document_title}
-                                                        </span>
-                                                        <Badge tone="accent" className="shrink-0">
-                                                            p.{hit.page_number}
-                                                        </Badge>
-                                                    </div>
-                                                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                                                        <Badge tone={scopeMeta.tone}>{scopeMeta.label}</Badge>
-                                                        {hit.revision_match_to_owner_paperwork === false && (
-                                                            <Badge tone="warn">
-                                                                Rev {hit.archived_revision} ≠{" "}
-                                                                {hit.owner_paperwork_revision}
-                                                            </Badge>
-                                                        )}
-                                                    </div>
-                                                    <p className="mt-2 line-clamp-3 text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
-                                                        {hit.snippet}
-                                                    </p>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                )}
+                        ) : (
+                            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                                {tasks.map((t) => (
+                                    <MaintenanceTaskCard
+                                        key={t.id}
+                                        task={t}
+                                        nowMs={nowMs}
+                                        busy={
+                                            completeTaskMutation.isPending &&
+                                            completeTaskMutation.variables?.id === t.id
+                                        }
+                                        onComplete={(task) => completeTaskMutation.mutate(task)}
+                                        onEdit={(task) => {
+                                            setEditingTask(task);
+                                            setTaskOpen(true);
+                                        }}
+                                    />
+                                ))}
                             </div>
                         )}
-                    </div>
+                    </Section>
+                )}
 
-                    {/* Filter Pills */}
-                    <SegmentedControl<"all" | "pdf" | "link">
-                        value={archiveFilter}
-                        onChange={setArchiveFilter}
-                        size="sm"
-                        tone="surface"
-                        ariaLabel="Manual archive filter"
-                        className="w-full sm:w-auto"
-                        options={[
-                            { value: "all", label: "All" },
-                            { value: "pdf", label: "Archived PDFs" },
-                            { value: "link", label: "External Links" },
-                        ]}
-                    />
+                <HouseMediaViewerModal
+                    target={mediaTarget?.kind === "photo" ? mediaTarget : null}
+                    onClose={() => setMediaTarget(null)}
+                />
 
-                    {/* Document Catalog */}
-                    {docsLoading ? (
-                        <p className="py-8 text-center text-[14.5px] text-[var(--text-muted)] sm:text-xs">
-                            Loading documents…
-                        </p>
-                    ) : filteredDocs.length === 0 ? (
-                        <EmptyState
-                            title="No manuals in this category"
-                            description="Import your House baseline ZIP bundle to archive and index manufacturer PDFs."
-                        />
-                    ) : (
-                        <div className="grid gap-3 lg:grid-cols-2">
-                            {filteredDocs.map((doc) => {
-                                const scopeMeta = matchScopeMeta(doc.match_scope);
-                                return (
-                                    <div
-                                        key={doc.id}
-                                        className="sentinel-surface-card flex flex-col justify-between gap-3 rounded-xl p-4 sm:rounded-[var(--radius-md)] sm:p-4"
-                                    >
-                                        <div className="space-y-2">
-                                            <div className="text-[15.5px] font-semibold leading-snug text-[var(--text-primary)] sm:text-[13.5px]">
-                                                {doc.title}
-                                            </div>
-
-                                            <div className="flex flex-wrap gap-1.5">
-                                                <Badge
-                                                    tone={
-                                                        doc.archive_status === "downloaded_original_pdf" ||
-                                                        doc.archive_status === "user_uploaded"
-                                                            ? "ok"
-                                                            : "neutral"
-                                                    }
-                                                >
-                                                    {doc.archive_status === "downloaded_original_pdf"
-                                                        ? "Archived PDF"
-                                                        : doc.archive_status === "user_uploaded"
-                                                          ? "Uploaded PDF"
-                                                          : "External Link"}
-                                                </Badge>
-                                                <Badge tone={scopeMeta.tone}>{scopeMeta.label}</Badge>
-                                                {doc.archived_revision && (
-                                                    <Badge tone="neutral">Rev {doc.archived_revision}</Badge>
-                                                )}
-                                                {doc.extracted_text_status === "indexed" && (
-                                                    <Badge tone="info">
-                                                        Searchable ({doc.page_count ?? "?"}p)
-                                                    </Badge>
-                                                )}
-                                            </div>
-
-                                            {doc.revision_match_to_owner_paperwork === false && (
-                                                <div className="flex items-start gap-2 rounded-lg bg-[var(--status-warn-bg)] px-3 py-2 text-[13px] text-[var(--status-warn)] sm:text-[11px]">
-                                                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-                                                    <span>
-                                                        Archived rev{" "}
-                                                        <code className="font-mono">
-                                                            {doc.archived_revision}
-                                                        </code>{" "}
-                                                        differs from photographed booklet{" "}
-                                                        <code className="font-mono">
-                                                            {doc.owner_paperwork_revision}
-                                                        </code>
-                                                    </span>
-                                                </div>
-                                            )}
-
-                                            {doc.applicability && (
-                                                <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
-                                                    {doc.applicability}
-                                                </p>
-                                            )}
-                                        </div>
-
-                                        <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
-                                            {doc.linked_asset_ids.length > 0 && (
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    {doc.linked_asset_ids.map((aid) => (
-                                                        <Link
-                                                            key={aid}
-                                                            to="/house/assets/$assetId"
-                                                            params={{ assetId: aid }}
-                                                            className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--accent)] hover:underline sm:text-[11px]"
-                                                        >
-                                                            {assetMap.get(aid) ?? aid}
-                                                        </Link>
-                                                    ))}
-                                                </div>
-                                            )}
-
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                {doc.attachment_id ? (
-                                                    <>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="primary"
-                                                            onClick={() =>
-                                                                setMediaTarget({
-                                                                    kind: "pdf",
-                                                                    attachmentId: doc.attachment_id ?? "",
-                                                                    title: doc.title,
-                                                                    document: doc,
-                                                                })
-                                                            }
-                                                        >
-                                                            <BookOpen className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                                                            Read PDF
-                                                            {doc.page_count ? ` (${doc.page_count}p)` : ""}
-                                                        </Button>
-                                                        <Button
-                                                            size="sm"
-                                                            variant={
-                                                                pinnedSet.has(doc.id) ? "secondary" : "ghost"
-                                                            }
-                                                            disabled={busyDocId === doc.id}
-                                                            title={
-                                                                pinnedSet.has(doc.id)
-                                                                    ? "Saved offline on this device — tap to unpin"
-                                                                    : "Save PDF on this device for offline reading"
-                                                            }
-                                                            onClick={() =>
-                                                                void handleTogglePinOffline(
-                                                                    doc.id,
-                                                                    doc.attachment_id ?? "",
-                                                                    doc.title,
-                                                                )
-                                                            }
-                                                        >
-                                                            {pinnedSet.has(doc.id) ? (
-                                                                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                                                            ) : (
-                                                                <Pin className="h-3.5 w-3.5" />
-                                                            )}
-                                                            {pinnedSet.has(doc.id)
-                                                                ? "Saved Offline"
-                                                                : "Save Offline"}
-                                                        </Button>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="ghost"
-                                                            disabled={busyDocId === doc.id}
-                                                            onClick={() => void handleShareManual(doc)}
-                                                        >
-                                                            <Share2 className="h-3.5 w-3.5" />
-                                                            Share
-                                                        </Button>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="secondary"
-                                                            disabled={busyDocId === doc.id}
-                                                            onClick={() =>
-                                                                void handleCopyManualForAi(doc.id, doc.title)
-                                                            }
-                                                        >
-                                                            {busyDocId === doc.id ? (
-                                                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                                            ) : (
-                                                                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                            )}
-                                                            Copy for AI
-                                                        </Button>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="ghost"
-                                                            title="Re-extract searchable PDF text"
-                                                            disabled={busyDocId === doc.id}
-                                                            onClick={() => void handleReindexDoc(doc.id)}
-                                                        >
-                                                            <RefreshCw className="h-3.5 w-3.5" />
-                                                            Re-index
-                                                        </Button>
-                                                    </>
-                                                ) : doc.url ? (
-                                                    <>
-                                                        <a
-                                                            href={doc.url}
-                                                            target="_blank"
-                                                            rel="noreferrer"
-                                                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-3 text-[13px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)] sm:min-h-0 sm:h-8 sm:text-xs"
-                                                        >
-                                                            Open Reference
-                                                            <ExternalLink className="h-3.5 w-3.5" />
-                                                        </a>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="secondary"
-                                                            disabled={busyDocId === doc.id}
-                                                            onClick={() =>
-                                                                void handleArchiveLinkDoc(
-                                                                    doc.id,
-                                                                    doc.url ?? "",
-                                                                    doc.title,
-                                                                )
-                                                            }
-                                                        >
-                                                            {busyDocId === doc.id ? (
-                                                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                                            ) : (
-                                                                <Download className="h-3.5 w-3.5" />
-                                                            )}
-                                                            Archive PDF
-                                                        </Button>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="ghost"
-                                                            onClick={() => void handleShareManual(doc)}
-                                                        >
-                                                            <Share2 className="h-3.5 w-3.5" />
-                                                            Share
-                                                        </Button>
-                                                    </>
-                                                ) : null}
-                                                {doc.archive_status === "user_uploaded" && (
-                                                    <Button
-                                                        size="sm"
-                                                        variant="ghost"
-                                                        aria-label={`Delete ${doc.title}`}
-                                                        disabled={busyDocId === doc.id}
-                                                        onClick={() =>
-                                                            void handleDeleteDoc(doc.id, doc.title)
-                                                        }
-                                                        className="ml-auto text-[var(--text-muted)] hover:text-[var(--status-err)]"
-                                                    >
-                                                        <Trash2 className="h-3.5 w-3.5" />
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
-            )}
-
-            {tab === "maintenance" && (
-                <Section
-                    title={`Service History (${entries.length})`}
-                    subtitle="Unknown service dates remain explicitly blank."
-                    actions={
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => {
-                                setSvcAssetId(assets[0]?.id ?? "");
-                                setServiceOpen(true);
-                            }}
-                        >
-                            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            Log Service
-                        </Button>
+                <ModalDialog
+                    open={serviceOpen}
+                    onOpenChange={setServiceOpen}
+                    title="Record Service Entry"
+                    footer={
+                        <>
+                            <Button variant="ghost" onClick={() => setServiceOpen(false)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                variant="primary"
+                                disabled={!svcAssetId || !svcWork.trim() || createServiceMutation.isPending}
+                                onClick={() => createServiceMutation.mutate()}
+                            >
+                                Save Entry
+                            </Button>
+                        </>
                     }
                 >
-                    {entries.length === 0 ? (
-                        <EmptyState
-                            title="No service entries yet"
-                            description="Log filter changes, tank flushes, septic pumpouts, HVAC tune-ups, or electrical work."
-                        />
-                    ) : (
-                        <div className="space-y-2.5">
-                            {entries.map((e) => (
-                                <div
-                                    key={e.id}
-                                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5"
-                                >
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                                            {e.work_performed}
-                                        </div>
-                                        <span className="font-mono text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
-                                            {e.service_date ?? "Date unknown"}
-                                        </span>
-                                    </div>
-                                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                        <Link
-                                            to="/house/assets/$assetId"
-                                            params={{ assetId: e.asset_id }}
-                                            className="font-medium text-[var(--accent)] hover:underline"
-                                        >
-                                            {e.asset_name ?? assetMap.get(e.asset_id) ?? e.asset_id}
-                                        </Link>
-                                        {e.provider && <span>• {e.provider}</span>}
-                                    </div>
-                                    {e.notes && (
-                                        <p className="mt-1.5 text-[14px] text-[var(--text-secondary)] sm:text-xs">
-                                            {e.notes}
-                                        </p>
-                                    )}
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </Section>
-            )}
-
-            {tab === "tasks" && (
-                <Section
-                    title={`Recurring Maintenance Tasks (${tasks.length})`}
-                    subtitle="Edit cadence, next due dates, and steps, pause reminders, or mark tasks done in one tap."
-                    actions={
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => {
-                                setEditingTask(null);
-                                setTaskOpen(true);
-                            }}
-                        >
-                            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            Add Task
-                        </Button>
-                    }
-                >
-                    {tasks.length === 0 ? (
-                        <EmptyState
-                            title="No recurring tasks yet"
-                            description="Schedule reminders for HVAC filter replacements, septic inspections, well water testing, or anode rod checks."
-                        />
-                    ) : (
-                        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                            {tasks.map((t) => (
-                                <MaintenanceTaskCard
-                                    key={t.id}
-                                    task={t}
-                                    nowMs={nowMs}
-                                    busy={
-                                        completeTaskMutation.isPending &&
-                                        completeTaskMutation.variables?.id === t.id
-                                    }
-                                    onComplete={(task) => completeTaskMutation.mutate(task)}
-                                    onEdit={(task) => {
-                                        setEditingTask(task);
-                                        setTaskOpen(true);
-                                    }}
+                    <div className="space-y-3 text-[14px] sm:text-xs">
+                        <label className="block space-y-1">
+                            <span className="font-medium">Equipment Asset</span>
+                            <select
+                                value={svcAssetId}
+                                onChange={(e) => setSvcAssetId(e.target.value)}
+                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
+                            >
+                                {assets.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                        {a.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <label className="block space-y-1">
+                            <span className="font-medium">Work Performed</span>
+                            <input
+                                type="text"
+                                value={svcWork}
+                                onChange={(e) => setSvcWork(e.target.value)}
+                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
+                            />
+                        </label>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="block space-y-1">
+                                <span className="font-medium">Service Date</span>
+                                <input
+                                    type="date"
+                                    value={svcDate}
+                                    onChange={(e) => setSvcDate(e.target.value)}
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
                                 />
-                            ))}
+                            </label>
+                            <label className="block space-y-1">
+                                <span className="font-medium">Provider</span>
+                                <input
+                                    type="text"
+                                    value={svcProvider}
+                                    onChange={(e) => setSvcProvider(e.target.value)}
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
+                                />
+                            </label>
                         </div>
-                    )}
-                </Section>
-            )}
-
-            <HouseMediaViewerModal target={mediaTarget} onClose={() => setMediaTarget(null)} />
-
-            <ModalDialog
-                open={serviceOpen}
-                onOpenChange={setServiceOpen}
-                title="Record Service Entry"
-                footer={
-                    <>
-                        <Button variant="ghost" onClick={() => setServiceOpen(false)}>
-                            Cancel
-                        </Button>
-                        <Button
-                            variant="primary"
-                            disabled={!svcAssetId || !svcWork.trim() || createServiceMutation.isPending}
-                            onClick={() => createServiceMutation.mutate()}
-                        >
-                            Save Entry
-                        </Button>
-                    </>
-                }
-            >
-                <div className="space-y-3 text-[14px] sm:text-xs">
-                    <label className="block space-y-1">
-                        <span className="font-medium">Equipment Asset</span>
-                        <select
-                            value={svcAssetId}
-                            onChange={(e) => setSvcAssetId(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        >
-                            {assets.map((a) => (
-                                <option key={a.id} value={a.id}>
-                                    {a.name}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label className="block space-y-1">
-                        <span className="font-medium">Work Performed</span>
-                        <input
-                            type="text"
-                            value={svcWork}
-                            onChange={(e) => setSvcWork(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        />
-                    </label>
-                    <div className="grid gap-3 sm:grid-cols-2">
                         <label className="block space-y-1">
-                            <span className="font-medium">Service Date</span>
-                            <input
-                                type="date"
-                                value={svcDate}
-                                onChange={(e) => setSvcDate(e.target.value)}
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                            />
-                        </label>
-                        <label className="block space-y-1">
-                            <span className="font-medium">Provider</span>
-                            <input
-                                type="text"
-                                value={svcProvider}
-                                onChange={(e) => setSvcProvider(e.target.value)}
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
+                            <span className="font-medium">Notes</span>
+                            <textarea
+                                rows={3}
+                                value={svcNotes}
+                                onChange={(e) => setSvcNotes(e.target.value)}
+                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] sm:p-2.5 sm:text-xs"
                             />
                         </label>
                     </div>
-                    <label className="block space-y-1">
-                        <span className="font-medium">Notes</span>
-                        <textarea
-                            rows={3}
-                            value={svcNotes}
-                            onChange={(e) => setSvcNotes(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] sm:p-2.5 sm:text-xs"
-                        />
-                    </label>
-                </div>
-            </ModalDialog>
+                </ModalDialog>
 
-            <MaintenanceTaskModal
-                open={taskOpen}
-                onOpenChange={(open) => {
-                    setTaskOpen(open);
-                    if (!open) setEditingTask(null);
-                }}
-                task={editingTask}
-                defaultAssetId={assets[0]?.id}
-            />
+                <MaintenanceTaskModal
+                    open={taskOpen}
+                    onOpenChange={(open) => {
+                        setTaskOpen(open);
+                        if (!open) setEditingTask(null);
+                    }}
+                    task={editingTask}
+                    defaultAssetId={assets[0]?.id}
+                />
 
-            <ModalDialog
-                open={addOpen}
-                onOpenChange={setAddOpen}
-                title="Add Manual to Vault"
-                description="Uploaded and imported PDFs are stored locally on your Sentinel server and automatically indexed page-by-page for ⌘K search and AI assistants."
-                size="md"
-                footer={
-                    <>
-                        <Button variant="ghost" onClick={() => setAddOpen(false)}>
-                            Cancel
-                        </Button>
-                        <Button
-                            variant="primary"
-                            disabled={
-                                uploadManualMut.isPending ||
-                                (addMode === "upload" ? selectedFiles.length === 0 : !manualUrl.trim())
-                            }
-                            onClick={() => uploadManualMut.mutate()}
-                        >
-                            {uploadManualMut.isPending ? (
-                                <>
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    Indexing…
-                                </>
-                            ) : addMode === "upload" ? (
-                                <>
-                                    <Upload className="h-3.5 w-3.5" />
-                                    Upload &amp; Index
-                                </>
-                            ) : addMode === "url" ? (
-                                <>
-                                    <Download className="h-3.5 w-3.5" />
-                                    Archive &amp; Index PDF
-                                </>
-                            ) : (
-                                <>
-                                    <Link2 className="h-3.5 w-3.5" />
-                                    Save Link
-                                </>
-                            )}
-                        </Button>
-                    </>
-                }
-            >
-                <div className="space-y-4 text-[14px] sm:text-xs">
-                    <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-1">
-                        {(
-                            [
-                                ["upload", "Upload PDF"],
-                                ["url", "PDF URL"],
-                                ["link", "Web Link"],
-                            ] as const
-                        ).map(([mode, label]) => (
-                            <button
-                                key={mode}
-                                type="button"
-                                onClick={() => setAddMode(mode)}
-                                className={`min-h-[38px] cursor-pointer rounded-lg px-2 text-[12.5px] font-semibold transition-colors ${
-                                    addMode === mode
-                                        ? "sentinel-nav-pill-active"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                {label}
-                            </button>
-                        ))}
-                    </div>
-
-                    {addMode === "upload" ? (
-                        <div className="space-y-2">
-                            <input
-                                ref={fileInputRef}
-                                type="file"
-                                accept="application/pdf,.pdf"
-                                multiple
-                                onChange={(e) => setSelectedFiles(Array.from(e.target.files ?? []))}
-                                className="hidden"
-                            />
-                            <button
-                                type="button"
-                                onClick={() => fileInputRef.current?.click()}
-                                className="flex w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/55 px-4 py-6 text-center transition hover:border-[var(--accent)]"
-                            >
-                                <Upload className="h-6 w-6 text-[var(--accent)]" />
-                                <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                                    {selectedFiles.length > 0
-                                        ? `${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"} selected`
-                                        : "Tap to choose PDF manual(s)"}
-                                </div>
-                                <div className="text-[12px] text-[var(--text-muted)]">
-                                    {selectedFiles.length > 0
-                                        ? selectedFiles.map((f) => f.name).join(", ")
-                                        : "Supports selecting multiple manuals from Files or iCloud Drive"}
-                                </div>
-                            </button>
-                        </div>
-                    ) : (
-                        <label className="block space-y-1">
-                            <span className="font-medium">
-                                {addMode === "url" ? "Direct PDF URL" : "Manufacturer / Support URL"}
-                            </span>
-                            <input
-                                type="url"
-                                value={manualUrl}
-                                onChange={(e) => setManualUrl(e.target.value)}
-                                placeholder={
-                                    addMode === "url"
-                                        ? "https://manufacturer.com/manual.pdf"
-                                        : "https://manufacturer.com/support/product"
+                <ModalDialog
+                    open={addOpen}
+                    onOpenChange={setAddOpen}
+                    title="Add Manual to Vault"
+                    description="Uploaded and imported PDFs are stored locally on your Sentinel server and automatically indexed page-by-page for ⌘K search and AI assistants."
+                    size="md"
+                    footer={
+                        <>
+                            <Button variant="ghost" onClick={() => setAddOpen(false)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                variant="primary"
+                                disabled={
+                                    uploadManualMut.isPending ||
+                                    (addMode === "upload" ? selectedFiles.length === 0 : !manualUrl.trim())
                                 }
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                            />
-                        </label>
-                    )}
-
-                    {(addMode !== "upload" || selectedFiles.length <= 1) && (
-                        <label className="block space-y-1">
-                            <span className="font-medium">Title (optional)</span>
-                            <input
-                                type="text"
-                                value={manualTitle}
-                                onChange={(e) => setManualTitle(e.target.value)}
-                                placeholder="e.g. Bosch 800 Dishwasher Use & Care Manual"
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                            />
-                        </label>
-                    )}
-
-                    <label className="block space-y-1">
-                        <span className="font-medium">Link to Equipment (optional)</span>
-                        <select
-                            value={manualAssetId}
-                            onChange={(e) => setManualAssetId(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
-                        >
-                            <option value="">General house manual (unlinked)</option>
-                            {assets.map((a) => (
-                                <option key={a.id} value={a.id}>
-                                    {a.name}
-                                    {a.model ? ` (${a.model})` : ""}
-                                </option>
+                                onClick={() => uploadManualMut.mutate()}
+                            >
+                                {uploadManualMut.isPending ? (
+                                    <>
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        Indexing…
+                                    </>
+                                ) : addMode === "upload" ? (
+                                    <>
+                                        <Upload className="h-3.5 w-3.5" />
+                                        Upload &amp; Index
+                                    </>
+                                ) : addMode === "url" ? (
+                                    <>
+                                        <Download className="h-3.5 w-3.5" />
+                                        Archive &amp; Index PDF
+                                    </>
+                                ) : (
+                                    <>
+                                        <Link2 className="h-3.5 w-3.5" />
+                                        Save Link
+                                    </>
+                                )}
+                            </Button>
+                        </>
+                    }
+                >
+                    <div className="space-y-4 text-[14px] sm:text-xs">
+                        <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-1">
+                            {(
+                                [
+                                    ["upload", "Upload PDF"],
+                                    ["url", "PDF URL"],
+                                    ["link", "Web Link"],
+                                ] as const
+                            ).map(([mode, label]) => (
+                                <button
+                                    key={mode}
+                                    type="button"
+                                    onClick={() => setAddMode(mode)}
+                                    className={`min-h-[38px] cursor-pointer rounded-lg px-2 text-[12.5px] font-semibold transition-colors ${
+                                        addMode === mode
+                                            ? "sentinel-nav-pill-active"
+                                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {label}
+                                </button>
                             ))}
-                        </select>
-                    </label>
+                        </div>
 
-                    <label className="block space-y-1">
-                        <span className="font-medium">Notes / Covered Models (optional)</span>
-                        <textarea
-                            rows={2}
-                            value={manualNotes}
-                            onChange={(e) => setManualNotes(e.target.value)}
-                            placeholder="Model numbers, filter sizes, or purchase notes…"
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] sm:p-2.5 sm:text-xs"
-                        />
-                    </label>
-                </div>
-            </ModalDialog>
-        </div>
+                        {addMode === "upload" ? (
+                            <div className="space-y-2">
+                                <input
+                                    ref={fileInputRef}
+                                    type="file"
+                                    accept="application/pdf,.pdf"
+                                    multiple
+                                    onChange={(e) => setSelectedFiles(Array.from(e.target.files ?? []))}
+                                    className="hidden"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="flex w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/55 px-4 py-6 text-center transition hover:border-[var(--accent)]"
+                                >
+                                    <Upload className="h-6 w-6 text-[var(--accent)]" />
+                                    <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                                        {selectedFiles.length > 0
+                                            ? `${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"} selected`
+                                            : "Tap to choose PDF manual(s)"}
+                                    </div>
+                                    <div className="text-[12px] text-[var(--text-muted)]">
+                                        {selectedFiles.length > 0
+                                            ? selectedFiles.map((f) => f.name).join(", ")
+                                            : "Supports selecting multiple manuals from Files or iCloud Drive"}
+                                    </div>
+                                </button>
+                            </div>
+                        ) : (
+                            <label className="block space-y-1">
+                                <span className="font-medium">
+                                    {addMode === "url" ? "Direct PDF URL" : "Manufacturer / Support URL"}
+                                </span>
+                                <input
+                                    type="url"
+                                    value={manualUrl}
+                                    onChange={(e) => setManualUrl(e.target.value)}
+                                    placeholder={
+                                        addMode === "url"
+                                            ? "https://manufacturer.com/manual.pdf"
+                                            : "https://manufacturer.com/support/product"
+                                    }
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
+                                />
+                            </label>
+                        )}
+
+                        {(addMode !== "upload" || selectedFiles.length <= 1) && (
+                            <label className="block space-y-1">
+                                <span className="font-medium">Title (optional)</span>
+                                <input
+                                    type="text"
+                                    value={manualTitle}
+                                    onChange={(e) => setManualTitle(e.target.value)}
+                                    placeholder="e.g. Bosch 800 Dishwasher Use & Care Manual"
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
+                                />
+                            </label>
+                        )}
+
+                        <label className="block space-y-1">
+                            <span className="font-medium">Link to Equipment (optional)</span>
+                            <select
+                                value={manualAssetId}
+                                onChange={(e) => setManualAssetId(e.target.value)}
+                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[16px] sm:py-2 sm:text-xs"
+                            >
+                                <option value="">General house manual (unlinked)</option>
+                                {assets.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                        {a.name}
+                                        {a.model ? ` (${a.model})` : ""}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+
+                        <label className="block space-y-1">
+                            <span className="font-medium">Notes / Covered Models (optional)</span>
+                            <textarea
+                                rows={2}
+                                value={manualNotes}
+                                onChange={(e) => setManualNotes(e.target.value)}
+                                placeholder="Model numbers, filter sizes, or purchase notes…"
+                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[16px] sm:p-2.5 sm:text-xs"
+                            />
+                        </label>
+                    </div>
+                </ModalDialog>
+            </div>
+        </HousePdfSplitLayout>
     );
 }
