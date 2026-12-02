@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { Lightbulb, Minus, Network, PlugZap, Plus, SunDim, Thermometer, Timer } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
 import { Badge, Button, IosSwitch, StatusDot } from "../components/ui";
+import { isLightGroupReachable, isLightReachable } from "../components/LightControls";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
 
@@ -495,7 +496,8 @@ export function LightsControlWidget() {
 
                 {items.slice(0, 6).map((item) => {
                     const st = asState(item);
-                    const reachable = asBool(st.reachable) !== false && item.health !== "unreachable";
+                    const isGroup = (item.kind as string) === "light_group";
+                    const reachable = isGroup ? isLightGroupReachable(item, singles) : isLightReachable(item);
                     const isOn = asBool(st.on) ?? false;
                     const effectiveOn = reachable && isOn;
                     const brightness = asNum(st.brightness) ?? (effectiveOn ? 100 : 0);
@@ -551,34 +553,38 @@ export function LightsControlWidget() {
                                 <IosSwitch
                                     size="sm"
                                     checked={effectiveOn}
+                                    disabled={!reachable}
                                     ariaLabel={`Toggle ${item.name}`}
-                                    onChange={(next) =>
+                                    onChange={(next) => {
+                                        if (!reachable) return;
                                         cmdMut.mutate({
                                             command_name: "switch.set_state",
                                             resource_id: item.id,
                                             input: { on: next },
-                                        })
-                                    }
+                                        });
+                                    }}
                                 />
                             </div>
 
-                            <div className="mt-2.5">
-                                <CompactBrightnessBar
-                                    value={brightness}
-                                    isOn={effectiveOn}
-                                    label={item.name}
-                                    rgb={rgb}
-                                    onCommit={(next) =>
-                                        cmdMut.mutate({
-                                            command_name: "light.set_brightness",
-                                            resource_id: item.id,
-                                            input: { brightness: next },
-                                        })
-                                    }
-                                />
-                            </div>
+                            {reachable && (
+                                <div className="mt-2.5">
+                                    <CompactBrightnessBar
+                                        value={brightness}
+                                        isOn={effectiveOn}
+                                        label={item.name}
+                                        rgb={rgb}
+                                        onCommit={(next) =>
+                                            cmdMut.mutate({
+                                                command_name: "light.set_brightness",
+                                                resource_id: item.id,
+                                                input: { brightness: next },
+                                            })
+                                        }
+                                    />
+                                </div>
+                            )}
 
-                            {scenes.length > 0 && (
+                            {reachable && scenes.length > 0 && (
                                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                                     {scenes.slice(0, 4).map((sc) => {
                                         const isActive = activeScene === sc.id;

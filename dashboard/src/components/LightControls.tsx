@@ -28,7 +28,18 @@ export function hasCap(r: Resource, cap: string): boolean {
 export function isLightReachable(r: Resource): boolean {
     const st = asState(r);
     if (asBool(st.reachable) === false) return false;
+    if (typeof st.zigbee_status === "string" && st.zigbee_status !== "connected") return false;
     return r.health !== "unreachable";
+}
+
+export function isLightGroupReachable(room: Resource, lights: Resource[]): boolean {
+    const meta = (room.metadata ?? {}) as Record<string, unknown>;
+    const extIds = Array.isArray(meta.member_light_external_ids)
+        ? (meta.member_light_external_ids as string[])
+        : [];
+    const members = extIds.length > 0 ? lights.filter((l) => extIds.includes(l.external_id)) : lights;
+    if (members.length === 0) return isLightReachable(room);
+    return members.some((m) => isLightReachable(m));
 }
 
 function cieXyToRgb(x: number, y: number): [number, number, number] {

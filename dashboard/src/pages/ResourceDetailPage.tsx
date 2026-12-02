@@ -119,7 +119,7 @@ function LightHeroControl({
     const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
     const [selectedScene, setOptScene] = useOptimisticValue<string | null>(activeScene, 2200);
 
-    const effectiveOn = isOn;
+    const effectiveOn = reachable && isOn;
 
     const rgb = resolveLightRgb({ ...resource, state: stateObj });
     const [r, g, b] = rgb;
@@ -192,8 +192,10 @@ function LightHeroControl({
 
                 <IosSwitch
                     checked={effectiveOn}
+                    disabled={!reachable}
                     ariaLabel={`Toggle ${resource.name}`}
                     onChange={(next) => {
+                        if (!reachable) return;
                         setOptOn(next);
                         if (next && brightness === 0) setOptBri(100);
                         onCommand("switch.set_state", { on: next });
@@ -201,7 +203,7 @@ function LightHeroControl({
                 />
             </div>
 
-            {supportsDim && (
+            {supportsDim && reachable && (
                 <div className="space-y-2">
                     <LuminousBrightnessBar
                         value={brightness}
@@ -237,7 +239,7 @@ function LightHeroControl({
                 </div>
             )}
 
-            {supportsColor && (
+            {supportsColor && reachable && (
                 <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
                     <SpectrumColorBar
                         label={resource.name}
@@ -833,10 +835,15 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                     const mOn = asBool(mst.on) ?? false;
                                     const mBri = Math.round(asNum(mst.brightness) ?? (mOn ? 100 : 0));
                                     const mReachable = isLightReachable(m);
+                                    const mEffectiveOn = mReachable && mOn;
                                     return (
                                         <div
                                             key={m.id}
-                                            className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-3.5 py-3"
+                                            className={`flex items-center justify-between gap-3 rounded-xl border bg-[var(--bg-canvas)]/60 px-3.5 py-3 ${
+                                                !mReachable
+                                                    ? "border-dashed border-amber-500/40 opacity-75"
+                                                    : "border-[var(--border-subtle)]"
+                                            }`}
                                         >
                                             <Link
                                                 to="/resources/$resourceId"
@@ -845,7 +852,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                             >
                                                 <Lamp
                                                     className={`h-4.5 w-4.5 shrink-0 ${
-                                                        mOn
+                                                        mEffectiveOn
                                                             ? "text-[var(--accent)]"
                                                             : "text-[var(--text-muted)]"
                                                     }`}
@@ -858,21 +865,27 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                                         {!mReachable && <Badge tone="warn">No Power</Badge>}
                                                     </div>
                                                     <div className="text-[11.5px] text-[var(--text-muted)]">
-                                                        {mOn ? `On · ${mBri}%` : "Off"}
+                                                        {!mReachable
+                                                            ? "Unreachable"
+                                                            : mEffectiveOn
+                                                              ? `On · ${mBri}%`
+                                                              : "Off"}
                                                     </div>
                                                 </div>
                                             </Link>
                                             <IosSwitch
                                                 size="sm"
-                                                checked={mOn}
+                                                checked={mEffectiveOn}
+                                                disabled={!mReachable}
                                                 ariaLabel={`Toggle ${m.name}`}
-                                                onChange={(next) =>
+                                                onChange={(next) => {
+                                                    if (!mReachable) return;
                                                     execMutation.mutate({
                                                         resource_id: m.id,
                                                         command_name: "switch.set_state",
                                                         input: { on: next },
-                                                    })
-                                                }
+                                                    });
+                                                }}
                                             />
                                         </div>
                                     );

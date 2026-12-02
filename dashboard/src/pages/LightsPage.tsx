@@ -94,7 +94,7 @@ function LampTile({
     const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
     const [expandedColor, setExpandedColor] = useState(!nested && supportsColor);
 
-    const effectiveOn = isOn;
+    const effectiveOn = reachable && isOn;
     const rgb = resolveLightRgb(light);
     const [r, g, b] = rgb;
     const glowOpacity = effectiveOn ? Math.max(0.08, (brightness / 100) * 0.22) : 0;
@@ -180,8 +180,10 @@ function LampTile({
                     <IosSwitch
                         size="sm"
                         checked={effectiveOn}
+                        disabled={!reachable}
                         ariaLabel={`Toggle ${light.name}`}
                         onChange={(next) => {
+                            if (!reachable) return;
                             setOptOn(next);
                             if (next && brightness === 0) setOptBri(100);
                             onCommand("switch.set_state", { on: next });
@@ -190,7 +192,7 @@ function LampTile({
                 </div>
             </div>
 
-            {supportsDim && (
+            {supportsDim && reachable && (
                 <LuminousBrightnessBar
                     value={brightness}
                     isOn={effectiveOn}
@@ -205,7 +207,7 @@ function LampTile({
                 />
             )}
 
-            {expandedColor && (supportsColor || supportsCT) && (
+            {expandedColor && reachable && (supportsColor || supportsCT) && (
                 <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
                     {supportsColor && (
                         <>
@@ -309,10 +311,12 @@ function RoomContainerCard({
         : ([250, 189, 47] as [number, number, number]);
     const [r, g, b] = rgb;
 
-    const litMemberCount = memberLights.filter((l) => asBool(asState(l).on) === true).length;
+    const litMemberCount = memberLights.filter(
+        (l) => isLightReachable(l) && asBool(asState(l).on) === true,
+    ).length;
     const offlineMemberCount = memberLights.filter((l) => !isLightReachable(l)).length;
-    const allMembersOffline = memberLights.length > 0 && offlineMemberCount === memberLights.length && !isOn;
-    const effectiveRoomOn = isOn;
+    const allMembersOffline = memberLights.length > 0 && offlineMemberCount === memberLights.length;
+    const effectiveRoomOn = allMembersOffline ? false : isOn;
     const glowOpacity = effectiveRoomOn ? Math.max(0.08, (brightness / 100) * 0.24) : 0;
 
     return (
@@ -414,9 +418,11 @@ function RoomContainerCard({
                     </span>
                 ) : (
                     <IosSwitch
-                        checked={isOn}
+                        checked={effectiveRoomOn}
+                        disabled={allMembersOffline}
                         ariaLabel={`Toggle ${room.name}`}
                         onChange={(next) => {
+                            if (allMembersOffline) return;
                             setOptOn(next);
                             if (next && brightness === 0) setOptBri(100);
                             onCommand(room.id, "switch.set_state", { on: next });
@@ -428,42 +434,44 @@ function RoomContainerCard({
             {!reorderMode && (
                 <>
                     {/* Room Master Brightness Bar + 1-Tap Steps */}
-                    <div className="space-y-2">
-                        <LuminousBrightnessBar
-                            value={brightness}
-                            isOn={isOn}
-                            label={room.name}
-                            rgb={rgb}
-                            onCommit={(next) => {
-                                setOptBri(next);
-                                setOptOn(next > 0);
-                                onCommand(room.id, "light.set_brightness", { brightness: next });
-                            }}
-                        />
-                        <div className="grid grid-cols-4 gap-1.5">
-                            {QUICK_BRIGHTNESS.map((pct) => (
-                                <button
-                                    key={pct}
-                                    type="button"
-                                    onClick={() => {
-                                        setOptBri(pct);
-                                        setOptOn(true);
-                                        onCommand(room.id, "light.set_brightness", { brightness: pct });
-                                    }}
-                                    className={`min-h-[32px] cursor-pointer rounded-xl border font-mono text-[11px] font-semibold transition active:scale-95 ${
-                                        isOn && Math.abs((brightness || 100) - pct) <= 4
-                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {pct}%
-                                </button>
-                            ))}
+                    {!allMembersOffline && (
+                        <div className="space-y-2">
+                            <LuminousBrightnessBar
+                                value={brightness}
+                                isOn={effectiveRoomOn}
+                                label={room.name}
+                                rgb={rgb}
+                                onCommit={(next) => {
+                                    setOptBri(next);
+                                    setOptOn(next > 0);
+                                    onCommand(room.id, "light.set_brightness", { brightness: next });
+                                }}
+                            />
+                            <div className="grid grid-cols-4 gap-1.5">
+                                {QUICK_BRIGHTNESS.map((pct) => (
+                                    <button
+                                        key={pct}
+                                        type="button"
+                                        onClick={() => {
+                                            setOptBri(pct);
+                                            setOptOn(true);
+                                            onCommand(room.id, "light.set_brightness", { brightness: pct });
+                                        }}
+                                        className={`min-h-[32px] cursor-pointer rounded-xl border font-mono text-[11px] font-semibold transition active:scale-95 ${
+                                            isOn && Math.abs((brightness || 100) - pct) <= 4
+                                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {pct}%
+                                    </button>
+                                ))}
+                            </div>
                         </div>
-                    </div>
+                    )}
 
                     {/* Color Temp Quick Row (only when room bulbs actually support it!) */}
-                    {supportsCT && (
+                    {!allMembersOffline && supportsCT && (
                         <div className="grid grid-cols-4 gap-1.5">
                             {COLOR_TEMP_PRESETS.map((ct) => (
                                 <button
@@ -486,7 +494,7 @@ function RoomContainerCard({
                     )}
 
                     {/* Authentic Hue Scene Gallery with real palette swatches */}
-                    {scenes.length > 0 && (
+                    {!allMembersOffline && scenes.length > 0 && (
                         <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
                             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                 <Sparkles className="h-3 w-3 text-[var(--accent)]" />
@@ -627,6 +635,10 @@ export function LightsPage() {
         onSuccess: () => {
             void qc.invalidateQueries({ queryKey: ["resources"] });
         },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Light command failed");
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        },
     });
 
     const dispatch = (resourceId: string, command_name: string, input: Record<string, unknown>) => {
@@ -635,7 +647,18 @@ export function LightsPage() {
 
     const setAllLights = async (on: boolean) => {
         setMasterBusy(true);
-        const targets = rooms.length > 0 ? [...rooms, ...unassignedLights] : lights;
+        const reachableRooms = rooms.filter((room) => {
+            const members = membersByRoomId.get(room.id) ?? [];
+            return members.length === 0 || members.some((m) => isLightReachable(m));
+        });
+        const reachableUnassigned = unassignedLights.filter((l) => isLightReachable(l));
+        const reachableLights = lights.filter((l) => isLightReachable(l));
+        const targets = rooms.length > 0 ? [...reachableRooms, ...reachableUnassigned] : reachableLights;
+        if (targets.length === 0) {
+            toast.info("All lights are currently unreachable (no power)");
+            setMasterBusy(false);
+            return;
+        }
         await Promise.allSettled(
             targets.map((r) =>
                 api.executeCommand({
@@ -651,8 +674,14 @@ export function LightsPage() {
 
     const setCozyEvening = async () => {
         setMasterBusy(true);
+        const reachableLights = lights.filter((l) => isLightReachable(l));
+        if (reachableLights.length === 0) {
+            toast.info("All lights are currently unreachable (no power)");
+            setMasterBusy(false);
+            return;
+        }
         await Promise.allSettled(
-            lights.map((l) => {
+            reachableLights.map((l) => {
                 if (hasCap(l, "color_temp_control")) {
                     return api.executeCommand({
                         command_name: "light.set_color_temp",
