@@ -26,6 +26,7 @@ import {
 } from "../api/client";
 import { toast } from "../store/toastStore";
 import { BUILTIN_THEMES } from "../theme/themes";
+import { GuestPassesManager } from "./GuestPassesManager";
 import { Badge, Button, IosSwitch, Section } from "./ui";
 
 const GUEST_SAFE_KINDS = new Set(["light", "floodlight", "switch", "outlet", "thermostat", "climate"]);
@@ -908,6 +909,12 @@ function GuestPortalEditorForm({
                     </div>
                 </Section>
             </div>
+
+            <GuestPassesManager
+                baseGuestUrl={
+                    cfg.public_url?.trim() ? cfg.public_url.trim().replace(/\/$/, "") : `${origin}/guest`
+                }
+            />
         </div>
     );
 }

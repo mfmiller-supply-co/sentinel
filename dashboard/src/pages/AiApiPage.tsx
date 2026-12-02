@@ -1,7 +1,16 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Copy, ExternalLink, Search, Trash2 } from "lucide-react";
-import { api, type CreatedToken, type PermissionScope } from "../api/client";
+import {
+    AlertTriangle,
+    Check,
+    ChevronDown,
+    Copy,
+    ExternalLink,
+    Search,
+    ShieldCheck,
+    Trash2,
+} from "lucide-react";
+import { api, type CommandSafetyPreview, type CreatedToken, type PermissionScope } from "../api/client";
 import { Badge, Button, PageHeader, Section } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -11,6 +20,7 @@ export function AiApiPage() {
     const qc = useQueryClient();
     const { data: tokens = [] } = useQuery({ queryKey: ["tokens"], queryFn: api.listTokens });
     const { data: commands = [] } = useQuery({ queryKey: ["commands"], queryFn: api.listCommands });
+    const { data: resources = [] } = useQuery({ queryKey: ["resources"], queryFn: api.listResources });
 
     const [name, setName] = useState("Claude Desktop");
     const [agentType, setAgentType] = useState("mcp");
@@ -20,6 +30,15 @@ export function AiApiPage() {
     const [setupTab, setSetupTab] = useState<"mcp" | "cli" | "prompt">("mcp");
     const [catalogOpen, setCatalogOpen] = useState(false);
     const [cmdSearch, setCmdSearch] = useState("");
+    const [previewCmd, setPreviewCmd] = useState("switch.set_state");
+    const [previewResourceId, setPreviewResourceId] = useState("");
+    const [previewResult, setPreviewResult] = useState<CommandSafetyPreview | null>(null);
+
+    const previewMut = useMutation({
+        mutationFn: api.previewCommandSafety,
+        onSuccess: (res) => setPreviewResult(res),
+        onError: (err) => toast.err(err instanceof Error ? err.message : "Dry-run preview failed"),
+    });
 
     const origin =
         typeof window !== "undefined" && window.location?.origin
@@ -334,6 +353,156 @@ sentinel-cli login --url ${origin} --token "${tokenPlaceholder}" --install-skill
                     <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
                         {activeSnippet.code}
                     </pre>
+                </div>
+            </Section>
+
+            {/* AI / MCP Safety Tiers & Command Dry-Run Impact Preview */}
+            <Section
+                title="AI Guardrails & Command Dry-Run Preview"
+                subtitle="Preview which safety tier, scope, and devices an AI assistant command will touch before executing anything."
+            >
+                <div className="space-y-3.5">
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                        <div className="rounded-xl border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)]/30 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                <ShieldCheck className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                Tier 1 · Read / Sync Only
+                            </div>
+                            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                                Daily briefings, status, House Registry, camera bookmarks, and sync (`observe`
+                                scope).
+                            </p>
+                        </div>
+                        <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                Tier 2 · Comfort &amp; Control
+                            </div>
+                            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                                Lights, scenes, thermostats, fans, and doorbell messages (`control` scope).
+                            </p>
+                        </div>
+                        <div className="rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)]/30 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                                Tier 3 · Security &amp; Admin
+                            </div>
+                            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                                Network, camera privacy, locks, and system changes (`admin` + confirmation
+                                gate).
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-end gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3">
+                        <div className="min-w-[180px] flex-1">
+                            <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                Command
+                            </label>
+                            <select
+                                value={previewCmd}
+                                onChange={(e) => setPreviewCmd(e.target.value)}
+                                className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 font-mono text-xs"
+                            >
+                                {(commands.length > 0
+                                    ? commands.map((c) => c.name)
+                                    : [
+                                          "switch.set_state",
+                                          "light.set_brightness",
+                                          "climate.set_target",
+                                          "camera.set_privacy",
+                                          "integration.sync",
+                                      ]
+                                ).map((cmdName) => (
+                                    <option key={cmdName} value={cmdName}>
+                                        {cmdName}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="min-w-[200px] flex-1">
+                            <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                Target Resource (optional)
+                            </label>
+                            <select
+                                value={previewResourceId}
+                                onChange={(e) => setPreviewResourceId(e.target.value)}
+                                className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs"
+                            >
+                                <option value="">None / Global</option>
+                                {resources.map((r) => (
+                                    <option key={r.id} value={r.id}>
+                                        {r.name} ({r.kind})
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={previewMut.isPending}
+                            onClick={() =>
+                                previewMut.mutate({
+                                    command_name: previewCmd,
+                                    resource_id: previewResourceId || null,
+                                    input: {},
+                                })
+                            }
+                        >
+                            {previewMut.isPending ? "Simulating…" : "Preview Impact"}
+                        </Button>
+                    </div>
+
+                    {previewResult && (
+                        <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Badge
+                                    tone={
+                                        previewResult.safety_tier === "read_only"
+                                            ? "ok"
+                                            : previewResult.safety_tier === "comfort"
+                                              ? "info"
+                                              : "warn"
+                                    }
+                                >
+                                    {previewResult.safety_label}
+                                </Badge>
+                                <Badge tone="neutral">scope: {previewResult.required_scope}</Badge>
+                                {previewResult.requires_confirmation && (
+                                    <Badge tone="warn">Confirmation Required</Badge>
+                                )}
+                                <Badge tone={previewResult.allowed_for_actor ? "ok" : "err"}>
+                                    {previewResult.allowed_for_actor ? "Allowed" : "Blocked"}
+                                </Badge>
+                            </div>
+                            <p className="text-[var(--text-secondary)]">{previewResult.summary}</p>
+                            {previewResult.affected_resources.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                    {previewResult.affected_resources.map((r) => (
+                                        <span
+                                            key={`${r.id}-${r.via_group ?? ""}`}
+                                            className={`rounded-md border px-2 py-0.5 text-[11px] ${
+                                                r.reachable
+                                                    ? "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                                    : "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                            }`}
+                                        >
+                                            {r.name}
+                                            {r.via_group ? ` (via ${r.via_group})` : ""}
+                                            {!r.reachable ? " · offline" : ""}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                            {previewResult.warnings.length > 0 && (
+                                <ul className="space-y-0.5 text-[11.5px] text-amber-400">
+                                    {previewResult.warnings.map((w, i) => (
+                                        <li key={i}>⚠ {w}</li>
+                                    ))}
+                                </ul>
+                            )}
+                        </div>
+                    )}
                 </div>
             </Section>
 

@@ -1,6 +1,7 @@
 mod camera_hub;
 mod guest_routes;
 mod house_routes;
+mod intelligence_routes;
 mod launcher_routes;
 
 pub use guest_routes::GuestListenerInfo;
@@ -453,6 +454,24 @@ impl ApiError {
                 reason: None,
             }),
         }
+    }
+
+    pub(crate) fn bad_request(message: impl Into<String>, correlation_id: String) -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            message.into(),
+            correlation_id,
+        )
+    }
+
+    pub(crate) fn internal(message: impl Into<String>, correlation_id: String) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            message.into(),
+            correlation_id,
+        )
     }
 }
 
@@ -1029,6 +1048,7 @@ pub fn build_router_with_guest_info(
     let api_v1 = api_v1
         .merge(launcher_routes::launcher_router())
         .merge(house_routes::house_router())
+        .merge(intelligence_routes::intelligence_router())
         .merge(guest_routes::guest_public_router())
         .merge(guest_routes::guest_admin_router())
         .layer(Extension(camera_hub))

@@ -203,6 +203,9 @@ pub struct LinkedDeviceSummary {
     pub last_ip: Option<String>,
     pub push_muted: bool,
     pub default_route: Option<String>,
+    pub room_context: Option<String>,
+    #[serde(default)]
+    pub wall_config: serde_json::Value,
     pub online: bool,
     pub visibility: Option<String>,
     pub current_route: Option<String>,

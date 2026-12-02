@@ -17,6 +17,7 @@ import {
     ArrowUpDown,
     Bell,
     BellOff,
+    Bookmark,
     Camera,
     Car,
     Check,
@@ -42,6 +43,7 @@ import {
     Share2,
     SlidersHorizontal,
     Square,
+    Trash2,
     User,
     Volume2,
     VolumeX,
@@ -51,6 +53,7 @@ import {
 } from "lucide-react";
 import { api, type CameraTimelineEvent, type DomainEvent, type Resource } from "../api/client";
 import { useSession } from "../auth/useSession";
+import { CameraBookmarkModal } from "../components/CameraBookmarkModal";
 import { CameraDetectionsGallery } from "../components/CameraDetectionsGallery";
 import { CameraHardwareDrawer, useCameraSnoozeMap } from "../components/CameraQuickControls";
 import {
@@ -67,7 +70,7 @@ import {
 import { MultiCamSyncModal } from "../components/MultiCamSyncModal";
 import { SmoothCameraSnapshot, cameraSnapshotUrl, type CameraLens } from "../components/SmoothCameraSnapshot";
 import { CameraWallSkeleton } from "../components/StateScreens";
-import { EmptyState, SegmentedControl } from "../components/ui";
+import { Badge, EmptyState, SegmentedControl } from "../components/ui";
 import { useCameraOrder } from "../hooks/useCameraOrder";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
@@ -346,6 +349,7 @@ function CameraFullscreenPlayer({
     const [activeLens, setActiveLens] = useState<CameraLens>(hasPackageCamera ? initialLens : "main");
     const [pipCollapsed, setPipCollapsed] = useState(false);
     const [controlsOpen, setControlsOpen] = useState(false);
+    const [bookmarkOpen, setBookmarkOpen] = useState(false);
     const [telemetry, setTelemetry] = useState<LiveStreamTelemetry | null>(null);
     const quality = useUiStore((s) => s.cameraQuality);
     const toggleQuality = useUiStore((s) => s.toggleCameraQuality);
@@ -1551,6 +1555,16 @@ function CameraFullscreenPlayer({
                             </button>
                             <button
                                 type="button"
+                                onClick={() => setBookmarkOpen(true)}
+                                title="Bookmark this moment with a tag & note"
+                                aria-label="Bookmark moment"
+                                className="inline-flex h-[34px] cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95"
+                            >
+                                <Bookmark className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">Bookmark</span>
+                            </button>
+                            <button
+                                type="button"
                                 onClick={() => {
                                     setAnchorNow(Date.now());
                                     void refetchTimeline();
@@ -1804,6 +1818,14 @@ function CameraFullscreenPlayer({
                     )}
                 </div>
             )}
+
+            <CameraBookmarkModal
+                open={bookmarkOpen}
+                onOpenChange={setBookmarkOpen}
+                cameras={[{ id: cam.id, name: cam.name }]}
+                defaultCameraId={cam.id}
+                timestampMs={scrubTs}
+            />
         </div>
     );
 }
@@ -2245,7 +2267,20 @@ export function SecurityPage() {
     const [lensByCam, setLensByCam] = useState<Record<string, CameraLens>>({});
     const [reorderMode, setReorderMode] = useState(false);
     const [isDraggingCam, setIsDraggingCam] = useState(false);
-    const [feedTab, setFeedTab] = useState<"clips" | "log">("clips");
+    const [feedTab, setFeedTab] = useState<"clips" | "bookmarks" | "log">("clips");
+    const { data: savedBookmarks = [] } = useQuery({
+        queryKey: ["camera-bookmarks"],
+        queryFn: () => api.listCameraBookmarks({ limit: 50 }),
+        staleTime: 20_000,
+    });
+    const deleteBookmarkMut = useMutation({
+        mutationFn: api.deleteCameraBookmark,
+        onSuccess: () => {
+            toast.ok("Bookmark removed");
+            void qc.invalidateQueries({ queryKey: ["camera-bookmarks"] });
+            void qc.invalidateQueries({ queryKey: ["daily-briefing"] });
+        },
+    });
     const [logCategory, setLogCategory] = useState<"all" | "messages" | "detections">("all");
     const [logCamId, setLogCamId] = useState<string>("all");
     const [messageSheet, setMessageSheet] = useState<{
@@ -2712,7 +2747,7 @@ export function SecurityPage() {
                         tone="accent"
                         size="sm"
                         pill
-                        className="w-[248px]"
+                        className="w-[340px]"
                         options={[
                             {
                                 value: "clips",
@@ -2720,6 +2755,18 @@ export function SecurityPage() {
                                     <>
                                         <Film className="h-3.5 w-3.5" />
                                         <span>Recent Clips</span>
+                                    </>
+                                ),
+                            },
+                            {
+                                value: "bookmarks",
+                                label: (
+                                    <>
+                                        <Bookmark className="h-3.5 w-3.5" />
+                                        <span>
+                                            Bookmarks
+                                            {savedBookmarks.length > 0 ? ` (${savedBookmarks.length})` : ""}
+                                        </span>
                                     </>
                                 ),
                             },
@@ -2796,6 +2843,78 @@ export function SecurityPage() {
                             }
                         />
                     ) : null
+                ) : feedTab === "bookmarks" ? (
+                    savedBookmarks.length === 0 ? (
+                        <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
+                            No saved timeline bookmarks yet. Open any camera timeline or Sync Timeline and tap{" "}
+                            <span className="font-semibold text-[var(--text-primary)]">Bookmark</span> to pin
+                            deliveries, contractors, or notable moments.
+                        </div>
+                    ) : (
+                        <div className="sentinel-surface-card divide-y divide-[var(--border-subtle)]/65 overflow-hidden rounded-2xl">
+                            {savedBookmarks.map((bm) => {
+                                const targetCam = camById.get(bm.resource_id);
+                                return (
+                                    <div
+                                        key={bm.id}
+                                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px]"
+                                    >
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (!targetCam) return;
+                                                setExpandedCam({
+                                                    id: targetCam.id,
+                                                    name: targetCam.name,
+                                                    mode: resourceSupportsTimeline(targetCam)
+                                                        ? "timeline"
+                                                        : "live",
+                                                    lens: "main",
+                                                    initialTimestampMs: bm.timestamp_ms,
+                                                    initialEventId: bm.event_id ?? null,
+                                                    hasPackageCamera: resourceHasPackageCamera(targetCam),
+                                                    supportsMessages:
+                                                        canUseDoorbellMessages &&
+                                                        resourceSupportsMessages(targetCam),
+                                                });
+                                            }}
+                                            className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left transition hover:text-[var(--accent)]"
+                                        >
+                                            <Bookmark className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                                            <div className="min-w-0">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <span className="truncate font-semibold text-[var(--text-primary)]">
+                                                        {bm.title}
+                                                    </span>
+                                                    <Badge tone="accent">{bm.tag}</Badge>
+                                                    <span className="text-[11.5px] text-[var(--text-muted)]">
+                                                        {bm.camera_name}
+                                                    </span>
+                                                </div>
+                                                {bm.note && (
+                                                    <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                                                        {bm.note}
+                                                    </p>
+                                                )}
+                                                <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                                                    {new Date(bm.timestamp_ms).toLocaleString()} · saved by{" "}
+                                                    {bm.created_by}
+                                                </div>
+                                            </div>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => deleteBookmarkMut.mutate(bm.id)}
+                                            aria-label={`Delete bookmark ${bm.title}`}
+                                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--status-err)]"
+                                        >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )
                 ) : cameraLog.length === 0 ? (
                     <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
                         No logged camera events yet. Doorbell rings, motion, screen messages, and voice

@@ -12,16 +12,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::extract::{Extension, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use sentinel_core::{ActorContext, CommandRequest, CorrelationId, PermissionScope, Resource};
+use sentinel_core::{
+    ActorContext, CommandRequest, CorrelationId, DomainEvent, PermissionScope, Resource,
+};
+use sentinel_storage::{GuestPassRecord, NewGuestPassRecord};
 
+use crate::intelligence_routes::build_house_binder;
 use crate::{ApiError, ApiState, LoginRateLimiter, authenticate, login_rate_key};
 
 pub const GUEST_PORTAL_PREF_KEY: &str = "guest_portal_config";
@@ -222,6 +227,12 @@ pub fn guest_admin_router() -> Router<ApiState> {
             get(get_admin_guest_portal).put(put_admin_guest_portal),
         )
         .route("/admin/guest-portal/rotate-pass", post(rotate_guest_pass))
+        .route(
+            "/admin/guest-passes",
+            get(list_guest_passes).post(create_guest_pass),
+        )
+        .route("/admin/guest-passes/{id}/revoke", post(revoke_guest_pass))
+        .route("/admin/guest-passes/{id}", delete(delete_guest_pass))
 }
 
 fn generate_pass_token() -> String {
@@ -322,19 +333,20 @@ struct GuestPortalQuery {
     pin: Option<String>,
 }
 
-fn check_guest_access(
+enum GuestAccessResult {
+    Allowed { named_pass: Option<GuestPassRecord> },
+    Expired { label: String },
+    Denied,
+}
+
+async fn resolve_guest_access(
+    state: &ApiState,
     cfg: &GuestPortalConfig,
     headers: &HeaderMap,
     query_pass: Option<&str>,
     query_pin: Option<&str>,
     limiter: &LoginRateLimiter,
-) -> Result<bool, u64> {
-    if cfg.access_mode == "open" {
-        return Ok(true);
-    }
-    let key = login_rate_key(headers, "guest-portal");
-    limiter.check(&key)?;
-
+) -> Result<GuestAccessResult, u64> {
     let provided_pass = query_pass
         .or_else(|| {
             headers
@@ -353,30 +365,81 @@ fn check_guest_access(
         })
         .filter(|s| !s.is_empty());
 
+    // Always allow a valid named pass token even in pin/open modes so hosts can hand out
+    // scoped sitter/contractor/weekend passes with auto-expiry & House Binder access.
+    if let Some(candidate) = provided_pass
+        && let Ok(Some(pass)) = state
+            .app
+            .store()
+            .find_guest_pass_by_token(candidate.to_string())
+            .await
+    {
+        let now = Utc::now();
+        let expired = pass.revoked || pass.expires_at.is_some_and(|exp| exp <= now);
+        if expired {
+            return Ok(GuestAccessResult::Expired { label: pass.label });
+        }
+        let key = login_rate_key(headers, "guest-portal");
+        limiter.clear(&key);
+        let should_emit = pass
+            .last_used_at
+            .is_none_or(|ts| now - ts > Duration::minutes(15));
+        let _ = state
+            .app
+            .store()
+            .touch_guest_pass_used(pass.id.clone())
+            .await;
+        if should_emit {
+            let ev = DomainEvent::new(
+                "guest.pass_used",
+                "sentinel.guest",
+                None,
+                json!({
+                    "pass_id": pass.id,
+                    "label": pass.label,
+                    "pass_type": pass.pass_type,
+                    "include_binder": pass.include_binder,
+                }),
+            );
+            let _ = state.app.store().insert_event(&ev).await;
+            state.app.events().publish(ev).await;
+        }
+        return Ok(GuestAccessResult::Allowed {
+            named_pass: Some(pass),
+        });
+    }
+
+    if cfg.access_mode == "open" {
+        return Ok(GuestAccessResult::Allowed { named_pass: None });
+    }
+
+    let key = login_rate_key(headers, "guest-portal");
+    limiter.check(&key)?;
+
     match cfg.access_mode.as_str() {
         "pass" => match provided_pass {
             Some(candidate) if ct_eq(candidate, &cfg.pass_token) => {
                 limiter.clear(&key);
-                Ok(true)
+                Ok(GuestAccessResult::Allowed { named_pass: None })
             }
             Some(_) => {
                 limiter.record_failure(key);
-                Ok(false)
+                Ok(GuestAccessResult::Denied)
             }
-            None => Ok(false),
+            None => Ok(GuestAccessResult::Denied),
         },
         "pin" => match provided_pin {
             Some(candidate) if ct_eq(candidate, &cfg.pin_code) => {
                 limiter.clear(&key);
-                Ok(true)
+                Ok(GuestAccessResult::Allowed { named_pass: None })
             }
             Some(_) => {
                 limiter.record_failure(key);
-                Ok(false)
+                Ok(GuestAccessResult::Denied)
             }
-            None => Ok(false),
+            None => Ok(GuestAccessResult::Denied),
         },
-        _ => Ok(false),
+        _ => Ok(GuestAccessResult::Denied),
     }
 }
 
@@ -437,14 +500,45 @@ async fn get_guest_portal(
         })));
     }
 
-    let unlocked = match check_guest_access(
+    let active_pass = match resolve_guest_access(
+        &state,
         &cfg,
         &headers,
         q.pass.as_deref(),
         q.pin.as_deref(),
         &limiter,
-    ) {
-        Ok(ok) => ok,
+    )
+    .await
+    {
+        Ok(GuestAccessResult::Allowed { named_pass }) => named_pass,
+        Ok(GuestAccessResult::Expired { label }) => {
+            return Ok(Json(json!({
+                "enabled": true,
+                "unlocked": false,
+                "pass_expired": true,
+                "expired_pass_label": label,
+                "invalid_credential": true,
+                "access_mode": cfg.access_mode,
+                "title": cfg.title,
+                "subtitle": cfg.subtitle,
+                "theme_id": cfg.theme_id,
+            })));
+        }
+        Ok(GuestAccessResult::Denied) => {
+            let attempted = q.pass.is_some()
+                || q.pin.is_some()
+                || headers.contains_key("x-guest-pass")
+                || headers.contains_key("x-guest-pin");
+            return Ok(Json(json!({
+                "enabled": true,
+                "unlocked": false,
+                "invalid_credential": attempted,
+                "access_mode": cfg.access_mode,
+                "title": cfg.title,
+                "subtitle": cfg.subtitle,
+                "theme_id": cfg.theme_id,
+            })));
+        }
         Err(wait_secs) => {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -454,22 +548,6 @@ async fn get_guest_portal(
             ));
         }
     };
-
-    if !unlocked {
-        let attempted = q.pass.is_some()
-            || q.pin.is_some()
-            || headers.contains_key("x-guest-pass")
-            || headers.contains_key("x-guest-pin");
-        return Ok(Json(json!({
-            "enabled": true,
-            "unlocked": false,
-            "invalid_credential": attempted,
-            "access_mode": cfg.access_mode,
-            "title": cfg.title,
-            "subtitle": cfg.subtitle,
-            "theme_id": cfg.theme_id,
-        })));
-    }
 
     // Load only explicitly allowlisted devices (strict default-deny!)
     let mut safe_devices = Vec::new();
@@ -500,7 +578,8 @@ async fn get_guest_portal(
         None
     };
 
-    let wifi = if !cfg.wifi_ssid.trim().is_empty() {
+    let allow_wifi = active_pass.as_ref().is_none_or(|p| p.include_wifi);
+    let wifi = if allow_wifi && !cfg.wifi_ssid.trim().is_empty() {
         Some(json!({
             "ssid": cfg.wifi_ssid,
             "password": cfg.wifi_password,
@@ -509,6 +588,21 @@ async fn get_guest_portal(
     } else {
         None
     };
+
+    let house_binder = if active_pass.as_ref().is_some_and(|p| p.include_binder) {
+        build_house_binder(state.app.store(), true).await.ok()
+    } else {
+        None
+    };
+
+    let active_pass_meta = active_pass.as_ref().map(|p| {
+        json!({
+            "label": p.label,
+            "pass_type": p.pass_type,
+            "expires_at": p.expires_at,
+            "include_binder": p.include_binder,
+        })
+    });
 
     Ok(Json(json!({
         "enabled": true,
@@ -519,6 +613,8 @@ async fn get_guest_portal(
         "theme_id": cfg.theme_id,
         "weather_location": weather_location,
         "wifi": wifi,
+        "active_pass": active_pass_meta,
+        "house_binder": house_binder,
         "search": {
             "enabled": cfg.search_enabled,
             "default_engine": cfg.search_default_engine,
@@ -578,14 +674,18 @@ async fn post_guest_unifi_authorize(
         ));
     }
 
-    let unlocked = match check_guest_access(
+    let unlocked = match resolve_guest_access(
+        &state,
         &cfg,
         &headers,
         req.pass.as_deref(),
         req.pin.as_deref(),
         &limiter,
-    ) {
-        Ok(ok) => ok,
+    )
+    .await
+    {
+        Ok(GuestAccessResult::Allowed { .. }) => true,
+        Ok(GuestAccessResult::Expired { .. } | GuestAccessResult::Denied) => false,
         Err(wait_secs) => {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -708,14 +808,18 @@ async fn post_guest_command(
         ));
     }
 
-    let unlocked = match check_guest_access(
+    let unlocked = match resolve_guest_access(
+        &state,
         &cfg,
         &headers,
         req.pass.as_deref(),
         req.pin.as_deref(),
         &limiter,
-    ) {
-        Ok(ok) => ok,
+    )
+    .await
+    {
+        Ok(GuestAccessResult::Allowed { .. }) => true,
+        Ok(GuestAccessResult::Expired { .. } | GuestAccessResult::Denied) => false,
         Err(wait_secs) => {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -1005,4 +1109,173 @@ async fn rotate_guest_pass(
             )
         })?;
     Ok(Json(json!({ "pass_token": cfg.pass_token })))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateGuestPassRequest {
+    label: String,
+    #[serde(default)]
+    pass_type: Option<String>,
+    #[serde(default)]
+    expires_in_hours: Option<i64>,
+    #[serde(default)]
+    expires_at: Option<DateTime<Utc>>,
+    #[serde(default = "default_true")]
+    include_wifi: bool,
+    #[serde(default)]
+    include_binder: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn list_guest_passes(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<GuestPassRecord>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.scopes.contains(&PermissionScope::Admin) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "Admin permission required to list guest passes".to_string(),
+            corr,
+        ));
+    }
+    let passes = state
+        .app
+        .store()
+        .list_guest_passes()
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    Ok(Json(passes))
+}
+
+async fn create_guest_pass(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<CreateGuestPassRequest>,
+) -> Result<(StatusCode, Json<GuestPassRecord>), ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.scopes.contains(&PermissionScope::Admin) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "Admin permission required to create guest passes".to_string(),
+            corr,
+        ));
+    }
+    let label = req.label.trim();
+    if label.is_empty() {
+        return Err(ApiError::bad_request("pass label is required", corr));
+    }
+    let pass_type = match req
+        .pass_type
+        .as_deref()
+        .unwrap_or("guest")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "sitter" => "sitter".to_string(),
+        "contractor" => "contractor".to_string(),
+        _ => "guest".to_string(),
+    };
+    let expires_at = req.expires_at.or_else(|| {
+        req.expires_in_hours
+            .filter(|&h| h > 0)
+            .map(|h| Utc::now() + Duration::hours(h.clamp(1, 24 * 90)))
+    });
+
+    let created = state
+        .app
+        .store()
+        .create_guest_pass(NewGuestPassRecord {
+            label: label.chars().take(64).collect(),
+            pass_type,
+            token: generate_pass_token(),
+            expires_at,
+            include_wifi: req.include_wifi,
+            include_binder: req.include_binder,
+            created_by: actor.label.clone(),
+        })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+
+    let ev = DomainEvent::new(
+        "guest.pass_created",
+        "sentinel.guest",
+        None,
+        json!({
+            "pass_id": created.id,
+            "label": created.label,
+            "pass_type": created.pass_type,
+            "expires_at": created.expires_at,
+            "include_binder": created.include_binder,
+            "created_by": created.created_by,
+        }),
+    );
+    let _ = state.app.store().insert_event(&ev).await;
+    state.app.events().publish(ev).await;
+
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn revoke_guest_pass(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.scopes.contains(&PermissionScope::Admin) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "Admin permission required".to_string(),
+            corr,
+        ));
+    }
+    let ok = state
+        .app
+        .store()
+        .revoke_guest_pass(id)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    if ok {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Ok(StatusCode::NOT_FOUND)
+    }
+}
+
+async fn delete_guest_pass(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.scopes.contains(&PermissionScope::Admin) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "Admin permission required".to_string(),
+            corr,
+        ));
+    }
+    let ok = state
+        .app
+        .store()
+        .delete_guest_pass(id)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    if ok {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Ok(StatusCode::NOT_FOUND)
+    }
 }

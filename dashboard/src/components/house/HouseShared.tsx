@@ -156,6 +156,7 @@ export function HouseSubNav({ rightSlot }: { rightSlot?: ReactNode }) {
         { to: "/house/electrical", label: "Electrical", icon: Zap, exact: false },
         { to: "/house/relationships", label: "Relationships", icon: GitBranch, exact: false },
         { to: "/house/manuals", label: "Manuals", icon: BookOpen, exact: false },
+        { to: "/house/binder", label: "House Binder", icon: FileText, exact: false },
     ];
 
     return (

@@ -17,11 +17,13 @@ import {
     Power,
     QrCode,
     Search,
+    ShieldAlert,
     Sparkles,
     Thermometer,
     Tv,
     Utensils,
     Wifi,
+    Zap,
 } from "lucide-react";
 import QRCode from "qrcode";
 import {
@@ -665,10 +667,19 @@ export function GuestPortalPage() {
                             />
                         </div>
 
-                        {portal.invalid_credential && (
-                            <div className="rounded-xl border border-[var(--status-err)]/30 bg-[var(--status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--status-err)]">
-                                That {isPin ? "PIN" : "pass code"} didn&apos;t match — please try again.
+                        {portal.pass_expired ? (
+                            <div className="rounded-xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--status-warn)]">
+                                {portal.expired_pass_label
+                                    ? `The "${portal.expired_pass_label}" pass has expired or been revoked.`
+                                    : "This guest pass has expired or been revoked."}{" "}
+                                Ask your host for a fresh pass.
                             </div>
+                        ) : (
+                            portal.invalid_credential && (
+                                <div className="rounded-xl border border-[var(--status-err)]/30 bg-[var(--status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--status-err)]">
+                                    That {isPin ? "PIN" : "pass code"} didn&apos;t match — please try again.
+                                </div>
+                            )
                         )}
 
                         <button
@@ -703,7 +714,9 @@ export function GuestPortalPage() {
                             <div className="min-w-0">
                                 <div className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--accent)]">
                                     <Sparkles className="h-3 w-3" />
-                                    {captiveCtx?.ssid || "Guest Access"}
+                                    {portal.active_pass
+                                        ? `${portal.active_pass.label} · ${portal.active_pass.pass_type}`
+                                        : captiveCtx?.ssid || "Guest Access"}
                                 </div>
                                 <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
                                     {portal.title}
@@ -938,6 +951,77 @@ export function GuestPortalPage() {
                                 );
                             })}
                         </div>
+                    </section>
+                )}
+
+                {/* Safe Read-Only House Binder Cheat Sheet (when enabled on Sitter/Contractor/Guest Pass) */}
+                {portal.house_binder && (
+                    <section className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Emergency Shutoffs &amp; Breaker Reference
+                            </h2>
+                            {portal.active_pass?.expires_at && (
+                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                    Valid until{" "}
+                                    {new Date(portal.active_pass.expires_at).toLocaleString([], {
+                                        month: "short",
+                                        day: "numeric",
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                    })}
+                                </span>
+                            )}
+                        </div>
+                        {portal.house_binder.emergency_shutoffs.length > 0 && (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                {portal.house_binder.emergency_shutoffs.map((item) => (
+                                    <div
+                                        key={item.id}
+                                        className="sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4"
+                                    >
+                                        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                                            <ShieldAlert className="h-4 w-4 text-[var(--accent)]" />
+                                            <span>{item.name}</span>
+                                        </div>
+                                        {item.location && (
+                                            <div className="mt-1 text-xs font-medium text-[var(--text-secondary)]">
+                                                Location: {item.location}
+                                            </div>
+                                        )}
+                                        {item.purpose && (
+                                            <p className="mt-1 text-xs text-[var(--text-muted)]">
+                                                {item.purpose}
+                                            </p>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        {portal.house_binder.breakers.length > 0 && (
+                            <div className="sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4">
+                                <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                    <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    Electrical Breaker Labels
+                                </div>
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                    {portal.house_binder.breakers.slice(0, 18).map((b) => (
+                                        <div
+                                            key={b.id}
+                                            className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 px-3 py-2 text-xs"
+                                        >
+                                            <div className="font-semibold text-[var(--text-primary)]">
+                                                {b.label}
+                                            </div>
+                                            <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                                                Slot {b.positions.length > 0 ? b.positions.join("/") : "—"}
+                                                {b.amperes ? ` · ${b.amperes}A` : ""}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                     </section>
                 )}
 

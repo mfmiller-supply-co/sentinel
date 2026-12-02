@@ -226,6 +226,40 @@ diesel::table! {
         last_seen_at -> Text,
         created_at -> Text,
         updated_at -> Text,
+        room_context -> Nullable<Text>,
+        wall_config_json -> Text,
+    }
+}
+
+diesel::table! {
+    camera_bookmarks (id) {
+        id -> Text,
+        resource_id -> Text,
+        timestamp_ms -> BigInt,
+        clip_start_ms -> BigInt,
+        clip_end_ms -> BigInt,
+        tag -> Text,
+        title -> Text,
+        note -> Text,
+        event_id -> Nullable<Text>,
+        created_by -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    guest_passes (id) {
+        id -> Text,
+        label -> Text,
+        pass_type -> Text,
+        token -> Text,
+        expires_at -> Nullable<Text>,
+        include_wifi -> Integer,
+        include_binder -> Integer,
+        revoked -> Integer,
+        created_by -> Text,
+        created_at -> Text,
+        last_used_at -> Nullable<Text>,
     }
 }
 
@@ -734,6 +768,7 @@ diesel::joinable!(house_maintenance_tasks -> house_assets (asset_id));
 diesel::joinable!(house_verification_questions -> house_assets (asset_id));
 diesel::joinable!(house_verification_questions -> house_systems (system_id));
 diesel::joinable!(house_observations -> house_assets (asset_id));
+diesel::joinable!(camera_bookmarks -> resources (resource_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     integrations,
@@ -751,6 +786,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     push_subscriptions,
     user_passkeys,
     linked_devices,
+    camera_bookmarks,
+    guest_passes,
     access_tokens,
     homekit_bridge_state,
     homekit_pairings,

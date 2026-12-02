@@ -36,6 +36,7 @@ import {
 import { api, sentinelQueries, type Resource } from "../api/client";
 import { useCameraOrder } from "../hooks/useCameraOrder";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
+import { getLocalDeviceIdentity } from "../pwa/deviceIdentity";
 import { toast } from "../store/toastStore";
 import { QuickVoiceReplyStrip, useCameraSnoozeMap } from "./CameraQuickControls";
 import {
@@ -45,6 +46,7 @@ import {
     resourceSupportsMessages,
 } from "./DoorbellMessageSheet";
 import { GuestWifiPassModal } from "./GuestWifiCard";
+import { isLightGroupReachable, isLightReachable } from "./LightControls";
 import { LiveCameraPlayer } from "./LiveCameraPlayer";
 import { SmoothCameraSnapshot, cameraSnapshotUrl, type CameraLens } from "./SmoothCameraSnapshot";
 import { WeatherPillPopover } from "./WeatherPillPopover";
@@ -389,13 +391,71 @@ export function WallDashboardOverlay({
             [camId]: prev[camId] === "package" ? "main" : "package",
         }));
     };
+    const { data: linkedDevices = [] } = useQuery({
+        queryKey: ["linked-devices", "mine"],
+        queryFn: () => api.listLinkedDevices("mine"),
+        staleTime: 30_000,
+    });
+    const myDeviceId = useMemo(() => getLocalDeviceIdentity().device_id, []);
+    const myDevice = useMemo(
+        () => linkedDevices.find((d) => d.id === myDeviceId) ?? null,
+        [linkedDevices, myDeviceId],
+    );
+    const [roomContextOverride, setRoomContextOverride] = useState<string | null>(null);
+    const activeRoomContext = roomContextOverride ?? myDevice?.room_context ?? "";
+    const priorityCameraId = myDevice?.wall_config?.priority_camera_id ?? null;
+
+    const saveRoomContext = (nextRoom: string) => {
+        setRoomContextOverride(nextRoom);
+        void api
+            .updateLinkedDevice(myDeviceId, { room_context: nextRoom })
+            .then(() => {
+                void qc.invalidateQueries({ queryKey: ["linked-devices"] });
+                toast.ok(nextRoom ? `Wall context set to ${nextRoom}` : "Wall context set to All Home");
+            })
+            .catch(() => {});
+    };
+
     const thermostats = resources.filter((r) => (r.kind as string) === "thermostat");
     const lightGroups = resources.filter((r) => (r.kind as string) === "light_group");
     const lights = resources.filter(
         (r) => (r.kind as string) === "light" || (r.kind as string) === "floodlight",
     );
-    const lightControls = lightGroups.length > 0 ? lightGroups : lights.slice(0, 5);
-    const lightsOnCount = lightControls.filter((l) => Boolean(asState(l).on)).length;
+    const prioritizedCameras = useMemo(() => {
+        const list = [...cameras];
+        if (!activeRoomContext && !priorityCameraId) return list;
+        const rcLower = activeRoomContext.toLowerCase();
+        list.sort((a, b) => {
+            const aScore =
+                (priorityCameraId && a.id === priorityCameraId ? 2 : 0) +
+                (rcLower && a.name.toLowerCase().includes(rcLower) ? 1 : 0);
+            const bScore =
+                (priorityCameraId && b.id === priorityCameraId ? 2 : 0) +
+                (rcLower && b.name.toLowerCase().includes(rcLower) ? 1 : 0);
+            return bScore - aScore;
+        });
+        return list;
+    }, [cameras, activeRoomContext, priorityCameraId]);
+
+    const lightControls = useMemo(() => {
+        const base = lightGroups.length > 0 ? [...lightGroups] : lights.slice(0, 5);
+        if (!activeRoomContext) return base;
+        const rcLower = activeRoomContext.toLowerCase();
+        base.sort((a, b) => {
+            const aMatch =
+                a.name.toLowerCase() === rcLower ? 2 : a.name.toLowerCase().includes(rcLower) ? 1 : 0;
+            const bMatch =
+                b.name.toLowerCase() === rcLower ? 2 : b.name.toLowerCase().includes(rcLower) ? 1 : 0;
+            return bMatch - aMatch;
+        });
+        return base;
+    }, [lightGroups, lights, activeRoomContext]);
+
+    const lightsOnCount = lightControls.filter((l) => {
+        const isGroup = (l.kind as string) === "light_group";
+        const reach = isGroup ? isLightGroupReachable(l, lights) : isLightReachable(l);
+        return reach && Boolean(asState(l).on);
+    }).length;
     const appliancesAndPlugs = useMemo(
         () =>
             resources
@@ -534,13 +594,28 @@ export function WallDashboardOverlay({
                 </div>
             ) : (
                 <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/85 px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-xl sm:px-5 sm:pb-2.5">
-                    <div className="flex items-baseline gap-3">
+                    <div className="flex items-center gap-3">
                         <span className="font-mono text-[26px] font-light leading-none tracking-tight tabular-nums text-[var(--text-primary)] sm:text-[32px]">
                             {clockText}
                         </span>
                         <span className="hidden text-[14px] font-medium text-[var(--text-muted)] md:inline">
                             {dateText}
                         </span>
+                        {lightGroups.length > 0 && (
+                            <select
+                                aria-label="Wall room context"
+                                value={activeRoomContext}
+                                onChange={(e) => saveRoomContext(e.target.value)}
+                                className="hidden h-8 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] outline-none transition hover:border-[var(--accent)]/60 focus:border-[var(--accent)] sm:inline-flex"
+                            >
+                                <option value="">All Home</option>
+                                {lightGroups.map((grp) => (
+                                    <option key={grp.id} value={grp.name}>
+                                        Room: {grp.name}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2">
@@ -655,7 +730,7 @@ export function WallDashboardOverlay({
             >
                 {/* Left 8 Cols: 2x2 Themed Live Camera Wall with Package PiP & Unobstructed Footers */}
                 <section className="grid min-h-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-8 lg:grid-rows-2">
-                    {cameras.map((cam) => {
+                    {prioritizedCameras.map((cam) => {
                         const st = asState(cam);
                         const healthy = cam.health === "healthy";
                         const motion = Boolean(st.motion_detected);
@@ -995,12 +1070,25 @@ export function WallDashboardOverlay({
                             <div className="space-y-1.5">
                                 {lightControls.map((lt) => {
                                     const st = asState(lt);
-                                    const isOn = Boolean(st.on);
+                                    const isGroup = (lt.kind as string) === "light_group";
+                                    const reachable = isGroup
+                                        ? isLightGroupReachable(lt, lights)
+                                        : isLightReachable(lt);
+                                    const isOn = reachable && Boolean(st.on);
                                     const bri = asNum(st.brightness);
+                                    const isFocusedRoom =
+                                        activeRoomContext &&
+                                        lt.name.toLowerCase() === activeRoomContext.toLowerCase();
                                     return (
                                         <div
                                             key={lt.id}
-                                            className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--bg-subtle)]/65 px-3.5 py-2.5"
+                                            className={`flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 ${
+                                                isFocusedRoom
+                                                    ? "border border-[var(--accent)]/45 bg-[var(--accent-soft)]/25"
+                                                    : !reachable
+                                                      ? "bg-[var(--bg-subtle)]/40 opacity-75"
+                                                      : "bg-[var(--bg-subtle)]/65"
+                                            }`}
                                         >
                                             <button
                                                 type="button"
@@ -1010,23 +1098,32 @@ export function WallDashboardOverlay({
                                                 <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
                                                     {lt.name}
                                                 </span>
-                                                {isOn && bri !== null && (
-                                                    <span className="shrink-0 font-mono text-[11px] text-[var(--accent)]">
-                                                        {Math.round(bri)}%
+                                                {!reachable ? (
+                                                    <span className="shrink-0 rounded-full bg-[var(--status-warn-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warn)]">
+                                                        Offline
                                                     </span>
+                                                ) : (
+                                                    isOn &&
+                                                    bri !== null && (
+                                                        <span className="shrink-0 font-mono text-[11px] text-[var(--accent)]">
+                                                            {Math.round(bri)}%
+                                                        </span>
+                                                    )
                                                 )}
                                             </button>
                                             <IosSwitch
                                                 size="sm"
                                                 checked={isOn}
+                                                disabled={!reachable}
                                                 ariaLabel={`Toggle ${lt.name}`}
-                                                onChange={(next) =>
+                                                onChange={(next) => {
+                                                    if (!reachable) return;
                                                     cmdMut.mutate({
                                                         command_name: "switch.set_state",
                                                         resource_id: lt.id,
                                                         input: { on: next },
-                                                    })
-                                                }
+                                                    });
+                                                }}
                                             />
                                         </div>
                                     );

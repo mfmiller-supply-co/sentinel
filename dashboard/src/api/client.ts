@@ -328,6 +328,15 @@ export interface DeviceCommandWsMessage {
 export type WsClientMessage = components["schemas"]["WsClientMessage"] | DevicePresenceWsMessage;
 export type WsServerMessage = components["schemas"]["WsServerMessage"] | DeviceCommandWsMessage;
 
+export interface WallDeviceConfig {
+    priority_camera_id?: string | null;
+    ambient_dim_enabled?: boolean;
+    quiet_start_hour?: number;
+    quiet_end_hour?: number;
+    wake_on_doorbell?: boolean;
+    wake_on_person?: boolean;
+}
+
 export interface LinkedDeviceSummary {
     id: string;
     user_id: string;
@@ -340,6 +349,8 @@ export interface LinkedDeviceSummary {
     last_ip?: string | null;
     push_muted: boolean;
     default_route?: string | null;
+    room_context?: string | null;
+    wall_config?: WallDeviceConfig;
     online: boolean;
     visibility?: "visible" | "hidden" | string | null;
     current_route?: string | null;
@@ -355,6 +366,208 @@ export interface UpdateLinkedDeviceRequest {
     device_kind?: string;
     push_muted?: boolean;
     default_route?: string;
+    room_context?: string;
+    wall_config?: WallDeviceConfig;
+}
+
+export interface CameraBookmark {
+    id: string;
+    resource_id: string;
+    camera_name: string;
+    timestamp_ms: number;
+    clip_start_ms: number;
+    clip_end_ms: number;
+    tag: "delivery" | "package" | "contractor" | "animal" | "visitor" | "security" | "note" | string;
+    title: string;
+    note: string;
+    event_id?: string | null;
+    created_by: string;
+    created_at: string;
+}
+
+export interface GuestPassRecord {
+    id: string;
+    label: string;
+    pass_type: "guest" | "sitter" | "contractor" | string;
+    token: string;
+    expires_at?: string | null;
+    include_wifi: boolean;
+    include_binder: boolean;
+    revoked: boolean;
+    created_by: string;
+    created_at: string;
+    last_used_at?: string | null;
+}
+
+export interface DailyHomeBriefing {
+    generated_at: string;
+    window_hours: number;
+    security: {
+        doorbell_rings: number;
+        detection_counts: Record<string, number>;
+        total_detections: number;
+        recent_highlights: Array<{
+            id: string;
+            kind: string;
+            label: string;
+            camera_name: string;
+            resource_id?: string | null;
+            timestamp: string;
+            timestamp_ms: number;
+        }>;
+        bookmarks: CameraBookmark[];
+        total_bookmarks: number;
+    };
+    resilience: {
+        offline_count: number;
+        offline_resources: Array<{
+            id: string;
+            name: string;
+            kind: string;
+            health: string;
+            reason: string;
+        }>;
+        degraded_integrations: Array<{
+            id: string;
+            name: string;
+            status: string;
+            reconnect_attempts: number;
+            last_error?: string | null;
+        }>;
+        automation_runs: number;
+        failed_automations: number;
+        recent_events: Array<{
+            id: string;
+            event_type: string;
+            device_name: string;
+            resource_id?: string | null;
+            timestamp: string;
+        }>;
+    };
+    climate: {
+        thermostats: Array<{
+            id: string;
+            name: string;
+            current_temp_f?: number | null;
+            target_heat_f?: number | null;
+            target_cool_f?: number | null;
+            humidity?: number | null;
+            hvac_mode: string;
+            hold_active: boolean;
+        }>;
+        tips: string[];
+    };
+    house: {
+        overdue_maintenance: Array<{
+            id: string;
+            asset_id: string;
+            asset_name?: string | null;
+            title: string;
+            next_due_at?: string | null;
+            overdue: boolean;
+        }>;
+        upcoming_maintenance: Array<{
+            id: string;
+            asset_id: string;
+            asset_name?: string | null;
+            title: string;
+            next_due_at?: string | null;
+            overdue: boolean;
+        }>;
+        linked_asset_alerts: Array<{
+            asset_id: string;
+            asset_name: string;
+            resource_id: string;
+            resource_name: string;
+            health: string;
+        }>;
+    };
+}
+
+export interface HouseBinderAsset {
+    id: string;
+    name: string;
+    category: string;
+    location?: string | null;
+    purpose?: string | null;
+    manufacturer?: string | null;
+    model?: string | null;
+    serial?: string | null;
+    notes: string[];
+    specs: Array<{ key: string; value: unknown; unit?: string | null }>;
+    live_telemetry?: {
+        resource_id?: string | null;
+        name: string;
+        health: string;
+        offline: boolean;
+        power_watts?: number | null;
+    } | null;
+}
+
+export interface HouseBinderBreaker {
+    id: string;
+    positions: number[];
+    pole_count: number;
+    label: string;
+    amperes?: number | null;
+    note?: string | null;
+    load_notes?: string | null;
+    fed_assets: Array<{
+        asset_id: string;
+        name: string;
+        location?: string | null;
+        live_health?: string | null;
+        offline: boolean;
+    }>;
+    has_offline_device: boolean;
+    live_watts?: number | null;
+}
+
+export interface HouseBinderResponse {
+    generated_at: string;
+    guest_safe: boolean;
+    summary: {
+        emergency_count: number;
+        circuit_count: number;
+        equipment_count: number;
+        offline_linked_devices: number;
+    };
+    emergency_shutoffs: HouseBinderAsset[];
+    breakers: HouseBinderBreaker[];
+    equipment: HouseBinderAsset[];
+    upcoming_maintenance: Array<{
+        id: string;
+        asset_id: string;
+        asset_name?: string | null;
+        title: string;
+        next_due_at?: string | null;
+        recurrence_days?: number | null;
+    }>;
+    guest_wifi?: {
+        ssid: string;
+        password: string;
+        security: string;
+    } | null;
+    house_notes: GuestNote[];
+}
+
+export interface CommandSafetyPreview {
+    command_name: string;
+    safety_tier: "read_only" | "comfort" | "security_critical" | string;
+    safety_label: string;
+    requires_confirmation: boolean;
+    allowed_for_actor: boolean;
+    required_scope: string;
+    summary: string;
+    warnings: string[];
+    affected_resources: Array<{
+        id: string;
+        name: string;
+        kind: string;
+        health: string;
+        reachable: boolean;
+        via_group?: string;
+    }>;
 }
 
 export interface SendDeviceCommandRequest {
@@ -1350,6 +1563,64 @@ export const api = {
         apiFetch<{ pass_token: string }>("/api/v1/admin/guest-portal/rotate-pass", {
             method: "POST",
         }),
+    listGuestPasses: () => apiFetch<GuestPassRecord[]>("/api/v1/admin/guest-passes"),
+    createGuestPass: (body: {
+        label: string;
+        pass_type?: "guest" | "sitter" | "contractor";
+        expires_in_hours?: number;
+        expires_at?: string;
+        include_wifi?: boolean;
+        include_binder?: boolean;
+    }) =>
+        apiFetch<GuestPassRecord>("/api/v1/admin/guest-passes", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    revokeGuestPass: (id: string) =>
+        apiFetch<void>(`/api/v1/admin/guest-passes/${encodeURIComponent(id)}/revoke`, {
+            method: "POST",
+        }),
+    deleteGuestPass: (id: string) =>
+        apiFetch<void>(`/api/v1/admin/guest-passes/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    listCameraBookmarks: (params?: { resource_id?: string; limit?: number }) => {
+        const qs = new URLSearchParams();
+        if (params?.resource_id) qs.set("resource_id", params.resource_id);
+        if (params?.limit) qs.set("limit", String(params.limit));
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        return apiFetch<CameraBookmark[]>(`/api/v1/cameras/bookmarks${suffix}`);
+    },
+    createCameraBookmark: (body: {
+        resource_id: string;
+        timestamp_ms: number;
+        clip_start_ms?: number;
+        clip_end_ms?: number;
+        tag?: string;
+        title: string;
+        note?: string;
+        event_id?: string | null;
+    }) =>
+        apiFetch<CameraBookmark>("/api/v1/cameras/bookmarks", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    deleteCameraBookmark: (id: string) =>
+        apiFetch<void>(`/api/v1/cameras/bookmarks/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    getDailyBriefing: (hours = 24) =>
+        apiFetch<DailyHomeBriefing>(`/api/v1/briefing?hours=${encodeURIComponent(String(hours))}`),
+    getHouseBinder: () => apiFetch<HouseBinderResponse>("/api/v1/house/binder"),
+    previewCommandSafety: (body: {
+        command_name: string;
+        resource_id?: string | null;
+        input?: Record<string, unknown>;
+    }) =>
+        apiFetch<CommandSafetyPreview>("/api/v1/commands/preview", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
 };
 
 export interface GuestSearchEngine {
@@ -1423,10 +1694,19 @@ export interface GuestPortalPublicResponse {
     enabled: boolean;
     unlocked: boolean;
     invalid_credential?: boolean;
+    pass_expired?: boolean;
+    expired_pass_label?: string | null;
     access_mode: "open" | "pass" | "pin";
     title: string;
     subtitle: string;
     theme_id: string;
+    active_pass?: {
+        label: string;
+        pass_type: string;
+        expires_at?: string | null;
+        include_binder: boolean;
+    } | null;
+    house_binder?: HouseBinderResponse | null;
     weather_location?: {
         label: string;
         latitude: number;

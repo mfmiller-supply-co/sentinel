@@ -22,8 +22,47 @@ use sentinel_application::{
 };
 use sentinel_core::{
     ActorContext, CommandRequest, CorrelationId, CustomThemeRecord, DomainError, LauncherApp,
-    ResourceId, Workspace,
+    PermissionScope, ResourceHealth, ResourceId, Workspace,
 };
+use sentinel_storage::NewCameraBookmarkRecord;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DailyBriefingArgs {
+    #[schemars(description = "Lookback window in hours (default 24, max 168).")]
+    pub hours: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CameraBookmarkArgs {
+    #[schemars(description = "Action: 'list' (default), 'create', or 'delete'.")]
+    pub action: Option<String>,
+    #[schemars(description = "Camera resource UUID (for create or filtering list).")]
+    pub resource_id: Option<String>,
+    #[schemars(description = "Bookmark ID (required for delete).")]
+    pub bookmark_id: Option<String>,
+    #[schemars(description = "Unix timestamp in milliseconds (required for create).")]
+    pub timestamp_ms: Option<i64>,
+    #[schemars(description = "Short bookmark title (required for create).")]
+    pub title: Option<String>,
+    #[schemars(
+        description = "Tag: delivery, package, contractor, animal, visitor, security, note."
+    )]
+    pub tag: Option<String>,
+    #[schemars(description = "Optional incident note.")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PreviewCommandSafetyArgs {
+    #[schemars(
+        description = "Sentinel command name, e.g. 'switch.set_state' or 'climate.set_target'."
+    )]
+    pub command_name: String,
+    #[schemars(description = "Optional target resource UUID.")]
+    pub resource_id: Option<String>,
+    #[schemars(description = "Optional command input JSON payload.")]
+    pub input: Option<Value>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct UpsertWorkspaceArgs {
@@ -1012,6 +1051,292 @@ impl SentinelMcpServer {
             .await
             .map_err(domain_to_mcp)?;
         json_tool_result(&events)
+    }
+
+    #[tool(
+        description = "Generate a 'While You Were Out' daily household briefing summarizing doorbell rings, smart detections (person/package/vehicle/animal), saved camera bookmarks, offline devices, climate status, and upcoming House maintenance."
+    )]
+    async fn get_daily_home_briefing(
+        &self,
+        Parameters(args): Parameters<DailyBriefingArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let hours = args.hours.unwrap_or(24).clamp(1, 168);
+        let cutoff = chrono::Utc::now() - chrono::Duration::hours(hours);
+        let resources = self
+            .app
+            .list_resources(&self.actor)
+            .await
+            .map_err(domain_to_mcp)?;
+        let events = self
+            .app
+            .list_events(&self.actor, None, None, 250)
+            .await
+            .map_err(domain_to_mcp)?;
+        let bookmarks = self
+            .app
+            .store()
+            .list_camera_bookmarks(None, 25)
+            .await
+            .unwrap_or_default();
+        let tasks = self
+            .app
+            .store()
+            .list_house_maintenance_tasks(None)
+            .await
+            .unwrap_or_default();
+
+        let names: std::collections::HashMap<ResourceId, String> =
+            resources.iter().map(|r| (r.id, r.name.clone())).collect();
+        let mut doorbell_rings = 0usize;
+        let mut detections: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut highlights = Vec::new();
+
+        for ev in &events {
+            if ev.timestamp < cutoff {
+                continue;
+            }
+            let cam = ev
+                .resource_id
+                .and_then(|id| names.get(&id))
+                .cloned()
+                .unwrap_or_else(|| "Device".into());
+            if ev.event_type == "doorbell.ring" {
+                doorbell_rings += 1;
+                if highlights.len() < 12 {
+                    highlights.push(json!({
+                        "kind": "doorbell",
+                        "camera": cam,
+                        "timestamp": ev.timestamp,
+                    }));
+                }
+            } else if ev.event_type == "smart.detected" {
+                let kind = ev
+                    .payload
+                    .get("smart_type")
+                    .or_else(|| ev.payload.get("object_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("motion")
+                    .to_ascii_lowercase();
+                *detections.entry(kind.clone()).or_insert(0) += 1;
+                if highlights.len() < 12 {
+                    highlights.push(json!({
+                        "kind": kind,
+                        "camera": cam,
+                        "timestamp": ev.timestamp,
+                    }));
+                }
+            }
+        }
+
+        let offline: Vec<Value> = resources
+            .iter()
+            .filter(|r| {
+                r.health == ResourceHealth::Unreachable
+                    || r.state.get("reachable").and_then(Value::as_bool) == Some(false)
+            })
+            .map(|r| json!({ "id": r.id, "name": r.name, "kind": r.kind, "health": r.health }))
+            .collect();
+
+        let due_tasks: Vec<Value> = tasks
+            .into_iter()
+            .filter(|t| {
+                !t.status.eq_ignore_ascii_case("completed")
+                    && t.next_due_at
+                        .is_some_and(|d| d <= chrono::Utc::now() + chrono::Duration::days(14))
+            })
+            .map(|t| {
+                json!({
+                    "title": t.title,
+                    "asset": t.asset_name,
+                    "next_due_at": t.next_due_at,
+                })
+            })
+            .collect();
+
+        json_tool_result(&json!({
+            "window_hours": hours,
+            "doorbell_rings": doorbell_rings,
+            "smart_detections": detections,
+            "recent_highlights": highlights,
+            "bookmarks": bookmarks.into_iter().take(10).collect::<Vec<_>>(),
+            "offline_devices": offline,
+            "maintenance_due_within_14d": due_tasks,
+        }))
+    }
+
+    #[tool(
+        description = "List, create, or delete saved camera timeline bookmarks / incident notes (Delivery, Package, Contractor, Animal, Visitor, Security)."
+    )]
+    async fn manage_camera_bookmarks(
+        &self,
+        Parameters(args): Parameters<CameraBookmarkArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let action = args
+            .action
+            .as_deref()
+            .unwrap_or("list")
+            .trim()
+            .to_ascii_lowercase();
+        match action.as_str() {
+            "list" => {
+                let rid = match args.resource_id.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => Some(
+                        raw.parse::<ResourceId>()
+                            .map_err(|_| McpError::invalid_params("invalid resource_id", None))?,
+                    ),
+                    _ => None,
+                };
+                let items = self
+                    .app
+                    .store()
+                    .list_camera_bookmarks(rid, 50)
+                    .await
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                json_tool_result(&items)
+            }
+            "create" => {
+                let rid: ResourceId = args
+                    .resource_id
+                    .as_deref()
+                    .ok_or_else(|| McpError::invalid_params("resource_id is required", None))?
+                    .parse()
+                    .map_err(|_| McpError::invalid_params("invalid resource_id UUID", None))?;
+                let ts = args
+                    .timestamp_ms
+                    .ok_or_else(|| McpError::invalid_params("timestamp_ms is required", None))?;
+                let title = args
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| McpError::invalid_params("title is required", None))?;
+                let created = self
+                    .app
+                    .store()
+                    .create_camera_bookmark(NewCameraBookmarkRecord {
+                        resource_id: rid,
+                        timestamp_ms: ts,
+                        clip_start_ms: (ts - 10_000).max(0),
+                        clip_end_ms: ts + 20_000,
+                        tag: args.tag.unwrap_or_else(|| "note".into()),
+                        title: title.to_string(),
+                        note: args.note.unwrap_or_default(),
+                        event_id: None,
+                        created_by: self.actor.label.clone(),
+                    })
+                    .await
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                json_tool_result(&created)
+            }
+            "delete" => {
+                let bid = args
+                    .bookmark_id
+                    .ok_or_else(|| McpError::invalid_params("bookmark_id is required", None))?;
+                let ok = self
+                    .app
+                    .store()
+                    .delete_camera_bookmark(bid)
+                    .await
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                json_tool_result(&json!({ "deleted": ok }))
+            }
+            _ => Err(McpError::invalid_params(
+                "action must be 'list', 'create', or 'delete'",
+                None,
+            )),
+        }
+    }
+
+    #[tool(
+        description = "Dry-run safety preview for any Sentinel command: classifies its safety tier (read_only, comfort, security_critical), checks actor permissions, and lists every resource or room member it will touch without making changes."
+    )]
+    async fn preview_command_safety(
+        &self,
+        Parameters(args): Parameters<PreviewCommandSafetyArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let cmd = args.command_name.trim();
+        let (tier, required_scope, requires_confirmation) = match cmd {
+            "integration.sync" | "discovery.scan" => ("read_only", "observe", false),
+            "switch.set_state"
+            | "light.set_brightness"
+            | "light.set_color"
+            | "light.set_color_temp"
+            | "scene.activate"
+            | "climate.set_target"
+            | "climate.set_mode"
+            | "climate.resume_schedule"
+            | "fan.set_speed"
+            | "dehumidifier.set_humidity"
+            | "camera.set_lcd_message" => ("comfort", "control", false),
+            _ => ("security_critical", "admin", true),
+        };
+        let allowed = match required_scope {
+            "observe" => true,
+            "control" => {
+                self.actor.has_scope(PermissionScope::Control)
+                    || self.actor.has_scope(PermissionScope::Admin)
+            }
+            _ => self.actor.has_scope(PermissionScope::Admin),
+        };
+        let mut affected = Vec::new();
+        let mut warnings = Vec::new();
+        if let Some(raw_id) = args.resource_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let rid: ResourceId = raw_id
+                .parse()
+                .map_err(|_| McpError::invalid_params("invalid resource_id UUID", None))?;
+            let resources = self
+                .app
+                .list_resources(&self.actor)
+                .await
+                .map_err(domain_to_mcp)?;
+            if let Some(target) = resources.iter().find(|r| r.id == rid) {
+                let reachable = target.health != ResourceHealth::Unreachable
+                    && target.state.get("reachable").and_then(Value::as_bool) != Some(false);
+                if !reachable {
+                    warnings.push(format!("'{}' is currently unreachable.", target.name));
+                }
+                affected.push(json!({
+                    "id": target.id,
+                    "name": target.name,
+                    "kind": target.kind,
+                    "reachable": reachable,
+                }));
+                if let Some(ext_ids) = target
+                    .metadata
+                    .get("member_light_external_ids")
+                    .and_then(Value::as_array)
+                {
+                    let exts: Vec<&str> = ext_ids.iter().filter_map(Value::as_str).collect();
+                    for m in resources
+                        .iter()
+                        .filter(|r| exts.contains(&r.external_id.as_str()))
+                    {
+                        affected.push(json!({
+                            "id": m.id,
+                            "name": m.name,
+                            "kind": m.kind,
+                            "via_group": target.name,
+                        }));
+                    }
+                }
+            } else {
+                warnings.push(format!("Resource '{rid}' not found."));
+            }
+        }
+        if !allowed {
+            warnings.push(format!("Actor lacks required '{required_scope}' scope."));
+        }
+        json_tool_result(&json!({
+            "command_name": cmd,
+            "safety_tier": tier,
+            "required_scope": required_scope,
+            "requires_confirmation": requires_confirmation,
+            "allowed_for_actor": allowed,
+            "input": args.input.unwrap_or_else(|| json!({})),
+            "affected_resources": affected,
+            "warnings": warnings,
+        }))
     }
 }
 

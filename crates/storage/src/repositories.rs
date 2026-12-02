@@ -151,10 +151,60 @@ pub struct LinkedDeviceRecord {
     pub session_token_hash: Option<String>,
     pub push_muted: bool,
     pub default_route: Option<String>,
+    pub room_context: Option<String>,
+    pub wall_config: Value,
     pub revoked: bool,
     pub last_seen_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Queryable)]
+struct LinkedDeviceDbRow {
+    id: String,
+    user_id: String,
+    device_name: String,
+    device_kind: String,
+    platform: Option<String>,
+    browser: Option<String>,
+    is_pwa: i32,
+    user_agent: Option<String>,
+    last_ip: Option<String>,
+    session_token_hash: Option<String>,
+    push_muted: i32,
+    default_route: Option<String>,
+    revoked: i32,
+    last_seen_at: String,
+    created_at: String,
+    updated_at: String,
+    room_context: Option<String>,
+    wall_config_json: String,
+}
+
+impl From<LinkedDeviceDbRow> for LinkedDeviceRecord {
+    fn from(r: LinkedDeviceDbRow) -> Self {
+        Self {
+            id: r.id,
+            user_id: r.user_id.parse().unwrap_or_default(),
+            device_name: r.device_name,
+            device_kind: r.device_kind,
+            platform: r.platform,
+            browser: r.browser,
+            is_pwa: r.is_pwa != 0,
+            user_agent: r.user_agent,
+            last_ip: r.last_ip,
+            session_token_hash: r.session_token_hash,
+            push_muted: r.push_muted != 0,
+            default_route: r.default_route,
+            room_context: r.room_context,
+            wall_config: serde_json::from_str(&r.wall_config_json)
+                .unwrap_or_else(|_| serde_json::json!({})),
+            revoked: r.revoked != 0,
+            last_seen_at: parse_dt(&r.last_seen_at),
+            created_at: parse_dt(&r.created_at),
+            updated_at: parse_dt(&r.updated_at),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +227,8 @@ pub struct UpdateLinkedDevicePatch {
     pub device_kind: Option<String>,
     pub push_muted: Option<bool>,
     pub default_route: Option<Option<String>>,
+    pub room_context: Option<Option<String>>,
+    pub wall_config: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -2144,87 +2196,44 @@ impl Store {
         let is_pwa_i = i32::from(input.is_pwa);
         self.db
             .run(move |conn| {
-                type DevRow = (
-                    String,
-                    String,
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    i32,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    i32,
-                    Option<String>,
-                    i32,
-                    String,
-                    String,
-                    String,
-                );
-                let existing: Option<DevRow> = linked_devices::table
+                let existing: Option<LinkedDeviceDbRow> = linked_devices::table
                     .filter(linked_devices::id.eq(&input.id))
-                    .select((
-                        linked_devices::id,
-                        linked_devices::user_id,
-                        linked_devices::device_name,
-                        linked_devices::device_kind,
-                        linked_devices::platform,
-                        linked_devices::browser,
-                        linked_devices::is_pwa,
-                        linked_devices::user_agent,
-                        linked_devices::last_ip,
-                        linked_devices::session_token_hash,
-                        linked_devices::push_muted,
-                        linked_devices::default_route,
-                        linked_devices::revoked,
-                        linked_devices::last_seen_at,
-                        linked_devices::created_at,
-                        linked_devices::updated_at,
-                    ))
                     .first(conn)
                     .optional()?;
 
                 if let Some(row) = existing {
-                    let same_user = row.1 == uid;
-                    let was_revoked = row.12 != 0;
+                    let same_user = row.user_id == uid;
+                    let was_revoked = row.revoked != 0;
                     let same_session = input.session_token_hash.is_some()
-                        && row.9.as_deref() == input.session_token_hash.as_deref();
+                        && row.session_token_hash.as_deref() == input.session_token_hash.as_deref();
 
                     if same_user && was_revoked && same_session {
-                        return Ok(LinkedDeviceRecord {
-                            id: row.0,
-                            user_id: row.1.parse().unwrap_or_default(),
-                            device_name: row.2,
-                            device_kind: row.3,
-                            platform: row.4,
-                            browser: row.5,
-                            is_pwa: row.6 != 0,
-                            user_agent: row.7,
-                            last_ip: row.8,
-                            session_token_hash: row.9,
-                            push_muted: row.10 != 0,
-                            default_route: row.11,
-                            revoked: true,
-                            last_seen_at: parse_dt(&row.13),
-                            created_at: parse_dt(&row.14),
-                            updated_at: parse_dt(&row.15),
-                        });
+                        return Ok(LinkedDeviceRecord::from(row));
                     }
 
-                    let final_name = if same_user && !row.2.trim().is_empty() {
-                        row.2
+                    let final_name = if same_user && !row.device_name.trim().is_empty() {
+                        row.device_name
                     } else {
                         input.device_name.clone()
                     };
-                    let final_kind = if same_user && !row.3.trim().is_empty() {
-                        row.3
+                    let final_kind = if same_user && !row.device_kind.trim().is_empty() {
+                        row.device_kind
                     } else {
                         input.device_kind.clone()
                     };
-                    let final_push_muted = if same_user { row.10 != 0 } else { false };
-                    let final_default_route = if same_user { row.11 } else { None };
-                    let final_session_hash = input.session_token_hash.or(row.9);
+                    let final_push_muted = if same_user {
+                        row.push_muted != 0
+                    } else {
+                        false
+                    };
+                    let final_default_route = if same_user { row.default_route } else { None };
+                    let final_room_context = if same_user { row.room_context } else { None };
+                    let final_wall_cfg_json = if same_user {
+                        row.wall_config_json
+                    } else {
+                        "{}".to_string()
+                    };
+                    let final_session_hash = input.session_token_hash.or(row.session_token_hash);
 
                     diesel::update(linked_devices::table.filter(linked_devices::id.eq(&input.id)))
                         .set((
@@ -2239,6 +2248,8 @@ impl Store {
                             linked_devices::session_token_hash.eq(&final_session_hash),
                             linked_devices::push_muted.eq(i32::from(final_push_muted)),
                             linked_devices::default_route.eq(&final_default_route),
+                            linked_devices::room_context.eq(&final_room_context),
+                            linked_devices::wall_config_json.eq(&final_wall_cfg_json),
                             linked_devices::revoked.eq(0),
                             linked_devices::last_seen_at.eq(&now_str),
                             linked_devices::updated_at.eq(&now_str),
@@ -2258,9 +2269,12 @@ impl Store {
                         session_token_hash: final_session_hash,
                         push_muted: final_push_muted,
                         default_route: final_default_route,
+                        room_context: final_room_context,
+                        wall_config: serde_json::from_str(&final_wall_cfg_json)
+                            .unwrap_or_else(|_| serde_json::json!({})),
                         revoked: false,
                         last_seen_at: now,
-                        created_at: parse_dt(&row.14),
+                        created_at: parse_dt(&row.created_at),
                         updated_at: now,
                     })
                 } else {
@@ -2298,6 +2312,8 @@ impl Store {
                         session_token_hash: input.session_token_hash,
                         push_muted: false,
                         default_route: None,
+                        room_context: None,
+                        wall_config: serde_json::json!({}),
                         revoked: false,
                         last_seen_at: now,
                         created_at: now,
@@ -2315,71 +2331,15 @@ impl Store {
         let uid_filter = user_id.map(|id| id.to_string());
         self.db
             .run(move |conn| {
-                type DevRow = (
-                    String,
-                    String,
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    i32,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    i32,
-                    Option<String>,
-                    i32,
-                    String,
-                    String,
-                    String,
-                );
                 let mut query = linked_devices::table.into_boxed();
                 if let Some(uid) = uid_filter {
                     query = query.filter(linked_devices::user_id.eq(uid));
                 }
-                let rows: Vec<DevRow> = query
+                let rows: Vec<LinkedDeviceDbRow> = query
                     .filter(linked_devices::revoked.eq(0))
                     .order(linked_devices::last_seen_at.desc())
-                    .select((
-                        linked_devices::id,
-                        linked_devices::user_id,
-                        linked_devices::device_name,
-                        linked_devices::device_kind,
-                        linked_devices::platform,
-                        linked_devices::browser,
-                        linked_devices::is_pwa,
-                        linked_devices::user_agent,
-                        linked_devices::last_ip,
-                        linked_devices::session_token_hash,
-                        linked_devices::push_muted,
-                        linked_devices::default_route,
-                        linked_devices::revoked,
-                        linked_devices::last_seen_at,
-                        linked_devices::created_at,
-                        linked_devices::updated_at,
-                    ))
                     .load(conn)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| LinkedDeviceRecord {
-                        id: r.0,
-                        user_id: r.1.parse().unwrap_or_default(),
-                        device_name: r.2,
-                        device_kind: r.3,
-                        platform: r.4,
-                        browser: r.5,
-                        is_pwa: r.6 != 0,
-                        user_agent: r.7,
-                        last_ip: r.8,
-                        session_token_hash: r.9,
-                        push_muted: r.10 != 0,
-                        default_route: r.11,
-                        revoked: r.12 != 0,
-                        last_seen_at: parse_dt(&r.13),
-                        created_at: parse_dt(&r.14),
-                        updated_at: parse_dt(&r.15),
-                    })
-                    .collect())
+                Ok(rows.into_iter().map(LinkedDeviceRecord::from).collect())
             })
             .await
     }
@@ -2390,64 +2350,11 @@ impl Store {
     ) -> StorageResult<Option<LinkedDeviceRecord>> {
         self.db
             .run(move |conn| {
-                type DevRow = (
-                    String,
-                    String,
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    i32,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    i32,
-                    Option<String>,
-                    i32,
-                    String,
-                    String,
-                    String,
-                );
-                let row: Option<DevRow> = linked_devices::table
+                let row: Option<LinkedDeviceDbRow> = linked_devices::table
                     .filter(linked_devices::id.eq(&device_id))
-                    .select((
-                        linked_devices::id,
-                        linked_devices::user_id,
-                        linked_devices::device_name,
-                        linked_devices::device_kind,
-                        linked_devices::platform,
-                        linked_devices::browser,
-                        linked_devices::is_pwa,
-                        linked_devices::user_agent,
-                        linked_devices::last_ip,
-                        linked_devices::session_token_hash,
-                        linked_devices::push_muted,
-                        linked_devices::default_route,
-                        linked_devices::revoked,
-                        linked_devices::last_seen_at,
-                        linked_devices::created_at,
-                        linked_devices::updated_at,
-                    ))
                     .first(conn)
                     .optional()?;
-                Ok(row.map(|r| LinkedDeviceRecord {
-                    id: r.0,
-                    user_id: r.1.parse().unwrap_or_default(),
-                    device_name: r.2,
-                    device_kind: r.3,
-                    platform: r.4,
-                    browser: r.5,
-                    is_pwa: r.6 != 0,
-                    user_agent: r.7,
-                    last_ip: r.8,
-                    session_token_hash: r.9,
-                    push_muted: r.10 != 0,
-                    default_route: r.11,
-                    revoked: r.12 != 0,
-                    last_seen_at: parse_dt(&r.13),
-                    created_at: parse_dt(&r.14),
-                    updated_at: parse_dt(&r.15),
-                }))
+                Ok(row.map(LinkedDeviceRecord::from))
             })
             .await
     }
@@ -2468,8 +2375,10 @@ impl Store {
                         linked_devices::device_kind,
                         linked_devices::push_muted,
                         linked_devices::default_route,
+                        linked_devices::room_context,
+                        linked_devices::wall_config_json,
                     ))
-                    .first::<(String, String, i32, Option<String>)>(conn)
+                    .first::<(String, String, i32, Option<String>, Option<String>, String)>(conn)
                     .optional()?
                 else {
                     return Ok(());
@@ -2482,6 +2391,14 @@ impl Store {
                     Some(v) => v,
                     None => existing.3,
                 };
+                let next_room_context = match patch.room_context {
+                    Some(v) => v,
+                    None => existing.4,
+                };
+                let next_wall_cfg_json = match patch.wall_config {
+                    Some(v) => serde_json::to_string(&v).unwrap_or(existing.5),
+                    None => existing.5,
+                };
 
                 diesel::update(linked_devices::table.filter(linked_devices::id.eq(&id_c)))
                     .set((
@@ -2489,6 +2406,8 @@ impl Store {
                         linked_devices::device_kind.eq(&next_kind),
                         linked_devices::push_muted.eq(next_muted),
                         linked_devices::default_route.eq(&next_route),
+                        linked_devices::room_context.eq(&next_room_context),
+                        linked_devices::wall_config_json.eq(&next_wall_cfg_json),
                         linked_devices::updated_at.eq(&now_str),
                     ))
                     .execute(conn)?;

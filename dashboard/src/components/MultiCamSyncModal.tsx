@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import {
     Bell,
+    Bookmark,
     Car,
     ChevronDown,
     ChevronLeft,
@@ -22,6 +23,7 @@ import {
     X,
 } from "lucide-react";
 import { api, type CameraTimelineEvent, type Resource } from "../api/client";
+import { CameraBookmarkModal } from "./CameraBookmarkModal";
 
 type DetectionKind = "person" | "vehicle" | "animal" | "package" | "ring" | "motion";
 type FilterKind = "all" | "person" | "vehicle" | "package" | "animal" | "ring";
@@ -423,6 +425,7 @@ export function MultiCamSyncModal({
     const [filter, setFilter] = useState<FilterKind>("all");
     const [mobileTwoUp, setMobileTwoUp] = useState<boolean>(() => cameras.length >= 3);
     const [eventsStripOpen, setEventsStripOpen] = useState<boolean>(true);
+    const [bookmarkOpen, setBookmarkOpen] = useState(false);
     const [hoveredTick, setHoveredTick] = useState<{
         event: UnifiedSyncEvent;
         leftPct: number;
@@ -1173,9 +1176,31 @@ export function MultiCamSyncModal({
                         >
                             {stepSpeed}×
                         </button>
+
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setPlaying(false);
+                                setBookmarkOpen(true);
+                            }}
+                            title="Bookmark this timeline moment with a tag & note"
+                            aria-label="Bookmark moment"
+                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-3 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95"
+                        >
+                            <Bookmark className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">Bookmark</span>
+                        </button>
                     </div>
                 </div>
             </div>
+
+            <CameraBookmarkModal
+                open={bookmarkOpen}
+                onOpenChange={setBookmarkOpen}
+                cameras={cameras.map((c) => ({ id: c.id, name: c.name }))}
+                defaultCameraId={cameras[0]?.id ?? ""}
+                timestampMs={scrubTs}
+            />
         </div>
     );
 }

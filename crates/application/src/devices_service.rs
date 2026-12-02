@@ -53,6 +53,10 @@ pub struct UpdateLinkedDeviceRequest {
     pub push_muted: Option<bool>,
     #[serde(default)]
     pub default_route: Option<String>,
+    #[serde(default)]
+    pub room_context: Option<String>,
+    #[serde(default)]
+    pub wall_config: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -143,6 +147,8 @@ fn to_summary(
         last_ip: rec.last_ip,
         push_muted: rec.push_muted,
         default_route: rec.default_route,
+        room_context: rec.room_context,
+        wall_config: rec.wall_config,
         online: live.is_some(),
         visibility: live.map(|l| l.visibility.clone()),
         current_route: live.map(|l| l.current_route.clone()),
@@ -344,6 +350,15 @@ impl AppService {
                     Some(sanitize_route(trimmed))
                 }
             }),
+            room_context: req.room_context.map(|rc| {
+                let trimmed = rc.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.chars().take(64).collect())
+                }
+            }),
+            wall_config: req.wall_config.filter(Value::is_object),
         };
 
         let updated = self

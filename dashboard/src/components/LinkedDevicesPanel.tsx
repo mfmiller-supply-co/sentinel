@@ -97,12 +97,14 @@ function DeviceRowCard({
     const [editing, setEditing] = useState(false);
     const [nameDraft, setNameDraft] = useState(device.device_name);
     const [kindDraft, setKindDraft] = useState<string>(device.device_kind);
+    const [roomDraft, setRoomDraft] = useState(device.room_context ?? "");
     const [mutedDraft, setMutedDraft] = useState(device.push_muted);
     const [confirmingSignOut, setConfirmingSignOut] = useState(false);
 
     const openEdit = () => {
         setNameDraft(device.device_name);
         setKindDraft(device.device_kind);
+        setRoomDraft(device.room_context ?? "");
         setMutedDraft(device.push_muted);
         setEditing(true);
     };
@@ -114,6 +116,7 @@ function DeviceRowCard({
         await onUpdate(device.id, {
             device_name: trimmed,
             device_kind: kindDraft,
+            room_context: roomDraft.trim(),
             push_muted: mutedDraft,
         });
         setEditing(false);
@@ -162,6 +165,7 @@ function DeviceRowCard({
                                 {device.device_name}
                             </span>
                             {isThisDevice && <Badge tone="accent">This device</Badge>}
+                            {device.room_context && <Badge tone="info">{device.room_context}</Badge>}
                             {showOwner && <Badge tone="neutral">{device.user_label}</Badge>}
                             {device.push_muted && (
                                 <Badge tone="neutral">
@@ -268,6 +272,24 @@ function DeviceRowCard({
                                 ))}
                             </select>
                         </div>
+                    </div>
+
+                    <div>
+                        <label
+                            htmlFor={`device-room-${device.id}`}
+                            className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+                        >
+                            Wall-Mode Room / Zone Context (optional)
+                        </label>
+                        <input
+                            id={`device-room-${device.id}`}
+                            type="text"
+                            maxLength={64}
+                            value={roomDraft}
+                            onChange={(e) => setRoomDraft(e.target.value)}
+                            placeholder="e.g. Master, Porch, Kitchen (leave blank for All Home)"
+                            className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        />
                     </div>
 
                     <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/70 px-3 py-2">

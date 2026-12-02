@@ -34,6 +34,7 @@ import {
     type LucideIcon,
 } from "lucide-react";
 import { api, sentinelQueries, type LauncherApp, type WidgetInstance } from "../api/client";
+import { DailyBriefingWidget } from "./DailyBriefingWidget";
 import { FlipCalendarWidget, WorkspaceBrandWidget } from "./HeroWidgets";
 import {
     AppliancesStatusWidget,
@@ -67,6 +68,18 @@ export interface WidgetMeta {
 }
 
 export const WIDGET_CATALOG: WidgetMeta[] = [
+    {
+        type: "daily_briefing",
+        name: "Daily Home Briefing",
+        category: "Sentinel",
+        description:
+            "'While You Were Out' digest: doorbell rings, smart detections, saved bookmarks, offline devices, climate tips, and maintenance due",
+        icon: Activity,
+        defaultColSpan: 6,
+        minColSpan: 4,
+        maxColSpan: 12,
+        defaultConfig: {},
+    },
     {
         type: "workspace_brand",
         name: "Workspace Identity",
@@ -1457,6 +1470,8 @@ export function renderWidgetBody(
     onRequestAddApp?: () => void,
 ): ReactNode {
     switch (widget.widget_type) {
+        case "daily_briefing":
+            return <DailyBriefingWidget />;
         case "workspace_brand":
             return <WorkspaceBrandWidget widget={widget} />;
         case "flip_calendar":

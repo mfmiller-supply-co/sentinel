@@ -13,6 +13,7 @@ import {
     healthTone,
 } from "../components/ui";
 import { readFavorites } from "../navigation/registry";
+import { DailyBriefingWidget } from "../widgets/DailyBriefingWidget";
 
 export function OverviewPage() {
     const { data: resources = [] } = useQuery({ queryKey: ["resources"], queryFn: api.listResources });
@@ -88,6 +89,13 @@ export function OverviewPage() {
                     },
                 ]}
             />
+
+            <Section
+                title="Daily Home Briefing"
+                subtitle="Cross-subsystem rollup of security detections, saved bookmarks, device resilience, climate tips, and House maintenance"
+            >
+                <DailyBriefingWidget />
+            </Section>
 
             {issues.length > 0 && (
                 <Section
