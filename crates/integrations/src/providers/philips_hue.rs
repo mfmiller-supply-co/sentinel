@@ -630,7 +630,10 @@ impl IntegrationProvider for PhilipsHueProvider {
             let zigbee_status = owner_dev
                 .and_then(|id| device_zigbee_status.get(id))
                 .map(String::as_str);
-            let reachable = zigbee_status.is_none_or(|s| s == "connected");
+            // Hue CLIP v2 emits "connectivity_issue" for transient mesh retries and
+            // weak Zigbee hops even while bulbs are powered on and actively responding;
+            // only "disconnected" indicates a truly offline/unpowered light.
+            let reachable = zigbee_status != Some("disconnected");
             let health = if reachable {
                 ResourceHealth::Healthy
             } else {
@@ -876,11 +879,18 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                     patch.insert("color_mode".into(), json!("xy"));
                                                 }
                                                 if !patch.is_empty() {
+                                                    if rtype == "light" {
+                                                        patch.insert("reachable".into(), json!(true));
+                                                    }
                                                     let _ = tx.send(ProviderEvent {
                                                         external_resource_id: Some(format!("{rtype}:{rid}")),
                                                         event_type: "light.updated".into(),
                                                         state_patch: Some(Value::Object(patch)),
-                                                        health: None,
+                                                        health: if rtype == "light" {
+                                                            Some(ResourceHealth::Healthy)
+                                                        } else {
+                                                            None
+                                                        },
                                                         payload: item.clone(),
                                                     }).await;
                                                 }
@@ -943,7 +953,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                         .cloned()
                                                         .unwrap_or_default();
                                                 }
-                                                let reachable = status == "connected";
+                                                let reachable = status != "disconnected";
                                                 let health = if reachable {
                                                     ResourceHealth::Healthy
                                                 } else {
@@ -1111,6 +1121,9 @@ impl IntegrationProvider for PhilipsHueProvider {
             )));
         }
 
+        if rtype == "light" {
+            patch.insert("reachable".into(), json!(true));
+        }
         let patch_val = Value::Object(patch);
         Ok(ProviderCommandResult {
             confirmed: true,

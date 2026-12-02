@@ -571,7 +571,6 @@ export function LightsControlWidget() {
                                 <IosSwitch
                                     size="sm"
                                     checked={effectiveOn}
-                                    disabled={!reachable}
                                     ariaLabel={`Toggle ${item.name}`}
                                     onChange={(next) =>
                                         cmdMut.mutate({

@@ -181,7 +181,6 @@ function LampTile({
                     <IosSwitch
                         size="sm"
                         checked={effectiveOn}
-                        disabled={!reachable}
                         ariaLabel={`Toggle ${light.name}`}
                         onChange={(next) => {
                             setOptOn({ val: next, base: serverOn });
@@ -315,12 +314,10 @@ function RoomContainerCard({
         : ([250, 189, 47] as [number, number, number]);
     const [r, g, b] = rgb;
 
-    const litMemberCount = memberLights.filter(
-        (l) => isLightReachable(l) && asBool(asState(l).on) === true,
-    ).length;
+    const litMemberCount = memberLights.filter((l) => asBool(asState(l).on) === true).length;
     const offlineMemberCount = memberLights.filter((l) => !isLightReachable(l)).length;
-    const allMembersOffline = memberLights.length > 0 && offlineMemberCount === memberLights.length;
-    const effectiveRoomOn = isOn && !allMembersOffline;
+    const allMembersOffline = memberLights.length > 0 && offlineMemberCount === memberLights.length && !isOn;
+    const effectiveRoomOn = isOn;
     const glowOpacity = effectiveRoomOn ? Math.max(0.08, (brightness / 100) * 0.24) : 0;
 
     return (

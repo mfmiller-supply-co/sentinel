@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
     ChevronDown,
     ChevronRight,
@@ -19,7 +20,7 @@ import {
     WifiOff,
     Zap,
 } from "lucide-react";
-import { api, SentinelApiError, type Resource, type TrustState } from "../api/client";
+import { api, sentinelQueries, SentinelApiError, type Resource, type TrustState } from "../api/client";
 import { ClimateOrbDial } from "../components/ClimateOrbDial";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import {
@@ -691,6 +692,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         queryKey: ["resource", resourceId],
         queryFn: () => api.getResource(resourceId),
     });
+    const { data: allResources = [] } = useQuery(sentinelQueries.resources());
     const { data: liveStates = [] } = useQuery({ queryKey: ["live-state"], queryFn: api.listLiveState });
     const { data: events = [] } = useQuery({
         queryKey: ["events", resourceId],
@@ -708,11 +710,12 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         mutationFn: (payload: {
             command_name: string;
             input: Record<string, unknown>;
+            resource_id?: string;
             confirmation_token?: string;
         }) =>
             api.executeCommand({
                 command_name: payload.command_name,
-                resource_id: resourceId,
+                resource_id: payload.resource_id ?? resourceId,
                 input: payload.input,
                 confirmation_token: payload.confirmation_token,
             }),
@@ -813,6 +816,76 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
 
             {/* First-Class Tactile Controls for Lights, Plugs & Thermostats */}
             {isLightKind && <LightHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />}
+            {kind === "light_group" &&
+                (() => {
+                    const meta = (resource.metadata ?? {}) as Record<string, unknown>;
+                    const extIds = Array.isArray(meta.member_light_external_ids)
+                        ? (meta.member_light_external_ids as string[])
+                        : [];
+                    const members = allResources.filter(
+                        (r) =>
+                            ((r.kind as string) === "light" || (r.kind as string) === "floodlight") &&
+                            extIds.includes(r.external_id),
+                    );
+                    if (members.length === 0) return null;
+                    return (
+                        <Section title={`Lights in ${resource.name} (${members.length})`}>
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                                {members.map((m) => {
+                                    const mst = (
+                                        typeof m.state === "object" && m.state !== null ? m.state : {}
+                                    ) as Record<string, unknown>;
+                                    const mOn = asBool(mst.on) ?? false;
+                                    const mBri = Math.round(asNum(mst.brightness) ?? (mOn ? 100 : 0));
+                                    const mReachable = isLightReachable(m);
+                                    return (
+                                        <div
+                                            key={m.id}
+                                            className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-3.5 py-3"
+                                        >
+                                            <Link
+                                                to="/resources/$resourceId"
+                                                params={{ resourceId: m.id }}
+                                                className="group flex min-w-0 flex-1 items-center gap-2.5"
+                                            >
+                                                <Lamp
+                                                    className={`h-4.5 w-4.5 shrink-0 ${
+                                                        mOn
+                                                            ? "text-[var(--accent)]"
+                                                            : "text-[var(--text-muted)]"
+                                                    }`}
+                                                />
+                                                <div className="min-w-0">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                                            {m.name}
+                                                        </span>
+                                                        {!mReachable && <Badge tone="warn">No Power</Badge>}
+                                                    </div>
+                                                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                                                        {mOn ? `On · ${mBri}%` : "Off"}
+                                                    </div>
+                                                </div>
+                                            </Link>
+                                            <IosSwitch
+                                                size="sm"
+                                                checked={mOn}
+                                                ariaLabel={`Toggle ${m.name}`}
+                                                onChange={(next) =>
+                                                    execMutation.mutate({
+                                                        resource_id: m.id,
+                                                        command_name: "switch.set_state",
+                                                        input: { on: next },
+                                                    })
+                                                }
+                                            />
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </Section>
+                    );
+                })()}
             {isPlugKind && <PlugHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />}
             {isApplianceKind && (
                 <ApplianceHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />
