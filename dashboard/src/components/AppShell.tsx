@@ -438,23 +438,44 @@ export function AppShell({
                                 aria-label="Collapse sidebar"
                                 className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             >
-                                <PanelLeftClose className="h-4 w-4" />
+                                <PanelLeftClose
+                                    className={`h-4 w-4 ${isRightSidebar ? "-scale-x-100" : ""}`}
+                                />
                             </button>
                         )}
                     </div>
 
-                    {/* Sidebar Search Bar (command pill style) */}
-                    <div className={effectiveRail ? "px-2.5 pt-3.5" : "px-3.5 pt-3.5"}>
+                    {/* Top Utility Controls: Expand (when collapsed) & Search */}
+                    <div
+                        className={
+                            effectiveRail ? "flex flex-col items-center gap-2 px-2.5 pt-3" : "px-3.5 pt-3.5"
+                        }
+                    >
                         {effectiveRail ? (
-                            <button
-                                type="button"
-                                onClick={() => setPaletteOpen(true)}
-                                title="Search (⌘K)"
-                                aria-label="Search Sentinel"
-                                className="mx-auto flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
-                            >
-                                <Search className="h-4.5 w-4.5" />
-                            </button>
+                            <>
+                                {!kioskMode && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSidebarRail(false)}
+                                        title="Expand sidebar"
+                                        aria-label="Expand sidebar"
+                                        className="flex h-10 w-11 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                                    >
+                                        <PanelLeftOpen
+                                            className={`h-4.5 w-4.5 ${isRightSidebar ? "-scale-x-100" : ""}`}
+                                        />
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => setPaletteOpen(true)}
+                                    title="Search (⌘K)"
+                                    aria-label="Search Sentinel"
+                                    className="flex h-10 w-11 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                                >
+                                    <Search className="h-4.5 w-4.5" />
+                                </button>
+                            </>
                         ) : (
                             <button
                                 type="button"
@@ -668,24 +689,15 @@ export function AppShell({
                     >
                         {effectiveRail ? (
                             <>
-                                <button
-                                    type="button"
-                                    onClick={() => setGuestWifiOpen(true)}
-                                    title="Guest Wi-Fi QR Pass"
-                                    aria-label="Guest Wi-Fi QR Pass"
-                                    className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                                >
-                                    <QrCode className="h-4.5 w-4.5" />
-                                </button>
-                                {!kioskMode && (
+                                {canAccessSection("network") && (
                                     <button
                                         type="button"
-                                        onClick={() => setSidebarRail(false)}
-                                        title="Expand sidebar"
-                                        aria-label="Expand sidebar"
-                                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        onClick={() => setGuestWifiOpen(true)}
+                                        title="Guest Wi-Fi QR Pass"
+                                        aria-label="Guest Wi-Fi QR Pass"
+                                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
                                     >
-                                        <PanelLeftOpen className="h-4.5 w-4.5" />
+                                        <QrCode className="h-4.5 w-4.5" />
                                     </button>
                                 )}
                                 <button
@@ -705,12 +717,20 @@ export function AppShell({
                                         <Maximize2 className="h-4.5 w-4.5" />
                                     )}
                                 </button>
-                                <div
-                                    title={`Live sync: ${wsStatus.state}${wsStatus.lastPongMs !== null ? ` (${wsStatus.lastPongMs}ms)` : ""}`}
-                                    className="flex h-7 w-7 items-center justify-center"
+                                <button
+                                    type="button"
+                                    onClick={() => setProfileOpen(true)}
+                                    title={`${session.display_name || session.username} · Profile`}
+                                    aria-label="Open profile"
+                                    className="mt-1 flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl transition hover:bg-[var(--bg-hover)] active:scale-95"
                                 >
-                                    <StatusDot tone={wsTone} />
-                                </div>
+                                    <UserAvatar
+                                        username={session.username}
+                                        displayName={session.display_name}
+                                        avatarUrl={session.avatar_data_url}
+                                        size="sm"
+                                    />
+                                </button>
                             </>
                         ) : (
                             <>
