@@ -153,7 +153,7 @@ export function MaintenanceTaskCard({
 
     return (
         <div
-            className={`group relative flex flex-col justify-between gap-3 overflow-hidden rounded-xl border border-[var(--border-subtle)]/85 bg-[var(--bg-surface)]/80 p-3.5 pl-4 transition-colors hover:border-[var(--border-strong)] ${
+            className={`group relative flex min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-xl border border-[var(--border-subtle)]/85 bg-[var(--bg-surface)]/80 p-3.5 pl-4 transition-colors hover:border-[var(--border-strong)] ${
                 isPaused ? "opacity-75" : ""
             }`}
         >
@@ -343,50 +343,54 @@ export function UpcomingMaintenanceCard({
         ).length;
 
         return (
-            <div className="sentinel-surface-card rounded-2xl p-3.5 sm:px-4 sm:py-3">
+            <div className="sentinel-surface-card overflow-hidden rounded-2xl p-3.5 sm:px-4 sm:py-3">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <div className="flex min-w-0 items-center gap-2">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
                             <Wrench className="h-3.5 w-3.5" />
                         </span>
-                        <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-                            Upcoming Maintenance
+                        <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+                            Maintenance
                         </span>
                         {overdueCount > 0 ? (
-                            <Badge tone="err">{overdueCount} overdue</Badge>
+                            <Badge tone="err" className="shrink-0 whitespace-nowrap">
+                                {overdueCount} overdue
+                            </Badge>
                         ) : (
-                            <Badge tone="info">{compactSoon.length} due soon</Badge>
+                            <Badge tone="info" className="shrink-0 whitespace-nowrap">
+                                {compactSoon.length} due
+                            </Badge>
                         )}
                     </div>
                     <Link
                         to="/house"
-                        className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--accent)] hover:underline"
+                        className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[12px] font-medium text-[var(--accent)] hover:underline"
                     >
-                        Manage ({sortedActive.length})
+                        All ({sortedActive.length})
                         <ChevronRight className="h-3.5 w-3.5" />
                     </Link>
                 </div>
 
-                <div className="grid gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {preview.map((task) => {
                         const meta = dueMeta(task.next_due_at, task.status, nowMs);
                         const busy = completeMut.isPending && completeMut.variables?.id === task.id;
                         return (
                             <div
                                 key={task.id}
-                                className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/60 px-3 py-2.5"
+                                className="flex min-w-0 items-center justify-between gap-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/60 px-3 py-2.5"
                             >
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1">
                                     <Link
                                         to="/house/assets/$assetId"
                                         params={{ assetId: task.asset_id }}
-                                        className="block truncate text-[12.5px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+                                        className="block truncate text-[13px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                                     >
                                         {task.title}
                                     </Link>
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)]">
+                                    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
                                         <span
-                                            className={`font-mono font-semibold ${
+                                            className={`shrink-0 whitespace-nowrap font-mono font-semibold ${
                                                 meta.tone === "err"
                                                     ? "text-[var(--status-err)]"
                                                     : meta.tone === "warn"
@@ -396,9 +400,13 @@ export function UpcomingMaintenanceCard({
                                         >
                                             {meta.relative}
                                         </span>
-                                        {meta.dateLabel && <span>· {meta.dateLabel}</span>}
+                                        {meta.dateLabel && (
+                                            <span className="shrink-0 whitespace-nowrap">
+                                                · {meta.dateLabel}
+                                            </span>
+                                        )}
                                         {task.asset_name && (
-                                            <span className="truncate">· {task.asset_name}</span>
+                                            <span className="min-w-0 truncate">· {task.asset_name}</span>
                                         )}
                                     </div>
                                 </div>
@@ -407,7 +415,7 @@ export function UpcomingMaintenanceCard({
                                     disabled={busy}
                                     onClick={() => completeMut.mutate(task)}
                                     title="Mark done & schedule next cycle"
-                                    className="sentinel-btn inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--status-ok)]/50 hover:bg-[var(--status-ok-bg)] hover:text-[var(--status-ok)] disabled:opacity-50"
+                                    className="sentinel-btn inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--status-ok)]/50 hover:bg-[var(--status-ok-bg)] hover:text-[var(--status-ok)] disabled:opacity-50"
                                 >
                                     <Check className="h-3.5 w-3.5" />
                                     Done
