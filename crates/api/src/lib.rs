@@ -139,7 +139,25 @@ struct ClipCache {
 
 impl ClipCache {
     const TTL: Duration = Duration::from_secs(600);
-    const MAX_ENTRIES: usize = 12;
+    const MAX_ENTRIES: usize = 24;
+
+    /// Returns a cached MP4 clip covering `ts_ms` (along with its `start_ms`), if already decoded in RAM.
+    async fn find_covering(&self, id: ResourceId, ts_ms: i64) -> Option<(i64, axum::body::Bytes)> {
+        let map = self.entries.lock().await;
+        let now = Instant::now();
+        for ((res_id, start, end), entry) in map.iter() {
+            if *res_id == id
+                && ts_ms >= *start
+                && ts_ms <= *end
+                && now.saturating_duration_since(entry.touched) < Self::TTL
+                && let Some(Ok(bytes)) = entry.cell.get()
+                && !bytes.is_empty()
+            {
+                return Some((*start, bytes.clone()));
+            }
+        }
+        None
+    }
 
     async fn get_or_fetch<F, Fut>(
         &self,
@@ -195,6 +213,145 @@ impl ClipCache {
         }
         result
     }
+}
+
+/// In-memory single-flight LRU/TTL cache for extracted historical timeline JPEG frames.
+/// Keyed by `(resource_id, quantized_ts_ms)` so scrubbing back and forth across timelines
+/// hits RAM in milliseconds without repeatedly asking UniFi Protect to export segments.
+#[derive(Default)]
+struct SnapshotFrameCache {
+    entries: tokio::sync::Mutex<HashMap<(ResourceId, i64), ClipCacheEntry>>,
+}
+
+impl SnapshotFrameCache {
+    const TTL: Duration = Duration::from_secs(600);
+    const MAX_ENTRIES: usize = 160;
+
+    async fn get_or_fetch<F, Fut>(
+        &self,
+        key: (ResourceId, i64),
+        fetch: F,
+    ) -> Result<axum::body::Bytes, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+    {
+        let cell = {
+            let mut map = self.entries.lock().await;
+            let now = Instant::now();
+            map.retain(|_, v| now.saturating_duration_since(v.touched) < Self::TTL);
+            if let Some(existing) = map.get_mut(&key) {
+                existing.touched = now;
+                existing.cell.clone()
+            } else {
+                while map.len() >= Self::MAX_ENTRIES {
+                    if let Some(oldest_key) =
+                        map.iter().min_by_key(|(_, v)| v.touched).map(|(k, _)| *k)
+                    {
+                        map.remove(&oldest_key);
+                    } else {
+                        break;
+                    }
+                }
+                let cell = Arc::new(tokio::sync::OnceCell::new());
+                map.insert(
+                    key,
+                    ClipCacheEntry {
+                        cell: cell.clone(),
+                        touched: now,
+                    },
+                );
+                cell
+            }
+        };
+
+        let result = cell
+            .get_or_init(|| async move { fetch().await.map(axum::body::Bytes::from) })
+            .await
+            .clone();
+
+        if result.is_err() {
+            let mut map = self.entries.lock().await;
+            if let Some(cur) = map.get(&key)
+                && Arc::ptr_eq(&cur.cell, &cell)
+            {
+                map.remove(&key);
+            }
+        }
+        result
+    }
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn run_ffmpeg_jpeg_extract(
+    path: &std::path::Path,
+    seek_secs: Option<f64>,
+) -> Option<Vec<u8>> {
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if let Some(s) = seek_secs
+        && s > 0.05
+    {
+        cmd.args(["-ss", &format!("{s:.2}")]);
+    }
+    cmd.arg("-i")
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=960:-2",
+            "-q:v",
+            "4",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "pipe:1",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+
+    let output = tokio::time::timeout(Duration::from_secs(6), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if output.status.success()
+        && output.stdout.len() > 2
+        && output.stdout[0] == 0xFF
+        && output.stdout[1] == 0xD8
+    {
+        Some(output.stdout)
+    } else {
+        None
+    }
+}
+
+async fn extract_jpeg_frame_from_mp4(mp4: &[u8], seek_secs: f64) -> Result<Vec<u8>, String> {
+    if mp4.is_empty() {
+        return Err("empty_clip".into());
+    }
+    let tmp_path = std::env::temp_dir().join(format!("sentinel-snap-{}.mp4", uuid::Uuid::new_v4()));
+    tokio::fs::write(&tmp_path, mp4)
+        .await
+        .map_err(|e| format!("temp write failed: {e}"))?;
+    let _guard = TempFileGuard(tmp_path.clone());
+
+    if let Some(jpeg) = run_ffmpeg_jpeg_extract(&tmp_path, Some(seek_secs)).await {
+        return Ok(jpeg);
+    }
+    if let Some(jpeg) = run_ffmpeg_jpeg_extract(&tmp_path, None).await {
+        return Ok(jpeg);
+    }
+    Err("ffmpeg_frame_extract_failed".into())
 }
 
 #[derive(Embed)]
@@ -779,6 +936,7 @@ pub fn build_router_with_guest_info(
         );
     let camera_hub = Arc::new(CameraStreamHub::new());
     let clip_cache = Arc::new(ClipCache::default());
+    let snapshot_cache = Arc::new(SnapshotFrameCache::default());
     let login_limiter = Arc::new(LoginRateLimiter::default());
 
     // Always-warm primary camera fMP4 keeper: keeps up to 6 healthy cameras hot in RAM
@@ -875,6 +1033,7 @@ pub fn build_router_with_guest_info(
         .merge(guest_routes::guest_admin_router())
         .layer(Extension(camera_hub))
         .layer(Extension(clip_cache))
+        .layer(Extension(snapshot_cache))
         .layer(Extension(login_limiter))
         .layer(Extension(GuestListenerInfo {
             listen_addr: guest_listen_addr,
@@ -1814,17 +1973,66 @@ async fn get_resource_timeline(
 
 async fn get_resource_snapshot_at(
     State(state): State<ApiState>,
+    Extension(clip_cache): Extension<Arc<ClipCache>>,
+    Extension(snapshot_cache): Extension<Arc<SnapshotFrameCache>>,
     headers: HeaderMap,
     method: Method,
     Path(id): Path<ResourceId>,
     Query(q): Query<SnapshotAtQuery>,
 ) -> Result<Response, ApiError> {
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
-    let jpeg = state
-        .app
-        .fetch_resource_snapshot_at(&actor, id, q.ts)
+    let now_ms = Utc::now().timestamp_millis();
+
+    // Near-live timestamps (within 8s of now) use the fast live snapshot endpoint.
+    if q.ts >= now_ms - 8_000 {
+        let jpeg = state
+            .app
+            .fetch_resource_snapshot(&actor, id)
+            .await
+            .map_err(|e| ApiError::from_domain(e, corr))?;
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "private, max-age=2"),
+            ],
+            jpeg,
+        )
+            .into_response());
+    }
+
+    // UniFi Protect's `/cameras/{id}/snapshot?ts=...` ignores historical timestamps and returns
+    // the live image. Extract a true historical frame from recorded footage (reusing cached MP4s
+    // when available) and cache the decoded JPEG in 2-second buckets for instant scrubbing.
+    let bucket_ts = (q.ts / 2_000) * 2_000;
+    let app = state.app.clone();
+    let clip_cache_c = clip_cache.clone();
+    let actor_c = actor.clone();
+    let jpeg = snapshot_cache
+        .get_or_fetch((id, bucket_ts), || async move {
+            if let Some((clip_start, mp4)) = clip_cache_c.find_covering(id, bucket_ts).await {
+                let offset_secs = ((bucket_ts - clip_start).max(0) as f64) / 1000.0;
+                if let Ok(frame) = extract_jpeg_frame_from_mp4(&mp4, offset_secs).await {
+                    return Ok(frame);
+                }
+            }
+            let slice_start = bucket_ts - 1_500;
+            let slice_end = (bucket_ts + 2_500).min(Utc::now().timestamp_millis() - 500);
+            let mp4 = app
+                .export_camera_clip(&actor_c, id, slice_start, slice_end)
+                .await
+                .map_err(|e| format!("no_recording:{e}"))?;
+            extract_jpeg_frame_from_mp4(&mp4, 1.5).await
+        })
         .await
-        .map_err(|e| ApiError::from_domain(e, corr))?;
+        .map_err(|msg| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "no_recording_at_timestamp",
+                format!("No recorded frame available at requested timestamp ({msg})"),
+                corr,
+            )
+        })?;
+
     Ok((
         [
             (header::CONTENT_TYPE, "image/jpeg"),

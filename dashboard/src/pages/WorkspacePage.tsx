@@ -7,12 +7,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
     ArrowDown,
+    ArrowLeft,
+    ArrowRight,
     ArrowUp,
     Check,
     ChevronDown,
     ChevronRight,
     Columns,
     Copy,
+    EyeOff,
     Flame,
     GripVertical,
     Lightbulb,
@@ -46,10 +49,77 @@ import { RouteSkeleton } from "../components/StateScreens";
 import { WidgetSettingsModal } from "../components/WidgetSettingsModal";
 import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
 import { Badge, Button, ModalDialog } from "../components/ui";
-import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { toast } from "../store/toastStore";
 import { useTheme } from "../theme/useTheme";
+import { FlipCalendarWidget, HeroWeatherCard, WorkspaceBrandWidget } from "../widgets/HeroWidgets";
 import { WIDGET_CATALOG, getWidgetMeta, renderWidgetBody } from "../widgets/registry";
+
+const HERO_SECTION_ID = "__hero__";
+
+interface HeroWidgetItem {
+    widget: WidgetInstance;
+    hidden?: boolean;
+}
+
+function defaultHeroWidgets(): HeroWidgetItem[] {
+    return [
+        {
+            widget: {
+                id: "hero-workspace-brand",
+                widget_type: "workspace_brand",
+                schema_version: 1,
+                title: "Workspace Identity",
+                col_span: 4,
+                row_span: 1,
+                order: 0,
+                presentation: "medium",
+                config: {
+                    name: "",
+                    subtitle: "",
+                    show_greeting: true,
+                    icon_data_url: "",
+                    icon_style: "framed",
+                },
+            },
+        },
+        {
+            widget: {
+                id: "hero-flip-calendar",
+                widget_type: "flip_calendar",
+                schema_version: 1,
+                title: "Flip Calendar",
+                col_span: 4,
+                row_span: 1,
+                order: 1,
+                presentation: "medium",
+                config: {
+                    calendar_style: "crimson",
+                    show_time: false,
+                    show_week: true,
+                },
+            },
+        },
+        {
+            widget: {
+                id: "hero-weather",
+                widget_type: "weather",
+                schema_version: 1,
+                title: "Local Weather",
+                col_span: 4,
+                row_span: 1,
+                order: 2,
+                presentation: "medium",
+                config: {
+                    label: "Home",
+                    latitude: 40.7128,
+                    longitude: -74.006,
+                    unit: "F",
+                    show_details: true,
+                },
+            },
+        },
+    ];
+}
 
 const SPAN_CHOICES = [3, 4, 6, 8, 12];
 
@@ -249,10 +319,25 @@ export function WorkspacePage() {
     } | null>(null);
     const [sceneBusy, setSceneBusy] = useState<string | null>(null);
     const [nowDate, setNowDate] = useState(() => new Date());
-    const { data: weatherData, location: weatherLoc } = useLocalWeather();
     const { data: discoveredDevices = [] } = useQuery(sentinelQueries.discoveredDevices());
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
+    const { data: heroWidgetsPref } = useQuery({
+        queryKey: ["preference", "workspace_hero_widgets"],
+        queryFn: () => api.getPreference("workspace_hero_widgets"),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const saveHeroWidgetsMut = useMutation({
+        mutationFn: (nextMap: Record<string, HeroWidgetItem[]>) =>
+            api.putPreference("workspace_hero_widgets", { schema_version: 1, by_workspace: nextMap }),
+        onSuccess: (_data, nextMap) => {
+            queryClient.setQueryData(["preference", "workspace_hero_widgets"], {
+                schema_version: 1,
+                by_workspace: nextMap,
+            });
+        },
+    });
     const newLanDevices = discoveredDevices.filter(
         (d) => !d.already_configured && d.setup_flow !== "info_only",
     );
@@ -500,16 +585,47 @@ export function WorkspacePage() {
         month: "long",
         day: "numeric",
     });
-    const hasClockWidget = activeWorkspace.sections.some((sec) =>
-        sec.widgets.some((w) => w.widget_type === "clock"),
-    );
-    const hasWeatherWidget = activeWorkspace.sections.some((sec) =>
-        sec.widgets.some((w) => w.widget_type === "weather"),
-    );
     const showWorkspaceTabs = workspaces.length > 1 || editMode;
-    const weatherCond = describeWmoCode(weatherData?.current.weatherCode ?? 0);
-    const WeatherHeroIcon = weatherCond.Icon;
-    const todayForecast = weatherData?.daily[0];
+
+    const heroPrefMap: Record<string, HeroWidgetItem[]> =
+        heroWidgetsPref &&
+        typeof heroWidgetsPref === "object" &&
+        typeof (heroWidgetsPref as { by_workspace?: unknown }).by_workspace === "object" &&
+        (heroWidgetsPref as { by_workspace?: unknown }).by_workspace !== null
+            ? ((heroWidgetsPref as { by_workspace: Record<string, HeroWidgetItem[]> }).by_workspace ?? {})
+            : {};
+
+    const rawHeroItems = heroPrefMap[activeWorkspace.id];
+    const heroItems: HeroWidgetItem[] =
+        Array.isArray(rawHeroItems) && rawHeroItems.length > 0 ? rawHeroItems : defaultHeroWidgets();
+
+    const saveHeroItems = (nextItems: HeroWidgetItem[]) => {
+        const nextMap = { ...heroPrefMap, [activeWorkspace.id]: nextItems };
+        queryClient.setQueryData(["preference", "workspace_hero_widgets"], {
+            schema_version: 1,
+            by_workspace: nextMap,
+        });
+        saveHeroWidgetsMut.mutate(nextMap);
+    };
+
+    const moveHeroItem = (idx: number, delta: -1 | 1) => {
+        const target = idx + delta;
+        if (target < 0 || target >= heroItems.length) return;
+        const copy = [...heroItems];
+        const [moved] = copy.splice(idx, 1);
+        if (!moved) return;
+        copy.splice(target, 0, moved);
+        saveHeroItems(copy);
+    };
+
+    const toggleHeroItemHidden = (widgetId: string) => {
+        saveHeroItems(
+            heroItems.map((item) => (item.widget.id === widgetId ? { ...item, hidden: !item.hidden } : item)),
+        );
+    };
+
+    const visibleHeroItems = heroItems.filter((item) => !item.hidden);
+    const hiddenHeroItems = heroItems.filter((item) => item.hidden);
 
     // Compact live telemetry strip metrics
     const thermostats = resources.filter((r) => (r.kind as string) === "thermostat");
@@ -793,159 +909,241 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {/* Calm Architectural Header & Workspace Switcher (Tablet & Desktop) */}
-            <div className="hidden flex-wrap items-center justify-between gap-3 md:flex">
-                {showWorkspaceTabs ? (
-                    <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto py-0.5 [scrollbar-width:none]">
-                        {workspaces.map((ws) => {
-                            const active = ws.id === activeWorkspace.id;
-                            return (
-                                <button
-                                    key={ws.id}
-                                    type="button"
-                                    onClick={() => {
-                                        setDraftWorkspace(null);
-                                        void navigate({ to: "/", search: { ws: ws.slug } });
-                                    }}
-                                    className={`min-h-[42px] shrink-0 cursor-pointer rounded-xl border px-4 py-2 text-[14.5px] font-medium transition-colors ${
-                                        active
-                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {ws.name}
-                                </button>
-                            );
-                        })}
-                        <button
-                            type="button"
-                            onClick={() => setNewWsOpen(true)}
-                            title="Create workspace"
-                            aria-label="Create workspace"
-                            className="flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                        >
-                            <Plus className="h-4.5 w-4.5" />
-                        </button>
-                    </div>
-                ) : (
-                    <div className="flex min-w-0 flex-wrap items-center gap-4">
-                        <div className="min-w-0">
-                            <h2 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)] sm:text-[24px]">
-                                {hasClockWidget ? activeWorkspace.name : greeting}
-                            </h2>
-                            <p className="mt-0.5 text-[13.5px] text-[var(--text-muted)]">{dateLabel}</p>
-                        </div>
-
-                        {!hasWeatherWidget && weatherData && (
-                            <div className="flex items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3.5 py-2 shadow-[var(--shadow-sm)]">
-                                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                    <WeatherHeroIcon className="h-5 w-5" />
-                                </span>
-                                <div className="leading-tight">
-                                    <div className="flex items-baseline gap-1.5">
-                                        <span className="font-mono text-[17px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                            {weatherData.current.temperature}°{weatherLoc.unit}
-                                        </span>
-                                        <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
-                                            {weatherCond.label}
-                                        </span>
-                                    </div>
-                                    <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-                                        {weatherLoc.label}
-                                        {todayForecast
-                                            ? ` · H ${todayForecast.max}° L ${todayForecast.min}°`
-                                            : ""}
-                                    </div>
-                                </div>
-                            </div>
-                        )}
-
-                        {newLanDevices.length > 0 && (
+            {/* Calm Architectural Header: Workspace Tabs + Actions + Customizable Hero Widget Trio */}
+            <div className="hidden space-y-3 md:block">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    {showWorkspaceTabs ? (
+                        <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto py-0.5 [scrollbar-width:none]">
+                            {workspaces.map((ws) => {
+                                const active = ws.id === activeWorkspace.id;
+                                return (
+                                    <button
+                                        key={ws.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setDraftWorkspace(null);
+                                            void navigate({ to: "/", search: { ws: ws.slug } });
+                                        }}
+                                        className={`min-h-[40px] shrink-0 cursor-pointer rounded-xl border px-4 py-1.5 text-[14px] font-medium transition-colors ${
+                                            active
+                                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {ws.name}
+                                    </button>
+                                );
+                            })}
                             <button
                                 type="button"
-                                onClick={() => void navigate({ to: "/integrations" })}
-                                className="flex min-h-[42px] cursor-pointer items-center gap-2 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/45 px-3.5 py-2 text-left transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/70"
+                                onClick={() => setNewWsOpen(true)}
+                                title="Create workspace"
+                                aria-label="Create workspace"
+                                className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                             >
-                                <Radar className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                                <div className="leading-tight">
-                                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                        {newLanDevices.length} new{" "}
-                                        {newLanDevices.length === 1 ? "device" : "devices"} on LAN
-                                    </div>
-                                    <div className="text-[11px] text-[var(--text-secondary)]">
-                                        {newLanDevices
-                                            .slice(0, 2)
-                                            .map((d) => d.display_name)
-                                            .join(" · ")}{" "}
-                                        →
-                                    </div>
-                                </div>
+                                <Plus className="h-4.5 w-4.5" />
                             </button>
+                        </div>
+                    ) : (
+                        <div className="flex min-w-0 items-center gap-2">
+                            {newLanDevices.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => void navigate({ to: "/integrations" })}
+                                    className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)]/45 px-3.5 py-1.5 text-left transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/70"
+                                >
+                                    <Radar className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                    <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                        {newLanDevices.length} new{" "}
+                                        {newLanDevices.length === 1 ? "device" : "devices"} on LAN →
+                                    </span>
+                                </button>
+                            )}
+                        </div>
+                    )}
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {!editMode && (
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => {
+                                    setQuickAddError(null);
+                                    setQuickAddApp(createEmptyLauncherApp());
+                                }}
+                            >
+                                <Plus className="h-3.5 w-3.5" /> Add App
+                            </Button>
                         )}
+                        {editMode && (
+                            <>
+                                <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={undoStack.length === 0}
+                                    onClick={handleUndo}
+                                    title="Undo layout change"
+                                >
+                                    <Undo2 className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={redoStack.length === 0}
+                                    onClick={handleRedo}
+                                    title="Redo layout change"
+                                >
+                                    <Redo2 className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button size="sm" onClick={addSection}>
+                                    <Columns className="h-3.5 w-3.5" /> Add Section
+                                </Button>
+                                <Button size="sm" onClick={() => setSettingsOpen(true)}>
+                                    <Settings2 className="h-3.5 w-3.5" /> Workspace Settings
+                                </Button>
+                            </>
+                        )}
+                        <Button
+                            size="sm"
+                            variant={editMode ? "primary" : "secondary"}
+                            onClick={() => setEditMode((e) => !e)}
+                        >
+                            {editMode ? (
+                                <>
+                                    <Check className="h-3.5 w-3.5" />
+                                    <span>Done Editing</span>
+                                </>
+                            ) : (
+                                <>
+                                    <Pencil className="h-3.5 w-3.5" />
+                                    <span>Customize</span>
+                                </>
+                            )}
+                        </Button>
+                    </div>
+                </div>
+
+                {/* Customizable Top Hero Widget Row: Workspace Brand + Flip Calendar + Weather */}
+                {visibleHeroItems.length > 0 && (
+                    <div
+                        className={`grid gap-3 ${
+                            visibleHeroItems.length === 1
+                                ? "grid-cols-1"
+                                : visibleHeroItems.length === 2
+                                  ? "grid-cols-2"
+                                  : "grid-cols-3"
+                        }`}
+                    >
+                        {heroItems.map((item, idx) => {
+                            if (item.hidden) return null;
+                            const w = item.widget;
+                            return (
+                                <div
+                                    key={w.id}
+                                    className={`sentinel-surface-card group relative flex min-h-[82px] min-w-0 items-center overflow-hidden rounded-2xl px-4 py-3 transition ${
+                                        editMode
+                                            ? "border-[var(--accent)]/45 ring-1 ring-[var(--accent)]/25"
+                                            : "hover:border-[var(--border-strong)]"
+                                    }`}
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        {w.widget_type === "workspace_brand" ? (
+                                            <WorkspaceBrandWidget
+                                                widget={w}
+                                                fallbackName={activeWorkspace.name}
+                                                compact
+                                            />
+                                        ) : w.widget_type === "flip_calendar" ? (
+                                            <FlipCalendarWidget widget={w} compact />
+                                        ) : (
+                                            <HeroWeatherCard widget={w} />
+                                        )}
+                                    </div>
+
+                                    {editMode ? (
+                                        <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 p-0.5 shadow-sm backdrop-blur-md">
+                                            <button
+                                                type="button"
+                                                disabled={idx === 0}
+                                                onClick={() => moveHeroItem(idx, -1)}
+                                                title="Move left"
+                                                aria-label="Move hero widget left"
+                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                                            >
+                                                <ArrowLeft className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={idx === heroItems.length - 1}
+                                                onClick={() => moveHeroItem(idx, 1)}
+                                                title="Move right"
+                                                aria-label="Move hero widget right"
+                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                                            >
+                                                <ArrowRight className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setEditingWidget({
+                                                        sectionId: HERO_SECTION_ID,
+                                                        widget: w,
+                                                    })
+                                                }
+                                                title="Customize widget"
+                                                aria-label={`Customize ${w.title || w.widget_type}`}
+                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                            >
+                                                <SlidersHorizontal className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => toggleHeroItemHidden(w.id)}
+                                                title="Hide widget"
+                                                aria-label={`Hide ${w.title || w.widget_type}`}
+                                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)]"
+                                            >
+                                                <EyeOff className="h-3 w-3" />
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                setEditingWidget({
+                                                    sectionId: HERO_SECTION_ID,
+                                                    widget: w,
+                                                })
+                                            }
+                                            title="Customize widget"
+                                            aria-label={`Customize ${w.title || w.widget_type}`}
+                                            className="absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] group-hover:opacity-100"
+                                        >
+                                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                                        </button>
+                                    )}
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
 
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    {!editMode && (
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => {
-                                setQuickAddError(null);
-                                setQuickAddApp(createEmptyLauncherApp());
-                            }}
-                        >
-                            <Plus className="h-3.5 w-3.5" /> Add App
-                        </Button>
-                    )}
-                    {editMode && (
-                        <>
-                            <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={undoStack.length === 0}
-                                onClick={handleUndo}
-                                title="Undo layout change"
+                {editMode && hiddenHeroItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+                        <span>Hidden header widgets:</span>
+                        {hiddenHeroItems.map((item) => (
+                            <button
+                                key={item.widget.id}
+                                type="button"
+                                onClick={() => toggleHeroItemHidden(item.widget.id)}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                             >
-                                <Undo2 className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={redoStack.length === 0}
-                                onClick={handleRedo}
-                                title="Redo layout change"
-                            >
-                                <Redo2 className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button size="sm" onClick={addSection}>
-                                <Columns className="h-3.5 w-3.5" /> Add Section
-                            </Button>
-                            <Button size="sm" onClick={() => setSettingsOpen(true)}>
-                                <Settings2 className="h-3.5 w-3.5" /> Workspace Settings
-                            </Button>
-                        </>
-                    )}
-                    <Button
-                        size="sm"
-                        variant={editMode ? "primary" : "secondary"}
-                        onClick={() => setEditMode((e) => !e)}
-                    >
-                        {editMode ? (
-                            <>
-                                <Check className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">Done Editing</span>
-                                <span className="sm:hidden">Done</span>
-                            </>
-                        ) : (
-                            <>
-                                <Pencil className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">Customize</span>
-                                <span className="sm:hidden">Edit</span>
-                            </>
-                        )}
-                    </Button>
-                </div>
+                                <Plus className="h-3 w-3" />
+                                {item.widget.title || getWidgetMeta(item.widget.widget_type).name}
+                            </button>
+                        ))}
+                    </div>
+                )}
             </div>
 
             {/* Live Household Telemetry Strip + 1-Tap Whole-Home Modes */}
@@ -1544,17 +1742,27 @@ export function WorkspacePage() {
                     widget={editingWidget.widget}
                     onClose={() => setEditingWidget(null)}
                     onSave={(updated) => {
-                        commitWorkspace({
-                            ...activeWorkspace,
-                            sections: activeWorkspace.sections.map((s) =>
-                                s.id === editingWidget.sectionId
-                                    ? {
-                                          ...s,
-                                          widgets: s.widgets.map((w) => (w.id === updated.id ? updated : w)),
-                                      }
-                                    : s,
-                            ),
-                        });
+                        if (editingWidget.sectionId === HERO_SECTION_ID) {
+                            saveHeroItems(
+                                heroItems.map((item) =>
+                                    item.widget.id === updated.id ? { ...item, widget: updated } : item,
+                                ),
+                            );
+                        } else {
+                            commitWorkspace({
+                                ...activeWorkspace,
+                                sections: activeWorkspace.sections.map((s) =>
+                                    s.id === editingWidget.sectionId
+                                        ? {
+                                              ...s,
+                                              widgets: s.widgets.map((w) =>
+                                                  w.id === updated.id ? updated : w,
+                                              ),
+                                          }
+                                        : s,
+                                ),
+                            });
+                        }
                         setEditingWidget(null);
                         toast.ok(`Updated "${updated.title || getWidgetMeta(updated.widget_type).name}"`);
                     }}

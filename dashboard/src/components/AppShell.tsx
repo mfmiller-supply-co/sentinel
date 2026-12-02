@@ -1039,9 +1039,14 @@ export function AppShell({
                 </header>
 
                 {/* Weather Popover */}
-                {weatherOpen && <WeatherPillPopover onClose={() => setWeatherOpen(false)} />}
+                {weatherOpen && (
+                    <WeatherPillPopover
+                        onClose={() => setWeatherOpen(false)}
+                        centeredDesktop={!showTopNavBar && headerStyle !== "minimal"}
+                    />
+                )}
 
-                {/* Shared Theme Switcher Popover (anchored top-right for both mobile & desktop pill) */}
+                {/* Shared Theme Switcher Popover (anchored under centered pill on desktop, top-right on mobile/topbar) */}
                 {themeMenuOpen && (
                     <>
                         <div
@@ -1049,7 +1054,13 @@ export function AppShell({
                             onClick={() => setThemeMenuOpen(false)}
                             aria-hidden="true"
                         />
-                        <div className="sentinel-modal-in sentinel-elevated-panel fixed top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] right-4 z-[86] w-[min(304px,calc(100vw-24px))] overflow-hidden rounded-2xl p-2 md:right-8">
+                        <div
+                            className={`sentinel-modal-in sentinel-elevated-panel fixed top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] right-4 z-[86] w-[min(304px,calc(100vw-24px))] overflow-hidden rounded-2xl p-2 ${
+                                !showTopNavBar && headerStyle !== "minimal"
+                                    ? "md:absolute md:top-[4.25rem] md:right-auto md:left-1/2 md:-translate-x-1/2"
+                                    : "md:right-8"
+                            }`}
+                        >
                             <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                 Layout Skins
                             </div>
@@ -1182,9 +1193,9 @@ export function AppShell({
                         showDesktopDock ? "md:pb-24" : "md:pb-8"
                     }`}
                 >
-                    {/* Truly Floating Glass Command Pill (shown when no full horizontal topbar replaces it) */}
+                    {/* Truly Floating Glass Command Pill (centered Dynamic Island style in main content area) */}
                     {!showTopNavBar && headerStyle !== "minimal" && (
-                        <div className="pointer-events-none sticky top-0 z-30 mb-3.5 hidden justify-end md:flex">
+                        <div className="pointer-events-none sticky top-0 z-30 mb-3.5 hidden justify-center md:flex">
                             <div className="sentinel-glass-bar pointer-events-auto relative flex items-center gap-1.5 rounded-full py-1.5 pr-2 pl-4">
                                 <div
                                     title={`Live sync: ${wsStatus.state}${wsStatus.lastPongMs !== null ? ` (${wsStatus.lastPongMs}ms)` : ""}`}

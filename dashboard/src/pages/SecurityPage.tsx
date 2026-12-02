@@ -396,6 +396,10 @@ function CameraFullscreenPlayer({
     const [timelineFilter, setTimelineFilter] = useState<
         "all" | "person" | "package" | "vehicle" | "animal" | "ring"
     >("all");
+    const [hoveredTimelineEvent, setHoveredTimelineEvent] = useState<{
+        event: CameraTimelineEvent;
+        leftPct: number;
+    } | null>(null);
     const clipVideoRef = useRef<HTMLVideoElement | null>(null);
 
     const trackRef = useRef<HTMLDivElement>(null);
@@ -1551,7 +1555,6 @@ function CameraFullscreenPlayer({
                     {/* Touch-friendly Interactive Scrubber Rail */}
                     <div className="space-y-1">
                         <div
-                            ref={trackRef}
                             role="slider"
                             tabIndex={0}
                             aria-label="Scrub camera timeline"
@@ -1560,60 +1563,160 @@ function CameraFullscreenPlayer({
                             aria-valuenow={scrubTs}
                             onPointerDown={(e) => {
                                 e.currentTarget.setPointerCapture(e.pointerId);
+                                setHoveredTimelineEvent(null);
                                 handleScrubStart(e.clientX);
                             }}
                             onPointerMove={(e) => handleScrubMove(e.clientX)}
                             onPointerUp={(e) => handleScrubEnd(e.clientX)}
                             onPointerCancel={(e) => handleScrubEnd(e.clientX)}
+                            onMouseLeave={() => setHoveredTimelineEvent(null)}
                             className="relative flex h-12 cursor-ew-resize touch-none items-center rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)] px-2"
                         >
-                            {isScrubbing && (
-                                <div
-                                    style={{
-                                        left: `${Math.min(86, Math.max(14, scrubRatio * 100))}%`,
-                                    }}
-                                    className="sentinel-glass-bar pointer-events-none absolute -top-9 -translate-x-1/2 rounded-full px-2.5 py-1 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)] shadow-md"
-                                >
-                                    {formatClock(scrubTs)}
-                                </div>
-                            )}
-                            <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                                {timelineEvents.map((ev) => {
+                            <div ref={trackRef} className="relative flex h-full w-full items-center">
+                                {!isScrubbing &&
+                                    hoveredTimelineEvent &&
+                                    (() => {
+                                        const hev = hoveredTimelineEvent.event;
+                                        const happ = eventAppearance(hev);
+                                        const durSecs =
+                                            hev.end_ms && hev.end_ms > hev.start_ms
+                                                ? Math.max(1, Math.round((hev.end_ms - hev.start_ms) / 1000))
+                                                : null;
+                                        const durText =
+                                            durSecs !== null
+                                                ? durSecs < 60
+                                                    ? `${durSecs}s`
+                                                    : `${Math.floor(durSecs / 60)}m ${durSecs % 60}s`
+                                                : null;
+                                        return (
+                                            <div
+                                                key={hev.id}
+                                                style={{
+                                                    left: `${Math.min(86, Math.max(14, hoveredTimelineEvent.leftPct))}%`,
+                                                }}
+                                                className="pointer-events-none absolute bottom-full z-40 mb-2.5 w-56 -translate-x-1/2 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/96 shadow-2xl backdrop-blur-xl"
+                                            >
+                                                <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-terminal)]">
+                                                    {hev.has_thumbnail ? (
+                                                        <img
+                                                            src={`/api/v1/resources/${encodeURIComponent(cam.id)}/events/${encodeURIComponent(hev.id)}/thumbnail`}
+                                                            alt={`${happ.label} at ${formatClock(hev.start_ms)}`}
+                                                            className="h-full w-full object-cover"
+                                                        />
+                                                    ) : (
+                                                        <div className="flex h-full w-full items-center justify-center bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                                                            <EventIcon kind={happ.icon} />
+                                                        </div>
+                                                    )}
+                                                    <span
+                                                        style={{ backgroundColor: happ.color }}
+                                                        className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-fg)] shadow-sm"
+                                                    >
+                                                        <EventIcon kind={happ.icon} />
+                                                        <span>{happ.label}</span>
+                                                    </span>
+                                                    {durText && (
+                                                        <span className="absolute right-2 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm">
+                                                            {durText}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="space-y-1 px-2.5 py-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                                            {happ.label}
+                                                        </span>
+                                                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-secondary)]">
+                                                            {formatClock(hev.start_ms)}
+                                                        </span>
+                                                    </div>
+                                                    <div className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--accent)]">
+                                                        <Play className="h-2.5 w-2.5 fill-current" />
+                                                        Click to play from start
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
+
+                                {isScrubbing && (
+                                    <div
+                                        style={{
+                                            left: `${Math.min(86, Math.max(14, scrubRatio * 100))}%`,
+                                        }}
+                                        className="sentinel-glass-bar pointer-events-none absolute -top-9 z-30 -translate-x-1/2 rounded-full px-2.5 py-1 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)] shadow-md"
+                                    >
+                                        {formatClock(scrubTs)}
+                                    </div>
+                                )}
+
+                                <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]" />
+
+                                {filteredTimelineEvents.map((ev) => {
                                     const leftPct =
                                         ((Math.max(windowStart, ev.start_ms) - windowStart) /
                                             Math.max(1, windowEnd - windowStart)) *
                                         100;
                                     const endPos = ev.end_ms ?? ev.start_ms + 15_000;
                                     const widthPct = Math.max(
-                                        1,
+                                        0.8,
                                         ((Math.min(windowEnd, endPos) - Math.max(windowStart, ev.start_ms)) /
                                             Math.max(1, windowEnd - windowStart)) *
                                             100,
                                     );
                                     const app = eventAppearance(ev);
+                                    const isHovered = hoveredTimelineEvent?.event.id === ev.id;
                                     return (
-                                        <span
+                                        <button
                                             key={ev.id}
+                                            type="button"
+                                            aria-label={`${app.label} at ${formatClock(ev.start_ms)}`}
                                             style={{
                                                 left: `${leftPct}%`,
                                                 width: `${widthPct}%`,
-                                                backgroundColor: app.color,
+                                                minWidth: "12px",
                                             }}
-                                            className="absolute top-0 bottom-0 rounded-full opacity-95"
-                                        />
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            onMouseEnter={() =>
+                                                setHoveredTimelineEvent({ event: ev, leftPct })
+                                            }
+                                            onFocus={() => setHoveredTimelineEvent({ event: ev, leftPct })}
+                                            onBlur={() => setHoveredTimelineEvent(null)}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                setHoveredTimelineEvent(null);
+                                                playAroundTimestamp(
+                                                    ev.start_ms,
+                                                    `${app.label} • ${formatClock(ev.start_ms)}`,
+                                                    ev.id,
+                                                    ev.end_ms ?? null,
+                                                );
+                                            }}
+                                            className="group/tick absolute top-1/2 z-10 flex h-8 -translate-y-1/2 -translate-x-1 cursor-pointer items-center px-1 focus:outline-none"
+                                        >
+                                            <span
+                                                style={{ backgroundColor: app.color }}
+                                                className={`block w-full min-w-[4px] rounded-full transition-all duration-150 ${
+                                                    isHovered
+                                                        ? "h-4.5 scale-y-110 ring-2 ring-white/80 shadow-md"
+                                                        : "h-2.5 opacity-95 group-hover/tick:h-4"
+                                                }`}
+                                            />
+                                        </button>
                                     );
                                 })}
-                            </div>
-                            <div
-                                style={{ left: `calc(${scrubRatio * 100}% - 10px)` }}
-                                className="pointer-events-none absolute top-1/2 flex h-9 w-5 -translate-y-1/2 items-center justify-center"
-                            >
-                                <span className="h-9 w-1 rounded-full bg-[var(--accent)] shadow-[0_0_10px_var(--accent)]" />
+
+                                <div
+                                    style={{ left: `calc(${scrubRatio * 100}% - 10px)` }}
+                                    className="pointer-events-none absolute top-1/2 z-20 flex h-9 w-5 -translate-y-1/2 items-center justify-center"
+                                >
+                                    <span className="h-9 w-1 rounded-full bg-[var(--accent)] shadow-[0_0_10px_var(--accent)]" />
+                                </div>
                             </div>
                         </div>
                         <div className="flex justify-between font-mono text-[11px] text-[var(--text-muted)]">
                             <span>{formatShortTime(windowStart)}</span>
-                            <span>Drag to scrub • Tap clips below</span>
+                            <span>Hover ticks to preview • Click to play</span>
                             <span>Now</span>
                         </div>
                     </div>

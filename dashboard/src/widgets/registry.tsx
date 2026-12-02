@@ -6,6 +6,7 @@ import {
     AppWindow,
     ArrowUpRight,
     Bookmark,
+    Calendar,
     Camera,
     Clock,
     CloudSun,
@@ -23,6 +24,7 @@ import {
     Search,
     Server,
     Settings2,
+    Shield,
     Star,
     Terminal,
     Thermometer,
@@ -32,6 +34,7 @@ import {
     type LucideIcon,
 } from "lucide-react";
 import { api, sentinelQueries, type LauncherApp, type WidgetInstance } from "../api/client";
+import { FlipCalendarWidget, WorkspaceBrandWidget } from "./HeroWidgets";
 import {
     AppliancesStatusWidget,
     ClimateControlWidget,
@@ -64,6 +67,36 @@ export interface WidgetMeta {
 }
 
 export const WIDGET_CATALOG: WidgetMeta[] = [
+    {
+        type: "workspace_brand",
+        name: "Workspace Identity",
+        category: "Launcher",
+        description:
+            "Customizable workspace card with optional uploaded icon and dynamic greeting or tagline",
+        icon: Shield,
+        defaultColSpan: 4,
+        minColSpan: 3,
+        maxColSpan: 12,
+        defaultConfig: {
+            name: "",
+            subtitle: "",
+            show_greeting: true,
+            icon_data_url: "",
+            icon_style: "framed",
+        },
+    },
+    {
+        type: "flip_calendar",
+        name: "Flip Calendar",
+        category: "Utilities",
+        description:
+            "Mechanical split-flap calendar card with month banner, day leaf, weekday, and week number",
+        icon: Calendar,
+        defaultColSpan: 4,
+        minColSpan: 3,
+        maxColSpan: 6,
+        defaultConfig: { calendar_style: "crimson", show_time: false, show_week: true },
+    },
     {
         type: "search_bar",
         name: "Quick Search & Web Launcher",
@@ -1424,6 +1457,10 @@ export function renderWidgetBody(
     onRequestAddApp?: () => void,
 ): ReactNode {
     switch (widget.widget_type) {
+        case "workspace_brand":
+            return <WorkspaceBrandWidget widget={widget} />;
+        case "flip_calendar":
+            return <FlipCalendarWidget widget={widget} />;
         case "house_overview":
             return <HouseOverviewWidget />;
         case "climate_control":

@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, MapPin, Search } from "lucide-react";
+import { Loader2, MapPin, Search, Trash2, Upload } from "lucide-react";
 import { sentinelQueries, type WidgetInstance } from "../api/client";
+import { SentinelLogo } from "./SentinelLogo";
+import { resizeWorkspaceIconToDataUrl } from "../widgets/HeroWidgets";
 import { getWidgetMeta } from "../widgets/registry";
 import { Button, ModalDialog } from "./ui";
 
@@ -52,6 +54,27 @@ export function WidgetSettingsModal({
     const [cityQuery, setCityQuery] = useState("");
     const [cityResults, setCityResults] = useState<GeoResult[]>([]);
     const [cityBusy, setCityBusy] = useState(false);
+
+    // Icon upload for Workspace Identity widget
+    const iconInputRef = useRef<HTMLInputElement>(null);
+    const [iconError, setIconError] = useState<string | null>(null);
+
+    const handleIconUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = "";
+        if (!file) return;
+        if (!file.type.startsWith("image/")) {
+            setIconError("Please select an image file (PNG, JPEG, WebP, or SVG).");
+            return;
+        }
+        setIconError(null);
+        try {
+            const dataUrl = await resizeWorkspaceIconToDataUrl(file);
+            patchConfig({ icon_data_url: dataUrl });
+        } catch (err) {
+            setIconError(err instanceof Error ? err.message : "Could not process icon image");
+        }
+    };
 
     const { data: feeds = [] } = useQuery({
         ...sentinelQueries.feeds(),
@@ -164,6 +187,178 @@ export function WidgetSettingsModal({
                         </div>
                     </div>
                 </div>
+
+                {/* Workspace Identity Settings */}
+                {widget.widget_type === "workspace_brand" && (
+                    <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3.5">
+                        <div className="font-semibold text-[var(--text-primary)]">
+                            Workspace Branding &amp; Icon
+                        </div>
+                        <div className="flex items-center gap-3.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] p-3">
+                            <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                                {typeof config.icon_data_url === "string" &&
+                                config.icon_data_url.startsWith("data:image/") ? (
+                                    <img
+                                        src={config.icon_data_url}
+                                        alt="Workspace icon preview"
+                                        className="h-full w-full object-cover"
+                                    />
+                                ) : (
+                                    <SentinelLogo size={32} />
+                                )}
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                                    Custom Icon (optional)
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                    Defaults to the Sentinel emblem. Upload a square photo or house crest.
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="secondary"
+                                        onClick={() => iconInputRef.current?.click()}
+                                    >
+                                        <Upload className="h-3.5 w-3.5" />
+                                        {config.icon_data_url ? "Replace Icon" : "Upload Icon"}
+                                    </Button>
+                                    {Boolean(config.icon_data_url) && (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            onClick={() => patchConfig({ icon_data_url: "" })}
+                                        >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                            Use Sentinel Default
+                                        </Button>
+                                    )}
+                                </div>
+                                {iconError && (
+                                    <div className="text-[11px] text-[var(--status-err)]">{iconError}</div>
+                                )}
+                            </div>
+                            <input
+                                ref={iconInputRef}
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => void handleIconUpload(e)}
+                                className="hidden"
+                            />
+                        </div>
+
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="block">
+                                <span className="mb-1 block text-[var(--text-muted)]">
+                                    Display Name (blank = workspace name)
+                                </span>
+                                <input
+                                    value={String(config.name ?? "")}
+                                    onChange={(e) => patchConfig({ name: e.target.value })}
+                                    placeholder="e.g. Home Command"
+                                    className="h-9 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+                                />
+                            </label>
+                            <label className="block">
+                                <span className="mb-1 block text-[var(--text-muted)]">
+                                    Custom Tagline (blank = greeting)
+                                </span>
+                                <input
+                                    value={String(config.subtitle ?? "")}
+                                    onChange={(e) => patchConfig({ subtitle: e.target.value })}
+                                    placeholder="e.g. Good afternoon"
+                                    className="h-9 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+                                />
+                            </label>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                <input
+                                    type="checkbox"
+                                    checked={config.show_greeting !== false}
+                                    onChange={(e) => patchConfig({ show_greeting: e.target.checked })}
+                                />
+                                Show time-of-day greeting when tagline is empty
+                            </label>
+                            <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                                {(
+                                    [
+                                        { id: "framed", label: "Framed" },
+                                        { id: "plain", label: "Plain" },
+                                    ] as const
+                                ).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => patchConfig({ icon_style: opt.id })}
+                                        className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium ${
+                                            (config.icon_style ?? "framed") === opt.id
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "text-[var(--text-muted)]"
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* Flip Calendar Settings */}
+                {widget.widget_type === "flip_calendar" && (
+                    <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3.5">
+                        <div className="font-semibold text-[var(--text-primary)]">
+                            Flip Calendar Appearance
+                        </div>
+                        <div>
+                            <span className="mb-1.5 block text-[var(--text-muted)]">Top Banner Style</span>
+                            <div className="grid grid-cols-3 gap-1.5">
+                                {(
+                                    [
+                                        { id: "crimson", label: "Classic Crimson" },
+                                        { id: "accent", label: "Theme Accent" },
+                                        { id: "graphite", label: "Graphite" },
+                                    ] as const
+                                ).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => patchConfig({ calendar_style: opt.id })}
+                                        className={`h-9 cursor-pointer rounded-[var(--radius-sm)] border text-xs font-medium transition-colors ${
+                                            (config.calendar_style ?? "crimson") === opt.id
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="flex flex-wrap gap-4 pt-0.5">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                <input
+                                    type="checkbox"
+                                    checked={config.show_week !== false}
+                                    onChange={(e) => patchConfig({ show_week: e.target.checked })}
+                                />
+                                Show week number
+                            </label>
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(config.show_time)}
+                                    onChange={(e) => patchConfig({ show_time: e.target.checked })}
+                                />
+                                Show live time
+                            </label>
+                        </div>
+                    </div>
+                )}
 
                 {/* Weather Widget Settings */}
                 {widget.widget_type === "weather" && (

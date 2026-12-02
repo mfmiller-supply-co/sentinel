@@ -635,7 +635,7 @@ export function LightsPage() {
 
     const setAllLights = async (on: boolean) => {
         setMasterBusy(true);
-        const targets = rooms.length > 0 ? rooms : lights;
+        const targets = rooms.length > 0 ? [...rooms, ...unassignedLights] : lights;
         await Promise.allSettled(
             targets.map((r) =>
                 api.executeCommand({
