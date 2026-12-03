@@ -1,17 +1,27 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Home, Trash2 } from "lucide-react";
-import QRCode from "qrcode";
-import { api } from "../api/client";
+import { Link } from "@tanstack/react-router";
 import {
-    Badge,
-    Button,
-    EmptyState,
-    MetricStrip,
-    PageHeader,
-    Section,
-    formatAppleHomeMode,
-} from "../components/ui";
+    Bell,
+    Camera,
+    Check,
+    ChevronDown,
+    Copy,
+    Cpu,
+    Home,
+    Lightbulb,
+    PlugZap,
+    Radio,
+    Search,
+    ShieldCheck,
+    Smartphone,
+    Thermometer,
+    Trash2,
+} from "lucide-react";
+import QRCode from "qrcode";
+import { api, type Resource } from "../api/client";
+import { Badge, Button, EmptyState, IosSwitch, PageHeader, SegmentedControl } from "../components/ui";
+import { toast } from "../store/toastStore";
 
 function HomeKitQrCode({ value }: { value: string }) {
     const qr = useMemo(() => {
@@ -32,7 +42,7 @@ function HomeKitQrCode({ value }: { value: string }) {
     return (
         <svg
             viewBox={`-3 -3 ${qr.size + 6} ${qr.size + 6}`}
-            className="mx-auto h-44 w-44"
+            className="mx-auto h-40 w-40"
             role="img"
             aria-label={`Apple HomeKit pairing QR code ${value}`}
         >
@@ -40,6 +50,54 @@ function HomeKitQrCode({ value }: { value: string }) {
             <path d={qr.path} fill="#000000" />
         </svg>
     );
+}
+
+function deviceKindIcon(kind: string) {
+    switch (kind) {
+        case "camera":
+            return Camera;
+        case "doorbell":
+            return Bell;
+        case "light":
+        case "light_group":
+        case "floodlight":
+            return Lightbulb;
+        case "thermostat":
+            return Thermometer;
+        case "outlet":
+        case "switch":
+            return PlugZap;
+        default:
+            return Radio;
+    }
+}
+
+function friendlyKindLabel(kind: string): string {
+    switch (kind) {
+        case "camera":
+            return "Camera";
+        case "doorbell":
+            return "Doorbell";
+        case "floodlight":
+            return "Floodlight";
+        case "light":
+            return "Light";
+        case "light_group":
+            return "Room";
+        case "thermostat":
+            return "Thermostat";
+        case "outlet":
+            return "Smart Outlet";
+        case "sensor":
+            return "Sensor";
+        default:
+            return kind.replaceAll("_", " ");
+    }
+}
+
+function shortControllerId(id: string): string {
+    if (id.length <= 16) return id;
+    return `${id.slice(0, 8)}…${id.slice(-6)}`;
 }
 
 export function HomeKitPage() {
@@ -55,205 +113,446 @@ export function HomeKitPage() {
     });
     const { data: resources = [] } = useQuery({ queryKey: ["resources"], queryFn: api.listResources });
 
+    const [tab, setTab] = useState<"bridgeable" | "published" | "native">("bridgeable");
+    const [query, setQuery] = useState("");
+    const [copiedCode, setCopiedCode] = useState(false);
+    const [showTechDetails, setShowTechDetails] = useState(false);
+    const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
+
     const publishMut = useMutation({
-        mutationFn: (v: { resource_id: string; published: boolean }) =>
+        mutationFn: (v: { resource: Resource; published: boolean }) =>
             api.executeCommand({
                 command_name: "homekit.publish_resource",
-                resource_id: v.resource_id,
+                resource_id: v.resource.id,
                 input: { published: v.published },
             }),
-        onSuccess: () => {
+        onMutate: ({ resource }) => {
+            setPendingIds((prev) => {
+                const next = new Set(prev);
+                next.add(resource.id);
+                return next;
+            });
+        },
+        onSuccess: (_data, vars) => {
+            toast.ok(
+                vars.published
+                    ? `Added "${vars.resource.name}" to Apple Home`
+                    : `Removed "${vars.resource.name}" from Apple Home`,
+            );
             void qc.invalidateQueries({ queryKey: ["homekit-status"] });
             void qc.invalidateQueries({ queryKey: ["homekit-published"] });
             void qc.invalidateQueries({ queryKey: ["resources"] });
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Failed to update Apple Home bridge");
+        },
+        onSettled: (_data, _err, vars) => {
+            setPendingIds((prev) => {
+                const next = new Set(prev);
+                next.delete(vars.resource.id);
+                return next;
+            });
         },
     });
 
     const unpairMut = useMutation({
         mutationFn: api.removeHomekitPairing,
         onSuccess: () => {
+            toast.ok("Removed paired Apple Home controller");
             void qc.invalidateQueries({ queryKey: ["homekit-status"] });
             void qc.invalidateQueries({ queryKey: ["homekit-pairings"] });
         },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Failed to remove pairing");
+        },
     });
 
-    const pubMap = new Map(published.map((p) => [p.resource_id, p]));
-    const bridgeCandidates = resources.filter((r) => r.apple_home_mode !== "not_applicable");
+    const pubMap = useMemo(() => new Map(published.map((p) => [p.resource_id, p])), [published]);
+
+    const { bridgeable, publishedDevices, nativeDevices } = useMemo(() => {
+        const candidates = resources.filter((r) => r.apple_home_mode !== "not_applicable");
+        const br: Resource[] = [];
+        const pub: Resource[] = [];
+        const nat: Resource[] = [];
+        for (const r of candidates) {
+            if (r.apple_home_mode === "native_direct") {
+                nat.push(r);
+            } else {
+                br.push(r);
+                if (pubMap.get(r.id)?.published) {
+                    pub.push(r);
+                }
+            }
+        }
+        const byName = (a: Resource, b: Resource) => a.name.localeCompare(b.name);
+        br.sort((a, b) => {
+            const aPub = pubMap.get(a.id)?.published ? 0 : 1;
+            const bPub = pubMap.get(b.id)?.published ? 0 : 1;
+            return aPub !== bPub ? aPub - bPub : byName(a, b);
+        });
+        pub.sort(byName);
+        nat.sort(byName);
+        return { bridgeable: br, publishedDevices: pub, nativeDevices: nat };
+    }, [pubMap, resources]);
+
+    const activeList =
+        tab === "bridgeable" ? bridgeable : tab === "published" ? publishedDevices : nativeDevices;
+
+    const filteredList = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        if (!q) return activeList;
+        return activeList.filter(
+            (r) =>
+                r.name.toLowerCase().includes(q) ||
+                (r.model ?? "").toLowerCase().includes(q) ||
+                friendlyKindLabel(r.kind).toLowerCase().includes(q),
+        );
+    }, [activeList, query]);
+
+    const copySetupCode = async () => {
+        if (!status?.setup_code) return;
+        try {
+            await navigator.clipboard.writeText(status.setup_code);
+            setCopiedCode(true);
+            toast.ok("Copied setup code");
+            window.setTimeout(() => setCopiedCode(false), 1800);
+        } catch {
+            toast.err("Clipboard unavailable");
+        }
+    };
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5">
+        <div className="w-full space-y-5 pb-8">
             <PageHeader
-                title="Apple Home Bridge"
-                description="Native Rust HAP-IP bridge extending Apple Home for non-native devices while preserving direct HomeKit & Matter devices unproxied."
+                title="Apple Home"
+                description="Share cameras, doorbells, and non-HomeKit devices with the iOS Home app."
+                actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={status?.running ? "ok" : "warn"}>
+                            <span className="inline-flex items-center gap-1.5">
+                                <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                        status?.running ? "bg-[var(--status-ok)]" : "bg-[var(--status-warn)]"
+                                    }`}
+                                />
+                                {status?.running ? "Bridge Online" : "Bridge Stopped"}
+                            </span>
+                        </Badge>
+                        <Badge tone="neutral">{publishedDevices.length} in Home</Badge>
+                        <Badge tone="neutral">
+                            {pairings.length} {pairings.length === 1 ? "Home linked" : "Homes linked"}
+                        </Badge>
+                    </div>
+                }
             />
 
-            <MetricStrip
-                items={[
-                    {
-                        label: "HAP-IP Bridge",
-                        value: status?.running ? "Running" : "Stopped",
-                        hint: status ? `TCP :${status.port}` : undefined,
-                    },
-                    {
-                        label: "mDNS Bonjour",
-                        value: status?.mdns_active ? "Active" : "Inactive",
-                        hint: "_hap._tcp",
-                    },
-                    { label: "Paired Controllers", value: status?.paired_controllers ?? 0 },
-                    {
-                        label: "Media Fallback",
-                        value: status?.ffmpeg_available ? "FFmpeg Ready" : "Passthrough Only",
-                        hint: `c# ${status?.config_number ?? 1}`,
-                    },
-                ]}
-            />
+            <div className="grid gap-5 lg:grid-cols-12">
+                {/* ── Left / Primary: Devices in Apple Home ── */}
+                <section className="sentinel-surface-card flex flex-col gap-4 rounded-2xl p-4 sm:p-5 lg:col-span-8">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <SegmentedControl
+                            ariaLabel="Apple Home device filter"
+                            value={tab}
+                            onChange={setTab}
+                            tone="accent"
+                            className="w-full sm:w-auto sm:min-w-[340px]"
+                            options={[
+                                { value: "bridgeable", label: `Devices (${bridgeable.length})` },
+                                { value: "published", label: `In Home (${publishedDevices.length})` },
+                                { value: "native", label: `Direct (${nativeDevices.length})` },
+                            ]}
+                        />
 
-            <div className="grid gap-5 lg:grid-cols-3">
-                <Section
-                    title="Pairing Identity"
-                    subtitle="Scan QR code in Apple Home or pick Sentinel Bridge under More options"
-                >
-                    {status ? (
-                        <div className="space-y-3">
-                            <div className="mx-auto max-w-[240px] rounded-[var(--radius-md)] border-2 border-[#111827] bg-white p-3.5 text-center text-[#111827] shadow-sm">
-                                <div className="mb-2 flex items-center justify-center gap-2 border-b border-[#e5e7eb] pb-2">
-                                    <Home className="h-5 w-5 text-[#111827]" />
-                                    <div className="font-mono text-xl font-bold tracking-widest">
-                                        {status.setup_code}
-                                    </div>
-                                </div>
-                                <HomeKitQrCode value={status.setup_uri} />
-                                <div className="mt-1.5 font-mono text-[10px] text-[#6b7280]">
-                                    {status.setup_uri}
-                                </div>
+                        {activeList.length > 5 && (
+                            <div className="relative w-full sm:w-56">
+                                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                                <input
+                                    value={query}
+                                    onChange={(e) => setQuery(e.target.value)}
+                                    placeholder="Filter devices…"
+                                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                                />
                             </div>
-                            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                                In the iOS Home app tap <strong>+</strong> → <strong>Add Accessory</strong>{" "}
-                                and scan this QR code. If entering manually, tap{" "}
-                                <strong>More options…</strong> and choose{" "}
-                                <strong>{status.bridge_name}</strong> (the bottom <em>Enter code…</em> field
-                                expects an 11-digit Matter code, not an 8-digit HomeKit code).
-                            </p>
-                            <dl className="space-y-1.5 text-xs">
-                                <div className="flex justify-between">
-                                    <dt className="text-[var(--text-muted)]">Bridge Name</dt>
-                                    <dd className="font-medium">{status.bridge_name}</dd>
-                                </div>
-                                <div className="flex justify-between">
-                                    <dt className="text-[var(--text-muted)]">Device ID</dt>
-                                    <dd className="font-mono">{status.device_id}</dd>
-                                </div>
-                                <div className="flex justify-between">
-                                    <dt className="text-[var(--text-muted)]">Setup Hash (sh)</dt>
-                                    <dd className="font-mono">{status.setup_hash}</dd>
-                                </div>
-                                <div className="flex justify-between">
-                                    <dt className="text-[var(--text-muted)]">Config Number (c#)</dt>
-                                    <dd className="font-mono">{status.config_number}</dd>
-                                </div>
-                            </dl>
-                        </div>
-                    ) : (
-                        <div className="text-xs text-[var(--text-muted)]">Loading bridge identity...</div>
-                    )}
-                </Section>
+                        )}
+                    </div>
 
-                <Section
-                    title="Selective Accessory Publication"
-                    subtitle="Native HomeKit / Matter devices stay direct; only bridge devices that lack native support"
-                    className="lg:col-span-2"
-                >
-                    {bridgeCandidates.length === 0 ? (
+                    {tab === "native" && (
+                        <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+                            <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            <span>
+                                These devices already support Apple Home or Matter directly, so Sentinel
+                                leaves them unproxied to avoid duplicates.
+                            </span>
+                        </div>
+                    )}
+
+                    {filteredList.length === 0 ? (
                         <EmptyState
-                            title="No bridgeable accessories yet"
-                            description="Discover cameras, floodlights, or sensors via UniFi Protect first."
+                            title={
+                                query.trim()
+                                    ? "No matching devices"
+                                    : tab === "published"
+                                      ? "No devices shared yet"
+                                      : tab === "native"
+                                        ? "No direct HomeKit devices"
+                                        : "No bridgeable devices yet"
+                            }
+                            description={
+                                query.trim()
+                                    ? "Try a different search term."
+                                    : tab === "published"
+                                      ? "Flip any switch in the Devices tab to publish it to Apple Home."
+                                      : "Connect UniFi Protect or another integration to share devices with Apple Home."
+                            }
+                            action={
+                                !query.trim() && tab === "bridgeable" ? (
+                                    <Link to="/integrations">
+                                        <Button size="sm" variant="primary">
+                                            Open Integrations →
+                                        </Button>
+                                    </Link>
+                                ) : undefined
+                            }
                         />
                     ) : (
-                        <div className="divide-y divide-[var(--border-subtle)]">
-                            {bridgeCandidates.map((r) => {
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                            {filteredList.map((r) => {
                                 const pub = pubMap.get(r.id);
                                 const isNative = r.apple_home_mode === "native_direct";
                                 const isPublished = Boolean(pub?.published);
-                                const ah = formatAppleHomeMode(r.apple_home_mode);
+                                const isBusy = pendingIds.has(r.id);
+                                const Icon = deviceKindIcon(r.kind);
+                                const subtitle = r.model
+                                    ? `${friendlyKindLabel(r.kind)} · ${r.model}`
+                                    : friendlyKindLabel(r.kind);
+
                                 return (
                                     <div
                                         key={r.id}
-                                        className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                                        className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition ${
+                                            isPublished
+                                                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]/15"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 hover:border-[var(--border-strong)]"
+                                        }`}
                                     >
-                                        <div>
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-[13px] font-medium">{r.name}</span>
-                                                <Badge tone={ah.tone}>{ah.label}</Badge>
-                                                {pub && (
-                                                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                                        AID {pub.aid}
-                                                    </span>
-                                                )}
+                                        <Link
+                                            to="/resources/$resourceId"
+                                            params={{ resourceId: r.id }}
+                                            className="group flex min-w-0 flex-1 items-center gap-3 focus:outline-none"
+                                        >
+                                            <div
+                                                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition ${
+                                                    isPublished
+                                                        ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                }`}
+                                            >
+                                                <Icon className="h-4.5 w-4.5" />
                                             </div>
-                                            <div className="text-xs text-[var(--text-muted)]">
-                                                {isNative
-                                                    ? "Operates directly with Apple Home / Matter; proxying intentionally disabled."
-                                                    : `${r.model ?? r.kind} · ${r.capabilities.map((c) => c.kind).join(", ")}`}
+                                            <div className="min-w-0">
+                                                <div className="truncate text-[13.5px] font-semibold text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent)]">
+                                                    {r.name}
+                                                </div>
+                                                <div className="truncate text-[11.5px] text-[var(--text-muted)]">
+                                                    {subtitle}
+                                                </div>
                                             </div>
-                                        </div>
-                                        {!isNative && (
-                                            <Button
+                                        </Link>
+
+                                        {isNative ? (
+                                            <Badge tone="ok">Direct</Badge>
+                                        ) : (
+                                            <IosSwitch
                                                 size="sm"
-                                                variant={isPublished ? "secondary" : "primary"}
-                                                disabled={publishMut.isPending}
-                                                onClick={() =>
+                                                checked={isPublished}
+                                                disabled={isBusy}
+                                                ariaLabel={`Share ${r.name} with Apple Home`}
+                                                onChange={(next) =>
                                                     publishMut.mutate({
-                                                        resource_id: r.id,
-                                                        published: !isPublished,
+                                                        resource: r,
+                                                        published: next,
                                                     })
                                                 }
-                                            >
-                                                {isPublished ? "Unpublish" : "Publish to Apple Home"}
-                                            </Button>
+                                            />
                                         )}
                                     </div>
                                 );
                             })}
                         </div>
                     )}
-                </Section>
-            </div>
+                </section>
 
-            <Section
-                title="Paired Apple Home Controllers"
-                subtitle="Ed25519 long-term controller trust records"
-            >
-                {pairings.length === 0 ? (
-                    <div className="text-xs text-[var(--text-muted)]">
-                        No Apple Home controllers paired yet. Add accessory in the iOS Home app using the
-                        setup code above.
-                    </div>
-                ) : (
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                        {pairings.map((p) => (
-                            <div
-                                key={p.controller_id}
-                                className="flex items-center justify-between py-2 text-xs"
-                            >
-                                <div>
-                                    <div className="font-mono font-medium">{p.controller_id}</div>
-                                    <div className="text-[var(--text-muted)]">
-                                        Paired {new Date(p.paired_at).toLocaleString()} · permissions{" "}
-                                        {p.permissions}
-                                    </div>
-                                </div>
-                                <Button
-                                    size="sm"
-                                    variant="danger"
-                                    onClick={() => unpairMut.mutate(p.controller_id)}
-                                >
-                                    <Trash2 className="h-3.5 w-3.5" /> Remove
-                                </Button>
+                {/* ── Right Sidebar: Pairing Card + Connected Apple Homes ── */}
+                <aside className="space-y-5 lg:col-span-4">
+                    {/* Pair with iOS Home */}
+                    <section className="sentinel-surface-card space-y-4 rounded-2xl p-4 sm:p-5">
+                        <div className="flex items-center justify-between gap-2">
+                            <div>
+                                <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                                    Add to Apple Home
+                                </h2>
+                                <p className="text-xs text-[var(--text-muted)]">Scan with the iOS Home app</p>
                             </div>
-                        ))}
-                    </div>
-                )}
-            </Section>
+                            {status?.setup_code && (
+                                <Button size="sm" variant="ghost" onClick={() => void copySetupCode()}>
+                                    {copiedCode ? (
+                                        <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                    ) : (
+                                        <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                    {copiedCode ? "Copied" : "Copy"}
+                                </Button>
+                            )}
+                        </div>
+
+                        {status ? (
+                            <>
+                                {/* Authentic Apple HomeKit Setup Label */}
+                                <div className="mx-auto max-w-[228px] rounded-2xl border-2 border-[#18181b] bg-white p-3.5 text-center text-[#18181b] shadow-sm">
+                                    <div className="mb-2 flex items-center justify-center gap-2 border-b border-[#e5e7eb] pb-2">
+                                        <Home className="h-4.5 w-4.5 text-[#18181b]" />
+                                        <span className="font-mono text-lg font-bold tracking-[0.14em]">
+                                            {status.setup_code}
+                                        </span>
+                                    </div>
+                                    <HomeKitQrCode value={status.setup_uri} />
+                                </div>
+
+                                <ol className="space-y-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                                    <li className="flex gap-2">
+                                        <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[10px] font-bold text-[var(--accent)]">
+                                            1
+                                        </span>
+                                        <span>
+                                            Open <strong>Apple Home</strong> → tap <strong>+</strong> →{" "}
+                                            <strong>Add Accessory</strong>.
+                                        </span>
+                                    </li>
+                                    <li className="flex gap-2">
+                                        <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[10px] font-bold text-[var(--accent)]">
+                                            2
+                                        </span>
+                                        <span>
+                                            Scan the QR above, or tap <strong>More options…</strong> and pick{" "}
+                                            <strong>{status.bridge_name}</strong>.
+                                        </span>
+                                    </li>
+                                </ol>
+
+                                {/* Collapsible Technical Diagnostics */}
+                                <div className="border-t border-[var(--border-subtle)] pt-3">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowTechDetails((v) => !v)}
+                                        className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                                    >
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <Cpu className="h-3.5 w-3.5" />
+                                            Bridge diagnostics
+                                        </span>
+                                        <ChevronDown
+                                            className={`h-3.5 w-3.5 transition-transform ${
+                                                showTechDetails ? "rotate-180" : ""
+                                            }`}
+                                        />
+                                    </button>
+                                    {showTechDetails && (
+                                        <dl className="mt-2.5 space-y-1.5 rounded-xl bg-[var(--bg-canvas)]/70 p-3 text-[11.5px]">
+                                            <div className="flex justify-between gap-2">
+                                                <dt className="text-[var(--text-muted)]">Bridge</dt>
+                                                <dd className="font-medium text-[var(--text-primary)]">
+                                                    {status.bridge_name}
+                                                </dd>
+                                            </div>
+                                            <div className="flex justify-between gap-2">
+                                                <dt className="text-[var(--text-muted)]">Port &amp; mDNS</dt>
+                                                <dd className="font-mono text-[var(--text-primary)]">
+                                                    :{status.port} · {status.mdns_active ? "active" : "off"}
+                                                </dd>
+                                            </div>
+                                            <div className="flex justify-between gap-2">
+                                                <dt className="text-[var(--text-muted)]">Video Engine</dt>
+                                                <dd className="text-[var(--text-primary)]">
+                                                    {status.ffmpeg_available ? "FFmpeg Ready" : "Passthrough"}
+                                                </dd>
+                                            </div>
+                                            <div className="flex justify-between gap-2">
+                                                <dt className="text-[var(--text-muted)]">Device ID</dt>
+                                                <dd className="font-mono text-[var(--text-primary)]">
+                                                    {status.device_id}
+                                                </dd>
+                                            </div>
+                                            <div className="flex justify-between gap-2">
+                                                <dt className="text-[var(--text-muted)]">Setup Hash / c#</dt>
+                                                <dd className="font-mono text-[var(--text-primary)]">
+                                                    {status.setup_hash} · #{status.config_number}
+                                                </dd>
+                                            </div>
+                                        </dl>
+                                    )}
+                                </div>
+                            </>
+                        ) : (
+                            <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                                Loading bridge status…
+                            </div>
+                        )}
+                    </section>
+
+                    {/* Linked Apple Homes */}
+                    <section className="sentinel-surface-card space-y-3 rounded-2xl p-4 sm:p-5">
+                        <div className="flex items-center justify-between">
+                            <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                                Linked Apple Homes
+                            </h2>
+                            <Badge tone={pairings.length > 0 ? "ok" : "neutral"}>{pairings.length}</Badge>
+                        </div>
+
+                        {pairings.length === 0 ? (
+                            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                                Not linked yet. Scan the QR code above in Apple Home to connect your iPhone or
+                                Home Hub.
+                            </p>
+                        ) : (
+                            <div className="space-y-2">
+                                {pairings.map((p, idx) => (
+                                    <div
+                                        key={p.controller_id}
+                                        className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 py-2.5"
+                                    >
+                                        <div className="flex min-w-0 items-center gap-2.5">
+                                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                                                <Smartphone className="h-4 w-4" />
+                                            </div>
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                        Apple Home {pairings.length > 1 ? `#${idx + 1}` : ""}
+                                                    </span>
+                                                    {p.permissions === 1 && <Badge tone="info">Admin</Badge>}
+                                                </div>
+                                                <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                    {shortControllerId(p.controller_id)} ·{" "}
+                                                    {new Date(p.paired_at).toLocaleDateString()}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            title="Unlink this Apple Home controller"
+                                            disabled={unpairMut.isPending}
+                                            onClick={() => unpairMut.mutate(p.controller_id)}
+                                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] disabled:opacity-50"
+                                        >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </section>
+                </aside>
+            </div>
         </div>
     );
 }
