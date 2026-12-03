@@ -50,6 +50,7 @@ import { WidgetSettingsModal } from "../components/WidgetSettingsModal";
 import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
 import { Badge, Button, ModalDialog } from "../components/ui";
 import { toast } from "../store/toastStore";
+import { useUiStore } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
 import { FlipCalendarWidget, HeroWeatherCard, WorkspaceBrandWidget } from "../widgets/HeroWidgets";
 import { WIDGET_CATALOG, getWidgetMeta, renderWidgetBody } from "../widgets/registry";
@@ -472,7 +473,9 @@ export function WorkspacePage() {
     const { allThemes, setWorkspaceOverrideThemeId } = useTheme();
 
     const { data: workspaces = [], isLoading } = useQuery(sentinelQueries.workspaces());
-    const [editMode, setEditMode] = useState(false);
+    const editMode = useUiStore((s) => s.workspaceEditMode);
+    const setEditMode = useUiStore((s) => s.setWorkspaceEditMode);
+    const toggleEditMode = useUiStore((s) => s.toggleWorkspaceEditMode);
     const [draftWorkspace, setDraftWorkspace] = useState<Workspace | null>(null);
     const [undoStack, setUndoStack] = useState<Workspace[]>([]);
     const [redoStack, setRedoStack] = useState<Workspace[]>([]);
@@ -547,7 +550,10 @@ export function WorkspacePage() {
         return () => setWorkspaceOverrideThemeId(null);
     }, [activeWorkspace?.theme_override, setWorkspaceOverrideThemeId]);
 
-    useHotkey("Mod+E", () => setEditMode((e) => !e), { ignoreInputs: true });
+    // Always exit edit mode cleanly when navigating away from Home
+    useEffect(() => () => setEditMode(false), [setEditMode]);
+
+    useHotkey("Mod+E", toggleEditMode, { ignoreInputs: true });
 
     const saveMutation = useMutation({
         mutationFn: ({ ws, expectedRev }: { ws: Workspace; expectedRev?: number }) =>
@@ -925,47 +931,32 @@ export function WorkspacePage() {
 
     return (
         <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-3 md:space-y-4">
-            {/* Compact Mobile Top Row (Normal vs Unified Edit Dock) */}
+            {/* Mobile Workspace Tabs (only when multiple workspaces exist) or Unified Edit Dock */}
             {!editMode ? (
-                <>
-                    <div className="flex items-center justify-between gap-2 md:hidden">
-                        {workspaces.length > 1 ? (
-                            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
-                                {workspaces.map((ws) => {
-                                    const active = ws.id === activeWorkspace.id;
-                                    return (
-                                        <button
-                                            key={ws.id}
-                                            type="button"
-                                            onClick={() => {
-                                                setDraftWorkspace(null);
-                                                void navigate({ to: "/", search: { ws: ws.slug } });
-                                            }}
-                                            className={`h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[12px] font-medium transition-colors ${
-                                                active
-                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                                            }`}
-                                        >
-                                            {ws.name}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                        ) : (
-                            <div className="min-w-0 flex-1" />
-                        )}
-                        <button
-                            type="button"
-                            onClick={() => setEditMode(true)}
-                            aria-label="Customize layout"
-                            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition active:scale-95"
-                        >
-                            <Pencil className="h-3 w-3" />
-                            <span>Edit</span>
-                        </button>
+                workspaces.length > 1 && (
+                    <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5 md:hidden">
+                        {workspaces.map((ws) => {
+                            const active = ws.id === activeWorkspace.id;
+                            return (
+                                <button
+                                    key={ws.id}
+                                    type="button"
+                                    onClick={() => {
+                                        setDraftWorkspace(null);
+                                        void navigate({ to: "/", search: { ws: ws.slug } });
+                                    }}
+                                    className={`h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[12px] font-medium transition-colors ${
+                                        active
+                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    {ws.name}
+                                </button>
+                            );
+                        })}
                     </div>
-                </>
+                )
             ) : (
                 <div className="sentinel-surface-card space-y-2 rounded-2xl border-[var(--accent)]/35 p-2.5 md:hidden">
                     <div className="flex items-center justify-between gap-2">
@@ -1163,7 +1154,7 @@ export function WorkspacePage() {
                         <Button
                             size="sm"
                             variant={editMode ? "primary" : "secondary"}
-                            onClick={() => setEditMode((e) => !e)}
+                            onClick={toggleEditMode}
                         >
                             {editMode ? (
                                 <>
@@ -1726,6 +1717,23 @@ export function WorkspacePage() {
                     }}
                 </DragOverlay>
             </DragDropProvider>
+
+            {/* Mobile bottom-of-page thumb-friendly Customize pill (iOS Today View pattern) */}
+            {!editMode && (
+                <div className="flex justify-center pt-2 pb-1 md:hidden">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setEditMode(true);
+                            document.querySelector("main")?.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/85 px-4 text-[12.5px] font-medium text-[var(--text-secondary)] shadow-xs transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                        <Pencil className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Customize Home</span>
+                    </button>
+                </div>
+            )}
 
             {/* Add Widget Modal */}
             <ModalDialog

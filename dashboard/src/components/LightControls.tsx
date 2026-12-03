@@ -28,7 +28,7 @@ export function hasCap(r: Resource, cap: string): boolean {
 export function isLightReachable(r: Resource): boolean {
     const st = asState(r);
     if (asBool(st.reachable) === false) return false;
-    if (typeof st.zigbee_status === "string" && st.zigbee_status !== "connected") return false;
+    if (typeof st.zigbee_status === "string" && st.zigbee_status === "disconnected") return false;
     return r.health !== "unreachable";
 }
 

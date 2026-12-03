@@ -24,6 +24,7 @@ interface UiState {
     paletteOpen: boolean;
     shortcutsOpen: boolean;
     mobileMenuOpen: boolean;
+    workspaceEditMode: boolean;
 
     // Actions
     setSidebarRail: (rail: boolean) => void;
@@ -43,6 +44,8 @@ interface UiState {
     setShortcutsOpen: (open: boolean) => void;
     toggleShortcuts: () => void;
     setMobileMenuOpen: (open: boolean) => void;
+    setWorkspaceEditMode: (editing: boolean) => void;
+    toggleWorkspaceEditMode: () => void;
 }
 
 const defaultRail = typeof window !== "undefined" ? window.innerWidth < 1180 : false;
@@ -65,6 +68,7 @@ export const useUiStore = create<UiState>()(
             paletteOpen: false,
             shortcutsOpen: false,
             mobileMenuOpen: false,
+            workspaceEditMode: false,
 
             setSidebarRail: (sidebarRail) => set({ sidebarRail }),
             toggleSidebarRail: () => set((s) => ({ sidebarRail: !s.sidebarRail })),
@@ -98,6 +102,8 @@ export const useUiStore = create<UiState>()(
             setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
             toggleShortcuts: () => set((s) => ({ shortcutsOpen: !s.shortcutsOpen })),
             setMobileMenuOpen: (mobileMenuOpen) => set({ mobileMenuOpen }),
+            setWorkspaceEditMode: (workspaceEditMode) => set({ workspaceEditMode }),
+            toggleWorkspaceEditMode: () => set((s) => ({ workspaceEditMode: !s.workspaceEditMode })),
         }),
         {
             name: "sentinel.ui.store.v1",

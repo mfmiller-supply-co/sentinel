@@ -197,10 +197,10 @@ fn mirek_to_hex(mirek: i64) -> String {
 }
 
 fn is_zigbee_status_reachable(status: Option<&str>) -> bool {
-    match status {
-        Some(s) => s.eq_ignore_ascii_case("connected"),
-        None => true,
-    }
+    // Hue CLIP v2 reports "connectivity_issue" for transient mesh retries / weak Zigbee
+    // hops even while bulbs are powered on and actively responding to commands.
+    // Only explicit "disconnected" indicates a truly offline/unpowered light.
+    !status.is_some_and(|s| s.eq_ignore_ascii_case("disconnected"))
 }
 
 #[derive(Debug, Default, Clone)]
@@ -673,9 +673,8 @@ impl IntegrationProvider for PhilipsHueProvider {
             let zigbee_status = owner_dev
                 .and_then(|id| device_zigbee_status.get(id))
                 .map(String::as_str);
-            // In Hue CLIP v2, "connected" is the sole reachable state for bulbs;
-            // "connectivity_issue" and "disconnected" both map to Hue v1 reachable=false
-            // (switched off at the wall, unplugged, or out of Zigbee range).
+            // Hue CLIP v2 emits "connectivity_issue" for transient mesh retries even while
+            // bulbs are powered on and controllable; only "disconnected" means truly offline.
             let reachable = is_zigbee_status_reachable(zigbee_status);
             let health = if reachable {
                 ResourceHealth::Healthy
@@ -846,8 +845,30 @@ impl IntegrationProvider for PhilipsHueProvider {
                     zc.get("status").and_then(Value::as_str),
                 ) && let Some(ext_ids) = lights_by_zc.get(zc_id)
                 {
+                    let reachable = is_zigbee_status_reachable(Some(status));
+                    let health = if reachable {
+                        ResourceHealth::Healthy
+                    } else {
+                        ResourceHealth::Unreachable
+                    };
                     for ext_id in ext_ids {
                         last_zigbee_status.insert(ext_id.clone(), status.to_string());
+                        let _ = tx
+                            .send(ProviderEvent {
+                                external_resource_id: Some(ext_id.clone()),
+                                event_type: if reachable {
+                                    "light.reachable".into()
+                                } else {
+                                    "light.unreachable".into()
+                                },
+                                state_patch: Some(json!({
+                                    "reachable": reachable,
+                                    "zigbee_status": status,
+                                })),
+                                health: Some(health),
+                                payload: zc.clone(),
+                            })
+                            .await;
                     }
                 }
             }
@@ -1091,11 +1112,18 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                     patch.insert("color_mode".into(), json!("xy"));
                                                 }
                                                 if !patch.is_empty() {
+                                                    if rtype == "light" {
+                                                        patch.insert("reachable".into(), json!(true));
+                                                    }
                                                     let _ = tx.send(ProviderEvent {
                                                         external_resource_id: Some(format!("{rtype}:{rid}")),
                                                         event_type: "light.updated".into(),
                                                         state_patch: Some(Value::Object(patch)),
-                                                        health: None,
+                                                        health: if rtype == "light" {
+                                                            Some(ResourceHealth::Healthy)
+                                                        } else {
+                                                            None
+                                                        },
                                                         payload: item.clone(),
                                                     }).await;
                                                 }
@@ -1313,39 +1341,6 @@ impl IntegrationProvider for PhilipsHueProvider {
             other => return Err(IntegrationError::UnsupportedCommand(other.to_string())),
         }
 
-        if rtype == "light" {
-            // Verify live Zigbee connectivity on the Hue Bridge before sending a command.
-            // Hue Bridge accepts PUT /light/{id} with HTTP 200 even for unpowered/unplugged
-            // bulbs, so checking zigbee_connectivity prevents phantom toggles on offline lamps.
-            let light_resp = client
-                .get(format!("https://{host}/clip/v2/resource/light/{rid}"))
-                .header("hue-application-key", &cfg.api_key)
-                .send()
-                .await;
-            if let Ok(resp) = light_resp
-                && resp.status().is_success()
-                && let Ok(val) = resp.json::<Value>().await
-                && let Some(owner_dev) = val.pointer("/data/0/owner/rid").and_then(Value::as_str)
-            {
-                let zcs = Self::get_v2(&client, &host, &cfg.api_key, "zigbee_connectivity")
-                    .await
-                    .unwrap_or_default();
-                let zc_status = zcs.iter().find_map(|zc| {
-                    if zc.pointer("/owner/rid").and_then(Value::as_str) == Some(owner_dev) {
-                        zc.get("status").and_then(Value::as_str)
-                    } else {
-                        None
-                    }
-                });
-                if !is_zigbee_status_reachable(zc_status) {
-                    return Err(IntegrationError::ConnectionFailed(format!(
-                        "Light is unreachable ({})",
-                        zc_status.unwrap_or("connectivity_issue")
-                    )));
-                }
-            }
-        }
-
         let commanded_on = patch.get("on").and_then(Value::as_bool);
         if let Some(on) = commanded_on {
             self.record_recent_command(external_resource_id, on);
@@ -1370,6 +1365,9 @@ impl IntegrationProvider for PhilipsHueProvider {
             self.record_recent_command(external_resource_id, on);
         }
 
+        if rtype == "light" {
+            patch.insert("reachable".into(), json!(true));
+        }
         let patch_val = Value::Object(patch);
         Ok(ProviderCommandResult {
             confirmed: true,
@@ -1384,11 +1382,10 @@ mod tests {
     use super::is_zigbee_status_reachable;
 
     #[test]
-    fn zigbee_connectivity_issue_and_disconnected_are_unreachable() {
+    fn only_disconnected_is_unreachable_connectivity_issue_stays_controllable() {
         assert!(is_zigbee_status_reachable(Some("connected")));
+        assert!(is_zigbee_status_reachable(Some("connectivity_issue")));
         assert!(is_zigbee_status_reachable(None));
-        assert!(!is_zigbee_status_reachable(Some("connectivity_issue")));
         assert!(!is_zigbee_status_reachable(Some("disconnected")));
-        assert!(!is_zigbee_status_reachable(Some("unidirectional_incoming")));
     }
 }

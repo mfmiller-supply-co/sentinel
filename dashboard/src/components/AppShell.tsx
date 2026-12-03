@@ -15,6 +15,7 @@ import {
     Palette,
     PanelLeftClose,
     PanelLeftOpen,
+    Pencil,
     QrCode,
     Search,
     Users,
@@ -185,6 +186,8 @@ export function AppShell({
     const toggleShortcuts = useUiStore((s) => s.toggleShortcuts);
     const mobileMenuOpen = useUiStore((s) => s.mobileMenuOpen);
     const setMobileMenuOpen = useUiStore((s) => s.setMobileMenuOpen);
+    const workspaceEditMode = useUiStore((s) => s.workspaceEditMode);
+    const toggleWorkspaceEditMode = useUiStore((s) => s.toggleWorkspaceEditMode);
 
     const [wsStatus, setWsStatus] = useState<WsStatusSnapshot>(() => wsClient.getStatus());
     const [showWsBanner, setShowWsBanner] = useState(false);
@@ -448,7 +451,9 @@ export function AppShell({
                     {/* Top Utility Controls: Expand (when collapsed) & Search */}
                     <div
                         className={
-                            effectiveRail ? "flex flex-col items-center gap-2 px-2.5 pt-3" : "px-3.5 pt-3.5"
+                            effectiveRail
+                                ? "flex flex-col items-center gap-1.5 px-2.5 pt-2.5 pb-1"
+                                : "px-3.5 pt-3.5"
                         }
                     >
                         {effectiveRail ? (
@@ -459,10 +464,10 @@ export function AppShell({
                                         onClick={() => setSidebarRail(false)}
                                         title="Expand sidebar"
                                         aria-label="Expand sidebar"
-                                        className="flex h-10 w-11 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                                        className="flex h-9 w-full cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
                                     >
                                         <PanelLeftOpen
-                                            className={`h-4.5 w-4.5 ${isRightSidebar ? "-scale-x-100" : ""}`}
+                                            className={`h-[18px] w-[18px] ${isRightSidebar ? "-scale-x-100" : ""}`}
                                         />
                                     </button>
                                 )}
@@ -471,9 +476,9 @@ export function AppShell({
                                     onClick={() => setPaletteOpen(true)}
                                     title="Search (⌘K)"
                                     aria-label="Search Sentinel"
-                                    className="flex h-10 w-11 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                                    className="flex h-9 w-full cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
                                 >
-                                    <Search className="h-4.5 w-4.5" />
+                                    <Search className="h-[17px] w-[17px]" />
                                 </button>
                             </>
                         ) : (
@@ -498,8 +503,10 @@ export function AppShell({
 
                     {/* Grouped Finger-Friendly Navigation */}
                     <nav
-                        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain py-4 ${
-                            effectiveRail ? "flex flex-col items-center gap-2 px-2.5" : "space-y-5 px-3.5"
+                        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${
+                            effectiveRail
+                                ? "no-scrollbar flex flex-col items-center gap-1.5 px-2 py-2.5"
+                                : "space-y-5 px-3.5 py-4"
                         }`}
                         aria-label="Primary"
                     >
@@ -520,14 +527,14 @@ export function AppShell({
                                         to={item.path}
                                         title={label}
                                         aria-label={label}
-                                        className={`group flex h-13 w-13 flex-col items-center justify-center gap-1 rounded-xl transition-all duration-150 active:scale-95 ${
+                                        className={`group flex w-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 transition-all duration-150 active:scale-95 ${
                                             active
                                                 ? "sentinel-nav-pill-active font-semibold"
                                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
-                                        <Icon className="h-[19px] w-[19px] shrink-0" />
-                                        <span className="max-w-[48px] truncate text-[10px] font-medium leading-none">
+                                        <Icon className="h-[18px] w-[18px] shrink-0" />
+                                        <span className="max-w-full truncate text-[10.5px] font-medium leading-none">
                                             {shortLabel}
                                         </span>
                                     </Link>
@@ -683,7 +690,7 @@ export function AppShell({
                     <div
                         className={`border-t border-[var(--border-subtle)]/70 ${
                             effectiveRail
-                                ? "flex flex-col items-center gap-1.5 py-3"
+                                ? "flex flex-col items-center gap-1 px-2.5 py-2.5"
                                 : "space-y-2.5 px-3 py-3"
                         }`}
                     >
@@ -695,9 +702,9 @@ export function AppShell({
                                         onClick={() => setGuestWifiOpen(true)}
                                         title="Guest Wi-Fi QR Pass"
                                         aria-label="Guest Wi-Fi QR Pass"
-                                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                                        className="flex h-9 w-full cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] active:scale-95"
                                     >
-                                        <QrCode className="h-4.5 w-4.5" />
+                                        <QrCode className="h-[18px] w-[18px]" />
                                     </button>
                                 )}
                                 <button
@@ -705,16 +712,16 @@ export function AppShell({
                                     onClick={handleToggleKiosk}
                                     title={kioskMode ? "Exit Wall View" : "Wall-Tablet View"}
                                     aria-label={kioskMode ? "Exit Wall View" : "Enter Wall-Tablet View"}
-                                    className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                                    className={`flex h-9 w-full cursor-pointer items-center justify-center rounded-xl transition-colors active:scale-95 ${
                                         kioskMode
                                             ? "sentinel-nav-pill-active"
                                             : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
                                     {kioskMode ? (
-                                        <Minimize2 className="h-4.5 w-4.5" />
+                                        <Minimize2 className="h-[18px] w-[18px]" />
                                     ) : (
-                                        <Maximize2 className="h-4.5 w-4.5" />
+                                        <Maximize2 className="h-[18px] w-[18px]" />
                                     )}
                                 </button>
                                 <button
@@ -722,7 +729,7 @@ export function AppShell({
                                     onClick={() => setProfileOpen(true)}
                                     title={`${session.display_name || session.username} · Profile`}
                                     aria-label="Open profile"
-                                    className="mt-1 flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl transition hover:bg-[var(--bg-hover)] active:scale-95"
+                                    className="mt-0.5 flex h-10 w-full cursor-pointer items-center justify-center rounded-xl transition hover:bg-[var(--bg-hover)] active:scale-95"
                                 >
                                     <UserAvatar
                                         username={session.username}
@@ -1021,7 +1028,28 @@ export function AppShell({
                                     : (currentNav?.label ?? householdName)}
                             </h1>
                         </Link>
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-0.5">
+                            {pathname === "/" && (
+                                <button
+                                    type="button"
+                                    onClick={toggleWorkspaceEditMode}
+                                    aria-label={
+                                        workspaceEditMode ? "Done editing dashboard" : "Customize dashboard"
+                                    }
+                                    title={workspaceEditMode ? "Done editing" : "Customize dashboard"}
+                                    className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
+                                        workspaceEditMode
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {workspaceEditMode ? (
+                                        <Check className="h-[17px] w-[17px]" />
+                                    ) : (
+                                        <Pencil className="h-[16px] w-[16px]" />
+                                    )}
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => setPaletteOpen(true)}
@@ -1030,14 +1058,16 @@ export function AppShell({
                             >
                                 <Search className="h-[18px] w-[18px]" />
                             </button>
-                            <button
-                                type="button"
-                                onClick={() => setGuestWifiOpen(true)}
-                                aria-label="Guest Wi-Fi QR Pass"
-                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                            >
-                                <QrCode className="h-[18px] w-[18px]" />
-                            </button>
+                            {canAccessSection("network") && (
+                                <button
+                                    type="button"
+                                    onClick={() => setGuestWifiOpen(true)}
+                                    aria-label="Guest Wi-Fi QR Pass"
+                                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                                >
+                                    <QrCode className="h-[18px] w-[18px]" />
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => {
@@ -1045,7 +1075,7 @@ export function AppShell({
                                     setWeatherOpen((o) => !o);
                                 }}
                                 aria-label={weatherConfigured ? "Local weather" : "Set home city"}
-                                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/90 px-2.5 font-mono text-[12px] font-semibold text-[var(--text-primary)] active:scale-95"
+                                className="ml-0.5 flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/90 px-2.5 font-mono text-[12px] font-semibold text-[var(--text-primary)] active:scale-95"
                             >
                                 <WeatherIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
                                 <span>
