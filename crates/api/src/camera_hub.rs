@@ -1,11 +1,11 @@
 //! Shared zero-transcode fMP4 live camera streaming hub.
 //!
-//! Remuxes each active camera's RTSP H.264 stream (`-c:v copy`, ~0.5% CPU) into
-//! low-latency fragmented MP4 (`ftyp` + `moov`, followed by ~250ms `moof` + `mdat`
-//! fragments) with Safari-compliant AAC-LC audio, caches the initialization segment
+//! Remuxes each active camera's RTSP H.264 + AAC stream (`-c:v copy -c:a copy`, ~0.3% CPU)
+//! into ultra-low-latency fragmented MP4 (`ftyp` + `moov`, followed by ~30–40ms `moof` + `mdat`
+//! fragments, or per-frame fragments for video-only lenses), caches the initialization segment
 //! and latest keyframe GOP in RAM, and fans out binary fragments over WebSocket to
 //! browser `ManagedMediaSource` (iOS Safari 17.1+) / `MediaSource` players for
-//! hardware-decoded 30fps live video with sub-second startup.
+//! hardware-decoded 30fps live video with sub-second glass-to-glass latency.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,6 +41,8 @@ pub struct Fmp4Init {
     pub mime: String,
     pub segment: Bytes,
     pub video_track_id: u32,
+    pub has_avc: bool,
+    pub has_unsupported_audio: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -48,12 +50,14 @@ struct LiveFragment {
     data: Bytes,
     is_keyframe: bool,
     generation: u64,
+    seq: u64,
 }
 
 #[derive(Debug)]
 struct GopCache {
     fragments: Vec<Bytes>,
     total_bytes: usize,
+    last_seq: u64,
 }
 
 impl GopCache {
@@ -61,15 +65,17 @@ impl GopCache {
         Self {
             fragments: Vec::new(),
             total_bytes: 0,
+            last_seq: 0,
         }
     }
 
     fn clear(&mut self) {
         self.fragments.clear();
         self.total_bytes = 0;
+        self.last_seq = 0;
     }
 
-    fn push(&mut self, fragment: Bytes, is_keyframe: bool) {
+    fn push(&mut self, fragment: Bytes, is_keyframe: bool, seq: u64) {
         if is_keyframe || self.fragments.is_empty() {
             self.fragments.clear();
             self.total_bytes = 0;
@@ -84,10 +90,25 @@ impl GopCache {
         }
         self.total_bytes += fragment.len();
         self.fragments.push(fragment);
+        self.last_seq = seq;
     }
 
-    fn snapshot(&self) -> Vec<Bytes> {
-        self.fragments.clone()
+    /// Concatenates the current GOP (latest IDR keyframe through the newest live fragment)
+    /// into one contiguous ISO BMFF media buffer so a newly connected browser appends the
+    /// entire GOP in a single `SourceBuffer.appendBuffer()` call and jumps straight to the
+    /// exact live edge (`buffered.end`) without ever playing seconds in the past.
+    fn coalesced_snapshot(&self) -> Option<(Bytes, u64)> {
+        if self.fragments.is_empty() {
+            return None;
+        }
+        if self.fragments.len() == 1 {
+            return Some((self.fragments[0].clone(), self.last_seq));
+        }
+        let mut merged = Vec::with_capacity(self.total_bytes);
+        for frag in &self.fragments {
+            merged.extend_from_slice(frag);
+        }
+        Some((Bytes::from(merged), self.last_seq))
     }
 }
 
@@ -102,11 +123,13 @@ struct CameraChannel {
     keep_warm: AtomicBool,
     alive: AtomicBool,
     generation: AtomicU64,
+    next_seq: AtomicU64,
 }
 
 impl CameraChannel {
     fn new(resource_id: ResourceId, keep_warm: bool) -> Self {
-        let (tx, _) = broadcast::channel(96);
+        // 512 slots covers ~15–20 seconds of headroom at ~30ms ultra-low-latency fragment cadence.
+        let (tx, _) = broadcast::channel(512);
         Self {
             resource_id,
             init: RwLock::new(None),
@@ -118,6 +141,7 @@ impl CameraChannel {
             keep_warm: AtomicBool::new(keep_warm),
             alive: AtomicBool::new(true),
             generation: AtomicU64::new(0),
+            next_seq: AtomicU64::new(0),
         }
     }
 
@@ -254,7 +278,7 @@ impl CameraStreamHub {
             let mut mode = if package_lens {
                 Fmp4WorkerMode::CopyVideoOnly
             } else {
-                Fmp4WorkerMode::CopyWithAudio
+                Fmp4WorkerMode::CopyDirect
             };
             loop {
                 let started = Instant::now();
@@ -266,12 +290,19 @@ impl CameraStreamHub {
                 *worker_ch.init.write().await = None;
 
                 // Automatic codec/audio fallback for third-party RTSP cameras (Wyze, Tapo, Reolink, etc.):
-                // 1) If audio m-line stalled/failed before init, drop audio and retry immediately at 0% video CPU.
-                // 2) If video codec isn't browser-universal H.264 (e.g. H.265/HEVC or MJPEG), transcode to H.264.
+                // 1) CopyDirect (-c:v copy -c:a copy) is zero-CPU & zero-priming-delay for Protect/AAC cameras.
+                // 2) If audio isn't Safari-compatible AAC (e.g. G.711/Opus), transcode audio only.
+                // 3) If audio m-line stalled/failed before init, drop audio and retry at 0% video CPU.
+                // 4) If video codec isn't browser-universal H.264 (e.g. H.265/HEVC or MJPEG), transcode to H.264.
                 let next_fallback = match outcome {
                     WorkerOutcome::NonAvcCodec => Some(Fmp4WorkerMode::TranscodeH264),
+                    WorkerOutcome::UnsupportedAudio => match mode {
+                        Fmp4WorkerMode::CopyDirect => Some(Fmp4WorkerMode::CopyTranscodeAudio),
+                        _ => Some(Fmp4WorkerMode::CopyVideoOnly),
+                    },
                     WorkerOutcome::FailedBeforeInit => match mode {
-                        Fmp4WorkerMode::CopyWithAudio => Some(Fmp4WorkerMode::CopyVideoOnly),
+                        Fmp4WorkerMode::CopyDirect => Some(Fmp4WorkerMode::CopyTranscodeAudio),
+                        Fmp4WorkerMode::CopyTranscodeAudio => Some(Fmp4WorkerMode::CopyVideoOnly),
                         Fmp4WorkerMode::CopyVideoOnly => Some(Fmp4WorkerMode::TranscodeH264),
                         Fmp4WorkerMode::TranscodeH264 => None,
                     },
@@ -385,9 +416,11 @@ impl CameraStreamHub {
         };
 
         // Subscribe BEFORE reading GOP snapshot so we never miss a fragment between
-        // the cached GOP burst and live broadcast forwarding.
+        // the coalesced GOP burst and live broadcast forwarding, and use `burst_last_seq`
+        // to drop any overlapping fragment cleanly.
         let mut rx = channel.tx.subscribe();
-        let gop_burst = channel.gop.read().await.snapshot();
+        let gop_snapshot = channel.gop.read().await.coalesced_snapshot();
+        let burst_last_seq = gop_snapshot.as_ref().map_or(0, |(_, seq)| *seq);
 
         if !send_ws_bounded(
             &mut socket,
@@ -409,10 +442,21 @@ impl CameraStreamHub {
             return;
         }
 
-        for frag in gop_burst {
-            if !send_ws_bounded(&mut socket, Message::Binary(frag)).await {
-                return;
-            }
+        if let Some((merged_gop, _)) = gop_snapshot
+            && !send_ws_bounded(&mut socket, Message::Binary(merged_gop)).await
+        {
+            return;
+        }
+
+        // Tell the browser the cached GOP burst is complete so it immediately seeks
+        // to the exact live edge (`buffered.end`) before painting frame #1.
+        if !send_ws_bounded(
+            &mut socket,
+            Message::Text(json!({ "type": "live" }).to_string().into()),
+        )
+        .await
+        {
+            return;
         }
 
         let mut keepalive = tokio::time::interval(Duration::from_secs(20));
@@ -433,6 +477,9 @@ impl CameraStreamHub {
                                 )
                                 .await;
                                 break;
+                            }
+                            if frag.seq <= burst_last_seq {
+                                continue;
                             }
                             if awaiting_keyframe {
                                 if !frag.is_keyframe {
@@ -489,7 +536,8 @@ async fn send_ws_bounded(socket: &mut WebSocket, msg: Message) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fmp4WorkerMode {
-    CopyWithAudio,
+    CopyDirect,
+    CopyTranscodeAudio,
     CopyVideoOnly,
     TranscodeH264,
 }
@@ -499,6 +547,7 @@ enum WorkerOutcome {
     Streamed,
     FailedBeforeInit,
     NonAvcCodec,
+    UnsupportedAudio,
 }
 
 async fn run_ffmpeg_fmp4_worker(
@@ -511,45 +560,12 @@ async fn run_ffmpeg_fmp4_worker(
         resource_id = %channel.resource_id,
         package_lens,
         ?mode,
-        "Starting fMP4 live camera hub"
+        "Starting ultra-low-latency fMP4 live camera hub"
     );
 
     let mut cmd = tokio::process::Command::new("ffmpeg");
     match mode {
-        Fmp4WorkerMode::CopyVideoOnly => {
-            cmd.args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-timeout",
-                "10000000",
-                "-probesize",
-                "1000000",
-                "-analyzeduration",
-                "2500000",
-                "-fflags",
-                "+nobuffer+genpts+discardcorrupt",
-                "-flags",
-                "low_delay",
-                "-rtsp_transport",
-                "tcp",
-                "-i",
-                &rtsp_url,
-                "-map",
-                "0:v:0",
-                "-an",
-                "-c:v",
-                "copy",
-                "-movflags",
-                "+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
-                "-flush_packets",
-                "1",
-                "-f",
-                "mp4",
-                "-",
-            ]);
-        }
-        Fmp4WorkerMode::CopyWithAudio => {
+        Fmp4WorkerMode::CopyDirect => {
             cmd.args([
                 "-hide_banner",
                 "-loglevel",
@@ -559,11 +575,59 @@ async fn run_ffmpeg_fmp4_worker(
                 "-probesize",
                 "524288",
                 "-analyzeduration",
-                "1200000",
+                "1000000",
                 "-fflags",
                 "+nobuffer+genpts+discardcorrupt",
                 "-flags",
                 "low_delay",
+                "-max_delay",
+                "0",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                &rtsp_url,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "copy",
+                "-max_interleave_delta",
+                "0",
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
+                "-movflags",
+                "+empty_moov+default_base_moof+omit_tfhd_offset",
+                "-frag_duration",
+                "40000",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp4",
+                "-",
+            ]);
+        }
+        Fmp4WorkerMode::CopyTranscodeAudio => {
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-timeout",
+                "10000000",
+                "-probesize",
+                "524288",
+                "-analyzeduration",
+                "1000000",
+                "-fflags",
+                "+nobuffer+genpts+discardcorrupt",
+                "-flags",
+                "low_delay",
+                "-max_delay",
+                "0",
                 "-rtsp_transport",
                 "tcp",
                 "-i",
@@ -582,10 +646,57 @@ async fn run_ffmpeg_fmp4_worker(
                 "1",
                 "-b:a",
                 "64k",
+                "-max_interleave_delta",
+                "0",
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
                 "-movflags",
                 "+empty_moov+default_base_moof+omit_tfhd_offset",
                 "-frag_duration",
-                "250000",
+                "40000",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp4",
+                "-",
+            ]);
+        }
+        Fmp4WorkerMode::CopyVideoOnly => {
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-timeout",
+                "10000000",
+                "-probesize",
+                "524288",
+                "-analyzeduration",
+                "1500000",
+                "-fflags",
+                "+nobuffer+genpts+discardcorrupt",
+                "-flags",
+                "low_delay",
+                "-max_delay",
+                "0",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                &rtsp_url,
+                "-map",
+                "0:v:0",
+                "-an",
+                "-c:v",
+                "copy",
+                "-max_interleave_delta",
+                "0",
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
+                "-movflags",
+                "+frag_every_frame+empty_moov+default_base_moof+omit_tfhd_offset",
                 "-flush_packets",
                 "1",
                 "-f",
@@ -601,13 +712,15 @@ async fn run_ffmpeg_fmp4_worker(
                 "-timeout",
                 "10000000",
                 "-probesize",
-                "1000000",
+                "524288",
                 "-analyzeduration",
-                "2500000",
+                "1500000",
                 "-fflags",
                 "+nobuffer+genpts+discardcorrupt",
                 "-flags",
                 "low_delay",
+                "-max_delay",
+                "0",
                 "-rtsp_transport",
                 "tcp",
                 "-i",
@@ -627,8 +740,14 @@ async fn run_ffmpeg_fmp4_worker(
                 "main",
                 "-g",
                 "30",
+                "-max_interleave_delta",
+                "0",
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
                 "-movflags",
-                "+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+                "+frag_every_frame+empty_moov+default_base_moof+omit_tfhd_offset",
                 "-flush_packets",
                 "1",
                 "-f",
@@ -680,6 +799,7 @@ async fn run_ffmpeg_fmp4_worker(
     let generation = channel.generation.fetch_add(1, Ordering::AcqRel) + 1;
     let mut got_init = false;
     let mut non_avc = false;
+    let mut unsupported_audio = false;
 
     loop {
         tokio::select! {
@@ -696,15 +816,24 @@ async fn run_ffmpeg_fmp4_worker(
                                 Mp4Event::Init(init) => {
                                     // If stream is H.265/HEVC (hev1/hvc1) instead of browser-universal H.264 (avc1),
                                     // switch immediately to H.264 transcode fallback so Firefox/Chrome/Safari all play.
-                                    if mode != Fmp4WorkerMode::TranscodeH264
-                                        && !init.mime.contains("avc1")
-                                    {
+                                    if mode != Fmp4WorkerMode::TranscodeH264 && !init.has_avc {
                                         warn!(
                                             resource_id = %channel.resource_id,
                                             mime = %init.mime,
                                             "Non-H.264 camera stream detected; switching to H.264 transcode"
                                         );
                                         non_avc = true;
+                                        break;
+                                    }
+                                    // If CopyDirect copied a non-AAC audio codec (e.g. G.711/Opus),
+                                    // immediately fall back to CopyTranscodeAudio so Safari/Chrome MSE play audio.
+                                    if mode == Fmp4WorkerMode::CopyDirect && init.has_unsupported_audio {
+                                        warn!(
+                                            resource_id = %channel.resource_id,
+                                            mime = %init.mime,
+                                            "Non-AAC audio track detected in CopyDirect; switching to AAC audio transcode"
+                                        );
+                                        unsupported_audio = true;
                                         break;
                                     }
                                     got_init = true;
@@ -721,16 +850,18 @@ async fn run_ffmpeg_fmp4_worker(
                                     channel.init_notify.notify_waiters();
                                 }
                                 Mp4Event::Fragment { data, is_keyframe } => {
-                                    channel.gop.write().await.push(data.clone(), is_keyframe);
+                                    let seq = channel.next_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                                    channel.gop.write().await.push(data.clone(), is_keyframe, seq);
                                     let _ = channel.tx.send(LiveFragment {
                                         data,
                                         is_keyframe,
                                         generation,
+                                        seq,
                                     });
                                 }
                             }
                         }
-                        if non_avc {
+                        if non_avc || unsupported_audio {
                             break;
                         }
                     }
@@ -774,6 +905,8 @@ async fn run_ffmpeg_fmp4_worker(
 
     if non_avc {
         WorkerOutcome::NonAvcCodec
+    } else if unsupported_audio {
+        WorkerOutcome::UnsupportedAudio
     } else if got_init {
         WorkerOutcome::Streamed
     } else {
@@ -866,6 +999,8 @@ impl Mp4StreamSplitter {
                         mime: parsed.mime,
                         segment: Bytes::from(segment),
                         video_track_id: parsed.video_track_id,
+                        has_avc: parsed.has_avc,
+                        has_unsupported_audio: parsed.has_unsupported_audio,
                     }));
                 }
                 b"moof" => {
@@ -896,6 +1031,8 @@ impl Mp4StreamSplitter {
 struct MoovCodecInfo {
     mime: String,
     video_track_id: u32,
+    has_avc: bool,
+    has_unsupported_audio: bool,
 }
 
 fn iter_child_boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
@@ -966,6 +1103,7 @@ fn scan_stsd_for_codecs(
     stsd_payload: &[u8],
     avc_out: &mut Option<String>,
     has_aac: &mut bool,
+    has_unsupported_audio: &mut bool,
 ) -> bool {
     // FullBox: 4 bytes version/flags + 4 bytes entry_count
     if stsd_payload.len() < 8 {
@@ -991,6 +1129,10 @@ fn scan_stsd_for_codecs(
             b"mp4a" => {
                 *has_aac = true;
             }
+            b"Opus" | b"ulaw" | b"alaw" | b"samr" | b"sawb" | b"ipcm" | b"fpcm" | b"sowt"
+            | b"twos" | b"raw " | b"ac-3" | b"ec-3" => {
+                *has_unsupported_audio = true;
+            }
             _ => {}
         }
     }
@@ -1005,6 +1147,7 @@ fn parse_moov_codecs(moov_box: &[u8]) -> MoovCodecInfo {
     };
     let mut avc_codec: Option<String> = None;
     let mut has_aac = false;
+    let mut has_unsupported_audio = false;
     let mut video_track_id = 1u32;
 
     for (typ, trak_payload) in iter_child_boxes(payload) {
@@ -1029,6 +1172,7 @@ fn parse_moov_codecs(moov_box: &[u8]) -> MoovCodecInfo {
                                                 s_payload,
                                                 &mut avc_codec,
                                                 &mut has_aac,
+                                                &mut has_unsupported_audio,
                                             )
                                         {
                                             this_is_video = true;
@@ -1047,6 +1191,7 @@ fn parse_moov_codecs(moov_box: &[u8]) -> MoovCodecInfo {
         }
     }
 
+    let has_avc = avc_codec.is_some();
     let video = avc_codec.unwrap_or_else(|| "avc1.4d4028".to_string());
     let mime = if has_aac {
         format!("video/mp4; codecs=\"{video}, mp4a.40.2\"")
@@ -1056,6 +1201,8 @@ fn parse_moov_codecs(moov_box: &[u8]) -> MoovCodecInfo {
     MoovCodecInfo {
         mime,
         video_track_id,
+        has_avc,
+        has_unsupported_audio,
     }
 }
 
@@ -1272,6 +1419,8 @@ mod tests {
             Mp4Event::Init(init) => {
                 assert_eq!(init.mime, "video/mp4; codecs=\"avc1.4d4028, mp4a.40.2\"");
                 assert_eq!(init.video_track_id, 1);
+                assert!(init.has_avc);
+                assert!(!init.has_unsupported_audio);
             }
             _ => panic!("expected Init"),
         }
@@ -1283,5 +1432,25 @@ mod tests {
             Mp4Event::Fragment { is_keyframe, .. } => assert!(!*is_keyframe),
             _ => panic!("expected non-keyframe Fragment"),
         }
+    }
+
+    #[test]
+    fn gop_cache_coalesces_single_buffer_and_tracks_last_seq() {
+        let mut cache = GopCache::new();
+        assert!(cache.coalesced_snapshot().is_none());
+
+        cache.push(Bytes::from_static(b"key1"), true, 10);
+        cache.push(Bytes::from_static(b"p1"), false, 11);
+        cache.push(Bytes::from_static(b"p2"), false, 12);
+
+        let (merged, seq) = cache.coalesced_snapshot().unwrap();
+        assert_eq!(merged.as_ref(), b"key1p1p2");
+        assert_eq!(seq, 12);
+
+        // Next keyframe resets the GOP cleanly
+        cache.push(Bytes::from_static(b"key2"), true, 13);
+        let (merged2, seq2) = cache.coalesced_snapshot().unwrap();
+        assert_eq!(merged2.as_ref(), b"key2");
+        assert_eq!(seq2, 13);
     }
 }

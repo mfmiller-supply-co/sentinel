@@ -24,12 +24,26 @@ function getMseConstructor(): typeof MediaSource | undefined {
     return win.ManagedMediaSource ?? (typeof MediaSource !== "undefined" ? MediaSource : undefined);
 }
 
+function concatChunks(chunks: Uint8Array<ArrayBuffer>[]): Uint8Array<ArrayBuffer> {
+    const first = chunks[0];
+    if (chunks.length === 1 && first) return first;
+    let total = 0;
+    for (const c of chunks) total += c.byteLength;
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+    }
+    return merged;
+}
+
 /**
  * Single isolated hardware-decoded H.264 + AAC live video slot.
  *
- * Uses a smooth playout cushion (0.55s target) and gentle `playbackRate`
- * gliding (0.96x–1.07x) instead of harsh `currentTime` jumps so live playback
- * feels like liquid butter without micro-freezes or stalls.
+ * Uses a sub-second playout cushion (~110ms target), coalesced GOP + queue appends,
+ * and smooth `playbackRate` gliding (0.96x–1.15x) so live playback locks right onto
+ * the real-time camera edge without stalls or micro-freezes.
  */
 function H264LiveSlot({
     cameraId,
@@ -94,10 +108,11 @@ function H264LiveSlot({
         let lastFramesTotal = 0;
         let initSegment: Uint8Array<ArrayBuffer> | null = null;
         let initAppended = false;
+        let receivedLiveMarker = false;
         const queue: Uint8Array<ArrayBuffer>[] = [];
 
-        const TARGET_LATENCY_S = lens === "package" ? 0.25 : 0.45;
-        const MIN_START_BUFFER_S = lens === "package" ? 0 : 0.12;
+        const TARGET_LATENCY_S = lens === "package" ? 0.06 : 0.11;
+        const HARD_SEEK_S = lens === "package" ? 1.2 : 0.7;
         const STALL_THRESHOLD_MS = lens === "package" ? 8_500 : 5_500;
 
         const fail = () => {
@@ -218,17 +233,19 @@ function H264LiveSlot({
 
             const start = video.buffered.start(0);
             const end = video.buffered.end(video.buffered.length - 1);
-            const bufferedSpan = end - start;
 
-            // Before first frame is revealed, let a small ~0.35s cushion accumulate
-            // (or max 350ms wait) so playback launches into smooth 30fps without stuttering.
+            // Wait for the coalesced GOP burst + "live" marker (or 180ms max fallback) so
+            // playback launches directly at the true live edge (`end - 110ms`), never seconds behind.
             if (!hasSignaledReady) {
                 const waitedMs = firstFragmentAt ? Date.now() - firstFragmentAt : 0;
-                if (bufferedSpan < MIN_START_BUFFER_S && waitedMs < 60) {
+                if (!receivedLiveMarker && waitedMs < 180) {
+                    return;
+                }
+                if (queue.length > 0 && waitedMs < 180) {
                     return;
                 }
                 try {
-                    video.currentTime = Math.max(start, end - Math.min(TARGET_LATENCY_S, bufferedSpan * 0.7));
+                    video.currentTime = Math.max(start, end - TARGET_LATENCY_S);
                 } catch {
                     // ignore before metadata
                 }
@@ -241,30 +258,30 @@ function H264LiveSlot({
 
             const latency = end - video.currentTime;
 
-            // Only hard-jump if massively behind (e.g. tab woke from sleep >4s behind)
-            if (latency > 4.0 || video.currentTime < start) {
+            // Snap straight back to the live edge if we ever drift past HARD_SEEK_S (e.g. tab wake)
+            if (latency > HARD_SEEK_S || video.currentTime < start) {
                 try {
                     video.currentTime = Math.max(start, end - TARGET_LATENCY_S);
                 } catch {
                     // ignore
                 }
                 video.playbackRate = 1.0;
-            } else if (latency > 1.25) {
-                // Silky imperceptible catch-up (zero jump, zero freeze!)
+            } else if (latency > 0.34) {
+                // Fast, imperceptible catch-up (zero jump, zero freeze)
                 video.preservesPitch = true;
-                video.playbackRate = 1.07;
-            } else if (latency > 0.85) {
+                video.playbackRate = 1.15;
+            } else if (latency > 0.21) {
                 video.preservesPitch = true;
-                video.playbackRate = 1.03;
-            } else if (latency < 0.22) {
-                // Micro-cushion protection so playhead doesn't hit empty before next 200ms chunk
+                video.playbackRate = 1.06;
+            } else if (latency < 0.045) {
+                // Micro-cushion protection so playhead doesn't starve between 30–40ms packets
                 video.preservesPitch = true;
                 video.playbackRate = 0.96;
             } else if (video.playbackRate !== 1.0) {
                 video.playbackRate = 1.0;
             }
 
-            if (video.paused && latency > 0.2) {
+            if (video.paused && latency > 0.05) {
                 void video.play().catch(() => {});
             }
         };
@@ -299,10 +316,13 @@ function H264LiveSlot({
                 return;
             }
 
-            const next = queue.shift();
-            if (!next) return;
+            if (queue.length === 0) return;
+            // Coalesce all pending fragments into ONE appendBuffer() IPC call so 30ms chunks
+            // never accumulate MSE updateend backlog on Safari or Chrome.
+            const batch = queue.splice(0, queue.length);
+            const merged = concatChunks(batch);
             try {
-                sb.appendBuffer(next);
+                sb.appendBuffer(merged);
             } catch (err) {
                 if (err instanceof DOMException && err.name === "QuotaExceededError") {
                     if (video && video.buffered.length > 0) {
@@ -311,7 +331,7 @@ function H264LiveSlot({
                         if (safeEnd > start + 1) {
                             try {
                                 sb.remove(start, safeEnd);
-                                queue.unshift(next);
+                                queue.unshift(merged);
                                 return;
                             } catch {
                                 // ignore
@@ -386,6 +406,12 @@ function H264LiveSlot({
                     const msg = JSON.parse(event.data) as { type?: string; mime?: string };
                     if (msg.type === "init" && msg.mime) {
                         attachMediaSource(msg.mime);
+                    } else if (msg.type === "live") {
+                        receivedLiveMarker = true;
+                        if (sb && !sb.updating) {
+                            glideLiveEdge();
+                            pumpQueue();
+                        }
                     } else if (msg.type === "reset") {
                         // Server worker auto-healed with a fresh ftyp+moov init segment;
                         // silently crossfade onto a fresh standby slot with zero black flash.
@@ -413,7 +439,7 @@ function H264LiveSlot({
                 }
                 // Never slice mid-GOP out of the queue (would corrupt H.264 decoding);
                 // if browser fell far behind, trigger clean standby-slot crossfade instead.
-                if (queue.length > 80) {
+                if (queue.length > 240) {
                     queue.length = 0;
                     fail();
                     return;
@@ -436,13 +462,11 @@ function H264LiveSlot({
         const video = videoRef.current;
         const onPlaying = () => {
             if (disposed || !video) return;
-            // On 2fps package lenses, reveal immediately on first painted frame rather than waiting for a second frame callback.
-            if (lens === "package") {
+            // Reveal immediately once a decoded frame is ready in the compositor
+            if (lens === "package" || video.readyState >= 2) {
                 signalDecodedFrame();
                 return;
             }
-            // Prefer requestVideoFrameCallback so the Liquid-Glass veil dissolves ONLY after
-            // an actual decoded H.264 video frame has been painted to the compositor!
             if (video.requestVideoFrameCallback) {
                 vfcHandle = video.requestVideoFrameCallback(() => {
                     vfcHandle = null;
@@ -454,10 +478,10 @@ function H264LiveSlot({
         };
         const onLoadedData = () => {
             if (disposed || !video) return;
-            if (lens === "package") {
-                if (video.paused) {
-                    void video.play().catch(() => {});
-                }
+            if (video.paused) {
+                void video.play().catch(() => {});
+            }
+            if (lens === "package" || receivedLiveMarker) {
                 signalDecodedFrame();
             }
         };
@@ -477,7 +501,7 @@ function H264LiveSlot({
             if (vid && vid.buffered.length > 0) {
                 const start = vid.buffered.start(0);
                 const end = vid.buffered.end(vid.buffered.length - 1);
-                if (end - vid.currentTime > 2.2 || vid.currentTime < start) {
+                if (end - vid.currentTime > 0.6 || vid.currentTime < start) {
                     try {
                         vid.currentTime = Math.max(start, end - TARGET_LATENCY_S);
                     } catch {
