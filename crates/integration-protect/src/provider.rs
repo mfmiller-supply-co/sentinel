@@ -1157,14 +1157,15 @@ impl IntegrationProvider for UniFiProtectProvider {
         let cache_key = (instance_id, raw_id.to_string());
 
         // Stale-while-revalidate RAM cache:
-        // - < 4s old: serve immediately from RAM (< 1ms)
-        // - 4s..120s old: serve immediately from RAM (< 1ms) AND refresh in background (single-flight)
+        // - < 3s old: serve immediately from RAM (< 1ms)
+        // - 3s..30s old: serve immediately from RAM (< 1ms) AND refresh in background (single-flight)
+        // - > 30s old: fetch fresh live frame synchronously so stale motion frames are never flashed
         if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key) {
             let age = cached.fetched_at.elapsed();
             if age < Duration::from_secs(3) {
                 return Ok(cached.bytes.clone());
             }
-            if age < Duration::from_secs(600) {
+            if age < Duration::from_secs(30) {
                 let bytes = cached.bytes.clone();
                 let should_spawn = {
                     let mut inflight = self.pool.snapshot_inflight.lock().await;
@@ -1244,7 +1245,7 @@ impl IntegrationProvider for UniFiProtectProvider {
             if age < Duration::from_secs(3) {
                 return Ok(cached.bytes.clone());
             }
-            if age < Duration::from_secs(600) {
+            if age < Duration::from_secs(30) {
                 let bytes = cached.bytes.clone();
                 let should_spawn = {
                     let mut inflight = self.pool.snapshot_inflight.lock().await;

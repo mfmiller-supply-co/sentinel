@@ -367,20 +367,40 @@ impl ProtectClient {
     }
 
     pub async fn fetch_camera_snapshot(&self, camera_id: &str) -> IntegrationResult<Vec<u8>> {
-        let url = match self.mode {
+        let primary_url = match self.mode {
             ProtectAuthMode::ApiKey => self.v1_url(&format!("cameras/{camera_id}/snapshot")),
             ProtectAuthMode::LocalSession => {
-                // Use NVR's fast live-buffer snapshot (no force=true full-decode stall) at crisp 960x540
-                self.local_api_url(&format!("cameras/{camera_id}/snapshot?w=960&h=540"))
+                // Always pass force=true so UniFi Protect captures a live frame instead of
+                // returning its stale cached last-motion preview thumbnail. The background
+                // camera-snapshot-warmer keeps these fresh in Sentinel's RAM cache every 6s.
+                self.local_api_url(&format!(
+                    "cameras/{camera_id}/snapshot?w=960&h=540&force=true"
+                ))
             }
         };
-        let resp = self
+        let mut resp = self
             .http
-            .get(url)
+            .get(&primary_url)
             .send()
             .await
             .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
-        let status = resp.status();
+        let mut status = resp.status();
+        if self.mode == ProtectAuthMode::LocalSession
+            && !status.is_success()
+            && status != reqwest::StatusCode::UNAUTHORIZED
+            && status != reqwest::StatusCode::FORBIDDEN
+        {
+            // Defensive fallback if an older NVR firmware rejects force=true
+            let fallback_url =
+                self.local_api_url(&format!("cameras/{camera_id}/snapshot?w=960&h=540"));
+            resp = self
+                .http
+                .get(fallback_url)
+                .send()
+                .await
+                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+            status = resp.status();
+        }
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             return Err(IntegrationError::AuthFailed(format!(
                 "snapshot returned HTTP {status}"
@@ -402,21 +422,36 @@ impl ProtectClient {
         &self,
         camera_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
-        let url = match self.mode {
+        let primary_url = match self.mode {
             ProtectAuthMode::ApiKey => {
                 self.v1_url(&format!("cameras/{camera_id}/package-snapshot"))
             }
-            ProtectAuthMode::LocalSession => {
-                self.local_api_url(&format!("cameras/{camera_id}/package-snapshot?w=800&h=600"))
-            }
+            ProtectAuthMode::LocalSession => self.local_api_url(&format!(
+                "cameras/{camera_id}/package-snapshot?w=800&h=600&force=true"
+            )),
         };
-        let resp = self
+        let mut resp = self
             .http
-            .get(url)
+            .get(&primary_url)
             .send()
             .await
             .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
-        let status = resp.status();
+        let mut status = resp.status();
+        if self.mode == ProtectAuthMode::LocalSession
+            && !status.is_success()
+            && status != reqwest::StatusCode::UNAUTHORIZED
+            && status != reqwest::StatusCode::FORBIDDEN
+        {
+            let fallback_url =
+                self.local_api_url(&format!("cameras/{camera_id}/package-snapshot?w=800&h=600"));
+            resp = self
+                .http
+                .get(fallback_url)
+                .send()
+                .await
+                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+            status = resp.status();
+        }
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             return Err(IntegrationError::AuthFailed(format!(
                 "package snapshot returned HTTP {status}"

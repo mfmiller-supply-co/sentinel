@@ -2,9 +2,13 @@ import { useEffect, useState } from "react";
 
 export type CameraLens = "main" | "package";
 
-export function cameraSnapshotUrl(cameraId: string, lens: CameraLens = "main"): string {
+export function cameraSnapshotUrl(cameraId: string, lens: CameraLens = "main", cacheBust?: number): string {
     const base = `/api/v1/resources/${encodeURIComponent(cameraId)}/snapshot`;
-    return lens === "package" ? `${base}?lens=package` : base;
+    const params = new URLSearchParams();
+    if (lens === "package") params.set("lens", "package");
+    if (cacheBust !== undefined) params.set("t", String(cacheBust));
+    const qs = params.toString();
+    return qs ? `${base}?${qs}` : base;
 }
 
 /**
@@ -31,11 +35,23 @@ export function SmoothCameraSnapshot({
     className?: string;
 }) {
     const baseUrl = cameraSnapshotUrl(cameraId, lens);
+    const [mountTs, setMountTs] = useState(() => Date.now());
     const [latest, setLatest] = useState<{ base: string; src: string } | null>(null);
     const [loadedBase, setLoadedBase] = useState<string | null>(null);
 
-    const activeSrc = latest && latest.base === baseUrl ? latest.src : baseUrl;
+    const initialSrc = cameraSnapshotUrl(cameraId, lens, mountTs);
+    const activeSrc = !paused && latest && latest.base === baseUrl ? latest.src : initialSrc;
     const loaded = loadedBase === baseUrl;
+
+    useEffect(() => {
+        const onVisible = () => {
+            if (document.visibilityState === "visible") {
+                setMountTs(Date.now());
+            }
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => document.removeEventListener("visibilitychange", onVisible);
+    }, []);
 
     useEffect(() => {
         if (paused) return;

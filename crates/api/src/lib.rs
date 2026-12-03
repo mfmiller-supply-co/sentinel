@@ -1957,7 +1957,7 @@ async fn get_resource_snapshot(
     Ok((
         [
             (header::CONTENT_TYPE, "image/jpeg"),
-            (header::CACHE_CONTROL, "private, max-age=2"),
+            (header::CACHE_CONTROL, "private, no-store, max-age=0"),
         ],
         jpeg,
     )

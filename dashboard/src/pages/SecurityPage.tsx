@@ -416,7 +416,8 @@ function CameraFullscreenPlayer({
     const trackRef = useRef<HTMLDivElement>(null);
     const scrubTimerRef = useRef<number | null>(null);
     const secondaryLens: CameraLens = activeLens === "main" ? "package" : "main";
-    const posterUrl = cameraSnapshotUrl(cam.id, activeLens);
+    const [posterBust] = useState(() => Date.now());
+    const posterUrl = cameraSnapshotUrl(cam.id, activeLens, posterBust);
 
     useEffect(() => {
         const v = clipVideoRef.current;
