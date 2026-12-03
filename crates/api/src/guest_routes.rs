@@ -68,6 +68,8 @@ pub struct GuestNote {
     pub title: String,
     pub body: String,
     pub icon: String,
+    /// Card width on desktop grid: "half" (1 col) or "full" (2 cols).
+    pub span: String,
 }
 
 impl Default for GuestNote {
@@ -77,6 +79,7 @@ impl Default for GuestNote {
             title: "House Info".into(),
             body: String::new(),
             icon: "info".into(),
+            span: "half".into(),
         }
     }
 }
@@ -133,6 +136,7 @@ impl Default for GuestAllowedDevice {
 #[serde(default)]
 pub struct GuestPortalConfig {
     pub enabled: bool,
+    pub hero_badge: String,
     pub title: String,
     pub subtitle: String,
     /// Access policy: "open" (for isolated Guest VLAN), "pass" (QR magic link), or "pin" (house PIN).
@@ -140,7 +144,13 @@ pub struct GuestPortalConfig {
     pub pass_token: String,
     pub pin_code: String,
     pub theme_id: String,
+    pub show_clock: bool,
     pub show_weather: bool,
+    pub footer_text: String,
+    /// Display order of portal sections: "devices", "links", "notes", "wifi".
+    pub section_order: Vec<String>,
+    /// Optional list of section IDs explicitly hidden from guests.
+    pub hidden_sections: Vec<String>,
     pub wifi_ssid: String,
     pub wifi_password: String,
     /// "WPA" or "nopass"
@@ -151,7 +161,7 @@ pub struct GuestPortalConfig {
     pub house_notes: Vec<GuestNote>,
     pub links: Vec<GuestLink>,
     pub allowed_devices: Vec<GuestAllowedDevice>,
-    /// Optional custom public URL for QR codes (e.g. "https://guest.sandybridge.io/guest").
+    /// Optional custom public URL for QR codes (e.g. "https://guest.yourdomain.com/guest").
     pub public_url: String,
     /// Automatically authorize UniFi External Portal clients once guest access is unlocked.
     pub captive_auto_authorize: bool,
@@ -159,17 +169,31 @@ pub struct GuestPortalConfig {
     pub captive_session_minutes: u32,
 }
 
+fn default_section_order() -> Vec<String> {
+    vec![
+        "devices".into(),
+        "links".into(),
+        "notes".into(),
+        "wifi".into(),
+    ]
+}
+
 impl Default for GuestPortalConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            hero_badge: "Guest Access".into(),
             title: "Welcome Home".into(),
             subtitle: "Everything you need for a comfortable stay.".into(),
             access_mode: "pass".into(),
             pass_token: generate_pass_token(),
             pin_code: "2468".into(),
             theme_id: "gruvbox-dark-medium".into(),
+            show_clock: true,
             show_weather: true,
+            footer_text: "Hosted privately on this home network · Powered by Sentinel".into(),
+            section_order: default_section_order(),
+            hidden_sections: vec![],
             wifi_ssid: String::new(),
             wifi_password: String::new(),
             wifi_security: "WPA".into(),
@@ -203,12 +227,14 @@ impl Default for GuestPortalConfig {
                     title: "TV & Streaming".into(),
                     body: "Use the Apple TV remote on the coffee table — all streaming apps are signed into the Guest profile.".into(),
                     icon: "tv".into(),
+                    span: "half".into(),
                 },
                 GuestNote {
                     id: "welcome-coffee".into(),
                     title: "Coffee & Kitchen".into(),
                     body: "Help yourself to anything in the fridge, pantry, or coffee bar.".into(),
                     icon: "coffee".into(),
+                    span: "half".into(),
                 },
             ],
             links: vec![],
@@ -281,11 +307,33 @@ async fn load_guest_config(state: &ApiState) -> GuestPortalConfig {
 }
 
 fn sanitize_guest_config(mut cfg: GuestPortalConfig) -> Result<GuestPortalConfig, String> {
+    cfg.hero_badge = cfg.hero_badge.trim().chars().take(48).collect();
+    if cfg.hero_badge.is_empty() {
+        cfg.hero_badge = "Guest Access".into();
+    }
     cfg.title = cfg.title.trim().chars().take(80).collect();
     if cfg.title.is_empty() {
         cfg.title = "Welcome Home".into();
     }
     cfg.subtitle = cfg.subtitle.trim().chars().take(200).collect();
+    cfg.footer_text = cfg.footer_text.trim().chars().take(160).collect();
+
+    const VALID_SECTIONS: [&str; 4] = ["devices", "links", "notes", "wifi"];
+    let mut normalized_order: Vec<String> = Vec::with_capacity(4);
+    for s in &cfg.section_order {
+        if VALID_SECTIONS.contains(&s.as_str()) && !normalized_order.contains(s) {
+            normalized_order.push(s.clone());
+        }
+    }
+    for s in VALID_SECTIONS {
+        if !normalized_order.iter().any(|x| x == s) {
+            normalized_order.push(s.into());
+        }
+    }
+    cfg.section_order = normalized_order;
+    cfg.hidden_sections
+        .retain(|s| VALID_SECTIONS.contains(&s.as_str()));
+
     if !matches!(cfg.access_mode.as_str(), "open" | "pass" | "pin") {
         return Err("access_mode must be 'open', 'pass', or 'pin'".into());
     }
@@ -313,6 +361,11 @@ fn sanitize_guest_config(mut cfg: GuestPortalConfig) -> Result<GuestPortalConfig
     cfg.links.retain(|l| {
         !l.name.trim().is_empty() && (l.url.starts_with("http://") || l.url.starts_with("https://"))
     });
+    for note in &mut cfg.house_notes {
+        if !matches!(note.span.as_str(), "half" | "full") {
+            note.span = "half".into();
+        }
+    }
     cfg.house_notes.truncate(24);
     cfg.links.truncate(40);
     cfg.allowed_devices.truncate(40);
@@ -616,9 +669,14 @@ async fn get_guest_portal(
         "enabled": true,
         "unlocked": true,
         "access_mode": cfg.access_mode,
+        "hero_badge": cfg.hero_badge,
         "title": cfg.title,
         "subtitle": cfg.subtitle,
         "theme_id": cfg.theme_id,
+        "show_clock": cfg.show_clock,
+        "footer_text": cfg.footer_text,
+        "section_order": cfg.section_order,
+        "hidden_sections": cfg.hidden_sections,
         "weather_location": weather_location,
         "wifi": wifi,
         "active_pass": active_pass_meta,

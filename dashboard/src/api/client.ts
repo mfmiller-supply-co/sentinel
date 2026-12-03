@@ -1725,11 +1725,14 @@ export interface GuestSearchEngine {
     url: string;
 }
 
+export type GuestSectionId = "devices" | "links" | "notes" | "wifi";
+
 export interface GuestNote {
     id: string;
     title: string;
     body: string;
     icon: string;
+    span?: "half" | "full";
 }
 
 export interface GuestLink {
@@ -1752,13 +1755,18 @@ export interface GuestAllowedDevice {
 
 export interface GuestPortalConfig {
     enabled: boolean;
+    hero_badge?: string;
     title: string;
     subtitle: string;
     access_mode: "open" | "pass" | "pin";
     pass_token: string;
     pin_code: string;
     theme_id: string;
+    show_clock?: boolean;
     show_weather: boolean;
+    footer_text?: string;
+    section_order?: GuestSectionId[];
+    hidden_sections?: GuestSectionId[];
     wifi_ssid: string;
     wifi_password: string;
     wifi_security: "WPA" | "nopass";
@@ -1793,9 +1801,14 @@ export interface GuestPortalPublicResponse {
     pass_expired?: boolean;
     expired_pass_label?: string | null;
     access_mode: "open" | "pass" | "pin";
+    hero_badge?: string;
     title: string;
     subtitle: string;
     theme_id: string;
+    show_clock?: boolean;
+    footer_text?: string;
+    section_order?: GuestSectionId[];
+    hidden_sections?: GuestSectionId[];
     active_pass?: {
         label: string;
         pass_type: string;

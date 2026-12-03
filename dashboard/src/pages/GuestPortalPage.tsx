@@ -2,12 +2,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Check,
-    Coffee,
-    Compass,
     Copy,
     ExternalLink,
-    Home,
-    Info,
     KeyRound,
     Lightbulb,
     Loader2,
@@ -20,8 +16,6 @@ import {
     ShieldAlert,
     Sparkles,
     Thermometer,
-    Tv,
-    Utensils,
     Wifi,
     Zap,
 } from "lucide-react";
@@ -31,7 +25,9 @@ import {
     type GuestDeviceView,
     type GuestPortalPublicResponse,
     type GuestSearchEngine,
+    type GuestSectionId,
 } from "../api/client";
+import { resolveGuestNoteIcon } from "../components/GuestPortalBuilder";
 import { SentinelLogo } from "../components/SentinelLogo";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { BUILTIN_THEMES, DEFAULT_APPEARANCE, DEFAULT_THEME, applyThemeToDocument } from "../theme/themes";
@@ -140,24 +136,7 @@ function escapeWifiField(val: string): string {
     return val.replace(/([\\;,:"])/g, "\\$1");
 }
 
-function noteIcon(name: string) {
-    switch (name) {
-        case "tv":
-            return Tv;
-        case "coffee":
-            return Coffee;
-        case "food":
-            return Utensils;
-        case "wifi":
-            return Wifi;
-        case "local":
-            return Compass;
-        case "home":
-            return Home;
-        default:
-            return Info;
-    }
-}
+const DEFAULT_GUEST_SECTIONS: GuestSectionId[] = ["devices", "links", "notes", "wifi"];
 
 function GuestWeatherBadge({
     loc,
@@ -741,6 +720,22 @@ export function GuestPortalPage() {
     const devices = portal.devices ?? [];
     const links = portal.links ?? [];
     const notes = portal.house_notes ?? [];
+    const hiddenSections = new Set<GuestSectionId>(portal.hidden_sections ?? []);
+    const sectionOrder: GuestSectionId[] = [];
+    for (const s of portal.section_order ?? DEFAULT_GUEST_SECTIONS) {
+        if (DEFAULT_GUEST_SECTIONS.includes(s) && !sectionOrder.includes(s)) {
+            sectionOrder.push(s);
+        }
+    }
+    for (const s of DEFAULT_GUEST_SECTIONS) {
+        if (!sectionOrder.includes(s)) sectionOrder.push(s);
+    }
+    const showClock = portal.show_clock ?? true;
+    const heroBadge = portal.hero_badge?.trim() || "Guest Access";
+    const footerText =
+        portal.footer_text !== undefined
+            ? portal.footer_text
+            : "Hosted privately on this home network · Powered by Sentinel";
 
     return (
         <div className="safe-pt safe-pb min-h-[var(--app-height)] overflow-y-auto px-3.5 sm:px-6 lg:px-8">
@@ -759,7 +754,7 @@ export function GuestPortalPage() {
                                     <Sparkles className="h-3 w-3" />
                                     {portal.active_pass
                                         ? `${portal.active_pass.label} · ${portal.active_pass.pass_type}`
-                                        : captiveCtx?.ssid || "Guest Access"}
+                                        : captiveCtx?.ssid || heroBadge}
                                 </div>
                                 <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
                                     {portal.title}
@@ -767,9 +762,11 @@ export function GuestPortalPage() {
                             </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-1 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                {clock}
-                            </span>
+                            {showClock && (
+                                <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-1 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)]">
+                                    {clock}
+                                </span>
+                            )}
                             {portal.weather_location && <GuestWeatherBadge loc={portal.weather_location} />}
                         </div>
                     </div>
@@ -896,106 +893,129 @@ export function GuestPortalPage() {
                     )}
                 </header>
 
-                {/* Allowlisted Guest Room Controls */}
-                {devices.length > 0 && (
-                    <section className="space-y-3">
-                        <div className="flex items-center justify-between">
-                            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                Room Controls
-                            </h2>
-                            {commandNotice && (
-                                <span className="text-xs font-medium text-[var(--accent)]">
-                                    {commandNotice}
-                                </span>
-                            )}
-                        </div>
-                        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                            {devices.map((dev) => (
-                                <GuestDeviceCard
-                                    key={dev.id}
-                                    device={dev}
-                                    busy={cmdMut.isPending}
-                                    onCommand={(resourceId, commandName, input) =>
-                                        cmdMut.mutate({
-                                            resource_id: resourceId,
-                                            command_name: commandName,
-                                            input,
-                                            pass: creds.pass || undefined,
-                                            pin: creds.pin || undefined,
-                                        })
-                                    }
-                                />
-                            ))}
-                        </div>
-                    </section>
-                )}
+                {/* Admin-Ordered Portal Sections */}
+                {sectionOrder.map((sec) => {
+                    if (hiddenSections.has(sec)) return null;
 
-                {/* Curated Links & Local Services */}
-                {links.length > 0 && (
-                    <section className="space-y-3">
-                        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            Services &amp; Quick Links
-                        </h2>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                            {links.map((link) => (
-                                <a
-                                    key={link.id}
-                                    href={link.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="sentinel-surface-card group flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4 no-underline transition hover:border-[var(--accent)]/60"
-                                >
-                                    <div>
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
-                                                {link.name}
-                                            </span>
-                                            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--accent)]" />
-                                        </div>
-                                        {link.description && (
-                                            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                                                {link.description}
-                                            </p>
-                                        )}
-                                    </div>
-                                    {link.category && (
-                                        <span className="mt-3 self-start rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
-                                            {link.category}
+                    if (sec === "devices" && devices.length > 0) {
+                        return (
+                            <section key="devices" className="space-y-3">
+                                <div className="flex items-center justify-between">
+                                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        Room Controls
+                                    </h2>
+                                    {commandNotice && (
+                                        <span className="text-xs font-medium text-[var(--accent)]">
+                                            {commandNotice}
                                         </span>
                                     )}
-                                </a>
-                            ))}
-                        </div>
-                    </section>
-                )}
+                                </div>
+                                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                                    {devices.map((dev) => (
+                                        <GuestDeviceCard
+                                            key={dev.id}
+                                            device={dev}
+                                            busy={cmdMut.isPending}
+                                            onCommand={(resourceId, commandName, input) =>
+                                                cmdMut.mutate({
+                                                    resource_id: resourceId,
+                                                    command_name: commandName,
+                                                    input,
+                                                    pass: creds.pass || undefined,
+                                                    pin: creds.pin || undefined,
+                                                })
+                                            }
+                                        />
+                                    ))}
+                                </div>
+                            </section>
+                        );
+                    }
 
-                {/* House Guide Cards */}
-                {notes.length > 0 && (
-                    <section className="space-y-3">
-                        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            House Guide
-                        </h2>
-                        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                            {notes.map((note) => {
-                                const Icon = noteIcon(note.icon);
-                                return (
-                                    <div
-                                        key={note.id}
-                                        className="sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4"
-                                    >
-                                        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                                            <Icon className="h-4 w-4 text-[var(--accent)]" />
-                                            <span>{note.title}</span>
-                                        </div>
-                                        <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[var(--text-secondary)]">
-                                            {note.body}
-                                        </p>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </section>
-                )}
+                    if (sec === "links" && links.length > 0) {
+                        return (
+                            <section key="links" className="space-y-3">
+                                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Services &amp; Quick Links
+                                </h2>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                    {links.map((link) => (
+                                        <a
+                                            key={link.id}
+                                            href={link.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="sentinel-surface-card group flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4 no-underline transition hover:border-[var(--accent)]/60"
+                                        >
+                                            <div>
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                                        {link.name}
+                                                    </span>
+                                                    <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--accent)]" />
+                                                </div>
+                                                {link.description && (
+                                                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                                                        {link.description}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            {link.category && (
+                                                <span className="mt-3 self-start rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                                                    {link.category}
+                                                </span>
+                                            )}
+                                        </a>
+                                    ))}
+                                </div>
+                            </section>
+                        );
+                    }
+
+                    if (sec === "notes" && notes.length > 0) {
+                        return (
+                            <section key="notes" className="space-y-3">
+                                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    House Guide
+                                </h2>
+                                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                                    {notes.map((note) => {
+                                        const Icon = resolveGuestNoteIcon(note.icon);
+                                        return (
+                                            <div
+                                                key={note.id}
+                                                className={`sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4 ${
+                                                    note.span === "full" ? "sm:col-span-2" : ""
+                                                }`}
+                                            >
+                                                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                                                    <Icon className="h-4 w-4 text-[var(--accent)]" />
+                                                    <span>{note.title}</span>
+                                                </div>
+                                                <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[var(--text-secondary)]">
+                                                    {note.body}
+                                                </p>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </section>
+                        );
+                    }
+
+                    if (sec === "wifi" && portal.wifi) {
+                        return (
+                            <GuestWifiTile
+                                key="wifi"
+                                ssid={portal.wifi.ssid}
+                                password={portal.wifi.password}
+                                security={portal.wifi.security}
+                            />
+                        );
+                    }
+
+                    return null;
+                })}
 
                 {/* Safe Read-Only House Binder Cheat Sheet (when enabled on Sitter/Contractor/Guest Pass) */}
                 {portal.house_binder && (
@@ -1068,18 +1088,11 @@ export function GuestPortalPage() {
                     </section>
                 )}
 
-                {/* Guest Wi-Fi QR Share Card */}
-                {portal.wifi && (
-                    <GuestWifiTile
-                        ssid={portal.wifi.ssid}
-                        password={portal.wifi.password}
-                        security={portal.wifi.security}
-                    />
+                {footerText.trim() && (
+                    <footer className="pt-2 text-center text-[11px] text-[var(--text-muted)]">
+                        {footerText}
+                    </footer>
                 )}
-
-                <footer className="pt-2 text-center text-[11px] text-[var(--text-muted)]">
-                    Hosted privately on this home network · Powered by Sentinel
-                </footer>
             </div>
         </div>
     );
