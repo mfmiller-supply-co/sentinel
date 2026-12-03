@@ -1682,6 +1682,7 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+    getMyDeviceTrustStatus: () => apiFetch<CurrentDeviceTrustStatus>("/api/v1/auth/device-trust/me"),
 
     updateDeviceTrust: (
         deviceId: string,
@@ -1941,6 +1942,14 @@ export interface RedeemEnrollmentResponse {
     device_id: string;
     trust_status: string;
     session: AuthSessionInfo;
+}
+
+export interface CurrentDeviceTrustStatus {
+    device_id?: string | null;
+    device_name?: string | null;
+    trust_status: "approved" | "pending" | "blocked" | string;
+    trust_expires_at?: string | null;
+    lan_only: boolean;
 }
 
 export interface AccessRequestRecord {

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Fingerprint, ShieldCheck, Smartphone, Wifi } from "lucide-react";
+import { CheckCircle2, Clock, Fingerprint, ShieldAlert, ShieldCheck, Smartphone, Wifi } from "lucide-react";
 import { api, setCsrfToken } from "../api/client";
 import { SentinelLogo } from "../components/SentinelLogo";
 import { Badge, Button } from "../components/ui";
@@ -59,6 +59,123 @@ export function EnrollDevicePage() {
         },
     });
 
+    // Realtime approval listener: connects to Sentinel's WebSocket while pending so the instant
+    // an admin approves or declines this device, the screen unlocks live without a refresh.
+    const enrolledDeviceId = enrolled?.deviceId ?? null;
+    const isPendingApproval = enrolled?.trustStatus === "pending";
+
+    useEffect(() => {
+        if (!enrolledDeviceId || !isPendingApproval) return;
+        let disposed = false;
+        let ws: WebSocket | null = null;
+        let reconnectTimer: number | null = null;
+
+        const applyTrustStatus = (nextStatus: string) => {
+            if (disposed || !nextStatus) return;
+            setEnrolled((prev) => {
+                if (!prev || prev.trustStatus === nextStatus) return prev;
+                return { ...prev, trustStatus: nextStatus };
+            });
+        };
+
+        const syncFromServer = () => {
+            void api
+                .getMyDeviceTrustStatus()
+                .then((res) => {
+                    if (res.trust_status && res.trust_status !== "pending") {
+                        applyTrustStatus(res.trust_status);
+                    }
+                })
+                .catch(() => {
+                    // ignore transient network glitches while waiting
+                });
+        };
+
+        const connectWs = () => {
+            if (disposed) return;
+            const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+            const socket = new WebSocket(`${proto}//${window.location.host}/api/v1/ws`);
+            ws = socket;
+
+            socket.onopen = () => {
+                if (disposed || ws !== socket) return;
+                socket.send(
+                    JSON.stringify({
+                        type: "subscribe",
+                        subscription_id: "enroll-approval",
+                        filter: {
+                            event_types: ["security.device_trust_updated", "security.access_request_decided"],
+                        },
+                    }),
+                );
+                // Reconcile once right after connecting in case approval landed mid-handshake
+                syncFromServer();
+            };
+
+            socket.onmessage = (ev) => {
+                if (disposed) return;
+                try {
+                    const msg = JSON.parse(String(ev.data)) as {
+                        type?: string;
+                        event?: { event_type?: string; payload?: Record<string, unknown> };
+                    };
+                    if (msg.type !== "event" || !msg.event) return;
+                    const payload = msg.event.payload ?? {};
+                    const evDeviceId = typeof payload.device_id === "string" ? payload.device_id : undefined;
+                    if (evDeviceId && evDeviceId !== enrolledDeviceId) return;
+
+                    if (msg.event.event_type === "security.device_trust_updated") {
+                        const nextStatus =
+                            typeof payload.trust_status === "string" ? payload.trust_status : "";
+                        if (nextStatus) applyTrustStatus(nextStatus);
+                    } else if (msg.event.event_type === "security.access_request_decided") {
+                        const trust =
+                            typeof payload.trust_status === "string"
+                                ? payload.trust_status
+                                : payload.status === "approved"
+                                  ? "approved"
+                                  : payload.status === "denied"
+                                    ? "blocked"
+                                    : "";
+                        if (trust) applyTrustStatus(trust);
+                    }
+                } catch {
+                    // ignore malformed frames
+                }
+            };
+
+            socket.onclose = () => {
+                if (disposed || ws !== socket) return;
+                ws = null;
+                reconnectTimer = window.setTimeout(connectWs, 2000);
+            };
+        };
+
+        connectWs();
+        // iOS Safari fallback when switching apps / returning to tab
+        const onVisible = () => {
+            if (document.visibilityState === "visible") {
+                syncFromServer();
+            }
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        const pollTimer = window.setInterval(syncFromServer, 5000);
+
+        return () => {
+            disposed = true;
+            document.removeEventListener("visibilitychange", onVisible);
+            window.clearInterval(pollTimer);
+            if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+            if (ws) {
+                try {
+                    ws.close();
+                } catch {
+                    // ignore
+                }
+            }
+        };
+    }, [enrolledDeviceId, isPendingApproval]);
+
     const handleRegisterPasskey = async () => {
         setPasskeyErr(null);
         try {
@@ -95,6 +212,17 @@ export function EnrollDevicePage() {
                                     login next time.
                                 </p>
                             </div>
+                        ) : enrolled.trustStatus === "blocked" ? (
+                            <div className="flex flex-col items-center gap-2 rounded-2xl border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] p-4 text-center">
+                                <ShieldAlert className="h-8 w-8 text-[var(--status-err)]" />
+                                <div className="text-[15px] font-semibold text-[var(--text-primary)]">
+                                    Device Access Declined
+                                </div>
+                                <p className="text-[12.5px] text-[var(--text-secondary)]">
+                                    The household admin declined or blocked this device. Ask them to approve
+                                    it in Settings → Access &amp; Firewall.
+                                </p>
+                            </div>
                         ) : (
                             <div className="flex flex-col items-center gap-2 rounded-2xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] p-4 text-center">
                                 <Clock className="h-8 w-8 text-[var(--status-warn)]" />
@@ -103,12 +231,16 @@ export function EnrollDevicePage() {
                                 </div>
                                 <p className="text-[12.5px] text-[var(--text-secondary)]">
                                     Your pairing request was sent to the household admin. Once they tap
-                                    Approve, this device unlocks automatically.
+                                    Approve, this screen unlocks live automatically.
                                 </p>
+                                <span className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-canvas)]/70 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-warn)]">
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-warn)]" />
+                                    Listening live for approval…
+                                </span>
                             </div>
                         )}
 
-                        {isPasskeySupported() && !passkeySaved && (
+                        {enrolled.trustStatus !== "blocked" && isPasskeySupported() && !passkeySaved && (
                             <Button
                                 variant="secondary"
                                 className="w-full"
@@ -129,13 +261,24 @@ export function EnrollDevicePage() {
                             </div>
                         )}
 
-                        <Button
-                            variant="primary"
-                            className="w-full"
-                            onClick={() => window.location.assign("/")}
-                        >
-                            Open Sentinel
-                        </Button>
+                        {enrolled.trustStatus === "approved" && (
+                            <Button
+                                variant="primary"
+                                className="w-full"
+                                onClick={() => window.location.assign("/")}
+                            >
+                                Open Sentinel
+                            </Button>
+                        )}
+                        {enrolled.trustStatus === "pending" && (
+                            <Button
+                                variant="ghost"
+                                className="w-full"
+                                onClick={() => window.location.assign("/")}
+                            >
+                                Continue to Sentinel anyway
+                            </Button>
+                        )}
                     </div>
                 ) : (
                     <div className="space-y-4">
@@ -190,7 +333,7 @@ export function EnrollDevicePage() {
                             <input
                                 value={deviceName}
                                 onChange={(e) => setCustomDeviceName(e.target.value)}
-                                placeholder="e.g. Kels' iPhone"
+                                placeholder="e.g. Partner iPhone"
                                 className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13.5px]"
                             />
                         </label>

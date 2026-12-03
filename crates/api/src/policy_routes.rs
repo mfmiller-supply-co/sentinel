@@ -10,7 +10,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use sentinel_application::{AccessMatrixSummary, EnrollmentPublicInfo, PolicyDecision};
+use sentinel_application::{
+    AccessMatrixSummary, CurrentDeviceTrustStatus, EnrollmentPublicInfo, PolicyDecision,
+};
 use sentinel_core::ActorId;
 use sentinel_storage::{
     AccessPolicyRecord, AccessRequestRecord, DeviceEnrollmentRecord, LinkedDeviceRecord,
@@ -180,6 +182,7 @@ pub fn policy_router() -> Router<ApiState> {
         .route("/enrollments/{id}", delete(revoke_enrollment))
         .route("/auth/enroll/{code}", get(lookup_enrollment))
         .route("/auth/enroll/redeem", post(redeem_enrollment))
+        .route("/auth/device-trust/me", get(get_my_device_trust))
         // Device Trust Firewall Controls
         .route("/auth/devices/{id}/trust", patch(update_device_trust))
         // Access Request Queue ("Ask for Access")
@@ -419,6 +422,20 @@ async fn redeem_enrollment(
     let mut response = (StatusCode::OK, body).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(response)
+}
+
+async fn get_my_device_trust(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<CurrentDeviceTrustStatus>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let status = state
+        .app
+        .current_device_trust(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(status))
 }
 
 async fn update_device_trust(

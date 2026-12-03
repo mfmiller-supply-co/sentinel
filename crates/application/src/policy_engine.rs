@@ -81,6 +81,15 @@ pub struct RedeemEnrollmentResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurrentDeviceTrustStatus {
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    pub trust_status: String,
+    pub trust_expires_at: Option<DateTime<Utc>>,
+    pub lan_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForwardAuthResult {
     pub allowed: bool,
     pub user_id: ActorId,
@@ -1299,6 +1308,28 @@ impl AppService {
             .map_err(map_storage)?
             .ok_or_else(|| DomainError::NotFound(format!("device '{device_id}' not found")))?;
 
+        // Keep any pending device_approval access requests in sync when admin approves/blocks from Linked Devices
+        if matches!(updated.trust_status.as_str(), "approved" | "blocked")
+            && let Ok(reqs) = self.store().list_access_requests(None).await
+        {
+            let req_status = if updated.trust_status == "approved" {
+                "approved"
+            } else {
+                "denied"
+            };
+            for r in reqs {
+                if r.status == "pending"
+                    && r.request_type == "device_approval"
+                    && r.device_id.as_deref() == Some(updated.id.as_str())
+                {
+                    let _ = self
+                        .store()
+                        .decide_access_request(r.id, req_status.into(), actor.label.clone())
+                        .await;
+                }
+            }
+        }
+
         self.events()
             .publish(
                 DomainEvent::new(
@@ -1306,6 +1337,7 @@ impl AppService {
                     "policy_engine",
                     None,
                     json!({
+                        "user_id": updated.user_id.to_string(),
                         "device_id": updated.id,
                         "device_name": updated.device_name,
                         "trust_status": updated.trust_status,
@@ -1316,6 +1348,34 @@ impl AppService {
             )
             .await;
         Ok(updated)
+    }
+
+    pub async fn current_device_trust(
+        &self,
+        actor: &ActorContext,
+    ) -> DomainResult<CurrentDeviceTrustStatus> {
+        if let Some(ref did) = actor.device_id
+            && let Some(dev) = self
+                .store()
+                .find_linked_device(did.clone())
+                .await
+                .map_err(map_storage)?
+        {
+            return Ok(CurrentDeviceTrustStatus {
+                device_id: Some(dev.id),
+                device_name: Some(dev.device_name),
+                trust_status: dev.trust_status,
+                trust_expires_at: dev.trust_expires_at,
+                lan_only: dev.lan_only,
+            });
+        }
+        Ok(CurrentDeviceTrustStatus {
+            device_id: actor.device_id.clone(),
+            device_name: None,
+            trust_status: "approved".into(),
+            trust_expires_at: None,
+            lan_only: false,
+        })
     }
 
     // ── Access Requests ("Ask for Access") ──────────────────────────────────
@@ -1416,11 +1476,13 @@ impl AppService {
             .map_err(map_storage)?
             .ok_or_else(|| DomainError::NotFound("access request not found".into()))?;
 
+        let mut updated_device: Option<LinkedDeviceRecord> = None;
+
         if approve {
             if existing.request_type == "device_approval"
                 && let Some(ref did) = existing.device_id
             {
-                let _ = self
+                updated_device = self
                     .store()
                     .update_linked_device_trust(
                         did.clone(),
@@ -1429,7 +1491,9 @@ impl AppService {
                             ..Default::default()
                         },
                     )
-                    .await;
+                    .await
+                    .ok()
+                    .flatten();
             } else if create_policy
                 && let (Some(ttype), Some(tid)) =
                     (existing.target_type.clone(), existing.target_id.clone())
@@ -1462,7 +1526,7 @@ impl AppService {
         } else if existing.request_type == "device_approval"
             && let Some(ref did) = existing.device_id
         {
-            let _ = self
+            updated_device = self
                 .store()
                 .update_linked_device_trust(
                     did.clone(),
@@ -1470,6 +1534,28 @@ impl AppService {
                         trust_status: Some("blocked".into()),
                         ..Default::default()
                     },
+                )
+                .await
+                .ok()
+                .flatten();
+        }
+
+        if let Some(ref dev) = updated_device {
+            self.events()
+                .publish(
+                    DomainEvent::new(
+                        "security.device_trust_updated",
+                        "policy_engine",
+                        None,
+                        json!({
+                            "user_id": dev.user_id.to_string(),
+                            "device_id": dev.id,
+                            "device_name": dev.device_name,
+                            "trust_status": dev.trust_status,
+                            "lan_only": dev.lan_only,
+                        }),
+                    )
+                    .with_severity(EventSeverity::Info),
                 )
                 .await;
         }
@@ -1480,7 +1566,16 @@ impl AppService {
                     "security.access_request_decided",
                     "policy_engine",
                     None,
-                    json!({ "request_id": updated.id, "status": status }),
+                    json!({
+                        "request_id": updated.id,
+                        "status": status,
+                        "user_id": existing.user_id.to_string(),
+                        "device_id": existing.device_id,
+                        "request_type": existing.request_type,
+                        "target_type": existing.target_type,
+                        "target_id": existing.target_id,
+                        "trust_status": updated_device.as_ref().map(|d| d.trust_status.as_str()),
+                    }),
                 )
                 .with_severity(EventSeverity::Info),
             )

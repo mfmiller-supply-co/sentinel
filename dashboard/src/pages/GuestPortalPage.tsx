@@ -466,6 +466,49 @@ export function GuestPortalPage() {
         });
     }, [portal?.theme_id]);
 
+    // Live realtime propagation (theme, config, notes, links, and allowlisted device state)
+    useEffect(() => {
+        if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+        let disposed = false;
+        let es: EventSource | null = null;
+        let retryTimer: number | null = null;
+
+        const refreshPortal = () => {
+            if (!disposed) {
+                void queryClient.invalidateQueries({ queryKey: ["guest-portal"] });
+            }
+        };
+
+        const connect = () => {
+            if (disposed) return;
+            const stream = new EventSource("/api/v1/guest/events");
+            es = stream;
+            stream.addEventListener("portal_updated", refreshPortal);
+            stream.addEventListener("device_updated", refreshPortal);
+            stream.onerror = () => {
+                if (disposed || es !== stream) return;
+                stream.close();
+                es = null;
+                retryTimer = window.setTimeout(connect, 3000);
+            };
+        };
+
+        connect();
+        const onVisible = () => {
+            if (document.visibilityState === "visible") {
+                refreshPortal();
+            }
+        };
+        document.addEventListener("visibilitychange", onVisible);
+
+        return () => {
+            disposed = true;
+            document.removeEventListener("visibilitychange", onVisible);
+            if (retryTimer !== null) window.clearTimeout(retryTimer);
+            if (es) es.close();
+        };
+    }, [queryClient]);
+
     const cmdMut = useMutation({
         mutationFn: api.executeGuestCommand,
         onSuccess: () => {
@@ -700,12 +743,12 @@ export function GuestPortalPage() {
     const notes = portal.house_notes ?? [];
 
     return (
-        <div
-            className={`safe-pb min-h-[var(--app-height)] overflow-y-auto px-3.5 pb-10 sm:px-6 sm:py-8 lg:px-8 ${
-                captiveCtx ? "pt-3" : "safe-pt pt-5"
-            }`}
-        >
-            <div className="mx-auto max-w-4xl space-y-5 pb-8 sm:space-y-6">
+        <div className="safe-pt safe-pb min-h-[var(--app-height)] overflow-y-auto px-3.5 sm:px-6 lg:px-8">
+            <div
+                className={`mx-auto max-w-4xl space-y-5 pb-12 sm:space-y-6 ${
+                    captiveCtx ? "pt-4" : "pt-6 sm:pt-10"
+                }`}
+            >
                 {/* Welcome Hero */}
                 <header className="sentinel-surface-card rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/94 p-5 shadow-[var(--shadow-sm)] sm:rounded-3xl sm:p-7">
                     <div className="flex flex-wrap items-center justify-between gap-3">

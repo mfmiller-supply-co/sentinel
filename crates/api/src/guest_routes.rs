@@ -9,18 +9,25 @@
 //!   network changes, or House Registry mutations).
 //! - Failed PIN / pass attempts are rate-limited.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
+use sentinel_application::RuntimeSignal;
 use sentinel_core::{
     ActorContext, CommandRequest, CorrelationId, DomainEvent, PermissionScope, Resource,
 };
@@ -216,6 +223,7 @@ impl Default for GuestPortalConfig {
 pub fn guest_public_router() -> Router<ApiState> {
     Router::new()
         .route("/guest/portal", get(get_guest_portal))
+        .route("/guest/events", get(stream_guest_events))
         .route("/guest/command", post(post_guest_command))
         .route("/guest/unifi-authorize", post(post_guest_unifi_authorize))
 }
@@ -1065,6 +1073,20 @@ async fn put_admin_guest_portal(
             )
         })?;
 
+    state
+        .app
+        .events()
+        .publish(DomainEvent::new(
+            "guest.portal_updated",
+            "sentinel.guest",
+            None,
+            json!({
+                "enabled": clean.enabled,
+                "theme_id": clean.theme_id,
+            }),
+        ))
+        .await;
+
     Ok(Json(json!({
         "config": clean,
         "dedicated_guest_listen_addr": info.listen_addr,
@@ -1108,6 +1130,16 @@ async fn rotate_guest_pass(
                 corr,
             )
         })?;
+    state
+        .app
+        .events()
+        .publish(DomainEvent::new(
+            "guest.portal_updated",
+            "sentinel.guest",
+            None,
+            json!({ "rotated": true }),
+        ))
+        .await;
     Ok(Json(json!({ "pass_token": cfg.pass_token })))
 }
 
@@ -1246,6 +1278,16 @@ async fn revoke_guest_pass(
         .await
         .map_err(|e| ApiError::internal(e.to_string(), corr))?;
     if ok {
+        state
+            .app
+            .events()
+            .publish(DomainEvent::new(
+                "guest.portal_updated",
+                "sentinel.guest",
+                None,
+                json!({ "pass_revoked": true }),
+            ))
+            .await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Ok(StatusCode::NOT_FOUND)
@@ -1274,8 +1316,105 @@ async fn delete_guest_pass(
         .await
         .map_err(|e| ApiError::internal(e.to_string(), corr))?;
     if ok {
+        state
+            .app
+            .events()
+            .publish(DomainEvent::new(
+                "guest.portal_updated",
+                "sentinel.guest",
+                None,
+                json!({ "pass_deleted": true }),
+            ))
+            .await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Ok(StatusCode::NOT_FOUND)
     }
+}
+
+/// Sandboxed, zero-secret Server-Sent Events stream for live Guest Portal updates
+/// (theme changes, title/notes/links/Wi-Fi edits, enable/disable, and allowlisted device state).
+async fn stream_guest_events(State(state): State<ApiState>) -> impl IntoResponse {
+    let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(32);
+    let mut sig_rx = state.app.runtime().subscribe_signals();
+    let state_clone = state.clone();
+
+    tokio::spawn(async move {
+        let mut allowed_ids: HashSet<String> = load_guest_config(&state_clone)
+            .await
+            .allowed_devices
+            .into_iter()
+            .map(|d| d.resource_id)
+            .collect();
+
+        // Initial hello event so EventSource opens cleanly immediately
+        if tx
+            .send(Ok(SseEvent::default().event("ready").data("{}")))
+            .await
+            .is_err()
+        {
+            return;
+        }
+
+        loop {
+            match sig_rx.recv().await {
+                Ok(RuntimeSignal::Event { event, .. })
+                    if event.event_type == "guest.portal_updated" =>
+                {
+                    allowed_ids = load_guest_config(&state_clone)
+                        .await
+                        .allowed_devices
+                        .into_iter()
+                        .map(|d| d.resource_id)
+                        .collect();
+                    if tx
+                        .send(Ok(SseEvent::default().event("portal_updated").data("{}")))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(RuntimeSignal::StateUpdate { resource_id, .. })
+                    if allowed_ids.contains(&resource_id.to_string()) =>
+                {
+                    if tx
+                        .send(Ok(SseEvent::default().event("device_updated").data("{}")))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if tx
+                        .send(Ok(SseEvent::default().event("portal_updated").data("{}")))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let sse = Sse::new(ReceiverStream::new(rx)).keep_alive(
+        KeepAlive::new()
+            .interval(StdDuration::from_secs(20))
+            .text("keepalive"),
+    );
+
+    let mut resp = sse.into_response();
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+    );
+    resp
 }

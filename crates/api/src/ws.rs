@@ -532,6 +532,29 @@ fn actor_authorized_for_signal(
                     .and_then(|v| v.as_str())
                     .is_some_and(|uid| uid == actor.actor_id.to_string());
             }
+            if matches!(
+                event.event_type.as_str(),
+                "security.device_trust_updated" | "security.access_request_decided"
+            ) {
+                if actor.has_scope(PermissionScope::Admin)
+                    || actor.has_scope(PermissionScope::Security)
+                {
+                    return true;
+                }
+                let matches_user = event
+                    .payload
+                    .get("user_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|uid| uid == actor.actor_id.to_string());
+                let matches_device = actor.device_id.as_deref().is_some_and(|did| {
+                    event
+                        .payload
+                        .get("device_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|edid| edid == did)
+                });
+                return matches_user || matches_device;
+            }
             if event.event_type.starts_with("security.")
                 && !actor.has_scope(PermissionScope::Security)
             {

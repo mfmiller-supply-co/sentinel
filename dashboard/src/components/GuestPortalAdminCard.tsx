@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+    AlertCircle,
     Check,
     Copy,
     ExternalLink,
@@ -10,7 +11,6 @@ import {
     Plus,
     QrCode,
     RefreshCw,
-    Save,
     Search,
     Shield,
     Thermometer,
@@ -44,6 +44,9 @@ function GuestPortalEditorForm({
     const [cfg, setCfg] = useState<GuestPortalConfig>(initial);
     const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
     const [copiedUrl, setCopiedUrl] = useState(false);
+    const [lastSavedJson, setLastSavedJson] = useState<string>(() => JSON.stringify(initial));
+    const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
+    const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
 
     // Quick add form state
     const [newEnginePrefix, setNewEnginePrefix] = useState("");
@@ -82,21 +85,46 @@ function GuestPortalEditorForm({
     }, [shareUrl]);
 
     const saveMut = useMutation({
-        mutationFn: api.saveAdminGuestPortal,
-        onSuccess: (res) => {
-            setCfg(res.config);
+        mutationFn: async (payload: GuestPortalConfig) => {
+            const snapshot = JSON.stringify(payload);
+            const res = await api.saveAdminGuestPortal(payload);
+            return { res, snapshot };
+        },
+        onMutate: () => {
+            setSaveStatus("saving");
+            setSaveErrorMsg(null);
+        },
+        onSuccess: ({ res, snapshot }) => {
+            setLastSavedJson(snapshot);
+            setSaveStatus("saved");
             qc.setQueryData(["admin-guest-portal"], res);
-            toast.ok("Guest Portal configuration saved");
         },
         onError: (err) => {
-            toast.err(err instanceof Error ? err.message : "Failed to save Guest Portal settings");
+            setSaveStatus("error");
+            setSaveErrorMsg(err instanceof Error ? err.message : "Failed to save");
         },
     });
+
+    const pinTooShort = cfg.access_mode === "pin" && cfg.pin_code.trim().length < 4;
+    const serializedCfg = useMemo(() => JSON.stringify(cfg), [cfg]);
+    const isDirty = serializedCfg !== lastSavedJson;
+    const triggerSave = saveMut.mutate;
+
+    // Debounced auto-save: persists edits automatically after 350ms and broadcasts live to Guest Portal
+    useEffect(() => {
+        if (pinTooShort || !isDirty) return;
+        const timer = window.setTimeout(() => {
+            triggerSave(cfg);
+        }, 350);
+        return () => window.clearTimeout(timer);
+    }, [cfg, isDirty, pinTooShort, triggerSave]);
 
     const rotateMut = useMutation({
         mutationFn: api.rotateGuestPass,
         onSuccess: (res) => {
-            setCfg((prev) => ({ ...prev, pass_token: res.pass_token }));
+            const next = { ...cfg, pass_token: res.pass_token };
+            setCfg(next);
+            setLastSavedJson(JSON.stringify(next));
             void qc.invalidateQueries({ queryKey: ["admin-guest-portal"] });
             toast.ok("Rotated Guest Portal QR pass token");
         },
@@ -163,6 +191,32 @@ function GuestPortalEditorForm({
                 subtitle="A sandboxed, zero-login hospitality page for visitors on your network — strictly isolated from cameras, locks, admin controls, and other rooms."
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
+                        {pinTooShort ? (
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--status-warn)]">
+                                <AlertCircle className="h-3.5 w-3.5" />
+                                PIN needs 4+ characters to save
+                            </span>
+                        ) : saveStatus === "saving" || isDirty ? (
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                                <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
+                                Saving…
+                            </span>
+                        ) : saveStatus === "error" ? (
+                            <button
+                                type="button"
+                                onClick={() => saveMut.mutate(cfg)}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-err)]/40 bg-[var(--status-err-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--status-err)] hover:opacity-90"
+                                title={saveErrorMsg ?? "Retry saving"}
+                            >
+                                <AlertCircle className="h-3.5 w-3.5" />
+                                Save failed · Retry
+                            </button>
+                        ) : (
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--status-ok)]">
+                                <Check className="h-3 w-3" />
+                                Auto-saved · Live
+                            </span>
+                        )}
                         <a
                             href={shareUrl}
                             target="_blank"
@@ -171,19 +225,6 @@ function GuestPortalEditorForm({
                         >
                             Preview /guest <ExternalLink className="h-3.5 w-3.5" />
                         </a>
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            disabled={saveMut.isPending}
-                            onClick={() => saveMut.mutate(cfg)}
-                        >
-                            {saveMut.isPending ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                                <Save className="h-3.5 w-3.5" />
-                            )}
-                            Save Guest Portal
-                        </Button>
                     </div>
                 }
             >
