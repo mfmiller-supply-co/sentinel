@@ -423,7 +423,7 @@ export function MultiCamSyncModal({
     const [playing, setPlaying] = useState(false);
     const [stepSpeed, setStepSpeed] = useState<(typeof SPEED_OPTIONS)[number]>(1);
     const [filter, setFilter] = useState<FilterKind>("all");
-    const [mobileTwoUp, setMobileTwoUp] = useState<boolean>(() => cameras.length >= 3);
+    const [mobileTwoUp, setMobileTwoUp] = useState<boolean>(false);
     const [eventsStripOpen, setEventsStripOpen] = useState<boolean>(false);
     const [bookmarkOpen, setBookmarkOpen] = useState(false);
     const [hoveredTick, setHoveredTick] = useState<{
@@ -808,9 +808,9 @@ export function MultiCamSyncModal({
             </div>
 
             {/* Full-Viewport Edge-to-Edge Synchronized Camera Wall */}
-            <div className="relative min-h-0 flex-1 overflow-y-auto px-2.5 pt-1 pb-28 sm:overflow-hidden sm:px-3.5 sm:pb-3">
+            <div className="relative min-h-0 flex-1 overflow-y-auto px-2.5 pt-1 pb-36 sm:overflow-hidden sm:px-3.5 sm:pb-3">
                 <div
-                    className={`grid h-full w-full gap-2 sm:gap-2.5 ${desktopGridClass} ${
+                    className={`grid w-full gap-2.5 sm:h-full sm:gap-2.5 ${desktopGridClass} ${
                         mobileTwoUp ? "grid-cols-2" : "grid-cols-1"
                     }`}
                 >
