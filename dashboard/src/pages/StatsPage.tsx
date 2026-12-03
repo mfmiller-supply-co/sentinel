@@ -29,6 +29,13 @@ function fmtNum(n: number): string {
     return new Intl.NumberFormat().format(Math.round(n));
 }
 
+function fmtCompact(n: number): string {
+    const abs = Math.abs(n);
+    if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+    if (abs >= 10_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+    return fmtNum(n);
+}
+
 function RankedBarList({
     items,
     emptyText,
@@ -330,69 +337,75 @@ export function StatsPage() {
                 </div>
 
                 {/* 4 Frosted Liquid-Glass Headline KPI Cards */}
-                <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            <span>Local Signals</span>
-                            <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <div className="mt-5 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+                    <div
+                        title={report ? fmtNum(report.total_events) : undefined}
+                        className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4"
+                    >
+                        <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
+                            <span className="truncate">Local Signals</span>
+                            <Activity className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                         </div>
-                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
-                            {report ? fmtNum(report.total_events) : "—"}
+                        <div className="mt-1.5 truncate font-mono text-xl font-extrabold tabular-nums sm:text-3xl">
+                            {report ? fmtCompact(report.total_events) : "—"}
                         </div>
-                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                        <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] sm:text-[11.5px]">
                             {report
-                                ? `${fmtNum(report.total_commands)} commands · ${report.active_days}d active`
+                                ? `${fmtCompact(report.total_commands)} cmds · ${report.active_days}d`
                                 : "Loading…"}
                         </div>
                     </div>
 
-                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            <span>Camera Moments</span>
-                            <Camera className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                    <div
+                        title={report ? fmtNum(totalCameraMoments) : undefined}
+                        className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4"
+                    >
+                        <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
+                            <span className="truncate">Camera Moments</span>
+                            <Camera className="h-3.5 w-3.5 shrink-0 text-[var(--status-warn)]" />
                         </div>
-                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
-                            {report ? fmtNum(totalCameraMoments) : "—"}
+                        <div className="mt-1.5 truncate font-mono text-xl font-extrabold tabular-nums sm:text-3xl">
+                            {report ? fmtCompact(totalCameraMoments) : "—"}
                         </div>
-                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                        <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] sm:text-[11.5px]">
                             {report
                                 ? `${report.security.total_smart_detections} AI · ${report.security.total_motion} motion`
                                 : "Loading…"}
                         </div>
                     </div>
 
-                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            <span>Indoor Comfort</span>
-                            <Thermometer className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                    <div className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4">
+                        <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
+                            <span className="truncate">Indoor Comfort</span>
+                            <Thermometer className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                         </div>
-                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
+                        <div className="mt-1.5 truncate font-mono text-xl font-extrabold tabular-nums sm:text-3xl">
                             {report?.climate.avg_temp_f !== null && report?.climate.avg_temp_f !== undefined
                                 ? `${report.climate.avg_temp_f.toFixed(1)}°F`
                                 : "—"}
                         </div>
-                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                        <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] sm:text-[11.5px]">
                             {report?.climate.avg_humidity_pct !== null &&
                             report?.climate.avg_humidity_pct !== undefined
-                                ? `${Math.round(report.climate.avg_humidity_pct)}% humidity · ${report.climate.hvac_active_pct.toFixed(0)}% HVAC`
+                                ? `${Math.round(report.climate.avg_humidity_pct)}% RH · ${report.climate.hvac_active_pct.toFixed(0)}% HVAC`
                                 : "Climate telemetry"}
                         </div>
                     </div>
 
-                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            <span>Rack PoE &amp; LAN</span>
-                            <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <div className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4">
+                        <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
+                            <span className="truncate">Rack PoE &amp; LAN</span>
+                            <Zap className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                         </div>
-                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
+                        <div className="mt-1.5 truncate font-mono text-xl font-extrabold tabular-nums sm:text-3xl">
                             {report?.network.avg_poe_watts !== null &&
                             report?.network.avg_poe_watts !== undefined
                                 ? `${report.network.avg_poe_watts.toFixed(1)}W`
                                 : "—"}
                         </div>
-                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                        <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] sm:text-[11.5px]">
                             {report
-                                ? `Peak ${report.network.peak_clients} clients${
+                                ? `${report.network.peak_clients} LAN${
                                       report.network.estimated_poe_kwh
                                           ? ` · ~${report.network.estimated_poe_kwh} kWh`
                                           : ""
@@ -479,11 +492,11 @@ export function StatsPage() {
                             </div>
                         </section>
 
-                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-5 lg:col-span-5">
-                            <div className="flex items-center justify-between gap-2">
-                                <div>
+                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-4 sm:p-5 lg:col-span-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
                                     <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-                                        <Calendar className="h-4 w-4 text-[var(--accent)]" />
+                                        <Calendar className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                                         Activity Heatmap
                                     </h2>
                                     <p className="text-xs text-[var(--text-muted)]">
@@ -502,18 +515,18 @@ export function StatsPage() {
 
                     {/* ── Row 2: Security & Cameras + Lighting & Atmosphere ── */}
                     <div className="grid gap-5 lg:grid-cols-2">
-                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-5">
-                            <div className="flex items-center justify-between gap-2">
-                                <div>
+                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-4 sm:p-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
                                     <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-                                        <Shield className="h-4 w-4 text-[var(--status-warn)]" />
+                                        <Shield className="h-4 w-4 shrink-0 text-[var(--status-warn)]" />
                                         Security &amp; Perimeter
                                     </h2>
                                     <p className="text-xs text-[var(--text-muted)]">
                                         Motion events, AI smart detections, and busiest cameras
                                     </p>
                                 </div>
-                                <Badge tone="warn">{fmtNum(totalCameraMoments)} total</Badge>
+                                <Badge tone="warn">{fmtCompact(totalCameraMoments)} total</Badge>
                             </div>
 
                             <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
@@ -527,12 +540,13 @@ export function StatsPage() {
                                 ].map((m) => (
                                     <div
                                         key={m.label}
-                                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-2 text-center"
+                                        title={fmtNum(m.value)}
+                                        className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2 py-2 text-center"
                                     >
-                                        <div className="font-mono text-base font-bold tabular-nums">
-                                            {fmtNum(m.value)}
+                                        <div className="truncate font-mono text-sm font-bold tabular-nums sm:text-base">
+                                            {fmtCompact(m.value)}
                                         </div>
-                                        <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        <div className="truncate text-[10px] text-[var(--text-muted)] sm:text-[10.5px]">
                                             {m.label}
                                         </div>
                                     </div>
@@ -551,11 +565,11 @@ export function StatsPage() {
                             </div>
                         </section>
 
-                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-5">
-                            <div className="flex items-center justify-between gap-2">
-                                <div>
+                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-4 sm:p-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
                                     <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-                                        <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
+                                        <Lightbulb className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                                         Lighting &amp; Atmosphere
                                     </h2>
                                     <p className="text-xs text-[var(--text-muted)]">
@@ -563,7 +577,9 @@ export function StatsPage() {
                                     </p>
                                 </div>
                                 <Badge tone="info">
-                                    {fmtNum(report.lighting.light_events + report.lighting.light_commands)}{" "}
+                                    {fmtCompact(
+                                        report.lighting.light_events + report.lighting.light_commands,
+                                    )}{" "}
                                     shifts
                                 </Badge>
                             </div>
@@ -577,12 +593,13 @@ export function StatsPage() {
                                 ].map((m) => (
                                     <div
                                         key={m.label}
-                                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-2 text-center"
+                                        title={fmtNum(m.value)}
+                                        className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-2 text-center"
                                     >
-                                        <div className="font-mono text-base font-bold tabular-nums">
-                                            {fmtNum(m.value)}
+                                        <div className="truncate font-mono text-sm font-bold tabular-nums sm:text-base">
+                                            {fmtCompact(m.value)}
                                         </div>
-                                        <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        <div className="truncate text-[10.5px] text-[var(--text-muted)]">
                                             {m.label}
                                         </div>
                                     </div>
@@ -604,18 +621,18 @@ export function StatsPage() {
 
                     {/* ── Row 3: Climate & Comfort + Network, Power & Apps ── */}
                     <div className="grid gap-5 lg:grid-cols-2">
-                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-5">
-                            <div className="flex items-center justify-between gap-2">
-                                <div>
+                        <section className="sentinel-surface-card space-y-4 rounded-2xl p-4 sm:p-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
                                     <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-                                        <Flame className="h-4 w-4 text-[var(--status-ok)]" />
+                                        <Flame className="h-4 w-4 shrink-0 text-[var(--status-ok)]" />
                                         Climate &amp; Comfort
                                     </h2>
                                     <p className="text-xs text-[var(--text-muted)]">
                                         Indoor temperature swing, humidity, and HVAC duty cycle
                                     </p>
                                 </div>
-                                <Badge tone="ok">{fmtNum(report.climate.climate_events)} readings</Badge>
+                                <Badge tone="ok">{fmtCompact(report.climate.climate_events)} readings</Badge>
                             </div>
 
                             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -685,25 +702,27 @@ export function StatsPage() {
                         </section>
 
                         <section className="sentinel-surface-card space-y-4 rounded-2xl p-5">
-                            <div className="flex items-center justify-between gap-2">
-                                <div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
                                     <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-                                        <Wifi className="h-4 w-4 text-[var(--accent)]" />
+                                        <Wifi className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                                         Network, Power &amp; Launcher
                                     </h2>
                                     <p className="text-xs text-[var(--text-muted)]">
                                         Switch PoE draw, connected devices, and top self-hosted apps
                                     </p>
                                 </div>
-                                <Badge tone="neutral">{fmtNum(report.network.network_events)} pings</Badge>
+                                <Badge tone="neutral">
+                                    {fmtCompact(report.network.network_events)} pings
+                                </Badge>
                             </div>
 
-                            <div className="grid grid-cols-3 gap-2.5">
-                                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3">
+                            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                                <div className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3">
                                     <div className="text-[10.5px] text-[var(--text-muted)]">
                                         Avg / Peak PoE
                                     </div>
-                                    <div className="mt-0.5 font-mono text-base font-bold text-[var(--accent)]">
+                                    <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums text-[var(--accent)] sm:text-base">
                                         {report.network.avg_poe_watts !== null &&
                                         report.network.avg_poe_watts !== undefined
                                             ? `${report.network.avg_poe_watts.toFixed(1)}W`
@@ -714,19 +733,19 @@ export function StatsPage() {
                                             : ""}
                                     </div>
                                 </div>
-                                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3">
+                                <div className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3">
                                     <div className="text-[10.5px] text-[var(--text-muted)]">Est. Energy</div>
-                                    <div className="mt-0.5 font-mono text-base font-bold">
+                                    <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums sm:text-base">
                                         {report.network.estimated_poe_kwh !== null &&
                                         report.network.estimated_poe_kwh !== undefined
                                             ? `${report.network.estimated_poe_kwh} kWh`
                                             : "—"}
                                     </div>
                                 </div>
-                                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3">
+                                <div className="col-span-2 min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3 sm:col-span-1">
                                     <div className="text-[10.5px] text-[var(--text-muted)]">Guest Passes</div>
-                                    <div className="mt-0.5 font-mono text-base font-bold">
-                                        {fmtNum(report.network.guest_passes_issued)}
+                                    <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums sm:text-base">
+                                        {fmtCompact(report.network.guest_passes_issued)}
                                     </div>
                                 </div>
                             </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
     Activity,
@@ -28,6 +28,13 @@ const SLIDE_DURATION_MS = 7_500;
 
 function fmtNum(n: number): string {
     return new Intl.NumberFormat().format(Math.round(n));
+}
+
+function fmtCompact(n: number): string {
+    const abs = Math.abs(n);
+    if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+    if (abs >= 10_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+    return fmtNum(n);
 }
 
 function readVar(name: string, fallback: string): string {
@@ -250,6 +257,8 @@ export function HomeWrappedModal({
     const [year, setYear] = useState<number>(initialYear ?? currentYear);
     const [slide, setSlide] = useState(0);
     const [autoPlay, setAutoPlay] = useState(true);
+    const [swipeOffsetX, setSwipeOffsetX] = useState(0);
+    const swipeStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
 
     // Mark current year's Wrapped as opened so the glowing Present icon in the menu settles back to normal
     useEffect(() => {
@@ -304,6 +313,45 @@ export function HomeWrappedModal({
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
     }, [open, onClose, nextSlide, prevSlide]);
+
+    const handleTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+        const touch = e.touches[0];
+        if (!touch) return;
+        swipeStartRef.current = { x: touch.clientX, y: touch.clientY, active: true };
+        setSwipeOffsetX(0);
+    }, []);
+
+    const handleTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+        const start = swipeStartRef.current;
+        const touch = e.touches[0];
+        if (!start || !start.active || !touch) return;
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        // Only engage horizontal swipe if motion is predominantly horizontal
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+            setSwipeOffsetX(Math.max(-140, Math.min(140, dx)));
+        }
+    }, []);
+
+    const handleTouchEnd = useCallback(
+        (e: React.TouchEvent<HTMLDivElement>) => {
+            const start = swipeStartRef.current;
+            swipeStartRef.current = null;
+            const touch = e.changedTouches[0];
+            if (!start || !touch) {
+                setSwipeOffsetX(0);
+                return;
+            }
+            const dx = touch.clientX - start.x;
+            const dy = touch.clientY - start.y;
+            setSwipeOffsetX(0);
+            if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+                if (dx < 0) nextSlide();
+                else prevSlide();
+            }
+        },
+        [nextSlide, prevSlide],
+    );
 
     if (!open) return null;
 
@@ -396,53 +444,75 @@ export function HomeWrappedModal({
                 </div>
             </div>
 
-            {/* Center Story Stage */}
-            <div className="relative z-10 flex min-h-0 flex-1 items-center justify-center px-4 py-6">
+            {/* Center Story Stage (swipe left/right on touchscreens) */}
+            <div
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+                onTouchCancel={() => {
+                    swipeStartRef.current = null;
+                    setSwipeOffsetX(0);
+                }}
+                className="relative z-10 flex min-h-0 flex-1 touch-pan-y items-center justify-center overflow-y-auto px-3 py-4 sm:px-4 sm:py-6"
+            >
                 {isLoading || !report ? (
                     <div className="sentinel-glass-bar flex items-center gap-3 rounded-2xl px-6 py-4 text-sm font-medium">
                         <Sparkles className="h-4 w-4 animate-spin text-[var(--accent)]" />
                         <span>Assembling your {year} Home Wrapped…</span>
                     </div>
                 ) : (
-                    <div className="w-full max-w-2xl">
+                    <div
+                        className="my-auto w-full max-w-2xl"
+                        style={{
+                            transform:
+                                swipeOffsetX !== 0 ? `translateX(${swipeOffsetX * 0.45}px)` : undefined,
+                            transition:
+                                swipeOffsetX === 0
+                                    ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
+                                    : "none",
+                        }}
+                    >
                         {/* Slide 0: Opening Cover */}
                         {slide === 0 && (
-                            <div className="sentinel-modal-in space-y-6 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_58%,transparent)] p-6 text-center shadow-2xl backdrop-blur-2xl sm:p-10">
-                                <div className="mx-auto inline-flex items-center gap-2 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3.5 py-1 text-xs font-bold tracking-wider uppercase text-[var(--accent)]">
+                            <div className="sentinel-modal-in space-y-5 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_58%,transparent)] p-5 text-center shadow-2xl backdrop-blur-2xl sm:space-y-6 sm:p-10">
+                                <div className="mx-auto inline-flex items-center gap-2 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3.5 py-1 text-[11px] font-bold tracking-wider uppercase text-[var(--accent)] sm:text-xs">
                                     <Sparkles className="h-3.5 w-3.5" />
                                     {report.wrapped.is_december
                                         ? `December ${year} Edition`
                                         : `${year} Year in Review`}
                                 </div>
                                 <div className="space-y-2">
-                                    <h1 className="text-3xl font-extrabold tracking-tight sm:text-5xl">
+                                    <h1 className="break-words text-2xl font-extrabold tracking-tight sm:text-5xl">
                                         {householdName}
                                     </h1>
-                                    <p className="mx-auto max-w-md text-sm text-[var(--text-secondary)] sm:text-base">
+                                    <p className="mx-auto max-w-md text-xs leading-relaxed text-[var(--text-secondary)] sm:text-base">
                                         Every light dimmed, every perimeter alert, every degree of comfort —
                                         computed 100% locally on your own hardware.
                                     </p>
                                 </div>
-                                <div className="grid grid-cols-3 gap-3 pt-2">
-                                    <div className="rounded-2xl border border-white/10 bg-black/25 p-3.5">
-                                        <div className="font-mono text-2xl font-extrabold text-[var(--accent)] sm:text-3xl">
-                                            {fmtNum(report.total_events)}
+                                <div className="grid grid-cols-2 gap-2.5 pt-1 sm:grid-cols-3 sm:gap-3 sm:pt-2">
+                                    <div
+                                        title={fmtNum(report.total_events)}
+                                        className="col-span-2 min-w-0 rounded-2xl border border-white/10 bg-black/25 px-3 py-3 sm:col-span-1 sm:p-3.5"
+                                    >
+                                        <div className="truncate font-mono text-2xl font-extrabold tabular-nums text-[var(--accent)] sm:text-2xl md:text-3xl">
+                                            {fmtCompact(report.total_events)}
                                         </div>
                                         <div className="mt-0.5 text-[11px] font-medium text-[var(--text-muted)]">
                                             Local Signals
                                         </div>
                                     </div>
-                                    <div className="rounded-2xl border border-white/10 bg-black/25 p-3.5">
-                                        <div className="font-mono text-2xl font-extrabold text-[var(--status-ok)] sm:text-3xl">
-                                            {report.wrapped.days_tracked}
+                                    <div className="min-w-0 rounded-2xl border border-white/10 bg-black/25 px-3 py-3 sm:p-3.5">
+                                        <div className="truncate font-mono text-2xl font-extrabold tabular-nums text-[var(--status-ok)] sm:text-2xl md:text-3xl">
+                                            {fmtCompact(report.wrapped.days_tracked)}
                                         </div>
                                         <div className="mt-0.5 text-[11px] font-medium text-[var(--text-muted)]">
                                             Active Days
                                         </div>
                                     </div>
-                                    <div className="rounded-2xl border border-white/10 bg-black/25 p-3.5">
-                                        <div className="font-mono text-2xl font-extrabold text-[var(--status-warn)] sm:text-3xl">
-                                            {report.tracked_resources}
+                                    <div className="min-w-0 rounded-2xl border border-white/10 bg-black/25 px-3 py-3 sm:p-3.5">
+                                        <div className="truncate font-mono text-2xl font-extrabold tabular-nums text-[var(--status-warn)] sm:text-2xl md:text-3xl">
+                                            {fmtCompact(report.tracked_resources)}
                                         </div>
                                         <div className="mt-0.5 text-[11px] font-medium text-[var(--text-muted)]">
                                             Smart Devices
@@ -454,32 +524,32 @@ export function HomeWrappedModal({
 
                         {/* Slide 1: Home Rhythm */}
                         {slide === 1 && (
-                            <div className="sentinel-modal-in space-y-5 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-6 shadow-2xl backdrop-blur-2xl sm:p-9">
+                            <div className="sentinel-modal-in space-y-4 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-5 shadow-2xl backdrop-blur-2xl sm:space-y-5 sm:p-9">
                                 <div className="flex items-center gap-2 text-xs font-bold tracking-wider uppercase text-[var(--accent)]">
                                     <Activity className="h-4 w-4" />
                                     Your Home&apos;s Daily Rhythm
                                 </div>
-                                <div className="flex flex-wrap items-end justify-between gap-4">
-                                    <div>
+                                <div className="flex flex-wrap items-end justify-between gap-3">
+                                    <div className="min-w-0">
                                         <div className="text-xs text-[var(--text-muted)]">
                                             Signature Peak Hour
                                         </div>
-                                        <div className="font-mono text-4xl font-extrabold text-[var(--text-primary)] sm:text-5xl">
+                                        <div className="font-mono text-3xl font-extrabold text-[var(--text-primary)] sm:text-5xl">
                                             {report.wrapped.signature_hour_label}
                                         </div>
                                     </div>
-                                    <div className="rounded-2xl border border-white/10 bg-black/25 px-4 py-2.5 text-right">
-                                        <div className="flex items-center justify-end gap-1.5 text-xs text-[var(--status-warn)]">
+                                    <div className="shrink-0 rounded-2xl border border-white/10 bg-black/25 px-3.5 py-2 text-right sm:px-4 sm:py-2.5">
+                                        <div className="flex items-center justify-end gap-1.5 text-[11px] text-[var(--status-warn)] sm:text-xs">
                                             <MoonStar className="h-3.5 w-3.5" />
                                             Night Owl Score
                                         </div>
-                                        <div className="font-mono text-2xl font-bold">
+                                        <div className="font-mono text-xl font-bold sm:text-2xl">
                                             {Math.round(report.wrapped.night_owl_pct)}%
                                         </div>
                                     </div>
                                 </div>
 
-                                <div className="flex h-36 items-end gap-1 rounded-2xl border border-white/10 bg-black/25 p-3">
+                                <div className="flex h-32 items-end gap-1 rounded-2xl border border-white/10 bg-black/25 p-2.5 sm:h-36 sm:p-3">
                                     {report.hourly_rhythm.map((h) => {
                                         const pct = Math.max(
                                             8,
@@ -506,7 +576,7 @@ export function HomeWrappedModal({
                                         );
                                     })}
                                 </div>
-                                <div className="flex justify-between font-mono text-[10.5px] text-[var(--text-muted)]">
+                                <div className="flex justify-between font-mono text-[10px] text-[var(--text-muted)] sm:text-[10.5px]">
                                     <span>12 AM</span>
                                     <span>6 AM</span>
                                     <span>12 PM</span>
@@ -518,40 +588,43 @@ export function HomeWrappedModal({
 
                         {/* Slide 2: Perimeter & Cameras */}
                         {slide === 2 && (
-                            <div className="sentinel-modal-in space-y-5 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-6 shadow-2xl backdrop-blur-2xl sm:p-9">
+                            <div className="sentinel-modal-in space-y-4 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-5 shadow-2xl backdrop-blur-2xl sm:space-y-5 sm:p-9">
                                 <div className="flex items-center gap-2 text-xs font-bold tracking-wider uppercase text-[var(--status-warn)]">
                                     <Shield className="h-4 w-4" />
                                     Perimeter &amp; Cameras
                                 </div>
                                 <div>
-                                    <div className="font-mono text-4xl font-extrabold sm:text-6xl">
+                                    <div
+                                        title={fmtNum(totalCameraMoments)}
+                                        className="font-mono text-3xl font-extrabold tabular-nums sm:text-6xl"
+                                    >
                                         {fmtNum(totalCameraMoments)}
                                     </div>
-                                    <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                                    <p className="mt-1 text-xs text-[var(--text-secondary)] sm:text-sm">
                                         camera moments captured privately without a single cloud subscription.
                                     </p>
                                 </div>
 
                                 {report.security.top_cameras[0] && (
-                                    <div className="flex items-center justify-between rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 px-4 py-3">
-                                        <div className="flex items-center gap-3">
-                                            <Camera className="h-5 w-5 text-[var(--accent)]" />
-                                            <div>
-                                                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]">
+                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 px-3.5 py-3 sm:px-4">
+                                        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+                                            <Camera className="h-5 w-5 shrink-0 text-[var(--accent)]" />
+                                            <div className="min-w-0">
+                                                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--accent)]">
                                                     MVP Camera
                                                 </div>
-                                                <div className="text-base font-bold">
+                                                <div className="truncate text-sm font-bold sm:text-base">
                                                     {report.security.top_cameras[0].name}
                                                 </div>
                                             </div>
                                         </div>
-                                        <div className="font-mono text-lg font-bold">
-                                            {fmtNum(report.security.top_cameras[0].count)}
+                                        <div className="shrink-0 font-mono text-base font-bold tabular-nums sm:text-lg">
+                                            {fmtCompact(report.security.top_cameras[0].count)}
                                         </div>
                                     </div>
                                 )}
 
-                                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
                                     {[
                                         { label: "Motion", val: report.security.total_motion },
                                         { label: "People", val: report.security.person },
@@ -560,10 +633,11 @@ export function HomeWrappedModal({
                                     ].map((item) => (
                                         <div
                                             key={item.label}
-                                            className="rounded-xl border border-white/10 bg-black/25 p-3 text-center"
+                                            title={fmtNum(item.val)}
+                                            className="min-w-0 rounded-xl border border-white/10 bg-black/25 p-2.5 text-center sm:p-3"
                                         >
-                                            <div className="font-mono text-xl font-bold">
-                                                {fmtNum(item.val)}
+                                            <div className="truncate font-mono text-lg font-bold tabular-nums sm:text-xl">
+                                                {fmtCompact(item.val)}
                                             </div>
                                             <div className="text-[11px] text-[var(--text-muted)]">
                                                 {item.label}
@@ -576,18 +650,18 @@ export function HomeWrappedModal({
 
                         {/* Slide 3: Climate & Lighting Atmosphere */}
                         {slide === 3 && (
-                            <div className="sentinel-modal-in space-y-5 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-6 shadow-2xl backdrop-blur-2xl sm:p-9">
+                            <div className="sentinel-modal-in space-y-4 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-5 shadow-2xl backdrop-blur-2xl sm:space-y-5 sm:p-9">
                                 <div className="flex items-center gap-2 text-xs font-bold tracking-wider uppercase text-[var(--status-ok)]">
                                     <Thermometer className="h-4 w-4" />
                                     Comfort &amp; Lighting Mood
                                 </div>
-                                <div className="grid gap-4 sm:grid-cols-2">
-                                    <div className="space-y-2 rounded-2xl border border-white/10 bg-black/25 p-5">
+                                <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
+                                    <div className="min-w-0 space-y-1.5 rounded-2xl border border-white/10 bg-black/25 p-4 sm:space-y-2 sm:p-5">
                                         <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
                                             <Flame className="h-3.5 w-3.5 text-[var(--accent)]" />
                                             Average Indoor Temp
                                         </div>
-                                        <div className="font-mono text-4xl font-extrabold text-[var(--accent)]">
+                                        <div className="font-mono text-3xl font-extrabold tabular-nums text-[var(--accent)] sm:text-4xl">
                                             {report.climate.avg_temp_f !== null &&
                                             report.climate.avg_temp_f !== undefined
                                                 ? `${report.climate.avg_temp_f.toFixed(1)}°F`
@@ -607,13 +681,18 @@ export function HomeWrappedModal({
                                         </div>
                                     </div>
 
-                                    <div className="space-y-2 rounded-2xl border border-white/10 bg-black/25 p-5">
+                                    <div className="min-w-0 space-y-1.5 rounded-2xl border border-white/10 bg-black/25 p-4 sm:space-y-2 sm:p-5">
                                         <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
                                             <Lightbulb className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                                             Lighting Shifts
                                         </div>
-                                        <div className="font-mono text-4xl font-extrabold text-[var(--status-warn)]">
-                                            {fmtNum(
+                                        <div
+                                            title={fmtNum(
+                                                report.lighting.light_events + report.lighting.light_commands,
+                                            )}
+                                            className="truncate font-mono text-3xl font-extrabold tabular-nums text-[var(--status-warn)] sm:text-4xl"
+                                        >
+                                            {fmtCompact(
                                                 report.lighting.light_events + report.lighting.light_commands,
                                             )}
                                         </div>
@@ -631,17 +710,17 @@ export function HomeWrappedModal({
 
                         {/* Slide 4: Network, Power & Household Commander */}
                         {slide === 4 && (
-                            <div className="sentinel-modal-in space-y-5 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-6 shadow-2xl backdrop-blur-2xl sm:p-9">
+                            <div className="sentinel-modal-in space-y-4 rounded-3xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_60%,transparent)] p-5 shadow-2xl backdrop-blur-2xl sm:space-y-5 sm:p-9">
                                 <div className="flex items-center gap-2 text-xs font-bold tracking-wider uppercase text-[var(--accent)]">
                                     <Zap className="h-4 w-4" />
                                     The Engine Room
                                 </div>
-                                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                                    <div className="rounded-2xl border border-white/10 bg-black/25 p-4">
+                                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3">
+                                    <div className="min-w-0 rounded-2xl border border-white/10 bg-black/25 p-3.5 sm:p-4">
                                         <div className="text-[11px] text-[var(--text-muted)]">
                                             Avg Rack PoE
                                         </div>
-                                        <div className="mt-1 font-mono text-2xl font-extrabold text-[var(--accent)]">
+                                        <div className="mt-1 truncate font-mono text-xl font-extrabold tabular-nums text-[var(--accent)] sm:text-2xl">
                                             {report.network.avg_poe_watts !== null &&
                                             report.network.avg_poe_watts !== undefined
                                                 ? `${report.network.avg_poe_watts.toFixed(1)}W`
@@ -649,28 +728,28 @@ export function HomeWrappedModal({
                                         </div>
                                         {report.network.estimated_poe_kwh !== null &&
                                             report.network.estimated_poe_kwh !== undefined && (
-                                                <div className="text-[11px] text-[var(--text-muted)]">
+                                                <div className="truncate text-[11px] text-[var(--text-muted)]">
                                                     ~{report.network.estimated_poe_kwh} kWh
                                                 </div>
                                             )}
                                     </div>
-                                    <div className="rounded-2xl border border-white/10 bg-black/25 p-4">
+                                    <div className="min-w-0 rounded-2xl border border-white/10 bg-black/25 p-3.5 sm:p-4">
                                         <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                                            <Wifi className="h-3 w-3" /> Peak Devices
+                                            <Wifi className="h-3 w-3 shrink-0" /> Peak Devices
                                         </div>
-                                        <div className="mt-1 font-mono text-2xl font-extrabold text-[var(--status-ok)]">
-                                            {fmtNum(report.network.peak_clients)}
+                                        <div className="mt-1 truncate font-mono text-xl font-extrabold tabular-nums text-[var(--status-ok)] sm:text-2xl">
+                                            {fmtCompact(report.network.peak_clients)}
                                         </div>
                                         <div className="text-[11px] text-[var(--text-muted)]">
                                             on local LAN
                                         </div>
                                     </div>
-                                    <div className="col-span-2 rounded-2xl border border-white/10 bg-black/25 p-4 sm:col-span-1">
+                                    <div className="col-span-2 min-w-0 rounded-2xl border border-white/10 bg-black/25 p-3.5 sm:col-span-1 sm:p-4">
                                         <div className="text-[11px] text-[var(--text-muted)]">
                                             Automations
                                         </div>
-                                        <div className="mt-1 font-mono text-2xl font-extrabold text-[var(--status-warn)]">
-                                            {fmtNum(report.automation_runs)}
+                                        <div className="mt-1 truncate font-mono text-xl font-extrabold tabular-nums text-[var(--status-warn)] sm:text-2xl">
+                                            {fmtCompact(report.automation_runs)}
                                         </div>
                                         <div className="text-[11px] text-[var(--text-muted)]">
                                             silent rule runs
@@ -683,12 +762,12 @@ export function HomeWrappedModal({
                                         <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                             Household Commander
                                         </div>
-                                        <div className="mt-1 flex items-center justify-between gap-2">
-                                            <span className="text-lg font-bold">
+                                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                                            <span className="min-w-0 truncate text-base font-bold sm:text-lg">
                                                 {report.top_actors[0].name}
                                             </span>
-                                            <span className="font-mono text-sm font-semibold text-[var(--accent)]">
-                                                {fmtNum(report.top_actors[0].count)} commands (
+                                            <span className="shrink-0 font-mono text-xs font-semibold text-[var(--accent)] sm:text-sm">
+                                                {fmtCompact(report.top_actors[0].count)} cmds (
                                                 {Math.round(report.top_actors[0].share_pct)}%)
                                             </span>
                                         </div>
@@ -699,38 +778,38 @@ export function HomeWrappedModal({
 
                         {/* Slide 5: Persona Finale + Shareable Poster Export */}
                         {slide === 5 && (
-                            <div className="sentinel-modal-in space-y-6 rounded-3xl border border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--bg-surface-solid)_66%,transparent)] p-6 text-center shadow-2xl backdrop-blur-2xl sm:p-10">
-                                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] shadow-[0_0_28px_var(--accent-soft)]">
-                                    <Award className="h-7 w-7" />
+                            <div className="sentinel-modal-in space-y-5 rounded-3xl border border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--bg-surface-solid)_66%,transparent)] p-5 text-center shadow-2xl backdrop-blur-2xl sm:space-y-6 sm:p-10">
+                                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] shadow-[0_0_28px_var(--accent-soft)] sm:h-14 sm:w-14">
+                                    <Award className="h-6 w-6 sm:h-7 sm:w-7" />
                                 </div>
                                 <div className="space-y-2">
-                                    <div className="text-xs font-bold tracking-[0.18em] uppercase text-[var(--accent)]">
+                                    <div className="text-[11px] font-bold tracking-[0.18em] uppercase text-[var(--accent)] sm:text-xs">
                                         Your {year} Home Archetype
                                     </div>
-                                    <h2 className="text-3xl font-extrabold tracking-tight sm:text-5xl">
+                                    <h2 className="text-2xl font-extrabold tracking-tight sm:text-5xl">
                                         {report.wrapped.persona_title}
                                     </h2>
-                                    <p className="mx-auto max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">
+                                    <p className="mx-auto max-w-lg text-xs leading-relaxed text-[var(--text-secondary)] sm:text-sm">
                                         {report.wrapped.persona_tagline}
                                     </p>
                                 </div>
 
-                                <div className="flex flex-wrap items-center justify-center gap-2">
+                                <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
                                     {report.wrapped.persona_traits.map((trait) => (
                                         <span
                                             key={trait}
-                                            className="rounded-full border border-white/15 bg-black/30 px-3.5 py-1 text-xs font-semibold text-[var(--text-primary)]"
+                                            className="rounded-full border border-white/15 bg-black/30 px-3 py-1 text-[11px] font-semibold text-[var(--text-primary)] sm:px-3.5 sm:text-xs"
                                         >
                                             {trait}
                                         </span>
                                     ))}
                                 </div>
 
-                                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 sm:pt-2">
                                     <button
                                         type="button"
                                         onClick={() => downloadWrappedPoster(report, householdName)}
-                                        className="sentinel-btn sentinel-btn-primary inline-flex h-11 cursor-pointer items-center gap-2 rounded-full px-6 text-sm font-semibold text-[var(--accent-fg)] shadow-lg"
+                                        className="sentinel-btn sentinel-btn-primary inline-flex h-10 cursor-pointer items-center gap-2 rounded-full px-5 text-xs font-semibold text-[var(--accent-fg)] shadow-lg sm:h-11 sm:px-6 sm:text-sm"
                                     >
                                         <Download className="h-4 w-4" />
                                         Save Poster PNG
@@ -738,7 +817,7 @@ export function HomeWrappedModal({
                                     <button
                                         type="button"
                                         onClick={() => setSlide(0)}
-                                        className="sentinel-glass-bar inline-flex h-11 cursor-pointer items-center gap-2 rounded-full px-5 text-sm font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                        className="sentinel-glass-bar inline-flex h-10 cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] sm:h-11 sm:px-5 sm:text-sm"
                                     >
                                         Replay Story
                                     </button>
@@ -750,24 +829,29 @@ export function HomeWrappedModal({
             </div>
 
             {/* Bottom Navigation Controls */}
-            <div className="relative z-20 mx-auto flex w-full max-w-2xl items-center justify-between px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            <div className="relative z-20 mx-auto flex w-full max-w-2xl items-center justify-between gap-2 px-4 pt-2 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                 <button
                     type="button"
                     onClick={prevSlide}
-                    className="sentinel-glass-bar inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-4 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] active:scale-95"
+                    className="sentinel-glass-bar inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] active:scale-95 sm:px-4"
                 >
                     <ChevronLeft className="h-4 w-4" />
-                    Previous
+                    <span className="hidden xs:inline sm:inline">Previous</span>
                 </button>
-                <span className="font-mono text-xs text-[var(--text-muted)]">
-                    {slide + 1} / {TOTAL_SLIDES}
-                </span>
+                <div className="flex flex-col items-center text-center">
+                    <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                        {slide + 1} / {TOTAL_SLIDES}
+                    </span>
+                    <span className="text-[10px] text-[var(--text-muted)] sm:hidden">
+                        Swipe left or right
+                    </span>
+                </div>
                 <button
                     type="button"
                     onClick={nextSlide}
-                    className="sentinel-glass-bar inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-4 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] active:scale-95"
+                    className="sentinel-glass-bar inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] active:scale-95 sm:px-4"
                 >
-                    {slide === TOTAL_SLIDES - 1 ? "Restart" : "Next"}
+                    <span>{slide === TOTAL_SLIDES - 1 ? "Restart" : "Next"}</span>
                     <ChevronRight className="h-4 w-4" />
                 </button>
             </div>
