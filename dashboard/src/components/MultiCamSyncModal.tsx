@@ -727,7 +727,7 @@ export function MultiCamSyncModal({
             {/* Ultra-Slim Top Header Bar */}
             <div className="shrink-0 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1.5 sm:px-4">
                 <div className="flex items-center justify-between gap-2">
-                    <div className="sentinel-glass-bar inline-flex min-w-0 items-center gap-2 rounded-full py-1 pr-3.5 pl-1.5 shadow-sm">
+                    <div className="sentinel-glass-bar inline-flex min-w-0 items-center gap-1.5 rounded-full py-1 pr-3 pl-1.5 shadow-sm sm:gap-2 sm:pr-3.5">
                         <button
                             type="button"
                             onClick={onClose}
@@ -736,10 +736,13 @@ export function MultiCamSyncModal({
                         >
                             <X className="h-4 w-4" />
                         </button>
-                        <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+                        <span className="hidden truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
                             Sync Timeline
                         </span>
-                        <span className="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+                        <span
+                            className="hidden h-3.5 w-px bg-[var(--border-subtle)] sm:inline-block"
+                            aria-hidden="true"
+                        />
                         <span className="inline-flex items-center gap-1 font-mono text-[11.5px] font-medium tabular-nums text-[var(--accent)]">
                             <Clock className="h-3 w-3 shrink-0" />
                             <span className="hidden sm:inline">{formatSyncDate(scrubTs)} ·</span>
@@ -752,15 +755,13 @@ export function MultiCamSyncModal({
                         )}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
                         {cameras.length >= 2 && (
                             <button
                                 type="button"
                                 onClick={() => setMobileTwoUp((v) => !v)}
-                                aria-label={
-                                    mobileTwoUp ? "Switch to 1 camera per row" : "Switch to 2 cameras per row"
-                                }
-                                title={mobileTwoUp ? "Larger 1-up cards" : "Compact 2-up grid"}
+                                aria-label={mobileTwoUp ? "Switch to stacked view" : "Switch to 2-up grid"}
+                                title={mobileTwoUp ? "Stacked 1-up cards" : "Compact 2-up grid"}
                                 className="sentinel-glass-bar flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 sm:hidden"
                             >
                                 {mobileTwoUp ? (
@@ -783,7 +784,7 @@ export function MultiCamSyncModal({
                                             commitTimestamp(minStart, false);
                                         }
                                     }}
-                                    className={`cursor-pointer rounded-full px-2.5 py-1 font-mono font-semibold transition ${
+                                    className={`cursor-pointer rounded-full px-2 py-1 font-mono font-semibold transition sm:px-2.5 ${
                                         windowHours === hrs
                                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -808,7 +809,7 @@ export function MultiCamSyncModal({
             </div>
 
             {/* Full-Viewport Edge-to-Edge Synchronized Camera Wall */}
-            <div className="relative min-h-0 flex-1 overflow-y-auto px-2.5 pt-1 pb-36 sm:overflow-hidden sm:px-3.5 sm:pb-3">
+            <div className="relative min-h-0 flex-1 overflow-y-auto px-2.5 pt-1 pb-44 sm:overflow-hidden sm:px-3.5 sm:pb-3">
                 <div
                     className={`grid w-full gap-2.5 sm:h-full sm:gap-2.5 ${desktopGridClass} ${
                         mobileTwoUp ? "grid-cols-2" : "grid-cols-1"
@@ -935,7 +936,7 @@ export function MultiCamSyncModal({
                             onPointerUp={handleTrackPointerUp}
                             onPointerCancel={handleTrackPointerUp}
                             onMouseLeave={() => setHoveredTick(null)}
-                            className="relative flex h-8 flex-1 cursor-ew-resize touch-none items-center rounded-xl border border-white/10 bg-black/30 px-2"
+                            className="relative flex h-9 flex-1 cursor-ew-resize touch-none items-center rounded-xl border border-white/10 bg-black/30 px-2 sm:h-8"
                         >
                             {/* Inner coordinate rail */}
                             <div ref={trackRef} className="relative flex h-full w-full items-center">
@@ -1056,46 +1057,19 @@ export function MultiCamSyncModal({
                         </button>
                     </div>
 
-                    {/* Row 2: Compact Unified Filters + Transport + Events Drawer Toggle */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        {/* Left: Sleek Filter Pills */}
-                        <div className="no-scrollbar flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-white/10 bg-black/25 p-0.5 text-[10.5px]">
-                            {(
-                                [
-                                    { id: "all", label: "All" },
-                                    { id: "person", label: "Person" },
-                                    { id: "vehicle", label: "Vehicle" },
-                                    { id: "package", label: "Pkg" },
-                                    { id: "animal", label: "Animal" },
-                                    { id: "ring", label: "Ring" },
-                                ] as const
-                            ).map((opt) => (
-                                <button
-                                    key={opt.id}
-                                    type="button"
-                                    onClick={() => setFilter(opt.id)}
-                                    className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 font-semibold transition ${
-                                        filter === opt.id
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {opt.label}
-                                </button>
-                            ))}
-                        </div>
-
-                        {/* Center: Tight Transport Cluster */}
-                        <div className="flex items-center gap-1">
+                    {/* Row 2: Mobile-First Thumb Transport + Single Utility Row; Desktop Single Unified Row */}
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        {/* Transport Cluster: Primary centered row on mobile, center on desktop */}
+                        <div className="order-1 flex items-center justify-between gap-1.5 sm:order-2 sm:justify-center sm:gap-1">
                             <button
                                 type="button"
                                 onClick={() => jumpToEvent(-1)}
                                 disabled={filteredEvents.length === 0}
                                 title="Previous event ([)"
                                 aria-label="Previous event"
-                                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35 sm:h-7.5 sm:w-7.5"
                             >
-                                <ChevronLeft className="h-3.5 w-3.5" />
+                                <ChevronLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                             </button>
 
                             <button
@@ -1103,9 +1077,9 @@ export function MultiCamSyncModal({
                                 onClick={() => jumpBy(-30_000)}
                                 title="Back 30 seconds"
                                 aria-label="Back 30 seconds"
-                                className="inline-flex h-7.5 cursor-pointer items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95"
+                                className="inline-flex h-9 cursor-pointer items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-3 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 sm:h-7.5 sm:px-2 sm:text-[10.5px]"
                             >
-                                <RotateCcw className="h-3 w-3" />
+                                <RotateCcw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                                 <span>30</span>
                             </button>
 
@@ -1115,7 +1089,7 @@ export function MultiCamSyncModal({
                                 aria-label={
                                     playing ? "Pause synchronized playback" : "Play synchronized timeline"
                                 }
-                                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--accent)] px-4 text-[12px] font-semibold text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95"
+                                className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--accent)] px-5 text-[12.5px] font-semibold text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95 sm:h-8 sm:flex-none sm:px-4 sm:text-[12px]"
                             >
                                 {playing ? (
                                     <>
@@ -1135,10 +1109,10 @@ export function MultiCamSyncModal({
                                 onClick={() => jumpBy(30_000)}
                                 title="Forward 30 seconds"
                                 aria-label="Forward 30 seconds"
-                                className="inline-flex h-7.5 cursor-pointer items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95"
+                                className="inline-flex h-9 cursor-pointer items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-3 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 sm:h-7.5 sm:px-2 sm:text-[10.5px]"
                             >
                                 <span>30</span>
-                                <RotateCw className="h-3 w-3" />
+                                <RotateCw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                             </button>
 
                             <button
@@ -1147,57 +1121,95 @@ export function MultiCamSyncModal({
                                 disabled={filteredEvents.length === 0}
                                 title="Next event (])"
                                 aria-label="Next event"
-                                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35 sm:h-7.5 sm:w-7.5"
                             >
-                                <ChevronRight className="h-3.5 w-3.5" />
+                                <ChevronRight className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                             </button>
                         </div>
 
-                        {/* Right: Speed · Bookmark · Expandable Events Drawer */}
-                        <div className="flex items-center gap-1">
-                            <button
-                                type="button"
-                                onClick={cycleSpeed}
-                                title="Playback speed (1× / 2× / 4× / 8×)"
-                                aria-label={`Change playback speed, currently ${stepSpeed}x`}
-                                className="inline-flex h-7.5 min-w-[34px] cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-[var(--accent)] transition hover:border-[var(--accent)]/60 active:scale-95"
-                            >
-                                {stepSpeed}×
-                            </button>
+                        {/* Mobile single non-wrapping utility row; splits left/right on desktop via sm:contents */}
+                        <div className="order-2 flex items-center justify-between gap-1.5 sm:contents">
+                            {/* Filter Pills */}
+                            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-full border border-white/10 bg-black/25 p-0.5 text-[11px] sm:order-1 sm:flex-none sm:text-[10.5px]">
+                                {(
+                                    [
+                                        { id: "all", label: "All" },
+                                        { id: "person", label: "Person" },
+                                        { id: "vehicle", label: "Vehicle" },
+                                        { id: "package", label: "Pkg" },
+                                        { id: "animal", label: "Animal" },
+                                        { id: "ring", label: "Ring" },
+                                    ] as const
+                                ).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => setFilter(opt.id)}
+                                        className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1 font-semibold transition sm:px-2 sm:py-0.5 ${
+                                            filter === opt.id
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
 
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setPlaying(false);
-                                    setBookmarkOpen(true);
-                                }}
-                                title="Bookmark this timeline moment"
-                                aria-label="Bookmark moment"
-                                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95"
-                            >
-                                <Bookmark className="h-3.5 w-3.5" />
-                            </button>
+                            {/* Speed · Bookmark · Expandable Events Drawer */}
+                            <div className="flex shrink-0 items-center gap-1 sm:order-3">
+                                <button
+                                    type="button"
+                                    onClick={cycleSpeed}
+                                    title="Playback speed (1× / 2× / 4× / 8×)"
+                                    aria-label={`Change playback speed, currently ${stepSpeed}x`}
+                                    className="inline-flex h-8 min-w-[34px] cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 px-2 font-mono text-[11px] font-semibold text-[var(--accent)] transition hover:border-[var(--accent)]/60 active:scale-95 sm:h-7.5 sm:text-[10.5px]"
+                                >
+                                    {stepSpeed}×
+                                </button>
 
-                            <button
-                                type="button"
-                                onClick={() => setEventsStripOpen((v) => !v)}
-                                className={`inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-semibold transition active:scale-95 ${
-                                    eventsStripOpen
-                                        ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                        : "border-white/10 bg-white/5 text-[var(--text-secondary)] hover:border-white/25 hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <span>
-                                    {isLoadingTimelines
-                                        ? "…"
-                                        : `${filteredEvents.length} ${filteredEvents.length === 1 ? "event" : "events"}`}
-                                </span>
-                                {eventsStripOpen ? (
-                                    <ChevronDown className="h-3 w-3" />
-                                ) : (
-                                    <ChevronUp className="h-3 w-3" />
-                                )}
-                            </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setPlaying(false);
+                                        setBookmarkOpen(true);
+                                    }}
+                                    title="Bookmark this timeline moment"
+                                    aria-label="Bookmark moment"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95 sm:h-7.5 sm:w-7.5"
+                                >
+                                    <Bookmark className="h-3.5 w-3.5" />
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setEventsStripOpen((v) => !v)}
+                                    className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition active:scale-95 sm:h-7.5 sm:text-[10.5px] ${
+                                        eventsStripOpen
+                                            ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "border-white/10 bg-white/5 text-[var(--text-secondary)] hover:border-white/25 hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <span>
+                                        {isLoadingTimelines ? (
+                                            "…"
+                                        ) : (
+                                            <>
+                                                {filteredEvents.length}
+                                                <span className="hidden sm:inline">
+                                                    {" "}
+                                                    {filteredEvents.length === 1 ? "event" : "events"}
+                                                </span>
+                                            </>
+                                        )}
+                                    </span>
+                                    {eventsStripOpen ? (
+                                        <ChevronDown className="h-3 w-3" />
+                                    ) : (
+                                        <ChevronUp className="h-3 w-3" />
+                                    )}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>
