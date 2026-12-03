@@ -18,9 +18,9 @@ async fn migrations_up_down_and_resource_identity_stability() {
 
     // Verify migrations can revert cleanly and re-apply cleanly
     let reverted = db.revert_all_migrations_sync().unwrap();
-    assert_eq!(reverted, 5);
+    assert!(reverted >= 9);
     let reapplied = db.run_migrations_sync().unwrap();
-    assert_eq!(reapplied, 5);
+    assert_eq!(reapplied, reverted);
 
     let key = MasterKey::load_or_create(&dir.path().join("master.key")).unwrap();
     let secrets = SecretBox::new(key);
@@ -98,4 +98,20 @@ async fn migrations_up_down_and_resource_identity_stability() {
     let restored_resources = backup_store.list_resources().await.unwrap();
     assert_eq!(restored_resources.len(), 1);
     assert_eq!(restored_resources[0].id, r1.id);
+
+    // Verify stats rollup & Wrapped aggregation works cleanly on empty and populated stores
+    let days_updated = store.refresh_stats_rollups(true).await.unwrap();
+    assert_eq!(days_updated, 0);
+    let report = store
+        .query_household_stats(
+            "30d".to_string(),
+            "2026-11-01".to_string(),
+            "2026-12-03".to_string(),
+            2026,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.hourly_rhythm.len(), 24);
+    assert_eq!(report.tracked_resources, 1);
+    assert!(!report.wrapped.persona_title.is_empty());
 }

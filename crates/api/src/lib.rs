@@ -4,6 +4,7 @@ mod house_routes;
 mod intelligence_routes;
 mod launcher_routes;
 mod policy_routes;
+mod stats_routes;
 
 pub use guest_routes::GuestListenerInfo;
 mod ws;
@@ -1053,11 +1054,27 @@ pub fn build_router_with_guest_info(
         });
     }
 
+    // Periodic stats daily rollup refresher (backfills existing history on boot, then refreshes every 30m)
+    {
+        let stats_store = state.app.store().clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            let _ = stats_store.refresh_stats_rollups(false).await;
+            let mut tick = tokio::time::interval(Duration::from_secs(1800));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let _ = stats_store.refresh_stats_rollups(false).await;
+            }
+        });
+    }
+
     let api_v1 = api_v1
         .merge(launcher_routes::launcher_router())
         .merge(house_routes::house_router())
         .merge(intelligence_routes::intelligence_router())
         .merge(policy_routes::policy_router())
+        .merge(stats_routes::stats_router())
         .merge(guest_routes::guest_public_router())
         .merge(guest_routes::guest_admin_router())
         .layer(Extension(camera_hub))

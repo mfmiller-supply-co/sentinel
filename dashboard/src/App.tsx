@@ -135,6 +135,7 @@ const HouseManualsPage = lazyRoute(() =>
 const HouseBinderPage = lazyRoute(() =>
     import("./pages/HouseBinderPage").then((m) => ({ default: m.HouseBinderPage })),
 );
+const StatsPage = lazyRoute(() => import("./pages/StatsPage").then((m) => ({ default: m.StatsPage })));
 
 class RouteErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
     public constructor(props: { children: ReactNode }) {
@@ -406,6 +407,14 @@ function buildRouter(onLogout: () => void) {
         path: "/house/binder",
         component: HouseBinderPage,
     });
+    const statsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/stats",
+        validateSearch: (search: Record<string, unknown>) => ({
+            wrapped: search.wrapped === "1" || search.wrapped === 1 ? "1" : undefined,
+        }),
+        component: StatsPage,
+    });
     const labRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/lab",
@@ -423,6 +432,7 @@ function buildRouter(onLogout: () => void) {
         houseRelationshipsRoute,
         houseManualsRoute,
         houseBinderRoute,
+        statsRoute,
         overviewRoute,
         resourcesRoute,
         resourceDetailRoute,

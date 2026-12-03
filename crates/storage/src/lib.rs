@@ -6,6 +6,7 @@ pub mod policy_repo;
 pub mod pool;
 pub mod repositories;
 pub mod schema;
+pub mod stats_repo;
 
 pub use crypto::{CryptoError, MasterKey, SecretBox, redact_json};
 pub use intelligence_repo::{
@@ -21,4 +22,8 @@ pub use repositories::{
     AdminUserRecord, AuditRecord, HomeKitBridgeRecord, HomeKitPairingRecord,
     HomeKitPublishedAccessory, LinkedDeviceRecord, PushSubscriptionRecord, SessionRecord, Store,
     UpdateLinkedDevicePatch, UpsertLinkedDeviceRecord, UserPasskeyRecord,
+};
+pub use stats_repo::{
+    ClimateStats, DailyStatPoint, DayHighlight, HourlyRhythmPoint, HouseholdStatsReport,
+    LightingStats, NetworkStats, RankedEntity, SecurityStats, WrappedHighlight, WrappedSummary,
 };

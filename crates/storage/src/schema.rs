@@ -827,6 +827,35 @@ diesel::joinable!(house_maintenance_tasks -> house_assets (asset_id));
 diesel::joinable!(house_verification_questions -> house_assets (asset_id));
 diesel::joinable!(house_verification_questions -> house_systems (system_id));
 diesel::joinable!(house_observations -> house_assets (asset_id));
+diesel::table! {
+    stats_daily_rollups (day) {
+        day -> Text,
+        total_events -> BigInt,
+        total_commands -> BigInt,
+        automation_runs -> BigInt,
+        motion_events -> BigInt,
+        smart_detections -> BigInt,
+        person_detections -> BigInt,
+        vehicle_detections -> BigInt,
+        package_detections -> BigInt,
+        animal_detections -> BigInt,
+        doorbell_rings -> BigInt,
+        light_events -> BigInt,
+        light_commands -> BigInt,
+        climate_events -> BigInt,
+        network_events -> BigInt,
+        avg_temp_f -> Nullable<Double>,
+        min_temp_f -> Nullable<Double>,
+        max_temp_f -> Nullable<Double>,
+        avg_humidity_pct -> Nullable<Double>,
+        avg_poe_watts -> Nullable<Double>,
+        peak_poe_watts -> Nullable<Double>,
+        peak_clients -> BigInt,
+        hourly_activity_json -> Text,
+        updated_at -> Text,
+    }
+}
+
 diesel::joinable!(camera_bookmarks -> resources (resource_id));
 diesel::joinable!(device_enrollments -> admin_users (target_user_id));
 diesel::joinable!(access_requests -> admin_users (user_id));
@@ -881,4 +910,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     house_maintenance_tasks,
     house_verification_questions,
     house_observations,
+    stats_daily_rollups,
 );

@@ -1766,7 +1766,160 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+
+    // ── Household Stats & Annual Home Wrapped ────────────────────────────────
+    getStatsOverview: (range: StatsRangeKey = "30d") =>
+        apiFetch<HouseholdStatsReport>(`/api/v1/stats/overview?range=${encodeURIComponent(range)}`),
+    getStatsWrapped: (year?: number) =>
+        apiFetch<HouseholdStatsReport>(
+            year ? `/api/v1/stats/wrapped?year=${encodeURIComponent(String(year))}` : "/api/v1/stats/wrapped",
+        ),
+    refreshStats: () =>
+        apiFetch<{ refreshed: boolean; days_updated: number }>("/api/v1/stats/refresh", {
+            method: "POST",
+        }),
 };
+
+export type StatsRangeKey = "24h" | "7d" | "30d" | "90d" | "year" | "all";
+
+export interface StatsRankedEntity {
+    id?: string | null;
+    name: string;
+    subtitle?: string | null;
+    count: number;
+    share_pct: number;
+}
+
+export interface DailyStatPoint {
+    day: string;
+    total_events: number;
+    total_commands: number;
+    automation_runs: number;
+    motion_events: number;
+    smart_detections: number;
+    light_events: number;
+    climate_events: number;
+    avg_temp_f?: number | null;
+    min_temp_f?: number | null;
+    max_temp_f?: number | null;
+    avg_humidity_pct?: number | null;
+    avg_poe_watts?: number | null;
+    peak_poe_watts?: number | null;
+    peak_clients: number;
+}
+
+export interface HourlyRhythmPoint {
+    hour: number;
+    label: string;
+    activity: number;
+    detections: number;
+    commands: number;
+}
+
+export interface DayHighlight {
+    day: string;
+    label: string;
+    value: number;
+    unit: string;
+}
+
+export interface SecurityStats {
+    total_motion: number;
+    total_smart_detections: number;
+    person: number;
+    vehicle: number;
+    package: number;
+    animal: number;
+    doorbell_rings: number;
+    other_smart: number;
+    camera_bookmarks: number;
+    top_cameras: StatsRankedEntity[];
+}
+
+export interface LightingStats {
+    light_events: number;
+    light_commands: number;
+    switch_toggles: number;
+    brightness_changes: number;
+    color_changes: number;
+    scene_activations: number;
+    top_lights: StatsRankedEntity[];
+}
+
+export interface ClimateStats {
+    climate_events: number;
+    avg_temp_f?: number | null;
+    min_temp_f?: number | null;
+    max_temp_f?: number | null;
+    avg_target_temp_f?: number | null;
+    avg_humidity_pct?: number | null;
+    hvac_heating_samples: number;
+    hvac_cooling_samples: number;
+    hvac_idle_samples: number;
+    hvac_active_pct: number;
+}
+
+export interface NetworkStats {
+    network_events: number;
+    peak_clients: number;
+    avg_poe_watts?: number | null;
+    peak_poe_watts?: number | null;
+    estimated_poe_kwh?: number | null;
+    guest_passes_issued: number;
+    top_apps: StatsRankedEntity[];
+}
+
+export interface WrappedHighlight {
+    id: string;
+    category: string;
+    headline: string;
+    stat_value: string;
+    detail: string;
+}
+
+export interface WrappedSummary {
+    year: number;
+    is_december: boolean;
+    days_tracked: number;
+    persona_id: string;
+    persona_title: string;
+    persona_tagline: string;
+    persona_traits: string[];
+    signature_hour: number;
+    signature_hour_label: string;
+    night_owl_pct: number;
+    highlights: WrappedHighlight[];
+}
+
+export interface HouseholdStatsReport {
+    range: string;
+    start_date: string;
+    end_date: string;
+    generated_at: string;
+    first_recorded_at?: string | null;
+    active_days: number;
+    total_events: number;
+    total_commands: number;
+    automation_runs: number;
+    tracked_resources: number;
+    healthy_resources: number;
+    maintenance_logged: number;
+    available_years: number[];
+    days: DailyStatPoint[];
+    hourly_rhythm: HourlyRhythmPoint[];
+    security: SecurityStats;
+    lighting: LightingStats;
+    climate: ClimateStats;
+    network: NetworkStats;
+    top_actors: StatsRankedEntity[];
+    top_commands: StatsRankedEntity[];
+    top_automations: StatsRankedEntity[];
+    busiest_day?: DayHighlight | null;
+    warmest_day?: DayHighlight | null;
+    coolest_day?: DayHighlight | null;
+    peak_power_day?: DayHighlight | null;
+    wrapped: WrappedSummary;
+}
 
 export interface DiscoveredLifxBulb {
     serial: string;

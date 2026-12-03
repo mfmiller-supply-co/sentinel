@@ -45,6 +45,7 @@ import {
     type WorkspaceSection,
 } from "../api/client";
 import { AppEditorModal, createEmptyLauncherApp } from "../components/AppEditorModal";
+import { DecemberWrappedBanner } from "../components/DecemberWrappedBanner";
 import { RouteSkeleton } from "../components/StateScreens";
 import { WidgetSettingsModal } from "../components/WidgetSettingsModal";
 import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
@@ -1272,6 +1273,9 @@ export function WorkspacePage() {
                     </div>
                 )}
             </div>
+
+            {/* Seasonal December Annual Home Wrapped Spotlight */}
+            {!editMode && <DecemberWrappedBanner />}
 
             {/* Live Household Telemetry Strip + 1-Tap Whole-Home Modes */}
             {!editMode &&

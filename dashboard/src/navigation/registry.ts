@@ -1,6 +1,7 @@
 import {
     Activity,
     AppWindow,
+    BarChart3,
     BookOpen,
     Bot,
     Box,
@@ -99,6 +100,16 @@ export const NAV_ITEMS: NavItem[] = [
         icon: House,
         description: "Equipment registry across Electrical, HVAC, Water, Septic, and Network systems",
         shortcutHint: "G U",
+    },
+    {
+        id: "stats",
+        path: "/stats",
+        label: "Home Stats",
+        shortLabel: "Stats",
+        group: "operations",
+        icon: BarChart3,
+        description: "Interactive 3D household pulse, deep telemetry analytics, and Annual Home Wrapped",
+        shortcutHint: "G Y",
     },
     {
         id: "house-electrical",

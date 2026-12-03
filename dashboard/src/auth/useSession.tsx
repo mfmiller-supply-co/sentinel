@@ -137,7 +137,7 @@ export function routeRequirement(pathname: string): {
     label: string;
 } {
     const p = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
-    if (p === "/" || p === "/apps" || p === "/reader" || p === "/overview") {
+    if (p === "/" || p === "/apps" || p === "/reader" || p === "/overview" || p.startsWith("/stats")) {
         return { section: "home", scope: "observe", label: "Home" };
     }
     if (p.startsWith("/security")) {

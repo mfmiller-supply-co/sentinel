@@ -18,6 +18,7 @@ import {
     Pencil,
     QrCode,
     Search,
+    Sparkles,
     Users,
 } from "lucide-react";
 import { api, sentinelQueries, type AuthSessionInfo, type DeviceCommandWsMessage } from "../api/client";
@@ -53,7 +54,7 @@ const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     },
     {
         title: "House",
-        ids: ["house", "network", "homekit"],
+        ids: ["house", "stats", "network", "homekit"],
     },
     {
         title: "Household",
@@ -115,6 +116,10 @@ export function AppShell({
     const [profileOpen, setProfileOpen] = useState(false);
     const [inspectMenuOpen, setInspectMenuOpen] = useState(false);
     const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+    const [wrappedSeason] = useState(() => {
+        const now = new Date();
+        return { isDecember: now.getMonth() === 11, year: now.getFullYear() };
+    });
     const pwa = usePwa();
     const { data: weatherData, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
     const WeatherIcon = describeWmoCode(weatherData?.current.weatherCode ?? 0).Icon;
@@ -1315,6 +1320,24 @@ export function AppShell({
                             >
                                 <Search className="h-3.5 w-3.5" />
                             </button>
+
+                            {/* Seasonal December Home Wrapped Sparkle Shortcut */}
+                            {wrappedSeason.isDecember && (
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        void navigate({
+                                            to: "/stats",
+                                            search: { wrapped: "1" },
+                                        })
+                                    }
+                                    title={`${wrappedSeason.year} Home Wrapped`}
+                                    aria-label={`${wrappedSeason.year} Home Wrapped`}
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/40 transition-all hover:scale-105 hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                >
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                </button>
+                            )}
 
                             {/* Guest Wi-Fi QR */}
                             <button
