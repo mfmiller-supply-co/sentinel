@@ -984,6 +984,63 @@ impl AppService {
             .map_err(map_storage)
     }
 
+    pub async fn fetch_full_article(
+        &self,
+        actor: &ActorContext,
+        article_id: &str,
+    ) -> DomainResult<FeedArticle> {
+        require_scope(actor, PermissionScope::Observe)?;
+        let article = self
+            .store()
+            .get_feed_article(article_id)
+            .await
+            .map_err(map_storage)?;
+        if article.url.trim().is_empty() {
+            return Err(DomainError::Validation(
+                "article has no source URL to fetch".into(),
+            ));
+        }
+
+        let resp = safe_http_get(
+            &article.url,
+            false,
+            None,
+            None,
+            MAX_FEED_BYTES,
+            Duration::from_secs(12),
+        )
+        .await
+        .map_err(DomainError::IntegrationUnavailable)?;
+
+        if !(200..300).contains(&resp.status) {
+            return Err(DomainError::IntegrationUnavailable(format!(
+                "article source returned HTTP {}",
+                resp.status
+            )));
+        }
+
+        let raw_html = String::from_utf8_lossy(&resp.body);
+        let extracted =
+            crate::launcher_services::extract_readable_article_html(&resp.final_url, &raw_html)
+                .ok_or_else(|| {
+                    DomainError::Validation(
+                        "could not extract readable article body from source page".into(),
+                    )
+                })?;
+
+        let plain = crate::launcher_services::strip_html_to_text(&extracted);
+        let new_summary = if plain.len() > article.summary.as_deref().map_or(0, str::len) {
+            Some(plain.chars().take(320).collect())
+        } else {
+            None
+        };
+
+        self.store()
+            .update_feed_article_html(&article.id, &extracted, new_summary)
+            .await
+            .map_err(map_storage)
+    }
+
     pub async fn mark_article_state(
         &self,
         actor: &ActorContext,

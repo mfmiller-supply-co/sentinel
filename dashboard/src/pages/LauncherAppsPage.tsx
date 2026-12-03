@@ -242,7 +242,7 @@ export function LauncherAppsPage() {
     const newSuggestions = suggestions.filter((s) => !s.already_registered);
 
     return (
-        <div className="mx-auto max-w-7xl space-y-5">
+        <div className="w-full space-y-5">
             <PageHeader
                 title="Applications & Bookmarks"
                 description="Register self-hosted services and bookmarks — site favicons are inherited and cached automatically."

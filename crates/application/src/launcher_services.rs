@@ -320,12 +320,41 @@ fn render_sanitized_svg_node(node: roxmltree::Node<'_, '_>, out: &mut String) {
 }
 
 /// Sanitizes untrusted RSS/Atom article HTML to safe readable markup: removes scripts, iframes,
-/// forms, styles, event handlers, javascript URLs, and 1x1 tracking pixels.
+/// forms, styles, event handlers, javascript URLs, and 1x1 tracking pixels while preserving images,
+/// links, tables, blockquotes, and code blocks.
 #[must_use]
 pub fn sanitize_article_html(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(32_768));
+    sanitize_article_html_with_base(raw, None)
+}
+
+#[must_use]
+pub fn sanitize_article_html_with_base(raw: &str, base_url: Option<&str>) -> String {
+    let base = base_url.and_then(|u| reqwest::Url::parse(u).ok());
+    let resolve_http = |raw_u: &str| -> Option<String> {
+        let trimmed = raw_u.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("javascript:")
+            || trimmed.starts_with("data:")
+            || trimmed.starts_with("vbscript:")
+        {
+            return None;
+        }
+        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            return Some(trimmed.to_string());
+        }
+        if let Some(ref b) = base
+            && let Ok(joined) = b.join(trimmed)
+            && matches!(joined.scheme(), "http" | "https")
+        {
+            return Some(joined.to_string());
+        }
+        None
+    };
+
+    let mut out = String::with_capacity(raw.len().min(65_536));
     let mut chars = raw.chars().peekable();
     let mut skip_tag: Option<String> = None;
+    let mut skip_depth: usize = 0;
 
     while let Some(c) = chars.next() {
         if c == '<' {
@@ -341,23 +370,71 @@ pub fn sanitize_article_html(raw: &str) -> String {
                 continue;
             }
             let is_close = trimmed.starts_with('/');
+            let is_self_close = trimmed.ends_with('/');
             let body = trimmed.trim_start_matches('/').trim_end_matches('/').trim();
             let mut parts = body.split_whitespace();
             let tag_name = parts.next().unwrap_or("").to_ascii_lowercase();
 
             if let Some(ref skipping) = skip_tag {
-                if is_close && tag_name == *skipping {
-                    skip_tag = None;
+                if tag_name == *skipping {
+                    if is_close {
+                        skip_depth = skip_depth.saturating_sub(1);
+                        if skip_depth == 0 {
+                            skip_tag = None;
+                        }
+                    } else if !is_self_close {
+                        skip_depth += 1;
+                    }
                 }
                 continue;
             }
 
             if matches!(
                 tag_name.as_str(),
-                "script" | "style" | "iframe" | "object" | "embed" | "form" | "input" | "svg"
+                "script"
+                    | "style"
+                    | "noscript"
+                    | "iframe"
+                    | "object"
+                    | "embed"
+                    | "form"
+                    | "input"
+                    | "button"
+                    | "select"
+                    | "textarea"
+                    | "svg"
+                    | "nav"
+                    | "footer"
             ) {
-                if !is_close && !trimmed.ends_with('/') {
+                if !is_close && !is_self_close {
                     skip_tag = Some(tag_name);
+                    skip_depth = 1;
+                }
+                continue;
+            }
+
+            if tag_name == "img" {
+                if is_close {
+                    continue;
+                }
+                let width_attr = extract_attr(body, "width");
+                let height_attr = extract_attr(body, "height");
+                let is_tracking_pixel = matches!(width_attr.as_deref(), Some("1" | "0"))
+                    || matches!(height_attr.as_deref(), Some("1" | "0"));
+                if is_tracking_pixel {
+                    continue;
+                }
+                let src = extract_attr(body, "src")
+                    .or_else(|| extract_attr(body, "data-src"))
+                    .or_else(|| extract_attr(body, "data-lazy-src"))
+                    .and_then(|s| resolve_http(&s));
+                if let Some(img_url) = src {
+                    let alt = extract_attr(body, "alt").unwrap_or_default();
+                    out.push_str("<img src=\"");
+                    out.push_str(&escape_xml_attr(&img_url));
+                    out.push_str("\" alt=\"");
+                    out.push_str(&escape_xml_attr(&alt));
+                    out.push_str("\" loading=\"lazy\" referrerpolicy=\"no-referrer\" />");
                 }
                 continue;
             }
@@ -370,9 +447,14 @@ pub fn sanitize_article_html(raw: &str) -> String {
                 "h2",
                 "h3",
                 "h4",
+                "h5",
+                "h6",
                 "ul",
                 "ol",
                 "li",
+                "dl",
+                "dt",
+                "dd",
                 "blockquote",
                 "pre",
                 "code",
@@ -380,11 +462,22 @@ pub fn sanitize_article_html(raw: &str) -> String {
                 "b",
                 "em",
                 "i",
+                "del",
+                "s",
+                "mark",
+                "sub",
+                "sup",
                 "a",
                 "span",
                 "div",
                 "figure",
                 "figcaption",
+                "table",
+                "thead",
+                "tbody",
+                "tr",
+                "th",
+                "td",
             ];
             if !SAFE_TAGS.contains(&tag_name.as_str()) {
                 continue;
@@ -394,15 +487,18 @@ pub fn sanitize_article_html(raw: &str) -> String {
                 out.push_str("</");
                 out.push_str(&tag_name);
                 out.push('>');
+            } else if tag_name == "br" || tag_name == "hr" {
+                out.push('<');
+                out.push_str(&tag_name);
+                out.push_str(" />");
             } else if tag_name == "a" {
-                let href = extract_attr(body, "href")
-                    .filter(|h| h.starts_with("https://") || h.starts_with("http://"));
+                let href = extract_attr(body, "href").and_then(|h| resolve_http(&h));
                 if let Some(h) = href {
                     out.push_str("<a href=\"");
                     out.push_str(&escape_xml_attr(&h));
                     out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
                 } else {
-                    out.push_str("<span>");
+                    out.push_str("<a>");
                 }
             } else {
                 out.push('<');
@@ -414,6 +510,154 @@ pub fn sanitize_article_html(raw: &str) -> String {
         }
     }
     out
+}
+
+/// Extracts clean, readable full-article HTML from a fetched web page (Reader Mode).
+/// Prefers `<article>` or `<main>` content blocks, preserves `og:image` hero photography,
+/// strips navigation/chrome, and resolves relative image/link URLs cleanly.
+#[must_use]
+pub fn extract_readable_article_html(page_url: &str, raw_html: &str) -> Option<String> {
+    let og_image = extract_meta_content(raw_html, "og:image")
+        .or_else(|| extract_meta_content(raw_html, "twitter:image"));
+
+    let candidate = extract_tag_inner(raw_html, "article")
+        .filter(|s| strip_html_to_text(s).len() >= 180)
+        .or_else(|| {
+            extract_tag_inner(raw_html, "main").filter(|s| strip_html_to_text(s).len() >= 180)
+        })
+        .or_else(|| extract_tag_inner(raw_html, "body"))
+        .unwrap_or(raw_html);
+
+    // Strip header/aside blocks inside candidate before final sanitization
+    let cleaned_chrome = strip_block_tags(candidate, &["header", "aside"]);
+    let mut sanitized = sanitize_article_html_with_base(&cleaned_chrome, Some(page_url));
+
+    if !sanitized.contains("<img ")
+        && let Some(hero) = og_image
+        && let Ok(base) = reqwest::Url::parse(page_url)
+        && let Ok(joined) = base.join(hero.trim())
+        && matches!(joined.scheme(), "http" | "https")
+    {
+        sanitized = format!(
+            "<figure><img src=\"{}\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" /></figure>{}",
+            escape_xml_attr(joined.as_str()),
+            sanitized
+        );
+    }
+
+    let plain = strip_html_to_text(&sanitized);
+    if plain.len() < 40 {
+        return None;
+    }
+    Some(sanitized)
+}
+
+fn extract_tag_inner<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
+    let lower = html.to_ascii_lowercase();
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
+    let mut best: Option<&'a str> = None;
+    let mut search_from = 0usize;
+
+    while let Some(rel) = lower[search_from..].find(&open_pat) {
+        let start = search_from + rel;
+        let after_name = start + open_pat.len();
+        let next_ch = lower.as_bytes().get(after_name).copied().unwrap_or(b' ');
+        if next_ch != b'>' && !next_ch.is_ascii_whitespace() {
+            search_from = after_name;
+            continue;
+        }
+        let Some(gt_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let content_start = start + gt_rel + 1;
+        if let Some(close_rel) = lower[content_start..].find(&close_pat) {
+            let slice = &html[content_start..content_start + close_rel];
+            if best.is_none_or(|prev| slice.len() > prev.len()) {
+                best = Some(slice);
+            }
+            search_from = content_start + close_rel + close_pat.len();
+        } else {
+            break;
+        }
+    }
+    best
+}
+
+fn strip_block_tags(html: &str, tags: &[&str]) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut chars = html.chars().peekable();
+    let mut skipping: Option<String> = None;
+    let mut depth: usize = 0;
+
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut buf = String::new();
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    break;
+                }
+                buf.push(tc);
+            }
+            let trimmed = buf.trim();
+            let is_close = trimmed.starts_with('/');
+            let is_self_close = trimmed.ends_with('/');
+            let name = trimmed
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            if let Some(ref active) = skipping {
+                if name == *active {
+                    if is_close {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            skipping = None;
+                        }
+                    } else if !is_self_close {
+                        depth += 1;
+                    }
+                }
+                continue;
+            }
+            if tags.contains(&name.as_str()) && !is_close && !is_self_close {
+                skipping = Some(name);
+                depth = 1;
+                continue;
+            }
+            out.push('<');
+            out.push_str(&buf);
+            out.push('>');
+        } else if skipping.is_none() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn extract_meta_content(html: &str, property_or_name: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let needle = property_or_name.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while let Some(idx) = lower[cursor..].find("<meta") {
+        let start = cursor + idx;
+        let Some(end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let tag = &html[start..=start + end_rel];
+        let tag_l = tag.to_ascii_lowercase();
+        if tag_l.contains(&needle)
+            && let Some(content) = extract_attr(tag, "content")
+            && !content.trim().is_empty()
+        {
+            return Some(content);
+        }
+        cursor = start + end_rel + 1;
+    }
+    None
 }
 
 #[must_use]
@@ -555,7 +799,19 @@ pub fn parse_feed_xml(feed_id: &str, xml: &str) -> Result<ParsedFeed, String> {
             let raw_content = child_text(item, "encoded")
                 .or_else(|| child_text(item, "description"))
                 .unwrap_or_default();
-            let sanitized = sanitize_article_html(&raw_content);
+            let base_opt = (!link.is_empty())
+                .then_some(link.as_str())
+                .or(site_url.as_deref());
+            let mut sanitized = sanitize_article_html_with_base(&raw_content, base_opt);
+            if !sanitized.contains("<img ")
+                && let Some(media_img) = extract_item_media_image(item)
+            {
+                sanitized = format!(
+                    "<figure><img src=\"{}\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" /></figure>{}",
+                    escape_xml_attr(&media_img),
+                    sanitized
+                );
+            }
             let summary_plain = strip_html_to_text(&sanitized);
             let summary = if summary_plain.is_empty() {
                 None
@@ -624,7 +880,19 @@ pub fn parse_feed_xml(feed_id: &str, xml: &str) -> Result<ParsedFeed, String> {
             let raw_content = child_text(entry, "content")
                 .or_else(|| child_text(entry, "summary"))
                 .unwrap_or_default();
-            let sanitized = sanitize_article_html(&raw_content);
+            let base_opt = (!link.is_empty())
+                .then_some(link.as_str())
+                .or(site_url.as_deref());
+            let mut sanitized = sanitize_article_html_with_base(&raw_content, base_opt);
+            if !sanitized.contains("<img ")
+                && let Some(media_img) = extract_item_media_image(entry)
+            {
+                sanitized = format!(
+                    "<figure><img src=\"{}\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" /></figure>{}",
+                    escape_xml_attr(&media_img),
+                    sanitized
+                );
+            }
             let summary_plain = strip_html_to_text(&sanitized);
             let summary = if summary_plain.is_empty() {
                 None
@@ -668,6 +936,45 @@ fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
         .and_then(|n| n.text())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+fn extract_item_media_image(node: roxmltree::Node<'_, '_>) -> Option<String> {
+    for child in node.descendants().filter(|n| n.is_element()) {
+        let name = child.tag_name().name().to_ascii_lowercase();
+        if name == "enclosure" {
+            let mime = child.attribute("type").unwrap_or("").to_ascii_lowercase();
+            if mime.starts_with("image/")
+                && let Some(u) = child.attribute("url")
+                && (u.starts_with("https://") || u.starts_with("http://"))
+            {
+                return Some(u.to_string());
+            }
+        } else if name == "content" || name == "thumbnail" {
+            let medium = child.attribute("medium").unwrap_or("").to_ascii_lowercase();
+            let mime = child.attribute("type").unwrap_or("").to_ascii_lowercase();
+            let is_img = name == "thumbnail"
+                || medium == "image"
+                || mime.starts_with("image/")
+                || child
+                    .attribute("url")
+                    .map(|u| {
+                        let l = u.to_ascii_lowercase();
+                        l.contains(".jpg")
+                            || l.contains(".jpeg")
+                            || l.contains(".png")
+                            || l.contains(".webp")
+                            || l.contains(".gif")
+                    })
+                    .unwrap_or(false);
+            if is_img
+                && let Some(u) = child.attribute("url")
+                && (u.starts_with("https://") || u.starts_with("http://"))
+            {
+                return Some(u.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn parse_feed_date(s: &str) -> Option<DateTime<Utc>> {

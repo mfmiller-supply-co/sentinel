@@ -2,6 +2,7 @@ import { useCallback, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
+    BarChart3,
     ChevronDown,
     ChevronRight,
     Compass,
@@ -15,6 +16,7 @@ import {
     Palette,
     Plug,
     QrCode,
+    Rss,
     Search,
     ShieldCheck,
     Thermometer,
@@ -40,6 +42,18 @@ const DOCK_TABS = [
 ] as const;
 
 const SHEET_LINKS = [
+    {
+        path: "/reader",
+        label: "RSS Reader",
+        description: "Subscriptions, full-text reader mode & saved",
+        icon: Rss,
+    },
+    {
+        path: "/stats",
+        label: "Home Stats & Wrapped",
+        description: "Household pulse, insights & annual review",
+        icon: BarChart3,
+    },
     {
         path: "/appliances",
         label: "Devices",

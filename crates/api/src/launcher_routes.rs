@@ -53,6 +53,7 @@ pub fn launcher_router() -> Router<ApiState> {
         .route("/feeds/refresh-all", post(refresh_all_feeds))
         .route("/feeds/articles", get(list_feed_articles))
         .route("/feeds/articles/{id}", post(mark_article_state))
+        .route("/feeds/articles/{id}/fetch-full", post(fetch_full_article))
         .route("/feeds/mark-all-read", post(mark_all_read))
         .route("/feeds/opml", get(export_opml).post(import_opml))
         // Portability (JSON Bundle + Browser Bookmark HTML)
@@ -481,9 +482,19 @@ async fn refresh_all_feeds(
         .list_feeds(&actor)
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
-    let mut total = 0usize;
+    let mut join_set = tokio::task::JoinSet::new();
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
     for f in feeds {
-        if let Ok(n) = state.app.refresh_feed_by_id(&f.id).await {
+        let app = state.app.clone();
+        let permit_sem = sem.clone();
+        join_set.spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok()?;
+            app.refresh_feed_by_id(&f.id).await.ok()
+        });
+    }
+    let mut total = 0usize;
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(Some(n)) = res {
             total += n;
         }
     }
@@ -543,6 +554,21 @@ async fn mark_article_state(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn fetch_full_article(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let article = state
+        .app
+        .fetch_full_article(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(article)))
 }
 
 #[derive(Deserialize)]

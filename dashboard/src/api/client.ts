@@ -738,6 +738,7 @@ export interface FeedSubscription {
 export interface FeedArticle {
     id: string;
     feed_id: string;
+    feed_title?: string | null;
     guid: string;
     title: string;
     url?: string | null;
@@ -1214,6 +1215,10 @@ export const api = {
         apiFetch<void>(`/api/v1/feeds/articles/${encodeURIComponent(id)}`, {
             method: "POST",
             body: JSON.stringify(patch),
+        }),
+    fetchFullArticle: (id: string) =>
+        apiFetch<FeedArticle>(`/api/v1/feeds/articles/${encodeURIComponent(id)}/fetch-full`, {
+            method: "POST",
         }),
     markAllFeedsRead: (feed_id?: string | null) =>
         apiFetch<{ marked_read: number }>("/api/v1/feeds/mark-all-read", {

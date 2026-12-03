@@ -35,7 +35,7 @@ export function SpacesPage() {
     const resourceById = new Map(resources.map((r) => [r.id, r]));
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5">
+        <div className="w-full space-y-5">
             <PageHeader
                 title="Spaces & Topology"
                 description="Buildings, floors, rooms, VLAN networks, and logical groups with explicit resource relationships."

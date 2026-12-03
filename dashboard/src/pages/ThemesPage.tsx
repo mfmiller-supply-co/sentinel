@@ -182,7 +182,7 @@ export function ThemesPage() {
     };
 
     return (
-        <div className="mx-auto max-w-7xl space-y-5">
+        <div className="w-full space-y-5">
             <PageHeader
                 title="Skins & Appearance Studio"
                 description="Transform Sentinel's entire layout with Winamp-inspired skins, install community layouts via URL or JSON without touching code, or fine-tune color palettes and typography."

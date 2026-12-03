@@ -510,7 +510,7 @@ export function NetworkPage() {
 
     if (devices.length === 0) {
         return (
-            <div className="mx-auto max-w-4xl py-8">
+            <div className="w-full py-8">
                 <EmptyState
                     title="No UniFi Network Devices Discovered"
                     description="Connect your local UniFi OS console in Integrations to visualize gateways, PoE switches, Wi-Fi 7 APs, and live clients."
@@ -562,7 +562,7 @@ export function NetworkPage() {
     const { nodes, edges } = buildLanTopology(devices, threadBorderRouters, totalMatterNodes);
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-8">
             {/* Clean Native Header */}
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>

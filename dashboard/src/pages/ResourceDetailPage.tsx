@@ -779,7 +779,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     const diagnosticsExpanded = !hasHeroControl || showDiagnostics;
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5 pb-6">
+        <div className="w-full space-y-5 pb-6">
             {/* Clean Back Navigation & Header */}
             <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-2">

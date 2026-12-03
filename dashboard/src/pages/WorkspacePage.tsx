@@ -934,7 +934,7 @@ export function WorkspacePage() {
     };
 
     return (
-        <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-3 md:space-y-4">
+        <div className="w-full min-w-0 space-y-3 md:space-y-4">
             {/* Mobile Workspace Tabs (only when multiple workspaces exist) or Unified Edit Dock */}
             {!editMode ? (
                 workspaces.length > 1 && (

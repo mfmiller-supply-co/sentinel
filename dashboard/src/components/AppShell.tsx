@@ -18,6 +18,7 @@ import {
     PanelLeftOpen,
     Pencil,
     QrCode,
+    Rss,
     Search,
     Users,
 } from "lucide-react";
@@ -54,7 +55,7 @@ const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     },
     {
         title: "House",
-        ids: ["house", "stats", "network", "homekit"],
+        ids: ["house", "reader", "stats", "network", "homekit"],
     },
     {
         title: "Household",
@@ -72,7 +73,6 @@ const SECONDARY_NAV_IDS = [
     "runtime",
     "resources",
     "apps",
-    "reader",
     "lab",
 ] as const;
 
@@ -133,6 +133,15 @@ export function AppShell({
         window.addEventListener("sentinel:wrapped-opened", onOpened);
         return () => window.removeEventListener("sentinel:wrapped-opened", onOpened);
     }, []);
+    const { data: feedsList = [] } = useQuery({
+        ...sentinelQueries.feeds(),
+        staleTime: 60_000,
+    });
+    const unreadFeedCount = useMemo(
+        () => feedsList.reduce((sum, f) => sum + (f.unread_count || 0), 0),
+        [feedsList],
+    );
+
     const wrappedUnopened = wrappedSeason.isDecember && !wrappedOpened;
     const pwa = usePwa();
     const { data: weatherData, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
@@ -553,7 +562,7 @@ export function AppShell({
                                         search={isWrappedGift ? { wrapped: "1" } : undefined}
                                         title={label}
                                         aria-label={label}
-                                        className={`group flex w-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 transition-all duration-150 active:scale-95 ${
+                                        className={`group relative flex w-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 transition-all duration-150 active:scale-95 ${
                                             isWrappedGift
                                                 ? "sentinel-gift-unopened font-semibold"
                                                 : active
@@ -569,6 +578,11 @@ export function AppShell({
                                         <span className="max-w-full truncate text-[10.5px] font-medium leading-none">
                                             {shortLabel}
                                         </span>
+                                        {item.id === "reader" && unreadFeedCount > 0 && (
+                                            <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)]">
+                                                {unreadFeedCount > 99 ? "99+" : unreadFeedCount}
+                                            </span>
+                                        )}
                                     </Link>
                                 );
                             })
@@ -620,7 +634,16 @@ export function AppShell({
                                                                     : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
                                                             }`}
                                                         />
-                                                        <span className="truncate">{label}</span>
+                                                        <span className="min-w-0 flex-1 truncate">
+                                                            {label}
+                                                        </span>
+                                                        {item.id === "reader" && unreadFeedCount > 0 && (
+                                                            <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent)]">
+                                                                {unreadFeedCount > 99
+                                                                    ? "99+"
+                                                                    : unreadFeedCount}
+                                                            </span>
+                                                        )}
                                                     </Link>
                                                 );
                                             })}
@@ -662,7 +685,7 @@ export function AppShell({
                                                             },
                                                             {
                                                                 label: "Personal",
-                                                                ids: ["apps", "reader", "lab"],
+                                                                ids: ["apps", "lab"],
                                                             },
                                                         ].map((grp) => {
                                                             const grpItems = secondaryItems.filter((i) =>
@@ -1091,6 +1114,25 @@ export function AppShell({
                                     )}
                                 </button>
                             )}
+                            <Link
+                                to="/reader"
+                                aria-label="RSS Reader"
+                                title={
+                                    unreadFeedCount > 0
+                                        ? `RSS Reader (${unreadFeedCount} unread)`
+                                        : "RSS Reader"
+                                }
+                                className={`relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
+                                    pathname === "/reader"
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Rss className="h-[17px] w-[17px]" />
+                                {unreadFeedCount > 0 && (
+                                    <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-canvas)]" />
+                                )}
+                            </Link>
                             <button
                                 type="button"
                                 onClick={() => setPaletteOpen(true)}
@@ -1286,7 +1328,9 @@ export function AppShell({
                             : "lg:px-8"
                     } ${showDesktopDock ? "md:pb-24" : "md:pb-8"}`}
                 >
-                    <div data-skin-slot="main-inner">{children}</div>
+                    <div data-skin-slot="main-inner" className="mx-auto w-full max-w-[1600px]">
+                        {children}
+                    </div>
                 </main>
 
                 {/* Floating Right-Gutter Liquid-Glass Command Rail (zero top vertical space lost!) */}

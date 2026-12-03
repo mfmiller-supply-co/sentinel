@@ -1251,6 +1251,92 @@ impl Store {
             .await
     }
 
+    pub async fn get_feed_article(&self, article_id: &str) -> StorageResult<FeedArticle> {
+        let aid = article_id.to_string();
+        self.db
+            .run(move |conn| {
+                let row: FeedArticleRow = feed_articles::table
+                    .filter(feed_articles::id.eq(&aid))
+                    .select(FeedArticleRow::as_select())
+                    .first(conn)
+                    .optional()?
+                    .ok_or_else(|| StorageError::NotFound(format!("feed article {aid}")))?;
+                let feed_title: Option<String> = feed_subscriptions::table
+                    .filter(feed_subscriptions::id.eq(&row.feed_id))
+                    .select(feed_subscriptions::title)
+                    .first(conn)
+                    .optional()?;
+                Ok(FeedArticle {
+                    id: row.id,
+                    feed_id: row.feed_id,
+                    feed_title,
+                    guid: row.guid,
+                    title: row.title,
+                    url: row.url,
+                    author: row.author,
+                    summary: row.summary,
+                    sanitized_html: row.sanitized_html,
+                    published_at: row.published_at.as_deref().map(parse_dt),
+                    is_read: row.is_read != 0,
+                    is_saved: row.is_saved != 0,
+                    created_at: parse_dt(&row.created_at),
+                })
+            })
+            .await
+    }
+
+    pub async fn update_feed_article_html(
+        &self,
+        article_id: &str,
+        sanitized_html: &str,
+        summary: Option<String>,
+    ) -> StorageResult<FeedArticle> {
+        let aid = article_id.to_string();
+        let html = sanitized_html.to_string();
+        self.db
+            .run(move |conn| {
+                if let Some(ref sum) = summary {
+                    diesel::update(feed_articles::table.filter(feed_articles::id.eq(&aid)))
+                        .set((
+                            feed_articles::sanitized_html.eq(Some(&html)),
+                            feed_articles::summary.eq(Some(sum)),
+                        ))
+                        .execute(conn)?;
+                } else {
+                    diesel::update(feed_articles::table.filter(feed_articles::id.eq(&aid)))
+                        .set(feed_articles::sanitized_html.eq(Some(&html)))
+                        .execute(conn)?;
+                }
+                let row: FeedArticleRow = feed_articles::table
+                    .filter(feed_articles::id.eq(&aid))
+                    .select(FeedArticleRow::as_select())
+                    .first(conn)
+                    .optional()?
+                    .ok_or_else(|| StorageError::NotFound(format!("feed article {aid}")))?;
+                let feed_title: Option<String> = feed_subscriptions::table
+                    .filter(feed_subscriptions::id.eq(&row.feed_id))
+                    .select(feed_subscriptions::title)
+                    .first(conn)
+                    .optional()?;
+                Ok(FeedArticle {
+                    id: row.id,
+                    feed_id: row.feed_id,
+                    feed_title,
+                    guid: row.guid,
+                    title: row.title,
+                    url: row.url,
+                    author: row.author,
+                    summary: row.summary,
+                    sanitized_html: row.sanitized_html,
+                    published_at: row.published_at.as_deref().map(parse_dt),
+                    is_read: row.is_read != 0,
+                    is_saved: row.is_saved != 0,
+                    created_at: parse_dt(&row.created_at),
+                })
+            })
+            .await
+    }
+
     pub async fn mark_article_state(
         &self,
         article_id: &str,

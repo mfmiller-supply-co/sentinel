@@ -9,7 +9,7 @@ export function LabPage() {
     const contrasts = evaluateThemeContrast(activeTheme);
 
     return (
-        <div className="mx-auto max-w-5xl space-y-5">
+        <div className="w-full space-y-5">
             <PageHeader
                 title="Design & Theme Laboratory (Dev Only)"
                 description="Interactive verification surface for Base UI primitives, IDE semantic tokens, WCAG contrast validation, and status badges."

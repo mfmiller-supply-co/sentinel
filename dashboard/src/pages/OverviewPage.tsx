@@ -63,7 +63,7 @@ export function OverviewPage() {
     ];
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5">
+        <div className="w-full space-y-5">
             <PageHeader
                 title="Household Overview"
                 description="Authoritative operational control plane extending Apple Home as your primary everyday interface."
