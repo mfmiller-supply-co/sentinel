@@ -3,7 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Lightbulb, Minus, Network, PlugZap, Plus, SunDim, Thermometer, Timer } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
-import { isLightGroupReachable, isLightReachable } from "../components/LightControls";
+import {
+    applyOptimisticLightCommand,
+    isLightGroupReachable,
+    isLightReachable,
+} from "../components/LightControls";
 import { Badge, Button, IosSwitch, StatusDot } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
@@ -407,24 +411,11 @@ export function LightsControlWidget() {
             if (!req.resource_id) return undefined;
             await qc.cancelQueries({ queryKey: ["resources"] });
             const previous = qc.getQueryData<Resource[]>(["resources"]);
-            const input = (req.input ?? {}) as Record<string, unknown>;
             qc.setQueryData<Resource[]>(["resources"], (old) =>
-                old?.map((r) => {
-                    if (r.id !== req.resource_id) return r;
-                    const st = asState(r);
-                    if (req.command_name === "switch.set_state" && typeof input.on === "boolean") {
-                        return { ...r, state: { ...st, on: input.on } };
-                    }
-                    if (req.command_name === "light.set_brightness" && typeof input.brightness === "number") {
-                        return {
-                            ...r,
-                            state: { ...st, brightness: input.brightness, on: input.brightness > 0 },
-                        };
-                    }
-                    if (req.command_name === "scene.activate" && typeof input.scene_id === "string") {
-                        return { ...r, state: { ...st, active_scene: input.scene_id, on: true } };
-                    }
-                    return r;
+                applyOptimisticLightCommand(old, {
+                    command_name: req.command_name,
+                    resource_id: req.resource_id,
+                    input: (req.input ?? {}) as Record<string, unknown>,
                 }),
             );
             return { previous };
@@ -433,8 +424,8 @@ export function LightsControlWidget() {
             if (ctx?.previous) {
                 qc.setQueryData(["resources"], ctx.previous);
             }
+            void qc.invalidateQueries({ queryKey: ["resources"] });
         },
-        onSettled: () => void qc.invalidateQueries({ queryKey: ["resources"] }),
     });
 
     if (groups.length === 0 && singles.length === 0) {
@@ -498,7 +489,19 @@ export function LightsControlWidget() {
                     const st = asState(item);
                     const isGroup = (item.kind as string) === "light_group";
                     const reachable = isGroup ? isLightGroupReachable(item, singles) : isLightReachable(item);
-                    const isOn = asBool(st.on) ?? false;
+                    const memberExtIds = isGroup
+                        ? (((item.metadata ?? {}) as Record<string, unknown>).member_light_external_ids as
+                              | string[]
+                              | undefined)
+                        : undefined;
+                    const groupMembers =
+                        isGroup && Array.isArray(memberExtIds) && memberExtIds.length > 0
+                            ? singles.filter((s) => memberExtIds.includes(s.external_id))
+                            : [];
+                    const isOn =
+                        groupMembers.length > 0
+                            ? groupMembers.some((m) => isLightReachable(m) && asBool(asState(m).on) === true)
+                            : (asBool(st.on) ?? false);
                     const effectiveOn = reachable && isOn;
                     const brightness = asNum(st.brightness) ?? (effectiveOn ? 100 : 0);
                     const activeScene = asStr(st.active_scene);
@@ -736,24 +739,11 @@ export function SmartOutletsWidget() {
             if (!req.resource_id) return undefined;
             await qc.cancelQueries({ queryKey: ["resources"] });
             const previous = qc.getQueryData<Resource[]>(["resources"]);
-            const input = (req.input ?? {}) as Record<string, unknown>;
             qc.setQueryData<Resource[]>(["resources"], (old) =>
-                old?.map((r) => {
-                    if (r.id !== req.resource_id) return r;
-                    const st = asState(r);
-                    if (req.command_name === "switch.set_state" && typeof input.on === "boolean") {
-                        return { ...r, state: { ...st, on: input.on } };
-                    }
-                    if (req.command_name === "light.set_brightness" && typeof input.brightness === "number") {
-                        return {
-                            ...r,
-                            state: { ...st, brightness: input.brightness, on: input.brightness > 0 },
-                        };
-                    }
-                    if (req.command_name === "scene.activate" && typeof input.scene_id === "string") {
-                        return { ...r, state: { ...st, active_scene: input.scene_id, on: true } };
-                    }
-                    return r;
+                applyOptimisticLightCommand(old, {
+                    command_name: req.command_name,
+                    resource_id: req.resource_id,
+                    input: (req.input ?? {}) as Record<string, unknown>,
                 }),
             );
             return { previous };
@@ -762,8 +752,8 @@ export function SmartOutletsWidget() {
             if (ctx?.previous) {
                 qc.setQueryData(["resources"], ctx.previous);
             }
+            void qc.invalidateQueries({ queryKey: ["resources"] });
         },
-        onSettled: () => void qc.invalidateQueries({ queryKey: ["resources"] }),
     });
 
     if (outlets.length === 0) {

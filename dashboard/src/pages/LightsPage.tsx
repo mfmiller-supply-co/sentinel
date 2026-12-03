@@ -29,6 +29,7 @@ import {
     LuminousBrightnessBar,
     QUICK_BRIGHTNESS,
     SpectrumColorBar,
+    applyOptimisticLightCommand,
     asBool,
     asNum,
     asState,
@@ -290,16 +291,24 @@ function RoomContainerCard({
     );
 
     const st = asState(room);
-    const serverOn = asBool(st.on) ?? false;
+    const litMemberCount = memberLights.filter(
+        (l) => isLightReachable(l) && asBool(asState(l).on) === true,
+    ).length;
+    const offlineMemberCount = memberLights.filter((l) => !isLightReachable(l)).length;
+    const allMembersOffline = memberLights.length > 0 && offlineMemberCount === memberLights.length;
+
+    // Derive authoritative room power from member lamps when present so the Room switch
+    // and its "X of Y lights on" counter are always 100% in sync.
+    const serverOn = memberLights.length > 0 ? litMemberCount > 0 : (asBool(st.on) ?? false);
     const serverBrightness = asNum(st.brightness) ?? (serverOn ? 100 : 0);
     const scenes = Array.isArray(st.scenes) ? (st.scenes as HueScene[]) : [];
     const activeScene = typeof st.active_scene === "string" ? st.active_scene : null;
     const supportsCT = hasCap(room, "color_temp_control");
 
     const serverBriRounded = Math.round(serverBrightness);
-    const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
-    const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
-    const [selectedScene, setOptScene] = useOptimisticValue<string | null>(activeScene, 2200);
+    const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2500);
+    const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2500);
+    const [selectedScene, setOptScene] = useOptimisticValue<string | null>(activeScene, 2500);
     const [showLamps, setShowLamps] = useState(true);
 
     // Derive room ambient glow from first lit color member light (or warm amber default)
@@ -311,11 +320,6 @@ function RoomContainerCard({
         : ([250, 189, 47] as [number, number, number]);
     const [r, g, b] = rgb;
 
-    const litMemberCount = memberLights.filter(
-        (l) => isLightReachable(l) && asBool(asState(l).on) === true,
-    ).length;
-    const offlineMemberCount = memberLights.filter((l) => !isLightReachable(l)).length;
-    const allMembersOffline = memberLights.length > 0 && offlineMemberCount === memberLights.length;
     const effectiveRoomOn = allMembersOffline ? false : isOn;
     const glowOpacity = effectiveRoomOn ? Math.max(0.08, (brightness / 100) * 0.24) : 0;
 
@@ -632,10 +636,22 @@ export function LightsPage() {
 
     const cmdMut = useMutation({
         mutationFn: api.executeCommand,
-        onSuccess: () => {
-            void qc.invalidateQueries({ queryKey: ["resources"] });
+        onMutate: async (req) => {
+            await qc.cancelQueries({ queryKey: ["resources"] });
+            const previous = qc.getQueryData<Resource[]>(["resources"]);
+            qc.setQueryData<Resource[]>(["resources"], (old) =>
+                applyOptimisticLightCommand(old, {
+                    command_name: req.command_name,
+                    resource_id: req.resource_id,
+                    input: (req.input ?? {}) as Record<string, unknown>,
+                }),
+            );
+            return { previous };
         },
-        onError: (err) => {
+        onError: (err, _req, ctx) => {
+            if (ctx?.previous) {
+                qc.setQueryData(["resources"], ctx.previous);
+            }
             toast.err(err instanceof Error ? err.message : "Light command failed");
             void qc.invalidateQueries({ queryKey: ["resources"] });
         },

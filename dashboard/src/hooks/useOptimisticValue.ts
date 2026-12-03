@@ -21,7 +21,10 @@ export function useOptimisticValue<T>(
 
     if (!Object.is(trackedServer, serverValue)) {
         setTrackedServer(serverValue);
-        if (opt !== null) {
+        // Only clear an active optimistic override when the server confirms the desired value;
+        // ignore stale out-of-order intermediate echoes from earlier rapid toggles (TTL still
+        // guarantees eventual reconciliation back to hardware truth).
+        if (opt !== null && Object.is(serverValue, opt.val)) {
             setOpt(null);
         }
     }

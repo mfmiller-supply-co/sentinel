@@ -203,11 +203,20 @@ fn is_zigbee_status_reachable(status: Option<&str>) -> bool {
     !status.is_some_and(|s| s.eq_ignore_ascii_case("disconnected"))
 }
 
+type HueLightSnapshotMap = Arc<Mutex<HashMap<String, (bool, Option<i64>)>>>;
+
 #[derive(Debug, Default, Clone)]
 pub struct PhilipsHueProvider {
     /// Tracks recent `on` commands per Hue `external_id` so stale ~1s delayed
-    /// Hue `grouped_light` SSE echoes from an earlier toggle cannot revert a newer command.
+    /// Hue `light` or `grouped_light` SSE echoes from an earlier toggle cannot revert a newer command.
     recent_commands: Arc<Mutex<HashMap<String, (Instant, bool)>>>,
+    /// Maps `grouped_light:<id>` -> member `light:<id>` list for bidirectional echo protection.
+    room_members: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Maps `light:<id>` -> owning `grouped_light:<id>` list.
+    light_to_groups: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Shared last-observed `(on, brightness)` per Hue `external_id` so `execute_command`
+    /// and the periodic reconciler share the same view and detect any hardware drift.
+    last_known: HueLightSnapshotMap,
 }
 
 impl PhilipsHueProvider {
@@ -222,6 +231,59 @@ impl PhilipsHueProvider {
             guard.retain(|_, (ts, _)| now.duration_since(*ts) < Duration::from_secs(10));
             guard.insert(external_id.to_string(), (now, on));
         }
+    }
+
+    fn record_cascaded_command(&self, external_id: &str, on: bool) {
+        self.record_recent_command(external_id, on);
+        if external_id.starts_with("grouped_light:") {
+            let members = self
+                .room_members
+                .lock()
+                .ok()
+                .and_then(|g| g.get(external_id).cloned())
+                .unwrap_or_default();
+            for m in members {
+                self.record_recent_command(&m, on);
+            }
+        } else if external_id.starts_with("light:") && on {
+            let groups = self
+                .light_to_groups
+                .lock()
+                .ok()
+                .and_then(|g| g.get(external_id).cloned())
+                .unwrap_or_default();
+            for grp in groups {
+                self.record_recent_command(&grp, true);
+            }
+        }
+    }
+
+    fn update_group_membership(&self, group_ext: &str, member_exts: &[String]) {
+        if let Ok(mut rm) = self.room_members.lock() {
+            rm.insert(group_ext.to_string(), member_exts.to_vec());
+        }
+        if let Ok(mut ltg) = self.light_to_groups.lock() {
+            for m in member_exts {
+                let entry = ltg.entry(m.clone()).or_default();
+                if !entry.iter().any(|g| g == group_ext) {
+                    entry.push(group_ext.to_string());
+                }
+            }
+        }
+    }
+
+    fn set_last_known(&self, external_id: &str, on: bool, bri: Option<i64>) {
+        if let Ok(mut lk) = self.last_known.lock() {
+            let prev_bri = lk.get(external_id).and_then(|p| p.1);
+            lk.insert(external_id.to_string(), (on, bri.or(prev_bri)));
+        }
+    }
+
+    fn get_last_known(&self, external_id: &str) -> Option<(bool, Option<i64>)> {
+        self.last_known
+            .lock()
+            .ok()
+            .and_then(|lk| lk.get(external_id).copied())
     }
 
     fn is_stale_command_echo(
@@ -604,8 +666,12 @@ impl IntegrationProvider for PhilipsHueProvider {
                 metadata.insert("hue_group_id".into(), json!(gid));
                 metadata.insert("member_light_external_ids".into(), json!(member_light_ids));
 
+                let gl_ext = format!("grouped_light:{gl_id}");
+                self.update_group_membership(&gl_ext, &member_light_ids);
+                self.set_last_known(&gl_ext, on, Some(brightness));
+
                 out.push(DiscoveredResource {
-                    external_id: format!("grouped_light:{gl_id}"),
+                    external_id: gl_ext,
                     name,
                     kind: ResourceKind::LightGroup,
                     manufacturer: Some("Signify / Philips Hue".into()),
@@ -727,8 +793,11 @@ impl IntegrationProvider for PhilipsHueProvider {
             let mut metadata = BTreeMap::new();
             metadata.insert("hue_rtype".into(), json!("light"));
 
+            let light_ext = format!("light:{lid}");
+            self.set_last_known(&light_ext, on, brightness);
+
             out.push(DiscoveredResource {
-                external_id: format!("light:{lid}"),
+                external_id: light_ext,
                 name,
                 kind: ResourceKind::Light,
                 manufacturer: Some("Signify / Philips Hue".into()),
@@ -793,7 +862,6 @@ impl IntegrationProvider for PhilipsHueProvider {
                     }
                 }
             };
-        let mut last_known: HashMap<String, (bool, Option<i64>)> = HashMap::new();
         let mut last_zigbee_status: HashMap<String, String> = HashMap::new();
         if let Ok(rest_client) = build_hue_client() {
             let init_lights = Self::get_v2(&rest_client, &host, &cfg.api_key, "light")
@@ -805,6 +873,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                     .unwrap_or_default();
             for l in &init_lights {
                 if let Some(lid) = l.get("id").and_then(Value::as_str) {
+                    let ext_id = format!("light:{lid}");
                     let on = l
                         .pointer("/on/on")
                         .and_then(Value::as_bool)
@@ -813,11 +882,26 @@ impl IntegrationProvider for PhilipsHueProvider {
                         .pointer("/dimming/brightness")
                         .and_then(Value::as_f64)
                         .map(|b| b.round() as i64);
-                    last_known.insert(format!("light:{lid}"), (on, bri));
+                    self.set_last_known(&ext_id, on, bri);
+                    let mut patch = serde_json::Map::new();
+                    patch.insert("on".into(), json!(on));
+                    if let Some(b) = bri {
+                        patch.insert("brightness".into(), json!(b));
+                    }
+                    let _ = tx
+                        .send(ProviderEvent {
+                            external_resource_id: Some(ext_id),
+                            event_type: "light.updated".into(),
+                            state_patch: Some(Value::Object(patch)),
+                            health: None,
+                            payload: l.clone(),
+                        })
+                        .await;
                 }
             }
             for gl in &init_grouped_lights {
                 if let Some(gid) = gl.get("id").and_then(Value::as_str) {
+                    let ext_id = format!("grouped_light:{gid}");
                     let on = gl
                         .pointer("/on/on")
                         .and_then(Value::as_bool)
@@ -827,7 +911,21 @@ impl IntegrationProvider for PhilipsHueProvider {
                         .and_then(Value::as_f64)
                         .map(|b| b.round() as i64)
                         .filter(|&b| on || b > 0);
-                    last_known.insert(format!("grouped_light:{gid}"), (on, bri));
+                    self.set_last_known(&ext_id, on, bri);
+                    let mut patch = serde_json::Map::new();
+                    patch.insert("on".into(), json!(on));
+                    if let Some(b) = bri {
+                        patch.insert("brightness".into(), json!(b));
+                    }
+                    let _ = tx
+                        .send(ProviderEvent {
+                            external_resource_id: Some(ext_id),
+                            event_type: "light.updated".into(),
+                            state_patch: Some(Value::Object(patch)),
+                            health: None,
+                            payload: gl.clone(),
+                        })
+                        .await;
                 }
             }
             let init_zcs = Self::get_v2(&rest_client, &host, &cfg.api_key, "zigbee_connectivity")
@@ -899,7 +997,23 @@ impl IntegrationProvider for PhilipsHueProvider {
                                 })
                             })
                 {
-                    gl_by_group.insert(gid.to_string(), format!("grouped_light:{gl_id}"));
+                    let gl_ext = format!("grouped_light:{gl_id}");
+                    gl_by_group.insert(gid.to_string(), gl_ext.clone());
+                    let mut member_exts: Vec<String> = Vec::new();
+                    if let Some(children) = grp.get("children").and_then(Value::as_array) {
+                        for ch in children {
+                            let rtype = ch.get("rtype").and_then(Value::as_str).unwrap_or("");
+                            let rid = ch.get("rid").and_then(Value::as_str).unwrap_or("");
+                            if rtype == "device" {
+                                if let Some(lids) = lights_by_device.get(rid) {
+                                    member_exts.extend(lids.iter().cloned());
+                                }
+                            } else if rtype == "light" && !rid.is_empty() {
+                                member_exts.push(format!("light:{rid}"));
+                            }
+                        }
+                    }
+                    self.update_group_membership(&gl_ext, &member_exts);
                 }
             }
             for sc in &init_scenes {
@@ -930,16 +1044,17 @@ impl IntegrationProvider for PhilipsHueProvider {
 
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
-        let mut reconcile_tick = tokio::time::interval(Duration::from_secs(20));
+        let mut reconcile_tick = tokio::time::interval(Duration::from_secs(15));
         reconcile_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         reconcile_tick.tick().await; // skip immediate tick at t=0
+        let mut last_sse_bytes = Instant::now();
 
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = reconcile_tick.tick() => {
                     // Periodic lightweight reconciliation catches physical wall-switch
-                    // power cycles where Hue Bridge updates its cache without emitting SSE.
+                    // power cycles, Hue app edits, or dropped SSE frames.
                     if let Ok(rest_client) = build_hue_client() {
                         for rtype in ["light", "grouped_light"] {
                             let Ok(items) = Self::get_v2(&rest_client, &host, &cfg.api_key, rtype).await else {
@@ -950,7 +1065,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                                     continue;
                                 };
                                 let ext_id = format!("{rtype}:{rid}");
-                                if self.was_recently_commanded(&ext_id, Duration::from_secs(3)) {
+                                if self.was_recently_commanded(&ext_id, Duration::from_secs(4)) {
                                     continue;
                                 }
                                 let on = item.pointer("/on/on").and_then(Value::as_bool).unwrap_or(false);
@@ -959,14 +1074,14 @@ impl IntegrationProvider for PhilipsHueProvider {
                                     .and_then(Value::as_f64)
                                     .map(|b| b.round() as i64)
                                     .filter(|&b| rtype == "light" || on || b > 0);
-                                let prev = last_known.get(&ext_id).copied();
+                                let prev = self.get_last_known(&ext_id);
                                 let changed = match prev {
                                     Some((prev_on, prev_bri)) => {
                                         prev_on != on || (bri.is_some() && prev_bri != bri)
                                     }
-                                    None => false,
+                                    None => true,
                                 };
-                                last_known.insert(ext_id.clone(), (on, bri.or_else(|| prev.and_then(|p| p.1))));
+                                self.set_last_known(&ext_id, on, bri);
                                 if changed {
                                     let mut patch = serde_json::Map::new();
                                     patch.insert("on".into(), json!(on));
@@ -1036,10 +1151,16 @@ impl IntegrationProvider for PhilipsHueProvider {
                             }
                         }
                     }
+                    // Self-heal silently stalled Hue Bridge TCP SSE streams after 10 min of silence
+                    if last_sse_bytes.elapsed() > Duration::from_secs(600) {
+                        tracing::info!(host = %host, "Recycling idle Philips Hue SSE stream");
+                        break;
+                    }
                 }
                 chunk = stream.next() => {
                     let Some(res) = chunk else { break };
                     let bytes = res.map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+                    last_sse_bytes = Instant::now();
                     buf.push_str(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"));
                     while let Some(pos) = buf.find("\n\n") {
                         let frame = buf[..pos].to_string();
@@ -1056,12 +1177,11 @@ impl IntegrationProvider for PhilipsHueProvider {
                                             if (rtype == "light" || rtype == "grouped_light") && !rid.is_empty() {
                                                 let ext_id = format!("{rtype}:{rid}");
                                                 let incoming_on = item.pointer("/on/on").and_then(Value::as_bool);
-                                                if rtype == "grouped_light"
-                                                    && let Some(ev_on) = incoming_on
-                                                    && self.is_stale_command_echo(&ext_id, ev_on, Duration::from_millis(2200))
+                                                if let Some(ev_on) = incoming_on
+                                                    && self.is_stale_command_echo(&ext_id, ev_on, Duration::from_millis(2500))
                                                 {
-                                                    // Ignore Hue's ~1s delayed grouped_light aggregator echo
-                                                    // from an earlier opposite toggle so UI state never snaps back.
+                                                    // Ignore delayed Hue SSE echoes from an earlier opposite toggle
+                                                    // on both individual lights and grouped_lights so UI never snaps back.
                                                     continue;
                                                 }
                                                 let mut patch = serde_json::Map::new();
@@ -1076,13 +1196,13 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                         patch.insert("brightness".into(), json!(rounded));
                                                     }
                                                 }
-                                                let prev_entry = last_known.get(&ext_id).copied();
+                                                let prev_entry = self.get_last_known(&ext_id);
                                                 let next_on = incoming_on.unwrap_or_else(|| prev_entry.map(|p| p.0).unwrap_or(false));
                                                 let next_bri = patch
                                                     .get("brightness")
                                                     .and_then(Value::as_i64)
                                                     .or_else(|| prev_entry.and_then(|p| p.1));
-                                                last_known.insert(ext_id.clone(), (next_on, next_bri));
+                                                self.set_last_known(&ext_id, next_on, next_bri);
                                                 let mirek_valid = item
                                                     .pointer("/color_temperature/mirek_valid")
                                                     .and_then(Value::as_bool);
@@ -1342,8 +1462,9 @@ impl IntegrationProvider for PhilipsHueProvider {
         }
 
         let commanded_on = patch.get("on").and_then(Value::as_bool);
+        let commanded_bri = patch.get("brightness").and_then(Value::as_i64);
         if let Some(on) = commanded_on {
-            self.record_recent_command(external_resource_id, on);
+            self.record_cascaded_command(external_resource_id, on);
         }
 
         let resp = client
@@ -1354,15 +1475,51 @@ impl IntegrationProvider for PhilipsHueProvider {
             .await
             .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
 
-        if !resp.status().is_success() {
+        let status = resp.status();
+        let resp_body = resp.json::<Value>().await.ok();
+        if !status.is_success() {
+            let err_desc = resp_body
+                .as_ref()
+                .and_then(|v| v.get("errors"))
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|e| e.get("description"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             return Err(IntegrationError::Upstream(format!(
-                "Hue v2 PUT /{rtype}/{rid} returned HTTP {}",
-                resp.status()
+                "Hue v2 PUT /{rtype}/{rid} returned HTTP {status}{}",
+                if err_desc.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {err_desc}")
+                }
             )));
         }
 
+        // Hue CLIP v2 can return HTTP 200 with a non-empty `errors` array when a single
+        // light is rejected or unreachable on the Zigbee mesh (unless `data` also succeeded).
+        if let Some(ref v) = resp_body {
+            let data_empty = v
+                .get("data")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty);
+            if data_empty
+                && let Some(err_desc) = v
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|e| e.get("description"))
+                    .and_then(Value::as_str)
+            {
+                return Err(IntegrationError::Upstream(format!(
+                    "Hue Bridge rejected /{rtype}/{rid}: {err_desc}"
+                )));
+            }
+        }
+
         if let Some(on) = commanded_on {
-            self.record_recent_command(external_resource_id, on);
+            self.record_cascaded_command(external_resource_id, on);
+            self.set_last_known(external_resource_id, on, commanded_bri);
         }
 
         if rtype == "light" {

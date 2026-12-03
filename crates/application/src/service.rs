@@ -3620,7 +3620,14 @@ impl AppService {
                         .update_resource_state(res.id, patch.clone(), None)
                         .await
                     {
-                        merged_state = Some(updated.state);
+                        merged_state = Some(updated.state.clone());
+                        self.sync_light_group_coherence(
+                            &updated,
+                            &patch,
+                            Some(request.correlation_id),
+                            true,
+                        )
+                        .await;
                     }
                     self.events
                         .publish(
@@ -3635,6 +3642,162 @@ impl AppService {
                         .await;
                 }
                 Ok((result.confirmed, merged_state, result.output))
+            }
+        }
+    }
+
+    /// Keeps Hue `LightGroup` (room/zone) resources and their member `Light` resources
+    /// immediately coherent in SQLite and `RuntimeHub` without waiting for delayed
+    /// Hue Bridge aggregator SSE events.
+    ///
+    /// - When `cascade_group_to_members` is true (commanded room toggle/dim), propagates
+    ///   power/brightness/color patches to all reachable member lights.
+    /// - When an individual light updates (via command OR provider SSE), recomputes any
+    ///   owning room's `on` and average lit `brightness` immediately.
+    pub async fn sync_light_group_coherence(
+        &self,
+        updated: &Resource,
+        patch: &Value,
+        correlation_id: Option<CorrelationId>,
+        cascade_group_to_members: bool,
+    ) {
+        let Ok(all_resources) = self.store.list_resources().await else {
+            return;
+        };
+
+        if updated.kind == ResourceKind::LightGroup && cascade_group_to_members {
+            let Some(member_ext_ids) = updated
+                .metadata
+                .get("member_light_external_ids")
+                .and_then(Value::as_array)
+            else {
+                return;
+            };
+            let member_set: std::collections::HashSet<&str> =
+                member_ext_ids.iter().filter_map(Value::as_str).collect();
+            if member_set.is_empty() {
+                return;
+            }
+
+            let mut member_patch = serde_json::Map::new();
+            if let Some(on) = patch.get("on").and_then(Value::as_bool) {
+                member_patch.insert("on".into(), json!(on));
+            }
+            if let Some(b) = patch.get("brightness").and_then(Value::as_i64)
+                && b > 0
+            {
+                member_patch.insert("brightness".into(), json!(b));
+            }
+            for key in ["color_mode", "mirek", "color_temp_k", "xy"] {
+                if let Some(val) = patch.get(key) {
+                    member_patch.insert(key.into(), val.clone());
+                }
+            }
+            if member_patch.is_empty() {
+                return;
+            }
+            let member_patch_val = Value::Object(member_patch);
+
+            for r in all_resources {
+                if r.integration_instance_id == updated.integration_instance_id
+                    && member_set.contains(r.external_id.as_str())
+                    && r.health != ResourceHealth::Unreachable
+                    && let Ok(updated_member) = self
+                        .store
+                        .update_resource_state(r.id, member_patch_val.clone(), None)
+                        .await
+                {
+                    self.runtime
+                        .record_observed_resource(&updated_member, correlation_id, true)
+                        .await;
+                    self.homekit
+                        .notify_resource_event(
+                            updated_member.id,
+                            "light.updated",
+                            &updated_member.state,
+                        )
+                        .await;
+                }
+            }
+        } else if matches!(updated.kind, ResourceKind::Light | ResourceKind::Floodlight) {
+            for grp in &all_resources {
+                if grp.kind != ResourceKind::LightGroup
+                    || grp.integration_instance_id != updated.integration_instance_id
+                {
+                    continue;
+                }
+                let Some(member_ext_ids) = grp
+                    .metadata
+                    .get("member_light_external_ids")
+                    .and_then(Value::as_array)
+                else {
+                    continue;
+                };
+                if !member_ext_ids
+                    .iter()
+                    .any(|v| v.as_str() == Some(updated.external_id.as_str()))
+                {
+                    continue;
+                }
+                let member_set: std::collections::HashSet<&str> =
+                    member_ext_ids.iter().filter_map(Value::as_str).collect();
+
+                let mut any_on = false;
+                let mut lit_bri_sum: i64 = 0;
+                let mut lit_bri_count: i64 = 0;
+                for m in &all_resources {
+                    if m.integration_instance_id != grp.integration_instance_id
+                        || !member_set.contains(m.external_id.as_str())
+                    {
+                        continue;
+                    }
+                    let current = if m.id == updated.id { updated } else { m };
+                    if current.health == ResourceHealth::Unreachable {
+                        continue;
+                    }
+                    if current.state.get("on").and_then(Value::as_bool) == Some(true) {
+                        any_on = true;
+                        let b = current
+                            .state
+                            .get("brightness")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(100);
+                        lit_bri_sum += b;
+                        lit_bri_count += 1;
+                    }
+                }
+
+                let prev_on = grp
+                    .state
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let prev_bri = grp.state.get("brightness").and_then(Value::as_i64);
+                let next_bri = if any_on && lit_bri_count > 0 {
+                    Some((lit_bri_sum + lit_bri_count / 2) / lit_bri_count)
+                } else {
+                    None
+                };
+
+                let mut grp_patch = serde_json::Map::new();
+                if prev_on != any_on {
+                    grp_patch.insert("on".into(), json!(any_on));
+                }
+                if let Some(nb) = next_bri
+                    && prev_bri != Some(nb)
+                {
+                    grp_patch.insert("brightness".into(), json!(nb));
+                }
+                if !grp_patch.is_empty()
+                    && let Ok(updated_grp) = self
+                        .store
+                        .update_resource_state(grp.id, Value::Object(grp_patch), None)
+                        .await
+                {
+                    self.runtime
+                        .record_observed_resource(&updated_grp, correlation_id, true)
+                        .await;
+                }
             }
         }
     }

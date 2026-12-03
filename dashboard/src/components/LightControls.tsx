@@ -42,6 +42,116 @@ export function isLightGroupReachable(room: Resource, lights: Resource[]): boole
     return members.some((m) => isLightReachable(m));
 }
 
+/**
+ * Applies an optimistic light/room command coherently across BOTH the target resource
+ * and its owning room / member lights in the React Query cache so Rooms and individual
+ * Lamps never contradict each other while a command is in flight.
+ */
+export function applyOptimisticLightCommand(
+    resources: Resource[] | undefined,
+    req: { command_name: string; resource_id?: string | null; input?: Record<string, unknown> },
+): Resource[] | undefined {
+    if (!resources || !req.resource_id) return resources;
+    const target = resources.find((r) => r.id === req.resource_id);
+    if (!target) return resources;
+    const input = req.input ?? {};
+
+    const patchFields: Record<string, unknown> = {};
+    if (req.command_name === "switch.set_state" && typeof input.on === "boolean") {
+        patchFields.on = input.on;
+    } else if (req.command_name === "light.set_brightness" && typeof input.brightness === "number") {
+        patchFields.brightness = input.brightness;
+        patchFields.on = input.brightness > 0;
+    } else if (req.command_name === "scene.activate" && typeof input.scene_id === "string") {
+        patchFields.active_scene = input.scene_id;
+        patchFields.on = true;
+    } else if (req.command_name === "light.set_color_temp" || req.command_name === "light.set_color") {
+        patchFields.on = true;
+        if (typeof input.color_temp_k === "number") {
+            patchFields.color_temp_k = input.color_temp_k;
+            patchFields.color_mode = "ct";
+        }
+    } else {
+        return resources;
+    }
+
+    const targetIsGroup = (target.kind as string) === "light_group";
+    const memberExtSet = new Set<string>(
+        targetIsGroup &&
+            Array.isArray((target.metadata as Record<string, unknown> | undefined)?.member_light_external_ids)
+            ? ((target.metadata as Record<string, unknown>).member_light_external_ids as string[])
+            : [],
+    );
+
+    // 1. Apply patch to target (and cascade to reachable member lights if target is a room)
+    const memberCascadePatch: Record<string, unknown> = {};
+    if (typeof patchFields.on === "boolean") memberCascadePatch.on = patchFields.on;
+    if (typeof patchFields.brightness === "number" && patchFields.brightness > 0) {
+        memberCascadePatch.brightness = patchFields.brightness;
+    }
+    if (typeof patchFields.color_temp_k === "number") {
+        memberCascadePatch.color_temp_k = patchFields.color_temp_k;
+        memberCascadePatch.color_mode = "ct";
+    }
+
+    const afterDirect = resources.map((r) => {
+        if (r.id === target.id) {
+            return { ...r, state: { ...asState(r), ...patchFields } };
+        }
+        if (
+            targetIsGroup &&
+            r.integration_instance_id === target.integration_instance_id &&
+            memberExtSet.has(r.external_id) &&
+            isLightReachable(r) &&
+            Object.keys(memberCascadePatch).length > 0
+        ) {
+            return { ...r, state: { ...asState(r), ...memberCascadePatch } };
+        }
+        return r;
+    });
+
+    if (targetIsGroup) {
+        return afterDirect;
+    }
+
+    // 2. If target is an individual light, recompute any owning Room's `on` and average lit `brightness`
+    return afterDirect.map((r) => {
+        if (
+            (r.kind as string) !== "light_group" ||
+            r.integration_instance_id !== target.integration_instance_id
+        ) {
+            return r;
+        }
+        const meta = (r.metadata ?? {}) as Record<string, unknown>;
+        const extIds = Array.isArray(meta.member_light_external_ids)
+            ? (meta.member_light_external_ids as string[])
+            : [];
+        if (!extIds.includes(target.external_id)) {
+            return r;
+        }
+        const members = afterDirect.filter(
+            (m) =>
+                m.integration_instance_id === r.integration_instance_id &&
+                extIds.includes(m.external_id) &&
+                isLightReachable(m),
+        );
+        const lit = members.filter((m) => asBool(asState(m).on) === true);
+        const anyOn = lit.length > 0;
+        const st = asState(r);
+        const nextBri = anyOn
+            ? Math.round(lit.reduce((acc, m) => acc + (asNum(asState(m).brightness) ?? 100), 0) / lit.length)
+            : (asNum(st.brightness) ?? 100);
+        return {
+            ...r,
+            state: {
+                ...st,
+                on: anyOn,
+                brightness: nextBri,
+            },
+        };
+    });
+}
+
 function cieXyToRgb(x: number, y: number): [number, number, number] {
     const ySafe = Math.max(0.001, y);
     const bigY = 1.0;

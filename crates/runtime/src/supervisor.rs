@@ -510,6 +510,8 @@ async fn supervise_integration(
                     app.runtime()
                         .record_observed_resource(&updated, None, true)
                         .await;
+                    app.sync_light_group_coherence(&updated, &patch, None, false)
+                        .await;
                     app.bridge_resource_to_house_telemetry(&updated).await;
                     app.homekit()
                         .notify_resource_event(res.id, &ev.event_type, &updated.state)
