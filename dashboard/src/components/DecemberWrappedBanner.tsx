@@ -76,7 +76,7 @@ export function DecemberWrappedBanner({ householdName }: { householdName?: strin
                             Your {year} {householdName ? `${householdName} ` : "Home "}Wrapped is ready
                         </h2>
                         <p className="mt-0.5 text-[12px] leading-snug text-[var(--text-secondary)]">
-                            Explore your interactive 3D home pulse, busiest day, camera &amp; lighting
+                            Explore your home&apos;s daily rhythm, busiest day, camera &amp; lighting
                             milestones, and save your shareable {year} poster.
                         </p>
                     </div>

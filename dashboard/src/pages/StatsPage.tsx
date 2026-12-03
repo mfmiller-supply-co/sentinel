@@ -20,7 +20,7 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type DailyStatPoint, type StatsRangeKey, type StatsRankedEntity } from "../api/client";
-import { HomePulseScene3D } from "../components/HomePulseScene3D";
+import { HomePulseArt } from "../components/HomePulseArt";
 import { HomeWrappedModal } from "../components/HomeWrappedModal";
 import { Badge, Button, SegmentedControl } from "../components/ui";
 import { toast } from "../store/toastStore";
@@ -316,22 +316,25 @@ export function StatsPage() {
                         </div>
                     </div>
 
-                    {/* Right: Dedicated Unobstructed 3D Miniature House Diorama */}
-                    <div className="relative h-[250px] overflow-hidden rounded-[22px] border border-[var(--border-subtle)]/80 bg-[radial-gradient(circle_at_50%_55%,color-mix(in_srgb,var(--accent)_14%,transparent)_0%,color-mix(in_srgb,var(--bg-canvas)_90%,transparent)_70%)] sm:h-[290px]">
-                        <HomePulseScene3D
+                    {/* Right: Crisp Vector Radial Pulse + Interactive Particle Field */}
+                    <div className="relative h-[250px] overflow-hidden rounded-[22px] border border-[var(--border-subtle)]/80 bg-[radial-gradient(circle_at_50%_50%,color-mix(in_srgb,var(--accent)_10%,transparent)_0%,color-mix(in_srgb,var(--bg-canvas)_92%,transparent)_72%)] sm:h-[290px]">
+                        <HomePulseArt
                             mode="hero"
                             hourlyActivity={hourlyValues}
+                            peakHour={report?.wrapped.signature_hour ?? 19}
                             energyLevel={
                                 report ? Math.min(1.2, Math.max(0.35, report.total_events / 80_000)) : 0.6
                             }
                         />
                         <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex items-center justify-between gap-2 text-[10.5px] font-medium text-[var(--text-muted)]">
                             <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 backdrop-blur-md">
-                                24h Activity Ring
+                                24h Home Pulse
                             </span>
-                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 backdrop-blur-md">
-                                Drag to rotate
-                            </span>
+                            {report && (
+                                <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 font-mono text-[var(--accent)] backdrop-blur-md">
+                                    Peak {report.wrapped.signature_hour_label}
+                                </span>
+                            )}
                         </div>
                     </div>
                 </div>

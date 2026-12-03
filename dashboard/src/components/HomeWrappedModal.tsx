@@ -20,7 +20,7 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type HouseholdStatsReport } from "../api/client";
-import { HomePulseScene3D } from "./HomePulseScene3D";
+import { HomePulseArt } from "./HomePulseArt";
 import { toast } from "../store/toastStore";
 
 const TOTAL_SLIDES = 6;
@@ -364,12 +364,13 @@ export function HomeWrappedModal({
 
     return (
         <div className="fixed inset-0 z-[92] flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-            {/* Full-Bleed Reactive Three.js 3D Backdrop */}
+            {/* Full-Bleed Kinetic Vector & Particle Backdrop */}
             <div className="pointer-events-none absolute inset-0">
-                <HomePulseScene3D
+                <HomePulseArt
                     mode="wrapped"
                     slideIndex={slide}
                     hourlyActivity={hourlyValues}
+                    peakHour={report?.wrapped.signature_hour ?? 19}
                     energyLevel={0.95}
                 />
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,transparent_12%,color-mix(in_srgb,var(--bg-canvas)_82%,transparent)_82%)]" />

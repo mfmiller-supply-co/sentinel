@@ -46,9 +46,6 @@ export default defineConfig({
                     if (id.includes("qrcode")) {
                         return "vendor-qrcode";
                     }
-                    if (id.includes("/three/") || id.includes("\\three\\")) {
-                        return "vendor-three";
-                    }
                     return "vendor-core";
                 },
             },

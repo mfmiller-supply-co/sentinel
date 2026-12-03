@@ -108,7 +108,7 @@ export const NAV_ITEMS: NavItem[] = [
         shortLabel: "Stats",
         group: "operations",
         icon: BarChart3,
-        description: "Interactive 3D household pulse, deep telemetry analytics, and Annual Home Wrapped",
+        description: "Household pulse, deep telemetry analytics, and Annual Home Wrapped",
         shortcutHint: "G Y",
     },
     {
