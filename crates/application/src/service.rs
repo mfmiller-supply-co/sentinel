@@ -3910,7 +3910,10 @@ impl AppService {
         self.store
             .set_preference(storage_key, value)
             .await
-            .map_err(map_storage)
+            .map_err(map_storage)?;
+        self.emit_launcher_event("launcher.preference_updated", json!({ "key": key }))
+            .await;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

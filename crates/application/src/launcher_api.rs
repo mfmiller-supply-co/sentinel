@@ -29,7 +29,7 @@ impl AppService {
         AssetDiskStore::new(self.store().db().data_dir())
     }
 
-    async fn emit_launcher_event(&self, event_type: &str, payload: Value) {
+    pub(crate) async fn emit_launcher_event(&self, event_type: &str, payload: Value) {
         self.events()
             .publish(
                 DomainEvent::new(event_type, "launcher", None, payload)

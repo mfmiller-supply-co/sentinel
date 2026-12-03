@@ -59,17 +59,14 @@ export function useResourceOrder(prefKey: string, items: Resource[]) {
             const list = Array.isArray(res?.order)
                 ? res.order.filter((x): x is string => typeof x === "string")
                 : [];
-            if (list.length > 0) {
-                writeLocalOrder(userId, prefKey, list);
-            }
+            writeLocalOrder(userId, prefKey, list);
             return { order: list };
         },
         staleTime: 60_000,
     });
 
     const savedOrder = useMemo(() => {
-        const serverOrder = pref?.order ?? [];
-        return serverOrder.length > 0 ? serverOrder : readLocalOrder(userId, prefKey);
+        return pref ? pref.order : readLocalOrder(userId, prefKey);
     }, [pref, prefKey, userId]);
 
     const ordered = useMemo(() => applyResourceOrder(items, savedOrder), [items, savedOrder]);

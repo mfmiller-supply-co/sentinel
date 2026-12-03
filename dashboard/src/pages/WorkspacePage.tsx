@@ -540,7 +540,10 @@ export function WorkspacePage() {
         null;
 
     const activeWorkspace =
-        draftWorkspace && serverWorkspace && draftWorkspace.id === serverWorkspace.id
+        draftWorkspace &&
+        serverWorkspace &&
+        draftWorkspace.id === serverWorkspace.id &&
+        draftWorkspace.revision >= serverWorkspace.revision
             ? draftWorkspace
             : serverWorkspace;
 
@@ -559,13 +562,13 @@ export function WorkspacePage() {
         mutationFn: ({ ws, expectedRev }: { ws: Workspace; expectedRev?: number }) =>
             api.upsertWorkspace(ws, expectedRev),
         onSuccess: (saved) => {
-            setDraftWorkspace(saved);
             setNotice(null);
             queryClient.setQueryData<Workspace[]>(["workspaces"], (prev) => {
                 if (!prev) return [saved];
                 const exists = prev.some((w) => w.id === saved.id);
                 return exists ? prev.map((w) => (w.id === saved.id ? saved : w)) : [...prev, saved];
             });
+            setDraftWorkspace(null);
         },
         onError: (err) => {
             if (err instanceof SentinelApiError && err.status === 409) {
