@@ -7,6 +7,8 @@ interface ThemePalette3D {
     warn: THREE.Color;
     text: THREE.Color;
     surface: THREE.Color;
+    canvas: THREE.Color;
+    isLight: boolean;
 }
 
 function readCssColor(prop: string, fallback: string): THREE.Color {
@@ -20,25 +22,52 @@ function readCssColor(prop: string, fallback: string): THREE.Color {
 }
 
 function readThemePalette(): ThemePalette3D {
+    const surface = readCssColor("--bg-surface-solid", "#282828");
+    const canvas = readCssColor("--bg-canvas", "#1d2021");
+    const lum = 0.2126 * surface.r + 0.7152 * surface.g + 0.0722 * surface.b;
     return {
         accent: readCssColor("--accent", "#fe8019"),
         ok: readCssColor("--status-ok", "#b8bb26"),
         warn: readCssColor("--status-warn", "#fabd2f"),
         text: readCssColor("--text-primary", "#ebdbb2"),
-        surface: readCssColor("--bg-surface-solid", "#282828"),
+        surface,
+        canvas,
+        isLight: lum > 0.55,
     };
 }
 
+/** Creates a soft circular radial-glow sprite texture so particles never render as harsh squares. */
+function createSoftGlowTexture(): THREE.CanvasTexture | null {
+    if (typeof document === "undefined") return null;
+    const size = 64;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(0.32, "rgba(255,255,255,0.75)");
+    g.addColorStop(0.7, "rgba(255,255,255,0.18)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+}
+
 /**
- * Interactive, theme-reactive Three.js WebGL 3D scene for the Sentinel Stats Hero
- * and Annual Home Wrapped story slides.
+ * Interactive, theme-reactive 3D Architectural Smart Home Diorama (Three.js / WebGL).
  *
- * - Dynamically reads Sentinel CSS theme tokens (`--accent`, `--status-ok`, `--status-warn`)
- *   and live-updates colors whenever the user switches themes/skins.
- * - Renders a faceted crystalline "Home Pulse" core, 3 orbital telemetry rings,
- *   24 radial harmonic bars driven by the household's real 24-hour activity rhythm,
- *   and a 900-particle orbital constellation that responds smoothly to pointer motion
- *   and morphs per Wrapped slide!
+ * - Renders a clean modern two-wing miniature house on a circular blueprint plinth
+ *   with warm breathing interior windows, minimalist yard pines, and crisp edge hairlines.
+ * - Surrounds the house base with a flat, legible 24-hour activity clock ring driven by
+ *   real household telemetry (`hourlyActivity`) plus a gentle perimeter security radar arc.
+ * - Uses soft circular bokeh sprites (never raw square pixels) for subtle ambient fireflies
+ *   or winter snow sparkles in December.
+ * - Supports click-and-drag 360° turntable rotation in hero mode and smooth cinematic
+ *   camera angles across Wrapped story slides.
  */
 export function HomePulseScene3D({
     mode = "hero",
@@ -82,15 +111,18 @@ export function HomePulseScene3D({
                 powerPreference: "high-performance",
             });
         } catch {
-            // Gracefully degrade on browsers without WebGL
             return;
         }
 
         const reducedMotion =
             typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const isDecember = new Date().getMonth() === 11;
 
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
         renderer.setClearColor(0x000000, 0);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.08;
+
         const canvas = renderer.domElement;
         canvas.style.width = "100%";
         canvas.style.height = "100%";
@@ -98,188 +130,504 @@ export function HomePulseScene3D({
         container.appendChild(canvas);
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(44, 1, 0.1, 100);
-        camera.position.set(0, 0.25, mode === "wrapped" ? 6.8 : 6.1);
+        const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
+        camera.position.set(5.4, 3.85, 5.85);
+        camera.lookAt(0, 0.35, 0);
 
         let palette = readThemePalette();
+        const disposables: Array<{ dispose: () => void }> = [];
+        const track = <T extends { dispose: () => void }>(obj: T): T => {
+            disposables.push(obj);
+            return obj;
+        };
 
-        // Root interactive rig
-        const rig = new THREE.Group();
-        if (mode === "hero") {
-            rig.position.set(1.55, 0.05, 0);
-        }
-        scene.add(rig);
+        // ── Studio Architectural Lighting ──
+        const hemiLight = new THREE.HemisphereLight(0xfff6e8, 0x1b2230, 1.05);
+        scene.add(hemiLight);
 
-        // Lighting
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
-        scene.add(ambientLight);
-        const keyLight = new THREE.PointLight(palette.accent, 28, 18);
-        keyLight.position.set(3.5, 3.2, 4.2);
+        const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.45);
+        keyLight.position.set(5.5, 8.0, 5.0);
         scene.add(keyLight);
-        const rimLight = new THREE.PointLight(palette.ok, 20, 18);
-        rimLight.position.set(-4.0, -2.2, 3.0);
+
+        const rimLight = new THREE.DirectionalLight(palette.accent, 0.95);
+        rimLight.position.set(-6.0, 4.5, -5.0);
         scene.add(rimLight);
-        const warmLight = new THREE.PointLight(palette.warn, 14, 16);
-        warmLight.position.set(0, 4.0, -3.5);
-        scene.add(warmLight);
 
-        // 1. Crystalline Core (outer wireframe + glowing inner icosahedron)
-        const coreGeo = new THREE.IcosahedronGeometry(1.12, 1);
-        const coreMat = new THREE.MeshStandardMaterial({
-            color: palette.surface,
-            emissive: palette.accent,
-            emissiveIntensity: 0.24,
-            metalness: 0.65,
-            roughness: 0.22,
-            flatShading: true,
-        });
-        const coreMesh = new THREE.Mesh(coreGeo, coreMat);
-        rig.add(coreMesh);
+        const fillLight = new THREE.DirectionalLight(palette.ok, 0.45);
+        fillLight.position.set(-4.0, 2.0, 5.0);
+        scene.add(fillLight);
 
-        const wireGeo = new THREE.IcosahedronGeometry(1.24, 1);
-        const wireMat = new THREE.MeshBasicMaterial({
-            color: palette.accent,
-            wireframe: true,
-            transparent: true,
-            opacity: 0.55,
-        });
-        const wireMesh = new THREE.Mesh(wireGeo, wireMat);
-        rig.add(wireMesh);
+        // ── Root Diorama Turntable ──
+        const turntable = new THREE.Group();
+        turntable.position.set(0, -0.35, 0);
+        turntable.rotation.y = -0.35;
+        scene.add(turntable);
 
-        // 2. Three Tilted Orbital Telemetry Rings (Security · Climate · Lighting)
-        const ringGeo1 = new THREE.TorusGeometry(1.85, 0.018, 12, 110);
-        const ringMat1 = new THREE.MeshBasicMaterial({
-            color: palette.accent,
-            transparent: true,
-            opacity: 0.72,
-        });
-        const ring1 = new THREE.Mesh(ringGeo1, ringMat1);
-        ring1.rotation.set(Math.PI * 0.38, 0.2, 0);
-        rig.add(ring1);
+        // Warm interior home spill light sitting right at the front porch
+        const porchLight = new THREE.PointLight(palette.warn, 3.2, 5.5, 1.8);
+        porchLight.position.set(0.05, 0.65, 1.3);
+        turntable.add(porchLight);
 
-        const ringGeo2 = new THREE.TorusGeometry(2.22, 0.014, 12, 120);
-        const ringMat2 = new THREE.MeshBasicMaterial({
-            color: palette.ok,
-            transparent: true,
-            opacity: 0.52,
-        });
-        const ring2 = new THREE.Mesh(ringGeo2, ringMat2);
-        ring2.rotation.set(-Math.PI * 0.28, Math.PI * 0.22, 0.4);
-        rig.add(ring2);
+        // ── Shared Dynamic Materials ──
+        const wallColor = (p: ThemePalette3D) =>
+            p.isLight
+                ? p.surface.clone().lerp(new THREE.Color(0xffffff), 0.35)
+                : p.surface.clone().lerp(new THREE.Color(0xd8d2c6), 0.22);
 
-        const ringGeo3 = new THREE.TorusGeometry(2.58, 0.012, 12, 130);
-        const ringMat3 = new THREE.MeshBasicMaterial({
-            color: palette.warn,
-            transparent: true,
-            opacity: 0.4,
-        });
-        const ring3 = new THREE.Mesh(ringGeo3, ringMat3);
-        ring3.rotation.set(Math.PI * 0.14, -Math.PI * 0.34, -0.25);
-        rig.add(ring3);
+        const roofColor = (p: ThemePalette3D) =>
+            p.isLight
+                ? p.canvas.clone().lerp(new THREE.Color(0x2a2f3a), 0.65)
+                : p.canvas.clone().lerp(new THREE.Color(0x111318), 0.55);
 
-        // 3. 24-Hour Harmonic Ring Bars (driven by actual household 24-hour rhythm!)
-        const rhythmGroup = new THREE.Group();
-        rhythmGroup.rotation.x = Math.PI * 0.38;
-        rhythmGroup.rotation.y = 0.2;
-        rig.add(rhythmGroup);
+        const plinthColor = (p: ThemePalette3D) =>
+            p.isLight
+                ? p.canvas.clone().lerp(new THREE.Color(0xdce1ea), 0.45)
+                : p.canvas.clone().lerp(new THREE.Color(0x101318), 0.45);
 
-        const barGeo = new THREE.BoxGeometry(0.065, 1, 0.065);
+        const wallMat = track(
+            new THREE.MeshStandardMaterial({
+                color: wallColor(palette),
+                roughness: 0.78,
+                metalness: 0.06,
+            }),
+        );
+        const sideWallMat = track(
+            new THREE.MeshStandardMaterial({
+                color: wallColor(palette).clone().multiplyScalar(0.92),
+                roughness: 0.8,
+                metalness: 0.08,
+            }),
+        );
+        const roofMat = track(
+            new THREE.MeshStandardMaterial({
+                color: roofColor(palette),
+                roughness: 0.52,
+                metalness: 0.28,
+            }),
+        );
+        const foundationMat = track(
+            new THREE.MeshStandardMaterial({
+                color: plinthColor(palette).clone().lerp(new THREE.Color(0x4b5563), 0.28),
+                roughness: 0.85,
+                metalness: 0.1,
+            }),
+        );
+        const plinthMat = track(
+            new THREE.MeshStandardMaterial({
+                color: plinthColor(palette),
+                roughness: 0.68,
+                metalness: 0.2,
+            }),
+        );
+        const edgeLineMat = track(
+            new THREE.LineBasicMaterial({
+                color: palette.accent,
+                transparent: true,
+                opacity: 0.34,
+            }),
+        );
+        const blueprintLineMat = track(
+            new THREE.LineBasicMaterial({
+                color: palette.text,
+                transparent: true,
+                opacity: 0.14,
+            }),
+        );
+        const treeMat = track(
+            new THREE.MeshStandardMaterial({
+                color: palette.ok.clone().lerp(new THREE.Color(0x1d3b2a), 0.45),
+                emissive: palette.ok,
+                emissiveIntensity: 0.08,
+                roughness: 0.82,
+                flatShading: true,
+            }),
+        );
+        const trunkMat = track(
+            new THREE.MeshStandardMaterial({
+                color: 0x5c4033,
+                roughness: 0.9,
+            }),
+        );
+
+        const addEdges = (geo: THREE.BufferGeometry, parent: THREE.Object3D, mat = edgeLineMat) => {
+            const edges = track(new THREE.EdgesGeometry(geo, 24));
+            const lines = new THREE.LineSegments(edges, mat);
+            parent.add(lines);
+        };
+
+        // ── 1. Circular Architectural Plinth + Blueprint Rings ──
+        const plinthGeo = track(new THREE.CylinderGeometry(2.82, 2.96, 0.2, 72));
+        const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
+        plinthMesh.position.y = -0.1;
+        turntable.add(plinthMesh);
+
+        const plinthRimGeo = track(new THREE.TorusGeometry(2.83, 0.016, 12, 96));
+        const plinthRimMat = track(
+            new THREE.MeshBasicMaterial({
+                color: palette.accent,
+                transparent: true,
+                opacity: 0.65,
+            }),
+        );
+        const plinthRim = new THREE.Mesh(plinthRimGeo, plinthRimMat);
+        plinthRim.rotation.x = Math.PI / 2;
+        plinthRim.position.y = 0.005;
+        turntable.add(plinthRim);
+
+        // Subtle architectural guide circles + cardinal crosshairs on top of plinth
+        const makeCircleLine = (radius: number, opacity: number) => {
+            const pts: THREE.Vector3[] = [];
+            const segs = 72;
+            for (let i = 0; i <= segs; i++) {
+                const a = (i / segs) * Math.PI * 2;
+                pts.push(new THREE.Vector3(Math.cos(a) * radius, 0.008, Math.sin(a) * radius));
+            }
+            const g = track(new THREE.BufferGeometry().setFromPoints(pts));
+            const m = track(
+                new THREE.LineBasicMaterial({
+                    color: palette.text,
+                    transparent: true,
+                    opacity,
+                }),
+            );
+            return new THREE.Line(g, m);
+        };
+        const guideCircleInner = makeCircleLine(1.75, 0.14);
+        const guideCircleOuter = makeCircleLine(2.42, 0.22);
+        turntable.add(guideCircleInner, guideCircleOuter);
+
+        // Cardinal tick marks
+        const tickPts: THREE.Vector3[] = [];
+        for (let i = 0; i < 4; i++) {
+            const a = (i / 4) * Math.PI * 2;
+            tickPts.push(
+                new THREE.Vector3(Math.cos(a) * 2.15, 0.009, Math.sin(a) * 2.15),
+                new THREE.Vector3(Math.cos(a) * 2.72, 0.009, Math.sin(a) * 2.72),
+            );
+        }
+        const tickGeo = track(new THREE.BufferGeometry().setFromPoints(tickPts));
+        turntable.add(new THREE.LineSegments(tickGeo, blueprintLineMat));
+
+        // ── 2. Modern Two-Wing Architectural Miniature House ──
+        const houseGroup = new THREE.Group();
+        turntable.add(houseGroup);
+
+        // Foundation pad + front stone walkway
+        const padGeo = track(new THREE.BoxGeometry(2.65, 0.09, 1.75));
+        const padMesh = new THREE.Mesh(padGeo, foundationMat);
+        padMesh.position.set(0.08, 0.045, 0);
+        houseGroup.add(padMesh);
+
+        const walkGeo = track(new THREE.BoxGeometry(0.46, 0.025, 0.85));
+        const walkMesh = new THREE.Mesh(walkGeo, foundationMat);
+        walkMesh.position.set(-0.32, 0.015, 1.24);
+        houseGroup.add(walkMesh);
+
+        // Main Gabled Residence Wing (left-center)
+        const mainWidth = 1.48;
+        const mainWallH = 0.98;
+        const mainPeakH = 1.56;
+        const mainDepth = 1.38;
+
+        const gableShape = new THREE.Shape();
+        gableShape.moveTo(-mainWidth / 2, 0);
+        gableShape.lineTo(mainWidth / 2, 0);
+        gableShape.lineTo(mainWidth / 2, mainWallH);
+        gableShape.lineTo(0, mainPeakH);
+        gableShape.lineTo(-mainWidth / 2, mainWallH);
+        gableShape.closePath();
+
+        const mainBodyGeo = track(
+            new THREE.ExtrudeGeometry(gableShape, {
+                depth: mainDepth,
+                bevelEnabled: false,
+            }),
+        );
+        mainBodyGeo.translate(0, 0, -mainDepth / 2);
+        const mainBody = new THREE.Mesh(mainBodyGeo, wallMat);
+        mainBody.position.set(-0.34, 0.09, 0);
+        addEdges(mainBodyGeo, mainBody);
+        houseGroup.add(mainBody);
+
+        // Overhanging Pitched Architectural Roof (2 crisp sloped slabs meeting at ridge)
+        const halfSpan = mainWidth / 2 + 0.16;
+        const rise = mainPeakH - mainWallH + 0.08;
+        const slopeLen = Math.hypot(halfSpan, rise);
+        const slopeAngle = Math.atan2(rise, halfSpan);
+        const roofThick = 0.075;
+        const roofDepth = mainDepth + 0.24;
+
+        const roofSlabGeo = track(new THREE.BoxGeometry(slopeLen, roofThick, roofDepth));
+        const leftRoof = new THREE.Mesh(roofSlabGeo, roofMat);
+        leftRoof.position.set(-0.34 - halfSpan / 2, 0.09 + mainPeakH - rise / 2 + 0.035, 0);
+        leftRoof.rotation.z = slopeAngle;
+        addEdges(roofSlabGeo, leftRoof);
+        houseGroup.add(leftRoof);
+
+        const rightRoof = new THREE.Mesh(roofSlabGeo, roofMat);
+        rightRoof.position.set(-0.34 + halfSpan / 2, 0.09 + mainPeakH - rise / 2 + 0.035, 0);
+        rightRoof.rotation.z = -slopeAngle;
+        addEdges(roofSlabGeo, rightRoof);
+        houseGroup.add(rightRoof);
+
+        // Chimney on back-left roof slope
+        const chimneyGeo = track(new THREE.BoxGeometry(0.22, 0.56, 0.22));
+        const chimney = new THREE.Mesh(chimneyGeo, roofMat);
+        chimney.position.set(-0.74, 1.56, -0.34);
+        addEdges(chimneyGeo, chimney);
+        houseGroup.add(chimney);
+
+        // Attached Modern Side / Living Pavilion (right side)
+        const sideW = 1.06;
+        const sideH = 0.78;
+        const sideD = 1.12;
+        const sideGeo = track(new THREE.BoxGeometry(sideW, sideH, sideD));
+        const sideWing = new THREE.Mesh(sideGeo, sideWallMat);
+        sideWing.position.set(0.86, 0.09 + sideH / 2, -0.02);
+        addEdges(sideGeo, sideWing);
+        houseGroup.add(sideWing);
+
+        // Flat cantilevered parapet roof on side wing
+        const flatRoofGeo = track(new THREE.BoxGeometry(sideW + 0.16, 0.075, sideD + 0.18));
+        const flatRoof = new THREE.Mesh(flatRoofGeo, roofMat);
+        flatRoof.position.set(0.88, 0.09 + sideH + 0.035, -0.02);
+        addEdges(flatRoofGeo, flatRoof);
+        houseGroup.add(flatRoof);
+
+        // Front Porch Awning + Entry Door
+        const awningGeo = track(new THREE.BoxGeometry(0.64, 0.045, 0.32));
+        const awning = new THREE.Mesh(awningGeo, roofMat);
+        awning.position.set(-0.34, 0.68, mainDepth / 2 + 0.15);
+        addEdges(awningGeo, awning);
+        houseGroup.add(awning);
+
+        const doorMat = track(
+            new THREE.MeshStandardMaterial({
+                color: palette.accent,
+                emissive: palette.accent,
+                emissiveIntensity: 0.25,
+                roughness: 0.45,
+                metalness: 0.2,
+            }),
+        );
+        const doorGeo = track(new THREE.BoxGeometry(0.26, 0.5, 0.04));
+        const door = new THREE.Mesh(doorGeo, doorMat);
+        door.position.set(-0.34, 0.34, mainDepth / 2 + 0.01);
+        houseGroup.add(door);
+
+        // ── 3. Warm Glowing Living Windows (breathe gently with household energy) ──
+        const windowMats: THREE.MeshStandardMaterial[] = [];
+        const addWindow = (w: number, h: number, x: number, y: number, z: number, rotY = 0) => {
+            const winMat = track(
+                new THREE.MeshStandardMaterial({
+                    color: 0xfff0c8,
+                    emissive: palette.warn,
+                    emissiveIntensity: 1.15,
+                    roughness: 0.15,
+                    metalness: 0.1,
+                }),
+            );
+            const frameGeo = track(new THREE.BoxGeometry(w + 0.04, h + 0.04, 0.03));
+            const frame = new THREE.Mesh(frameGeo, roofMat);
+            frame.position.set(x, y, z);
+            frame.rotation.y = rotY;
+            houseGroup.add(frame);
+
+            const paneGeo = track(new THREE.BoxGeometry(w, h, 0.038));
+            const pane = new THREE.Mesh(paneGeo, winMat);
+            pane.position.set(x, y, z);
+            pane.rotation.y = rotY;
+            houseGroup.add(pane);
+            windowMats.push(winMat);
+        };
+
+        // Front gable windows (upper loft + left study)
+        addWindow(0.32, 0.28, -0.34, 1.16, mainDepth / 2 + 0.005);
+        addWindow(0.28, 0.32, -0.78, 0.54, mainDepth / 2 + 0.005);
+        addWindow(0.24, 0.32, 0.08, 0.54, mainDepth / 2 + 0.005);
+        // Panoramic modern living room window on right wing (front + side)
+        addWindow(0.68, 0.42, 0.88, 0.48, sideD / 2 - 0.015);
+        addWindow(0.62, 0.38, 0.86 + sideW / 2 + 0.005, 0.48, -0.02, Math.PI / 2);
+        // Back & left side windows so spinning 360° looks finished from every angle!
+        addWindow(0.54, 0.36, -0.34, 0.54, -mainDepth / 2 - 0.005);
+        addWindow(0.32, 0.26, -0.34, 1.14, -mainDepth / 2 - 0.005);
+        addWindow(0.52, 0.36, 0.86, 0.48, -sideD / 2 - 0.025);
+        addWindow(0.46, 0.34, -0.34 - mainWidth / 2 - 0.005, 0.56, 0.05, Math.PI / 2);
+
+        // Minimalist Architectural Yard Pines (instantly sells "cozy home")
+        const addPine = (x: number, z: number, scale: number) => {
+            const g = new THREE.Group();
+            g.position.set(x, 0, z);
+            const trunk = new THREE.Mesh(
+                track(new THREE.CylinderGeometry(0.032 * scale, 0.045 * scale, 0.22 * scale, 7)),
+                trunkMat,
+            );
+            trunk.position.y = 0.11 * scale;
+            g.add(trunk);
+
+            const cone1 = new THREE.Mesh(
+                track(new THREE.ConeGeometry(0.24 * scale, 0.48 * scale, 7)),
+                treeMat,
+            );
+            cone1.position.y = 0.4 * scale;
+            g.add(cone1);
+
+            const cone2 = new THREE.Mesh(
+                track(new THREE.ConeGeometry(0.18 * scale, 0.38 * scale, 7)),
+                treeMat,
+            );
+            cone2.position.y = 0.68 * scale;
+            g.add(cone2);
+            turntable.add(g);
+        };
+        addPine(-1.52, 0.62, 1.05);
+        addPine(-1.68, 0.12, 0.78);
+        addPine(1.66, -0.58, 0.92);
+
+        // ── 4. Subtle Security Perimeter Radar Sweep (flat on plinth) ──
+        const radarGeo = track(new THREE.CircleGeometry(2.36, 32, 0, Math.PI * 0.24));
+        const radarMat = track(
+            new THREE.MeshBasicMaterial({
+                color: palette.ok,
+                transparent: true,
+                opacity: 0.11,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+            }),
+        );
+        const radarMesh = new THREE.Mesh(radarGeo, radarMat);
+        radarMesh.rotation.x = -Math.PI / 2;
+        radarMesh.position.y = 0.012;
+        turntable.add(radarMesh);
+
+        // ── 5. Flat 24-Hour Activity Clock Pillars Around the Home Base ──
+        const barGeo = track(new THREE.BoxGeometry(0.085, 1, 0.085));
+        barGeo.translate(0, 0.5, 0); // anchor bottom cleanly at y = 0 on the plinth!
         const barMats: THREE.MeshStandardMaterial[] = [];
         const barMeshes: THREE.Mesh[] = [];
+        const clockRadius = 2.42;
+
         for (let i = 0; i < 24; i++) {
-            const angle = (i / 24) * Math.PI * 2;
-            const mat = new THREE.MeshStandardMaterial({
-                color: i >= 22 || i <= 4 ? palette.warn : palette.accent,
-                emissive: i >= 22 || i <= 4 ? palette.warn : palette.accent,
-                emissiveIntensity: 0.45,
-                metalness: 0.35,
-                roughness: 0.3,
-                transparent: true,
-                opacity: 0.88,
-            });
+            const angle = (i / 24) * Math.PI * 2 - Math.PI / 2;
+            const isNight = i >= 22 || i <= 4;
+            const col = isNight ? palette.warn : palette.accent;
+            const mat = track(
+                new THREE.MeshStandardMaterial({
+                    color: col,
+                    emissive: col,
+                    emissiveIntensity: 0.55,
+                    roughness: 0.3,
+                    metalness: 0.2,
+                    transparent: true,
+                    opacity: 0.9,
+                }),
+            );
             const bar = new THREE.Mesh(barGeo, mat);
-            const r = 1.85;
-            bar.position.set(Math.cos(angle) * r, 0, Math.sin(angle) * r);
-            bar.lookAt(0, 0, 0);
-            rhythmGroup.add(bar);
+            bar.position.set(Math.cos(angle) * clockRadius, 0.01, Math.sin(angle) * clockRadius);
+            bar.rotation.y = -angle;
+            bar.scale.y = 0.12;
+            turntable.add(bar);
             barMats.push(mat);
             barMeshes.push(bar);
         }
 
-        // 4. Orbital Particle Constellation (900 particles with per-particle color blend)
-        const particleCount = mode === "wrapped" ? 1100 : 850;
-        const positions = new Float32Array(particleCount * 3);
-        const baseDirs = new Float32Array(particleCount * 3);
-        const radii = new Float32Array(particleCount);
-        const phases = new Float32Array(particleCount);
-        const colors = new Float32Array(particleCount * 3);
+        // Tiny glowing sun/time beacon tracing the outer 24h ring
+        const beaconGeo = track(new THREE.SphereGeometry(0.068, 16, 16));
+        const beaconMat = track(
+            new THREE.MeshBasicMaterial({
+                color: palette.warn,
+            }),
+        );
+        const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
+        turntable.add(beaconMesh);
 
-        const fillParticleColors = (p: ThemePalette3D) => {
+        // ── 6. Soft Circular Bokeh Ambient Particles (Fireflies / December Snow) ──
+        const glowTex = createSoftGlowTexture();
+        if (glowTex) track(glowTex);
+
+        const particleCount = mode === "wrapped" ? 160 : 95;
+        const pPositions = new Float32Array(particleCount * 3);
+        const pColors = new Float32Array(particleCount * 3);
+        const pSeeds = new Float32Array(particleCount * 3);
+
+        const fillParticles = (p: ThemePalette3D) => {
             for (let i = 0; i < particleCount; i++) {
-                const pick = i % 3;
-                const c = pick === 0 ? p.accent : pick === 1 ? p.ok : p.warn;
-                const idx = i * 3;
-                colors[idx] = c.r;
-                colors[idx + 1] = c.g;
-                colors[idx + 2] = c.b;
+                const c = isDecember
+                    ? i % 3 === 0
+                        ? p.accent
+                        : new THREE.Color(0xfff8eb)
+                    : i % 3 === 0
+                      ? p.accent
+                      : i % 3 === 1
+                        ? p.warn
+                        : p.ok;
+                pColors[i * 3] = c.r;
+                pColors[i * 3 + 1] = c.g;
+                pColors[i * 3 + 2] = c.b;
             }
         };
 
         for (let i = 0; i < particleCount; i++) {
-            // Golden-ratio Fibonacci sphere distribution + orbital disc spread
-            const u = (i + 0.5) / particleCount;
-            const theta = Math.acos(1 - 2 * u);
-            const phi = Math.PI * (1 + Math.sqrt(5)) * i;
-            const dx = Math.sin(theta) * Math.cos(phi);
-            const dy = Math.cos(theta) * (i % 2 === 0 ? 0.42 : 0.95);
-            const dz = Math.sin(theta) * Math.sin(phi);
-            const radius = 1.65 + (((i * 7919) % 1000) / 1000) * 3.1;
-            const idx = i * 3;
-            baseDirs[idx] = dx;
-            baseDirs[idx + 1] = dy;
-            baseDirs[idx + 2] = dz;
-            positions[idx] = dx * radius;
-            positions[idx + 1] = dy * radius;
-            positions[idx + 2] = dz * radius;
-            radii[i] = radius;
-            phases[i] = ((i * 104729) % 628) / 100;
+            const a = (((i * 2654435761) % 10000) / 10000) * Math.PI * 2;
+            const r = 1.0 + (((i * 7919) % 1000) / 1000) * 3.1;
+            const y = (((i * 3571) % 1000) / 1000) * 3.6;
+            pSeeds[i * 3] = a;
+            pSeeds[i * 3 + 1] = r;
+            pSeeds[i * 3 + 2] = y;
+            pPositions[i * 3] = Math.cos(a) * r;
+            pPositions[i * 3 + 1] = y;
+            pPositions[i * 3 + 2] = Math.sin(a) * r;
         }
-        fillParticleColors(palette);
+        fillParticles(palette);
 
-        const particleGeo = new THREE.BufferGeometry();
-        particleGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-        particleGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-        const particleMat = new THREE.PointsMaterial({
-            size: mode === "wrapped" ? 0.068 : 0.055,
-            vertexColors: true,
-            transparent: true,
-            opacity: 0.85,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-        });
+        const particleGeo = track(new THREE.BufferGeometry());
+        particleGeo.setAttribute("position", new THREE.BufferAttribute(pPositions, 3));
+        particleGeo.setAttribute("color", new THREE.BufferAttribute(pColors, 3));
+        const particleMat = track(
+            new THREE.PointsMaterial({
+                size: isDecember ? 0.16 : 0.14,
+                map: glowTex ?? undefined,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.72,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending,
+            }),
+        );
         const particles = new THREE.Points(particleGeo, particleMat);
-        rig.add(particles);
+        turntable.add(particles);
 
-        // Sync palette dynamically when user switches Sentinel theme/skin
+        // ── Live Theme Sync ──
         const syncPalette = () => {
             palette = readThemePalette();
-            keyLight.color.copy(palette.accent);
-            rimLight.color.copy(palette.ok);
-            warmLight.color.copy(palette.warn);
-            coreMat.color.copy(palette.surface);
-            coreMat.emissive.copy(palette.accent);
-            wireMat.color.copy(palette.accent);
-            ringMat1.color.copy(palette.accent);
-            ringMat2.color.copy(palette.ok);
-            ringMat3.color.copy(palette.warn);
+            rimLight.color.copy(palette.accent);
+            fillLight.color.copy(palette.ok);
+            porchLight.color.copy(palette.warn);
+            wallMat.color.copy(wallColor(palette));
+            sideWallMat.color.copy(wallColor(palette).clone().multiplyScalar(0.92));
+            roofMat.color.copy(roofColor(palette));
+            plinthMat.color.copy(plinthColor(palette));
+            foundationMat.color.copy(plinthColor(palette).clone().lerp(new THREE.Color(0x4b5563), 0.28));
+            edgeLineMat.color.copy(palette.accent);
+            blueprintLineMat.color.copy(palette.text);
+            plinthRimMat.color.copy(palette.accent);
+            doorMat.color.copy(palette.accent);
+            doorMat.emissive.copy(palette.accent);
+            treeMat.color.copy(palette.ok.clone().lerp(new THREE.Color(0x1d3b2a), 0.45));
+            treeMat.emissive.copy(palette.ok);
+            radarMat.color.copy(palette.ok);
+            beaconMat.color.copy(palette.warn);
+            for (const wm of windowMats) {
+                wm.emissive.copy(palette.warn);
+            }
             for (let i = 0; i < barMats.length; i++) {
                 const c = i >= 22 || i <= 4 ? palette.warn : palette.accent;
                 barMats[i]?.color.copy(c);
                 barMats[i]?.emissive.copy(c);
             }
-            fillParticleColors(palette);
-            const colorAttr = particleGeo.getAttribute("color");
-            if (colorAttr) colorAttr.needsUpdate = true;
+            fillParticles(palette);
+            const attr = particleGeo.getAttribute("color");
+            if (attr) attr.needsUpdate = true;
         };
 
         const themeObserver = new MutationObserver(() => syncPalette());
@@ -288,118 +636,153 @@ export function HomePulseScene3D({
             attributeFilter: ["class", "style", "data-theme", "data-skin"],
         });
 
-        // Pointer parallax
-        let targetRotX = 0;
-        let targetRotY = 0;
+        // ── Pointer Hover + Drag-to-Orbit Interaction ──
+        let isDragging = false;
+        let lastPointerX = 0;
+        let dragAngleOffset = 0;
+        let dragVelocity = 0;
+        let hoverTiltX = 0;
+        let hoverTiltY = 0;
+
+        const onPointerDown = (e: PointerEvent) => {
+            if (mode !== "hero") return;
+            isDragging = true;
+            lastPointerX = e.clientX;
+            dragVelocity = 0;
+            try {
+                container.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
+        };
         const onPointerMove = (e: PointerEvent) => {
             const rect = container.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) return;
-            const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-            const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
-            targetRotY = nx * 0.42;
-            targetRotX = ny * 0.28;
+            if (rect.width > 0 && rect.height > 0) {
+                const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+                const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+                hoverTiltY = nx * 0.16;
+                hoverTiltX = ny * 0.08;
+            }
+            if (isDragging) {
+                const dx = e.clientX - lastPointerX;
+                lastPointerX = e.clientX;
+                const delta = dx * 0.011;
+                dragAngleOffset += delta;
+                dragVelocity = delta;
+            }
+        };
+        const onPointerUp = (e: PointerEvent) => {
+            if (!isDragging) return;
+            isDragging = false;
+            try {
+                container.releasePointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
         };
         const onPointerLeave = () => {
-            targetRotX = 0;
-            targetRotY = 0;
+            hoverTiltX = 0;
+            hoverTiltY = 0;
         };
+
+        container.addEventListener("pointerdown", onPointerDown);
         container.addEventListener("pointermove", onPointerMove);
+        container.addEventListener("pointerup", onPointerUp);
+        container.addEventListener("pointercancel", onPointerUp);
         container.addEventListener("pointerleave", onPointerLeave);
 
-        // Resize handling
+        // ── Responsive Resize ──
         const resize = () => {
             const w = container.clientWidth || 1;
             const h = container.clientHeight || 1;
             camera.aspect = w / h;
             camera.updateProjectionMatrix();
             renderer.setSize(w, h, false);
-            if (mode === "hero") {
-                rig.position.x = w < 720 ? 0 : 1.55;
-                camera.position.z = w < 720 ? 7.0 : 5.9;
-            }
         };
         resize();
         const resizeObserver = new ResizeObserver(resize);
         resizeObserver.observe(container);
 
-        // Animation loop
+        // ── Animation Loop ──
         let rafId = 0;
         let disposed = false;
         const startTime = performance.now();
+        const desiredCamPos = new THREE.Vector3(5.4, 3.85, 5.85);
+        const lookTarget = new THREE.Vector3(0, 0.35, 0);
 
         const animate = (now: number) => {
             if (disposed) return;
             const t = reducedMotion ? 0 : (now - startTime) * 0.001;
-            const speed = 0.65 + Math.min(1.4, energyRef.current) * 0.55;
             const slide = slideRef.current;
 
-            // Morph camera/rig cleanly per Wrapped slide
-            const desiredCoreScale =
-                mode === "wrapped"
-                    ? slide === 2
-                        ? 0.85
-                        : slide === 5
-                          ? 1.24
-                          : 1.0
-                    : 1.0 + Math.sin(t * 1.4) * 0.03;
-            coreMesh.scale.lerp(
-                new THREE.Vector3(desiredCoreScale, desiredCoreScale, desiredCoreScale),
-                0.06,
+            // Smooth camera framing per mode / Wrapped slide
+            if (mode === "wrapped") {
+                if (slide === 0) desiredCamPos.set(5.8, 3.9, 6.2);
+                else if (slide === 1) desiredCamPos.set(0.8, 6.4, 5.1); // elevated 24h sundial view
+                else if (slide === 2) desiredCamPos.set(-5.4, 3.6, 5.2); // perimeter radar angle
+                else if (slide === 3) desiredCamPos.set(4.5, 2.3, 4.4); // cozy warm windows close-up
+                else if (slide === 4) desiredCamPos.set(-4.8, 4.2, -4.6); // rear architectural angle
+                else desiredCamPos.set(5.5, 3.5, 5.8); // celebratory hero turntable
+            } else {
+                const narrow = (container.clientWidth || 500) < 380;
+                desiredCamPos.set(narrow ? 6.1 : 5.25, narrow ? 4.35 : 3.65, narrow ? 6.4 : 5.6);
+            }
+            camera.position.lerp(desiredCamPos, 0.05);
+            camera.lookAt(lookTarget);
+
+            // Smooth turntable inertia + gentle auto-orbit
+            if (!isDragging) {
+                dragAngleOffset += dragVelocity;
+                dragVelocity *= 0.92;
+            }
+            const autoSpin = reducedMotion ? -0.35 : -0.35 + t * (mode === "wrapped" ? 0.16 : 0.11);
+            turntable.rotation.y += (autoSpin + dragAngleOffset + hoverTiltY - turntable.rotation.y) * 0.08;
+            turntable.rotation.x += (hoverTiltX - turntable.rotation.x) * 0.08;
+
+            // Perimeter radar sweep
+            radarMesh.rotation.z = -t * 0.65;
+
+            // Orbital time beacon tracing the 24h clock ring
+            const beaconAngle = t * 0.38 - Math.PI / 2;
+            beaconMesh.position.set(
+                Math.cos(beaconAngle) * (clockRadius + 0.18),
+                0.24 + Math.sin(t * 2.2) * 0.05,
+                Math.sin(beaconAngle) * (clockRadius + 0.18),
             );
-            wireMesh.scale.copy(coreMesh.scale);
 
-            coreMesh.rotation.y = t * 0.28 * speed + slide * 0.8;
-            coreMesh.rotation.x = Math.sin(t * 0.22) * 0.25;
-            wireMesh.rotation.y = -t * 0.18 * speed;
-            wireMesh.rotation.z = t * 0.12;
+            // Warm interior window breathing glow
+            const energyBoost = 0.85 + Math.min(1.2, energyRef.current) * 0.4;
+            for (let i = 0; i < windowMats.length; i++) {
+                const wm = windowMats[i];
+                if (!wm) continue;
+                wm.emissiveIntensity = (0.95 + Math.sin(t * 1.15 + i * 1.37) * 0.22) * energyBoost;
+            }
+            porchLight.intensity = (2.6 + Math.sin(t * 1.4) * 0.35) * energyBoost;
 
-            ring1.rotation.z = t * 0.32 * speed;
-            ring2.rotation.z = -t * 0.24 * speed;
-            ring3.rotation.z = t * 0.16 * speed;
-            rhythmGroup.rotation.z = t * 0.1 * speed;
-
-            // Drive 24 harmonic bars from real hourly household activity!
+            // Drive 24-hour perimeter pillars from real household rhythm!
             const hourly = hourlyRef.current;
-            let maxH = 1;
-            for (const v of hourly) {
-                if (v > maxH) maxH = v;
-            }
-            for (let i = 0; i < 24; i++) {
-                const mesh = barMeshes[i];
-                if (!mesh) continue;
-                const raw = hourly[i] ?? 0;
-                const norm = maxH > 0 ? raw / maxH : 0.18;
-                const wave = Math.sin(t * 2.2 + i * 0.45) * 0.06;
-                const hVal = Math.max(0.14, 0.16 + norm * 0.72 + wave);
-                mesh.scale.y += (hVal - mesh.scale.y) * 0.12;
+            const maxH = hourly.length > 0 ? Math.max(1, ...hourly) : 1;
+            for (let i = 0; i < barMeshes.length; i++) {
+                const bar = barMeshes[i];
+                if (!bar) continue;
+                const val = hourly[i];
+                const norm = val !== undefined ? val / maxH : 0.15 + Math.sin(i * 0.55) * 0.12;
+                const breathe = reducedMotion ? 0 : Math.sin(t * 1.8 + i * 0.4) * 0.025;
+                const targetH = Math.max(0.08, 0.09 + norm * 1.12 + breathe);
+                bar.scale.y += (targetH - bar.scale.y) * 0.1;
             }
 
-            // Gentle particle swirl + breathing (and slide-reactive expansion in Wrapped mode)
-            particles.rotation.y = t * 0.075 * speed + slide * 0.45;
-            particles.rotation.x = Math.sin(t * 0.18 + slide) * 0.16;
-
-            if (!reducedMotion) {
-                const posAttr = particleGeo.getAttribute("position") as THREE.BufferAttribute;
-                const arr = posAttr.array as Float32Array;
-                const slideSpread = mode === "wrapped" ? 1 + (slide % 3) * 0.14 : 1.0;
-                for (let i = 0; i < particleCount; i++) {
-                    const idx = i * 3;
-                    const pulse = 1 + Math.sin(t * 1.1 + (phases[i] ?? 0)) * 0.055;
-                    const r = (radii[i] ?? 2.2) * pulse * slideSpread;
-                    arr[idx] = (baseDirs[idx] ?? 0) * r;
-                    arr[idx + 1] =
-                        (baseDirs[idx + 1] ?? 0) * r +
-                        (mode === "wrapped" && slide === 2
-                            ? Math.sin(t * 1.8 + (baseDirs[idx] ?? 0) * 4) * 0.28
-                            : 0);
-                    arr[idx + 2] = (baseDirs[idx + 2] ?? 0) * r;
-                }
-                posAttr.needsUpdate = true;
+            // Gentle floating ambient bokeh (snow falls softly in Dec; warm fireflies drift gently otherwise)
+            const posAttr = particleGeo.getAttribute("position") as THREE.BufferAttribute;
+            for (let i = 0; i < particleCount; i++) {
+                const a0 = pSeeds[i * 3] ?? 0;
+                const r0 = pSeeds[i * 3 + 1] ?? 2;
+                const y0 = pSeeds[i * 3 + 2] ?? 1;
+                const a = a0 + t * (isDecember ? 0.08 : 0.12) * (i % 2 === 0 ? 1 : -0.7);
+                const y = isDecember ? 3.8 - ((y0 + t * 0.28) % 3.8) : (y0 + t * 0.16) % 3.6;
+                posAttr.setXYZ(i, Math.cos(a) * r0, y, Math.sin(a) * r0);
             }
-
-            // Smooth pointer parallax easing
-            rig.rotation.y += (targetRotY - rig.rotation.y) * 0.06;
-            rig.rotation.x += (targetRotX - rig.rotation.x) * 0.06;
+            posAttr.needsUpdate = true;
 
             renderer.render(scene, camera);
             if (!reducedMotion) {
@@ -414,24 +797,16 @@ export function HomePulseScene3D({
             window.cancelAnimationFrame(rafId);
             themeObserver.disconnect();
             resizeObserver.disconnect();
+            container.removeEventListener("pointerdown", onPointerDown);
             container.removeEventListener("pointermove", onPointerMove);
+            container.removeEventListener("pointerup", onPointerUp);
+            container.removeEventListener("pointercancel", onPointerUp);
             container.removeEventListener("pointerleave", onPointerLeave);
-            coreGeo.dispose();
-            coreMat.dispose();
-            wireGeo.dispose();
-            wireMat.dispose();
-            ringGeo1.dispose();
-            ringMat1.dispose();
-            ringGeo2.dispose();
-            ringMat2.dispose();
-            ringGeo3.dispose();
-            ringMat3.dispose();
-            barGeo.dispose();
-            for (const m of barMats) m.dispose();
-            particleGeo.dispose();
-            particleMat.dispose();
+            for (const d of disposables) {
+                d.dispose();
+            }
             renderer.dispose();
-            if (canvas.parentElement === container) {
+            if (canvas.parentNode === container) {
                 container.removeChild(canvas);
             }
         };
@@ -440,8 +815,10 @@ export function HomePulseScene3D({
     return (
         <div
             ref={containerRef}
+            className={`relative h-full w-full overflow-hidden select-none ${
+                mode === "hero" ? "cursor-grab active:cursor-grabbing" : ""
+            } ${className}`}
             aria-hidden="true"
-            className={`relative h-full w-full overflow-hidden ${className}`}
         />
     );
 }

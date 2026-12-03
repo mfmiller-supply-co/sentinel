@@ -251,6 +251,20 @@ export function HomeWrappedModal({
     const [slide, setSlide] = useState(0);
     const [autoPlay, setAutoPlay] = useState(true);
 
+    // Mark current year's Wrapped as opened so the glowing Present icon in the menu settles back to normal
+    useEffect(() => {
+        if (!open || typeof window === "undefined") return;
+        try {
+            const key = `sentinel.wrapped.opened.${currentYear}`;
+            if (window.localStorage.getItem(key) !== "1") {
+                window.localStorage.setItem(key, "1");
+                window.dispatchEvent(new Event("sentinel:wrapped-opened"));
+            }
+        } catch {
+            // ignore storage errors
+        }
+    }, [open, currentYear]);
+
     const { data: report, isLoading } = useQuery({
         queryKey: ["stats-wrapped", year],
         queryFn: () => api.getStatsWrapped(year),

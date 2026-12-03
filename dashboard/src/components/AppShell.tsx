@@ -8,6 +8,7 @@ import {
     ChevronRight,
     Download,
     Eye,
+    Gift,
     Keyboard,
     LogOut,
     Maximize2,
@@ -18,7 +19,6 @@ import {
     Pencil,
     QrCode,
     Search,
-    Sparkles,
     Users,
 } from "lucide-react";
 import { api, sentinelQueries, type AuthSessionInfo, type DeviceCommandWsMessage } from "../api/client";
@@ -120,6 +120,20 @@ export function AppShell({
         const now = new Date();
         return { isDecember: now.getMonth() === 11, year: now.getFullYear() };
     });
+    const [wrappedOpened, setWrappedOpened] = useState<boolean>(() => {
+        if (typeof window === "undefined") return false;
+        try {
+            return window.localStorage.getItem(`sentinel.wrapped.opened.${wrappedSeason.year}`) === "1";
+        } catch {
+            return false;
+        }
+    });
+    useEffect(() => {
+        const onOpened = () => setWrappedOpened(true);
+        window.addEventListener("sentinel:wrapped-opened", onOpened);
+        return () => window.removeEventListener("sentinel:wrapped-opened", onOpened);
+    }, []);
+    const wrappedUnopened = wrappedSeason.isDecember && !wrappedOpened;
     const pwa = usePwa();
     const { data: weatherData, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
     const WeatherIcon = describeWmoCode(weatherData?.current.weatherCode ?? 0).Icon;
@@ -517,28 +531,41 @@ export function AppShell({
                     >
                         {effectiveRail ? (
                             primaryItems.map((item) => {
-                                const Icon = item.id === "system" ? Users : item.icon;
-                                const label =
-                                    item.id === "system"
-                                        ? "People & Settings"
-                                        : item.id === "themes"
-                                          ? "Appearance"
-                                          : item.label;
-                                const shortLabel = item.id === "system" ? "People" : item.shortLabel;
+                                const isWrappedGift = item.id === "stats" && wrappedUnopened;
+                                const Icon = isWrappedGift ? Gift : item.id === "system" ? Users : item.icon;
+                                const label = isWrappedGift
+                                    ? `${wrappedSeason.year} Home Wrapped`
+                                    : item.id === "system"
+                                      ? "People & Settings"
+                                      : item.id === "themes"
+                                        ? "Appearance"
+                                        : item.label;
+                                const shortLabel = isWrappedGift
+                                    ? "Wrapped"
+                                    : item.id === "system"
+                                      ? "People"
+                                      : item.shortLabel;
                                 const active = isItemActive(item);
                                 return (
                                     <Link
                                         key={item.id}
                                         to={item.path}
+                                        search={isWrappedGift ? { wrapped: "1" } : undefined}
                                         title={label}
                                         aria-label={label}
                                         className={`group flex w-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 transition-all duration-150 active:scale-95 ${
-                                            active
-                                                ? "sentinel-nav-pill-active font-semibold"
-                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            isWrappedGift
+                                                ? "sentinel-gift-unopened font-semibold"
+                                                : active
+                                                  ? "sentinel-nav-pill-active font-semibold"
+                                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
-                                        <Icon className="h-[18px] w-[18px] shrink-0" />
+                                        <Icon
+                                            className={`h-[18px] w-[18px] shrink-0 ${
+                                                isWrappedGift ? "text-[var(--accent)]" : ""
+                                            }`}
+                                        />
                                         <span className="max-w-full truncate text-[10.5px] font-medium leading-none">
                                             {shortLabel}
                                         </span>
@@ -558,28 +585,37 @@ export function AppShell({
                                                 {section.title}
                                             </div>
                                             {sectionItems.map((item) => {
-                                                const Icon = item.id === "system" ? Users : item.icon;
-                                                const label =
-                                                    item.id === "system"
-                                                        ? "People & Settings"
-                                                        : item.id === "themes"
-                                                          ? "Appearance"
-                                                          : item.label;
+                                                const isWrappedGift = item.id === "stats" && wrappedUnopened;
+                                                const Icon = isWrappedGift
+                                                    ? Gift
+                                                    : item.id === "system"
+                                                      ? Users
+                                                      : item.icon;
+                                                const label = isWrappedGift
+                                                    ? `${wrappedSeason.year} Wrapped`
+                                                    : item.id === "system"
+                                                      ? "People & Settings"
+                                                      : item.id === "themes"
+                                                        ? "Appearance"
+                                                        : item.label;
                                                 const active = isItemActive(item);
                                                 return (
                                                     <Link
                                                         key={item.id}
                                                         to={item.path}
+                                                        search={isWrappedGift ? { wrapped: "1" } : undefined}
                                                         aria-current={active ? "page" : undefined}
                                                         className={`group flex min-h-[38px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[13.5px] transition-all duration-150 active:scale-[0.98] ${
-                                                            active
-                                                                ? "sentinel-nav-pill-active font-semibold"
-                                                                : "font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]"
+                                                            isWrappedGift
+                                                                ? "sentinel-gift-unopened font-semibold"
+                                                                : active
+                                                                  ? "sentinel-nav-pill-active font-semibold"
+                                                                  : "font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]"
                                                         }`}
                                                     >
                                                         <Icon
                                                             className={`h-[17px] w-[17px] shrink-0 transition-colors ${
-                                                                active
+                                                                isWrappedGift || active
                                                                     ? "text-[var(--accent)]"
                                                                     : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
                                                             }`}
@@ -1321,7 +1357,7 @@ export function AppShell({
                                 <Search className="h-3.5 w-3.5" />
                             </button>
 
-                            {/* Seasonal December Home Wrapped Sparkle Shortcut */}
+                            {/* Seasonal December Home Wrapped Present Shortcut (glows until opened, normal after) */}
                             {wrappedSeason.isDecember && (
                                 <button
                                     type="button"
@@ -1331,11 +1367,19 @@ export function AppShell({
                                             search: { wrapped: "1" },
                                         })
                                     }
-                                    title={`${wrappedSeason.year} Home Wrapped`}
+                                    title={
+                                        wrappedUnopened
+                                            ? `Unwrap your ${wrappedSeason.year} Home Wrapped!`
+                                            : `${wrappedSeason.year} Home Wrapped`
+                                    }
                                     aria-label={`${wrappedSeason.year} Home Wrapped`}
-                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/40 transition-all hover:scale-105 hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition-all ${
+                                        wrappedUnopened
+                                            ? "sentinel-gift-unopened hover:scale-105"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    }`}
                                 >
-                                    <Sparkles className="h-3.5 w-3.5" />
+                                    <Gift className="h-3.5 w-3.5" />
                                 </button>
                             )}
 

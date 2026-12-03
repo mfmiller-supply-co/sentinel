@@ -234,24 +234,12 @@ export function StatsPage() {
 
     return (
         <div className="w-full space-y-5 pb-10">
-            {/* ── Three.js Interactive 3D Hero Stage ── */}
-            <section className="relative overflow-hidden rounded-[26px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)]">
-                {/* Interactive Three.js WebGL Canvas */}
-                <div className="absolute inset-0">
-                    <HomePulseScene3D
-                        mode="hero"
-                        hourlyActivity={hourlyValues}
-                        energyLevel={
-                            report ? Math.min(1.2, Math.max(0.35, report.total_events / 80_000)) : 0.6
-                        }
-                    />
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[var(--bg-surface-solid)]/92 via-[var(--bg-surface-solid)]/58 to-transparent" />
-                </div>
-
-                <div className="relative z-10 flex flex-col justify-between gap-6 p-5 sm:p-7">
-                    {/* Top Header + Range Controls */}
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1.5">
+            {/* ── Architectural 3D Smart Home Hero Stage ── */}
+            <section className="relative overflow-hidden rounded-[26px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-md)] sm:p-7">
+                <div className="grid items-center gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.85fr)]">
+                    {/* Left: Title, Controls & Headline KPIs */}
+                    <div className="flex min-w-0 flex-col justify-between gap-5">
+                        <div className="space-y-3">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold tracking-wider uppercase text-[var(--accent)]">
                                     <Sparkles className="h-3 w-3" />
@@ -263,133 +251,153 @@ export function StatsPage() {
                                     </span>
                                 )}
                             </div>
-                            <h1 className="text-2xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-4xl">
-                                Home Stats &amp; Pulse
-                            </h1>
-                            <p className="max-w-xl text-xs leading-relaxed text-[var(--text-secondary)] sm:text-[13.5px]">
-                                Real-time telemetry across cameras, lighting, climate, rack power, and
-                                automations — stored 100% locally. Move your pointer to orbit the 3D pulse.
-                            </p>
+                            <div>
+                                <h1 className="text-2xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-4xl">
+                                    Home Stats &amp; Pulse
+                                </h1>
+                                <p className="mt-1.5 max-w-xl text-xs leading-relaxed text-[var(--text-secondary)] sm:text-[13.5px]">
+                                    Real-time telemetry across cameras, lighting, climate, rack power, and
+                                    automations — stored 100% locally.
+                                </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setWrappedOpen(true)}
+                                    className={`sentinel-btn sentinel-btn-primary inline-flex h-10 cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-bold text-[var(--accent-fg)] shadow-md ${
+                                        isDecember
+                                            ? "ring-2 ring-[var(--accent)]/50 ring-offset-2 ring-offset-[var(--bg-surface)]"
+                                            : ""
+                                    }`}
+                                >
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    <span>{currentYear} Home Wrapped</span>
+                                </button>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={refreshMut.isPending}
+                                    onClick={() => refreshMut.mutate()}
+                                    title="Recompute daily telemetry rollups"
+                                >
+                                    <RefreshCw
+                                        className={`h-3.5 w-3.5 ${refreshMut.isPending ? "animate-spin" : ""}`}
+                                    />
+                                    <span className="hidden sm:inline">Refresh</span>
+                                </Button>
+                            </div>
                         </div>
 
+                        {/* Timeframe Switcher */}
                         <div className="flex flex-wrap items-center gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setWrappedOpen(true)}
-                                className={`sentinel-btn sentinel-btn-primary inline-flex h-10 cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-bold text-[var(--accent-fg)] shadow-md ${
-                                    isDecember
-                                        ? "ring-2 ring-[var(--accent)]/50 ring-offset-2 ring-offset-[var(--bg-surface)]"
-                                        : ""
-                                }`}
-                            >
-                                <Sparkles className="h-3.5 w-3.5" />
-                                <span>{currentYear} Home Wrapped</span>
-                            </button>
-                            <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={refreshMut.isPending}
-                                onClick={() => refreshMut.mutate()}
-                                title="Recompute daily telemetry rollups"
-                            >
-                                <RefreshCw
-                                    className={`h-3.5 w-3.5 ${refreshMut.isPending ? "animate-spin" : ""}`}
-                                />
-                                <span className="hidden sm:inline">Refresh</span>
-                            </Button>
+                            <SegmentedControl
+                                ariaLabel="Stats timeframe"
+                                value={range}
+                                onChange={setRange}
+                                tone="accent"
+                                className="w-full sm:w-auto sm:min-w-[390px]"
+                                options={[
+                                    { value: "24h", label: "24h" },
+                                    { value: "7d", label: "7d" },
+                                    { value: "30d", label: "30d" },
+                                    { value: "90d", label: "90d" },
+                                    { value: "year", label: `${currentYear}` },
+                                    { value: "all", label: "All" },
+                                ]}
+                            />
                         </div>
                     </div>
 
-                    {/* Timeframe Switcher */}
-                    <div className="flex flex-wrap items-center gap-2">
-                        <SegmentedControl
-                            ariaLabel="Stats timeframe"
-                            value={range}
-                            onChange={setRange}
-                            tone="accent"
-                            className="w-full sm:w-auto sm:min-w-[390px]"
-                            options={[
-                                { value: "24h", label: "24h" },
-                                { value: "7d", label: "7d" },
-                                { value: "30d", label: "30d" },
-                                { value: "90d", label: "90d" },
-                                { value: "year", label: `${currentYear}` },
-                                { value: "all", label: "All" },
-                            ]}
+                    {/* Right: Dedicated Unobstructed 3D Miniature House Diorama */}
+                    <div className="relative h-[250px] overflow-hidden rounded-[22px] border border-[var(--border-subtle)]/80 bg-[radial-gradient(circle_at_50%_55%,color-mix(in_srgb,var(--accent)_14%,transparent)_0%,color-mix(in_srgb,var(--bg-canvas)_90%,transparent)_70%)] sm:h-[290px]">
+                        <HomePulseScene3D
+                            mode="hero"
+                            hourlyActivity={hourlyValues}
+                            energyLevel={
+                                report ? Math.min(1.2, Math.max(0.35, report.total_events / 80_000)) : 0.6
+                            }
                         />
+                        <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex items-center justify-between gap-2 text-[10.5px] font-medium text-[var(--text-muted)]">
+                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 backdrop-blur-md">
+                                24h Activity Ring
+                            </span>
+                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 backdrop-blur-md">
+                                Drag to rotate
+                            </span>
+                        </div>
+                    </div>
+                </div>
+
+                {/* 4 Frosted Liquid-Glass Headline KPI Cards */}
+                <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
+                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>Local Signals</span>
+                            <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        </div>
+                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
+                            {report ? fmtNum(report.total_events) : "—"}
+                        </div>
+                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                            {report
+                                ? `${fmtNum(report.total_commands)} commands · ${report.active_days}d active`
+                                : "Loading…"}
+                        </div>
                     </div>
 
-                    {/* 4 Frosted Liquid-Glass Headline KPI Cards */}
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span>Local Signals</span>
-                                <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            </div>
-                            <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
-                                {report ? fmtNum(report.total_events) : "—"}
-                            </div>
-                            <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                                {report
-                                    ? `${fmtNum(report.total_commands)} commands · ${report.active_days}d active`
-                                    : "Loading…"}
-                            </div>
+                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
+                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>Camera Moments</span>
+                            <Camera className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                         </div>
-
-                        <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span>Camera Moments</span>
-                                <Camera className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-                            </div>
-                            <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
-                                {report ? fmtNum(totalCameraMoments) : "—"}
-                            </div>
-                            <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                                {report
-                                    ? `${report.security.total_smart_detections} AI · ${report.security.total_motion} motion`
-                                    : "Loading…"}
-                            </div>
+                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
+                            {report ? fmtNum(totalCameraMoments) : "—"}
                         </div>
-
-                        <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span>Indoor Comfort</span>
-                                <Thermometer className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                            </div>
-                            <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
-                                {report?.climate.avg_temp_f !== null &&
-                                report?.climate.avg_temp_f !== undefined
-                                    ? `${report.climate.avg_temp_f.toFixed(1)}°F`
-                                    : "—"}
-                            </div>
-                            <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                                {report?.climate.avg_humidity_pct !== null &&
-                                report?.climate.avg_humidity_pct !== undefined
-                                    ? `${Math.round(report.climate.avg_humidity_pct)}% humidity · ${report.climate.hvac_active_pct.toFixed(0)}% HVAC`
-                                    : "Climate telemetry"}
-                            </div>
+                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                            {report
+                                ? `${report.security.total_smart_detections} AI · ${report.security.total_motion} motion`
+                                : "Loading…"}
                         </div>
+                    </div>
 
-                        <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span>Rack PoE &amp; LAN</span>
-                                <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            </div>
-                            <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
-                                {report?.network.avg_poe_watts !== null &&
-                                report?.network.avg_poe_watts !== undefined
-                                    ? `${report.network.avg_poe_watts.toFixed(1)}W`
-                                    : "—"}
-                            </div>
-                            <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                                {report
-                                    ? `Peak ${report.network.peak_clients} clients${
-                                          report.network.estimated_poe_kwh
-                                              ? ` · ~${report.network.estimated_poe_kwh} kWh`
-                                              : ""
-                                      }`
-                                    : "Loading…"}
-                            </div>
+                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
+                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>Indoor Comfort</span>
+                            <Thermometer className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                        </div>
+                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
+                            {report?.climate.avg_temp_f !== null && report?.climate.avg_temp_f !== undefined
+                                ? `${report.climate.avg_temp_f.toFixed(1)}°F`
+                                : "—"}
+                        </div>
+                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                            {report?.climate.avg_humidity_pct !== null &&
+                            report?.climate.avg_humidity_pct !== undefined
+                                ? `${Math.round(report.climate.avg_humidity_pct)}% humidity · ${report.climate.hvac_active_pct.toFixed(0)}% HVAC`
+                                : "Climate telemetry"}
+                        </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-4 backdrop-blur-xl">
+                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>Rack PoE &amp; LAN</span>
+                            <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        </div>
+                        <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums sm:text-3xl">
+                            {report?.network.avg_poe_watts !== null &&
+                            report?.network.avg_poe_watts !== undefined
+                                ? `${report.network.avg_poe_watts.toFixed(1)}W`
+                                : "—"}
+                        </div>
+                        <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                            {report
+                                ? `Peak ${report.network.peak_clients} clients${
+                                      report.network.estimated_poe_kwh
+                                          ? ` · ~${report.network.estimated_poe_kwh} kWh`
+                                          : ""
+                                  }`
+                                : "Loading…"}
                         </div>
                     </div>
                 </div>

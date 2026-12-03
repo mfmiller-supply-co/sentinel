@@ -1284,6 +1284,31 @@ select:focus-visible {
     will-change: transform;
 }
 
+@keyframes sentinelGiftGlow {
+    0%,
+    100% {
+        box-shadow:
+            0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
+            0 0 10px 0 color-mix(in srgb, var(--accent) 32%, transparent);
+    }
+    50% {
+        box-shadow:
+            0 0 0 2px color-mix(in srgb, var(--accent) 85%, transparent),
+            0 0 22px 3px color-mix(in srgb, var(--accent) 60%, transparent);
+    }
+}
+
+.sentinel-gift-unopened {
+    background: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--accent) 24%, var(--bg-surface)) 0%,
+        color-mix(in srgb, var(--status-warn) 18%, var(--bg-surface)) 100%
+    );
+    color: var(--accent);
+    animation: sentinelGiftGlow 2.4s ease-in-out infinite;
+    will-change: box-shadow;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

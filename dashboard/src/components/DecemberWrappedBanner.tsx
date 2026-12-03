@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowRight, BarChart3, Sparkles, X } from "lucide-react";
+import { ArrowRight, BarChart3, Gift, X } from "lucide-react";
 
 /**
  * Seasonal December Spotlight Banner shown prominently on the Home dashboard
@@ -60,8 +60,8 @@ export function DecemberWrappedBanner({ householdName }: { householdName?: strin
 
             <div className="relative z-10 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex min-w-0 items-start gap-3 sm:items-center">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)] shadow-sm">
-                        <Sparkles className="h-5 w-5" />
+                    <div className="sentinel-gift-unopened flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/45 shadow-sm">
+                        <Gift className="h-5 w-5" />
                     </div>
                     <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
@@ -101,8 +101,8 @@ export function DecemberWrappedBanner({ householdName }: { householdName?: strin
                         }
                         className="sentinel-btn sentinel-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-[12.5px] font-bold text-[var(--accent-fg)] shadow-sm active:scale-95"
                     >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>Open Wrapped</span>
+                        <Gift className="h-3.5 w-3.5" />
+                        <span>Unwrap {year}</span>
                         <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                     <button
