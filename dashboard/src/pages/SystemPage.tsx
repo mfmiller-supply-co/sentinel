@@ -19,6 +19,7 @@ import {
     Upload,
 } from "lucide-react";
 import { api, type SentinelConfigBundle } from "../api/client";
+import { AccessFirewallPanel } from "../components/AccessFirewallPanel";
 import { Badge, Button, MetricStrip, ModalDialog, Section, formatBytes } from "../components/ui";
 import { GuestPortalAdminCard } from "../components/GuestPortalAdminCard";
 import { HouseholdPresenceCard } from "../components/HouseholdPresenceCard";
@@ -57,8 +58,15 @@ export function SystemPage() {
         queryKey: ["system-diagnostics"],
         queryFn: api.systemDiagnostics,
     });
+    const { data: pendingMatrix } = useQuery({
+        queryKey: ["access-matrix"],
+        queryFn: api.getAccessMatrix,
+        staleTime: 20_000,
+    });
+    const pendingAccessCount =
+        (pendingMatrix?.pending_requests_count ?? 0) + (pendingMatrix?.pending_devices_count ?? 0);
     const [activeTab, setActiveTab] = useState<
-        "household" | "notifications" | "guest" | "backups" | "system"
+        "household" | "firewall" | "notifications" | "guest" | "backups" | "system"
     >("household");
     const [rolesOpen, setRolesOpen] = useState(false);
     const [serverDetailsOpen, setServerDetailsOpen] = useState(false);
@@ -214,6 +222,7 @@ export function SystemPage() {
                     {(
                         [
                             { id: "household", label: "Household" },
+                            { id: "firewall", label: "Access & Firewall" },
                             { id: "notifications", label: "Alerts & App" },
                             { id: "guest", label: "Guest Portal" },
                             { id: "backups", label: "Backups & NAS" },
@@ -224,13 +233,18 @@ export function SystemPage() {
                             key={tab.id}
                             type="button"
                             onClick={() => setActiveTab(tab.id)}
-                            className={`min-h-[38px] shrink-0 cursor-pointer rounded-xl px-3.5 text-[13px] font-semibold whitespace-nowrap transition active:scale-[0.98] ${
+                            className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-[13px] font-semibold whitespace-nowrap transition active:scale-[0.98] ${
                                 activeTab === tab.id
                                     ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
                                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                         >
-                            {tab.label}
+                            <span>{tab.label}</span>
+                            {tab.id === "firewall" && pendingAccessCount > 0 && (
+                                <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[10px] font-bold text-[var(--accent-fg)]">
+                                    {pendingAccessCount}
+                                </span>
+                            )}
                         </button>
                     ))}
                 </div>
@@ -241,6 +255,8 @@ export function SystemPage() {
                     {notice}
                 </div>
             )}
+
+            {activeTab === "firewall" && <AccessFirewallPanel />}
 
             {activeTab === "household" && (
                 <div className="space-y-5">

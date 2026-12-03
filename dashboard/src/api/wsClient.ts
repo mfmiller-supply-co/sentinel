@@ -349,6 +349,13 @@ export class SentinelWsClient {
                 }
                 if (msg.event.event_type.startsWith("security.")) {
                     void this.queryClient.invalidateQueries({ queryKey: ["security-posture"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["policies"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["enrollments"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["access-requests"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["access-matrix"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["linked-devices"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["resources"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["launcher-apps"] });
                 }
                 if (
                     msg.event.event_type.startsWith("launcher.app") ||

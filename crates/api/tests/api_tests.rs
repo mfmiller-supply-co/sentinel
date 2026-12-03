@@ -1035,3 +1035,349 @@ async fn linked_devices_presence_rename_handoff_and_revoke() {
     // Owner's iPhone session remains completely untouched
     assert!(app.authenticate_session(&raw_session).await.is_ok());
 }
+
+#[tokio::test]
+async fn access_firewall_enrollment_policies_requests_and_forward_auth() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(&DatabaseConfig::file(dir.path().join("firewall.sqlite"))).unwrap();
+    let store = Store::new(db, SecretBox::new(MasterKey::generate()));
+    let reg = IntegrationRegistry::new();
+    let hk = HomeKitBridge::new(store.clone(), false, "ffmpeg");
+    let app = AppService::new(store, Arc::new(reg), hk, 24);
+
+    app.bootstrap_admin("owner", "StrongPass123!")
+        .await
+        .unwrap();
+    let (admin_session, admin_info) = app.login_admin("owner", "StrongPass123!").await.unwrap();
+    let (admin_actor, _) = app.authenticate_session(&admin_session).await.unwrap();
+
+    // Create a family member user
+    let family_user = app
+        .create_user(
+            &admin_actor,
+            "guest_family",
+            "FamilyPass123!",
+            Some("viewer"),
+        )
+        .await
+        .unwrap();
+
+    let router = build_router(
+        ApiState {
+            app: app.clone(),
+            backup_dir: dir.path().join("backups"),
+        },
+        64,
+        false,
+    );
+    let admin_cookie = format!("sentinel_session={admin_session}");
+
+    // 1. Unauthenticated Nginx forward-auth returns 401
+    let unauth_fa = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/forward-auth?service=jellyfin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_fa.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Admin creates a 1-tap enrollment invite requiring admin approval
+    let enroll_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/enrollments")
+                .header(header::COOKIE, &admin_cookie)
+                .header("X-CSRF-Token", &admin_info.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "label": "Family Phone",
+                        "target_user_id": family_user.id.to_string(),
+                        "auto_approve": false,
+                        "lan_only": true,
+                        "invite_hours": 24,
+                        "max_uses": 1
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enroll_resp.status(), StatusCode::CREATED);
+    let enrollment: Value = serde_json::from_slice(
+        &axum::body::to_bytes(enroll_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let code = enrollment["code"].as_str().unwrap().to_string();
+
+    // 3. Phone redeems enrollment code -> receives session cookie + pending status
+    let redeem_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/enroll/redeem")
+                .header("X-Forwarded-For", "192.168.1.77")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "code": code,
+                        "device_name": "Partner iPhone",
+                        "device_kind": "iphone",
+                        "platform": "iOS",
+                        "browser": "Safari"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(redeem_resp.status(), StatusCode::OK);
+    let phone_cookie = redeem_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let redeemed: Value = serde_json::from_slice(
+        &axum::body::to_bytes(redeem_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let device_id = redeemed["device_id"].as_str().unwrap().to_string();
+    let phone_csrf = redeemed["session"]["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(redeemed["trust_status"], "pending");
+
+    // 4. While pending approval, Nginx forward-auth denies with 403
+    let pending_fa = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/forward-auth?service=jellyfin")
+                .header(header::COOKIE, &phone_cookie)
+                .header("X-Forwarded-For", "192.168.1.77")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending_fa.status(), StatusCode::FORBIDDEN);
+    assert!(pending_fa.headers().contains_key("x-sentinel-reason"));
+
+    // 5. Admin approves the device
+    let approve_dev = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/auth/devices/{device_id}/trust"))
+                .header(header::COOKIE, &admin_cookie)
+                .header("X-CSRF-Token", &admin_info.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "trust_status": "approved", "lan_only": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(approve_dev.status(), StatusCode::OK);
+
+    // 6. Adding an Allow policy for another device activates allowlist default-deny on jellyfin
+    let allowlist_seed = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/policies")
+                .header(header::COOKIE, &admin_cookie)
+                .header("X-CSRF-Token", &admin_info.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "Jellyfin Allowlist (Living Room TV)",
+                        "priority": 100,
+                        "effect": "allow",
+                        "subject_type": "device",
+                        "subject_id": "living-room-tv",
+                        "target_type": "service",
+                        "target_id": "jellyfin",
+                        "actions": ["access"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowlist_seed.status(), StatusCode::CREATED);
+
+    let no_rule_fa = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/forward-auth?service=jellyfin")
+                .header(header::COOKIE, &phone_cookie)
+                .header("X-Forwarded-For", "192.168.1.77")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_rule_fa.status(), StatusCode::FORBIDDEN);
+
+    // 7. Phone submits 1-tap access request for jellyfin
+    let req_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/access-requests")
+                .header(header::COOKIE, &phone_cookie)
+                .header("X-CSRF-Token", &phone_csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "request_type": "service_access",
+                        "target_type": "service",
+                        "target_id": "jellyfin",
+                        "target_label": "Jellyfin",
+                        "reason": "Movie night"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(req_resp.status(), StatusCode::CREATED);
+    let access_req: Value = serde_json::from_slice(
+        &axum::body::to_bytes(req_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let req_id = access_req["id"].as_str().unwrap().to_string();
+
+    // 8. Admin approves the access request & auto-creates a device-scoped Allow rule
+    let decide_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/access-requests/{req_id}/decide"))
+                .header(header::COOKIE, &admin_cookie)
+                .header("X-CSRF-Token", &admin_info.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "approve": true,
+                        "create_policy": true,
+                        "policy_scope": "device"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(decide_resp.status(), StatusCode::OK);
+
+    // 9. From LAN IP: Nginx forward-auth now returns 200 OK with identity headers!
+    let ok_fa = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/forward-auth?service=jellyfin")
+                .header(header::COOKIE, &phone_cookie)
+                .header("X-Forwarded-For", "192.168.1.77")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_fa.status(), StatusCode::OK);
+    assert_eq!(
+        ok_fa.headers().get("x-sentinel-user").unwrap(),
+        "guest_family"
+    );
+    assert_eq!(
+        ok_fa.headers().get("x-sentinel-device-id").unwrap(),
+        device_id.as_str()
+    );
+
+    // 10. From public WAN IP: lan_only device flag blocks with 403!
+    let wan_fa = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/forward-auth?service=jellyfin")
+                .header(header::COOKIE, &phone_cookie)
+                .header("X-Forwarded-For", "198.51.100.42")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wan_fa.status(), StatusCode::FORBIDDEN);
+
+    // 11. Higher-priority Deny rule overrides the Allow rule immediately
+    let deny_rule = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/policies")
+                .header(header::COOKIE, &admin_cookie)
+                .header("X-CSRF-Token", &admin_info.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "Block Jellyfin on Partner iPhone",
+                        "priority": 10,
+                        "effect": "deny",
+                        "subject_type": "device",
+                        "subject_id": device_id,
+                        "target_type": "service",
+                        "target_id": "jellyfin",
+                        "actions": ["*"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deny_rule.status(), StatusCode::CREATED);
+
+    let denied_fa = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/forward-auth?service=jellyfin")
+                .header(header::COOKIE, &phone_cookie)
+                .header("X-Forwarded-For", "192.168.1.77")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied_fa.status(), StatusCode::FORBIDDEN);
+}

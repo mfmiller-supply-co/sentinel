@@ -153,6 +153,9 @@ pub struct LinkedDeviceRecord {
     pub default_route: Option<String>,
     pub room_context: Option<String>,
     pub wall_config: Value,
+    pub trust_status: String,
+    pub trust_expires_at: Option<DateTime<Utc>>,
+    pub lan_only: bool,
     pub revoked: bool,
     pub last_seen_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
@@ -179,6 +182,9 @@ struct LinkedDeviceDbRow {
     updated_at: String,
     room_context: Option<String>,
     wall_config_json: String,
+    trust_status: String,
+    trust_expires_at: Option<String>,
+    lan_only: i32,
 }
 
 impl From<LinkedDeviceDbRow> for LinkedDeviceRecord {
@@ -199,6 +205,9 @@ impl From<LinkedDeviceDbRow> for LinkedDeviceRecord {
             room_context: r.room_context,
             wall_config: serde_json::from_str(&r.wall_config_json)
                 .unwrap_or_else(|_| serde_json::json!({})),
+            trust_status: r.trust_status,
+            trust_expires_at: r.trust_expires_at.as_deref().map(parse_dt),
+            lan_only: r.lan_only != 0,
             revoked: r.revoked != 0,
             last_seen_at: parse_dt(&r.last_seen_at),
             created_at: parse_dt(&r.created_at),
@@ -2272,6 +2281,9 @@ impl Store {
                         room_context: final_room_context,
                         wall_config: serde_json::from_str(&final_wall_cfg_json)
                             .unwrap_or_else(|_| serde_json::json!({})),
+                        trust_status: row.trust_status,
+                        trust_expires_at: row.trust_expires_at.as_deref().map(parse_dt),
+                        lan_only: row.lan_only != 0,
                         revoked: false,
                         last_seen_at: now,
                         created_at: parse_dt(&row.created_at),
@@ -2314,6 +2326,9 @@ impl Store {
                         default_route: None,
                         room_context: None,
                         wall_config: serde_json::json!({}),
+                        trust_status: "approved".to_string(),
+                        trust_expires_at: None,
+                        lan_only: false,
                         revoked: false,
                         last_seen_at: now,
                         created_at: now,

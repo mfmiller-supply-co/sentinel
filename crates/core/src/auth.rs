@@ -71,6 +71,12 @@ pub struct ActorContext {
     pub label: String,
     pub transport: TransportKind,
     pub scopes: BTreeSet<PermissionScope>,
+    #[serde(default)]
+    pub role_id: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub client_ip: Option<String>,
 }
 
 impl ActorContext {
@@ -86,6 +92,9 @@ impl ActorContext {
             label: label.into(),
             transport: TransportKind::System,
             scopes: PermissionScope::all(),
+            role_id: None,
+            device_id: None,
+            client_ip: None,
         }
     }
 
@@ -102,6 +111,9 @@ impl ActorContext {
             ]
             .into_iter()
             .collect(),
+            role_id: None,
+            device_id: None,
+            client_ip: None,
         }
     }
 
@@ -118,6 +130,9 @@ impl ActorContext {
             ]
             .into_iter()
             .collect(),
+            role_id: None,
+            device_id: None,
+            client_ip: None,
         }
     }
 }

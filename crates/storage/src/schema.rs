@@ -228,6 +228,65 @@ diesel::table! {
         updated_at -> Text,
         room_context -> Nullable<Text>,
         wall_config_json -> Text,
+        trust_status -> Text,
+        trust_expires_at -> Nullable<Text>,
+        lan_only -> Integer,
+    }
+}
+
+diesel::table! {
+    access_policies (id) {
+        id -> Text,
+        name -> Text,
+        description -> Text,
+        enabled -> Integer,
+        priority -> Integer,
+        effect -> Text,
+        subject_type -> Text,
+        subject_id -> Nullable<Text>,
+        target_type -> Text,
+        target_id -> Nullable<Text>,
+        actions_json -> Text,
+        conditions_json -> Text,
+        created_by -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    device_enrollments (id) {
+        id -> Text,
+        code -> Text,
+        label -> Text,
+        target_user_id -> Text,
+        auto_approve -> Integer,
+        trust_expires_at -> Nullable<Text>,
+        lan_only -> Integer,
+        max_uses -> Integer,
+        uses_count -> Integer,
+        expires_at -> Text,
+        revoked -> Integer,
+        created_by -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    access_requests (id) {
+        id -> Text,
+        request_type -> Text,
+        user_id -> Text,
+        device_id -> Nullable<Text>,
+        device_name -> Nullable<Text>,
+        target_type -> Nullable<Text>,
+        target_id -> Nullable<Text>,
+        target_label -> Nullable<Text>,
+        reason -> Text,
+        status -> Text,
+        decided_by -> Nullable<Text>,
+        decided_at -> Nullable<Text>,
+        created_at -> Text,
     }
 }
 
@@ -769,6 +828,8 @@ diesel::joinable!(house_verification_questions -> house_assets (asset_id));
 diesel::joinable!(house_verification_questions -> house_systems (system_id));
 diesel::joinable!(house_observations -> house_assets (asset_id));
 diesel::joinable!(camera_bookmarks -> resources (resource_id));
+diesel::joinable!(device_enrollments -> admin_users (target_user_id));
+diesel::joinable!(access_requests -> admin_users (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     integrations,
@@ -786,6 +847,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     push_subscriptions,
     user_passkeys,
     linked_devices,
+    access_policies,
+    device_enrollments,
+    access_requests,
     camera_bookmarks,
     guest_passes,
     access_tokens,

@@ -400,6 +400,13 @@ impl AppService {
             effective_role.allowed_sections.clone()
         };
 
+        let linked_device = self
+            .store
+            .find_linked_device_by_session_hash(sess.token_hash.clone())
+            .await
+            .ok()
+            .flatten();
+
         let actor = ActorContext {
             actor_id: user.id,
             label: match &impersonating_role_name {
@@ -408,6 +415,9 @@ impl AppService {
             },
             transport: TransportKind::Dashboard,
             scopes: effective_scopes.clone(),
+            role_id: Some(effective_role.id.clone()),
+            device_id: linked_device.map(|d| d.id),
+            client_ip: None,
         };
         let info = AuthSessionInfo {
             user_id: user.id,
@@ -475,6 +485,9 @@ impl AppService {
                 },
                 transport: TransportKind::Dashboard,
                 scopes: Default::default(),
+                role_id: None,
+                device_id: None,
+                client_ip: None,
             };
             self.record_audit(
                 &anon,
@@ -494,6 +507,9 @@ impl AppService {
                 label: user.username.clone(),
                 transport: TransportKind::Dashboard,
                 scopes: Default::default(),
+                role_id: Some(user.role_id.clone()),
+                device_id: None,
+                client_ip: None,
             };
             self.record_audit(
                 &actor,
@@ -617,6 +633,9 @@ impl AppService {
             label: user.username.clone(),
             transport: TransportKind::Dashboard,
             scopes: PermissionScope::all(),
+            role_id: Some(user.role_id.clone()),
+            device_id: None,
+            client_ip: None,
         };
         self.record_audit(
             &real_actor,
@@ -648,6 +667,9 @@ impl AppService {
                 label: user.username.clone(),
                 transport: TransportKind::Dashboard,
                 scopes: PermissionScope::all(),
+                role_id: Some(user.role_id.clone()),
+                device_id: None,
+                client_ip: None,
             };
             self.record_audit(
                 &actor,
@@ -2108,6 +2130,9 @@ impl AppService {
             label: format!("token:{}", summary.name),
             transport,
             scopes,
+            role_id: None,
+            device_id: None,
+            client_ip: None,
         })
     }
 
@@ -2695,7 +2720,8 @@ impl AppService {
 
     pub async fn list_resources(&self, actor: &ActorContext) -> DomainResult<Vec<Resource>> {
         require_scope(actor, PermissionScope::Observe)?;
-        self.store.list_resources().await.map_err(map_storage)
+        let all = self.store.list_resources().await.map_err(map_storage)?;
+        self.filter_resources_for_actor(actor, all).await
     }
 
     pub async fn get_resource(
@@ -2704,7 +2730,24 @@ impl AppService {
         id: ResourceId,
     ) -> DomainResult<Resource> {
         require_scope(actor, PermissionScope::Observe)?;
-        self.store.get_resource(id).await.map_err(map_storage)
+        let res = self.store.get_resource(id).await.map_err(map_storage)?;
+        let kind_str = serde_json::to_value(res.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string));
+        let dec = self
+            .evaluate_access_for_actor(
+                actor,
+                "resource",
+                Some(res.id.to_string()),
+                kind_str,
+                "view",
+                true,
+            )
+            .await?;
+        if !dec.allowed {
+            return Err(DomainError::Forbidden(dec.reason));
+        }
+        Ok(res)
     }
 
     /// Warm in-memory live state query (no SQLite read required).
@@ -2733,6 +2776,22 @@ impl AppService {
     ) -> DomainResult<Vec<u8>> {
         require_scope(actor, PermissionScope::Security)?;
         let res = self.store.get_resource(id).await.map_err(map_storage)?;
+        let kind_str = serde_json::to_value(res.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string));
+        let dec = self
+            .evaluate_access_for_actor(
+                actor,
+                "resource",
+                Some(res.id.to_string()),
+                kind_str,
+                "view",
+                true,
+            )
+            .await?;
+        if !dec.allowed {
+            return Err(DomainError::Forbidden(dec.reason));
+        }
         if !res.has_capability(CapabilityKind::Streamable) {
             return Err(DomainError::CapabilityMissing("streamable".into()));
         }
@@ -3056,6 +3115,39 @@ impl AppService {
             Some(rid) => Some(self.store.get_resource(rid).await.map_err(map_storage)?),
             None => None,
         };
+
+        // Layer-7 Household Access Policy Firewall check (command-level + resource-level)
+        let cmd_dec = self
+            .evaluate_access_for_actor(
+                actor,
+                "command",
+                Some(request.command_name.clone()),
+                None,
+                "control",
+                true,
+            )
+            .await?;
+        if !cmd_dec.allowed {
+            return Err(DomainError::Forbidden(cmd_dec.reason));
+        }
+        if let Some(ref res) = target_resource {
+            let kind_str = serde_json::to_value(res.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string));
+            let res_dec = self
+                .evaluate_access_for_actor(
+                    actor,
+                    "resource",
+                    Some(res.id.to_string()),
+                    kind_str,
+                    "control",
+                    true,
+                )
+                .await?;
+            if !res_dec.allowed {
+                return Err(DomainError::Forbidden(res_dec.reason));
+            }
+        }
         if let Some(ref res) = target_resource
             && !res.trust_state.allows_control()
         {

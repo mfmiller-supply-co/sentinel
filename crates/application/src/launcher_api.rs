@@ -46,10 +46,12 @@ impl AppService {
         include_archived: bool,
     ) -> DomainResult<Vec<LauncherApp>> {
         require_scope(actor, PermissionScope::Observe)?;
-        self.store()
+        let apps = self
+            .store()
             .list_launcher_apps(include_archived)
             .await
-            .map_err(map_storage)
+            .map_err(map_storage)?;
+        self.filter_launcher_apps_for_actor(actor, apps).await
     }
 
     pub async fn upsert_launcher_app(

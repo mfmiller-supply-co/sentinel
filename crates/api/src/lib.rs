@@ -3,6 +3,7 @@ mod guest_routes;
 mod house_routes;
 mod intelligence_routes;
 mod launcher_routes;
+mod policy_routes;
 
 pub use guest_routes::GuestListenerInfo;
 mod ws;
@@ -1049,6 +1050,7 @@ pub fn build_router_with_guest_info(
         .merge(launcher_routes::launcher_router())
         .merge(house_routes::house_router())
         .merge(intelligence_routes::intelligence_router())
+        .merge(policy_routes::policy_router())
         .merge(guest_routes::guest_public_router())
         .merge(guest_routes::guest_admin_router())
         .layer(Extension(camera_hub))
@@ -1132,20 +1134,22 @@ async fn authenticate(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
     {
-        let actor = state
+        let mut actor = state
             .app
             .authenticate_bearer(bearer, TransportKind::HttpApi)
             .await
             .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+        actor.client_ip = extract_client_ip(headers);
         return Ok((actor, corr));
     }
 
     if let Some(raw_sess) = extract_cookie(headers, SESSION_COOKIE) {
-        let (actor, info) = state
+        let (mut actor, info) = state
             .app
             .authenticate_session(&raw_sess)
             .await
             .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+        actor.client_ip = extract_client_ip(headers);
         let is_mutating = matches!(
             *method,
             Method::POST | Method::PUT | Method::PATCH | Method::DELETE
@@ -1175,7 +1179,25 @@ async fn authenticate(
     ))
 }
 
-fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
+    if let Some(v) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+        && let Some(first) = v.split(',').next()
+    {
+        let trimmed = first.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     for part in raw.split(';') {
         let trimmed = part.trim();
@@ -1188,9 +1210,15 @@ fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-fn session_cookie_header(raw_token: &str, max_age_secs: i64) -> HeaderValue {
+pub(crate) fn session_cookie_header(raw_token: &str, max_age_secs: i64) -> HeaderValue {
+    let domain_attr = std::env::var("SENTINEL_COOKIE_DOMAIN")
+        .ok()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .map(|d| format!("; Domain={d}"))
+        .unwrap_or_default();
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}"
+        "{SESSION_COOKIE}={raw_token}; Path=/{domain_attr}; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}"
     ))
     .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -2574,24 +2602,6 @@ async fn cancel_command(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(json!({"execution_id": id, "cancelled": cancelled})))
-}
-
-fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(xff.to_string());
-    }
-    headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 async fn ws_upgrade(

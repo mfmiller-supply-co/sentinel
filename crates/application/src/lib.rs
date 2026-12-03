@@ -4,6 +4,7 @@ pub mod house_files;
 pub mod launcher_api;
 pub mod launcher_services;
 pub mod nas_backup;
+pub mod policy_engine;
 pub mod pwa_service;
 pub mod runtime_state;
 pub mod service;
@@ -24,6 +25,10 @@ pub use house_files::HouseStorageConfig;
 pub use nas_backup::{
     NasBackupConfigView, NasBackupMode, NasBackupRunResult, NasBackupTestResult,
     NasManualsSyncResult, SaveNasBackupRequest,
+};
+pub use policy_engine::{
+    AccessMatrixServiceEntry, AccessMatrixSummary, EnrollmentPublicInfo, ForwardAuthResult,
+    PolicyDecision, PolicyEvalInput, PolicyTraceEntry, RedeemEnrollmentResult,
 };
 pub use pwa_service::{
     FinishPasskeyLoginRequest, FinishPasskeyRegisterRequest, PasskeyChallengeResponse,

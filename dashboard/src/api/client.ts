@@ -351,6 +351,9 @@ export interface LinkedDeviceSummary {
     default_route?: string | null;
     room_context?: string | null;
     wall_config?: WallDeviceConfig;
+    trust_status?: "approved" | "pending" | "blocked" | string;
+    trust_expires_at?: string | null;
+    lan_only?: boolean;
     online: boolean;
     visibility?: "visible" | "hidden" | string | null;
     current_route?: string | null;
@@ -1621,6 +1624,98 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+
+    // ── Layer-7 Household Policy Firewall, 1-Tap Device Enrollment & Access Requests ──
+    listPolicies: () => apiFetch<AccessPolicyRecord[]>("/api/v1/policies"),
+    createPolicy: (body: CreatePolicyInput) =>
+        apiFetch<AccessPolicyRecord>("/api/v1/policies", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    updatePolicy: (id: string, body: UpdatePolicyInput) =>
+        apiFetch<AccessPolicyRecord>(`/api/v1/policies/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: JSON.stringify(body),
+        }),
+    deletePolicy: (id: string) =>
+        apiFetch<void>(`/api/v1/policies/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    evaluatePolicy: (body: {
+        user_id: string;
+        device_id?: string | null;
+        client_ip?: string | null;
+        target_type: string;
+        target_id?: string | null;
+        action?: string;
+    }) =>
+        apiFetch<PolicyDecision>("/api/v1/policies/evaluate", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    getAccessMatrix: () => apiFetch<AccessMatrixSummary>("/api/v1/policies/matrix"),
+
+    listEnrollments: () => apiFetch<DeviceEnrollmentRecord[]>("/api/v1/enrollments"),
+    createEnrollment: (body: {
+        label: string;
+        target_user_id: string;
+        auto_approve?: boolean;
+        lan_only?: boolean;
+        invite_hours?: number;
+        trust_days?: number | null;
+        max_uses?: number;
+    }) =>
+        apiFetch<DeviceEnrollmentRecord>("/api/v1/enrollments", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    revokeEnrollment: (id: string) =>
+        apiFetch<void>(`/api/v1/enrollments/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    lookupEnrollment: (code: string) =>
+        apiFetch<EnrollmentPublicInfo>(`/api/v1/auth/enroll/${encodeURIComponent(code)}`),
+    redeemEnrollment: (body: {
+        code: string;
+        device_name?: string;
+        device_kind?: string;
+        platform?: string;
+        browser?: string;
+    }) =>
+        apiFetch<RedeemEnrollmentResponse>("/api/v1/auth/enroll/redeem", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+
+    updateDeviceTrust: (
+        deviceId: string,
+        body: {
+            trust_status?: "approved" | "pending" | "blocked";
+            trust_expires_at?: string | null;
+            lan_only?: boolean;
+        },
+    ) =>
+        apiFetch<LinkedDeviceSummary>(`/api/v1/auth/devices/${encodeURIComponent(deviceId)}/trust`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+        }),
+
+    listAccessRequests: () => apiFetch<AccessRequestRecord[]>("/api/v1/access-requests"),
+    createAccessRequest: (body: {
+        request_type?: string;
+        target_type?: string | null;
+        target_id?: string | null;
+        target_label?: string | null;
+        reason?: string;
+    }) =>
+        apiFetch<AccessRequestRecord>("/api/v1/access-requests", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    decideAccessRequest: (
+        id: string,
+        body: { approve: boolean; create_policy?: boolean; scope_to_device?: boolean },
+    ) =>
+        apiFetch<AccessRequestRecord>(`/api/v1/access-requests/${encodeURIComponent(id)}/decide`, {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
 };
 
 export interface GuestSearchEngine {
@@ -1730,6 +1825,155 @@ export interface GuestPortalPublicResponse {
         auto_authorize: boolean;
         session_minutes: number;
     };
+}
+
+export interface PolicyTimeWindow {
+    start_hhmm: string;
+    end_hhmm: string;
+    days?: number[] | null;
+}
+
+export interface PolicyConditions {
+    lan_only?: boolean;
+    allowed_cidrs?: string[];
+    time_window?: PolicyTimeWindow | null;
+    expires_at?: string | null;
+    require_approved_device?: boolean;
+}
+
+export type PolicyEffect = "allow" | "deny";
+export type PolicySubjectType = "any" | "role" | "user" | "device";
+export type PolicyTargetType = "all" | "service" | "resource" | "resource_kind" | "section" | "command";
+
+export interface AccessPolicyRecord {
+    id: string;
+    name: string;
+    description: string;
+    enabled: boolean;
+    priority: number;
+    effect: PolicyEffect;
+    subject_type: PolicySubjectType;
+    subject_id?: string | null;
+    target_type: PolicyTargetType;
+    target_id?: string | null;
+    actions: string[];
+    conditions: PolicyConditions;
+    created_by: string;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface CreatePolicyInput {
+    name: string;
+    description?: string;
+    enabled?: boolean;
+    priority?: number;
+    effect: PolicyEffect;
+    subject_type: PolicySubjectType;
+    subject_id?: string | null;
+    target_type: PolicyTargetType;
+    target_id?: string | null;
+    actions?: string[];
+    conditions?: PolicyConditions;
+}
+
+export interface UpdatePolicyInput {
+    name?: string;
+    description?: string;
+    enabled?: boolean;
+    priority?: number;
+    effect?: PolicyEffect;
+    subject_type?: PolicySubjectType;
+    subject_id?: string | null;
+    target_type?: PolicyTargetType;
+    target_id?: string | null;
+    actions?: string[];
+    conditions?: PolicyConditions;
+}
+
+export interface PolicyTraceEntry {
+    policy_id: string;
+    policy_name: string;
+    priority: number;
+    effect: string;
+    matched: boolean;
+    reason: string;
+}
+
+export interface PolicyDecision {
+    allowed: boolean;
+    effect: string;
+    matched_policy_id?: string | null;
+    matched_policy_name?: string | null;
+    reason: string;
+    trace: PolicyTraceEntry[];
+}
+
+export interface DeviceEnrollmentRecord {
+    id: string;
+    code: string;
+    label: string;
+    target_user_id: string;
+    auto_approve: boolean;
+    trust_expires_at?: string | null;
+    lan_only: boolean;
+    max_uses: number;
+    uses_count: number;
+    expires_at: string;
+    revoked: boolean;
+    created_by: string;
+    created_at: string;
+}
+
+export interface EnrollmentPublicInfo {
+    valid: boolean;
+    label: string;
+    target_user_label: string;
+    target_role_name: string;
+    auto_approve: boolean;
+    lan_only: boolean;
+    expires_at: string;
+    trust_expires_at?: string | null;
+    reason?: string | null;
+}
+
+export interface RedeemEnrollmentResponse {
+    device_id: string;
+    trust_status: string;
+    session: AuthSessionInfo;
+}
+
+export interface AccessRequestRecord {
+    id: string;
+    request_type: "device_approval" | "service_access" | "resource_access" | string;
+    user_id: string;
+    device_id?: string | null;
+    device_name?: string | null;
+    target_type?: string | null;
+    target_id?: string | null;
+    target_label?: string | null;
+    reason: string;
+    status: "pending" | "approved" | "denied" | string;
+    decided_by?: string | null;
+    decided_at?: string | null;
+    created_at: string;
+}
+
+export interface AccessMatrixServiceEntry {
+    service_id: string;
+    name: string;
+    url: string;
+    has_allowlist: boolean;
+    allowed_user_ids: string[];
+    allowed_device_ids: string[];
+    denied_user_ids: string[];
+}
+
+export interface AccessMatrixSummary {
+    pending_requests_count: number;
+    pending_devices_count: number;
+    active_policies_count: number;
+    services: AccessMatrixServiceEntry[];
 }
 
 // ── Shared TanStack Query Option Factories ───────────────────────────────────

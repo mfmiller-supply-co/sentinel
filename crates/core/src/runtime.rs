@@ -188,6 +188,10 @@ pub enum WsClientMessage {
     },
 }
 
+fn default_trust_status() -> String {
+    "approved".to_string()
+}
+
 /// Summary of a user's linked client device (iPhone, iPad, Mac, browser) combining
 /// durable profile metadata with live WebSocket presence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema, JsonSchema)]
@@ -206,6 +210,12 @@ pub struct LinkedDeviceSummary {
     pub room_context: Option<String>,
     #[serde(default)]
     pub wall_config: serde_json::Value,
+    #[serde(default = "default_trust_status")]
+    pub trust_status: String,
+    #[serde(default)]
+    pub trust_expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub lan_only: bool,
     pub online: bool,
     pub visibility: Option<String>,
     pub current_route: Option<String>,

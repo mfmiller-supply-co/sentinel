@@ -111,6 +111,12 @@ const LabPage = lazyRoute(() => import("./pages/LabPage").then((m) => ({ default
 const GuestPortalPage = lazyRoute(() =>
     import("./pages/GuestPortalPage").then((m) => ({ default: m.GuestPortalPage })),
 );
+const EnrollDevicePage = lazyRoute(() =>
+    import("./pages/EnrollDevicePage").then((m) => ({ default: m.EnrollDevicePage })),
+);
+const AccessDeniedPage = lazyRoute(() =>
+    import("./pages/AccessDeniedPage").then((m) => ({ default: m.AccessDeniedPage })),
+);
 const HouseOverviewPage = lazyRoute(() =>
     import("./pages/HouseOverviewPage").then((m) => ({ default: m.HouseOverviewPage })),
 );
@@ -584,18 +590,52 @@ function SentinelBootstrap() {
     );
 }
 
+function dismissStandaloneSplash(): void {
+    if (typeof document === "undefined") return;
+    const splash = document.getElementById("sentinel-splash");
+    if (!splash) return;
+    splash.dataset.state = "hidden";
+    window.setTimeout(() => splash.remove(), 340);
+}
+
+function StandaloneRouteShell({ children }: { children: ReactNode }) {
+    useEffect(() => {
+        dismissStandaloneSplash();
+    }, []);
+    return (
+        <QueryClientProvider client={queryClient}>
+            <Suspense fallback={<BootLoadingScreen />}>{children}</Suspense>
+        </QueryClientProvider>
+    );
+}
+
 export function App() {
-    const isGuestPortalRoute =
-        typeof window !== "undefined" &&
-        (window.location.pathname === "/guest" || window.location.pathname.startsWith("/guest/"));
+    const pathname = typeof window !== "undefined" ? window.location.pathname : "/";
+    const isGuestPortalRoute = pathname === "/guest" || pathname.startsWith("/guest/");
+    const isEnrollRoute = pathname === "/enroll" || pathname.startsWith("/enroll/");
+    const isAccessDeniedRoute = pathname === "/access-denied" || pathname.startsWith("/access-denied/");
 
     if (isGuestPortalRoute) {
         return (
-            <QueryClientProvider client={queryClient}>
-                <Suspense fallback={<BootLoadingScreen />}>
-                    <GuestPortalPage />
-                </Suspense>
-            </QueryClientProvider>
+            <StandaloneRouteShell>
+                <GuestPortalPage />
+            </StandaloneRouteShell>
+        );
+    }
+
+    if (isEnrollRoute) {
+        return (
+            <StandaloneRouteShell>
+                <EnrollDevicePage />
+            </StandaloneRouteShell>
+        );
+    }
+
+    if (isAccessDeniedRoute) {
+        return (
+            <StandaloneRouteShell>
+                <AccessDeniedPage />
+            </StandaloneRouteShell>
         );
     }
 
