@@ -76,9 +76,13 @@ impl GopCache {
     }
 
     fn push(&mut self, fragment: Bytes, is_keyframe: bool, seq: u64) {
-        if is_keyframe || self.fragments.is_empty() {
+        if is_keyframe {
             self.fragments.clear();
             self.total_bytes = 0;
+        } else if self.fragments.is_empty() {
+            // Never seed the GOP cache with a non-keyframe or audio-only fragment;
+            // MSE requires every burst to begin on an IDR video keyframe.
+            return;
         }
         if self.total_bytes + fragment.len() > MAX_GOP_CACHE_BYTES {
             // Avoid growing past cap if camera hasn't sent an IDR frame yet.
@@ -594,8 +598,8 @@ async fn run_ffmpeg_fmp4_worker(
                 "copy",
                 "-c:a",
                 "copy",
-                "-max_interleave_delta",
-                "0",
+                "-avoid_negative_ts",
+                "make_zero",
                 "-muxdelay",
                 "0",
                 "-muxpreload",
@@ -646,8 +650,8 @@ async fn run_ffmpeg_fmp4_worker(
                 "1",
                 "-b:a",
                 "64k",
-                "-max_interleave_delta",
-                "0",
+                "-avoid_negative_ts",
+                "make_zero",
                 "-muxdelay",
                 "0",
                 "-muxpreload",
@@ -689,8 +693,8 @@ async fn run_ffmpeg_fmp4_worker(
                 "-an",
                 "-c:v",
                 "copy",
-                "-max_interleave_delta",
-                "0",
+                "-avoid_negative_ts",
+                "make_zero",
                 "-muxdelay",
                 "0",
                 "-muxpreload",
@@ -740,8 +744,8 @@ async fn run_ffmpeg_fmp4_worker(
                 "main",
                 "-g",
                 "30",
-                "-max_interleave_delta",
-                "0",
+                "-avoid_negative_ts",
+                "make_zero",
                 "-muxdelay",
                 "0",
                 "-muxpreload",
@@ -1437,6 +1441,10 @@ mod tests {
     #[test]
     fn gop_cache_coalesces_single_buffer_and_tracks_last_seq() {
         let mut cache = GopCache::new();
+        assert!(cache.coalesced_snapshot().is_none());
+
+        // Pre-keyframe / audio-only fragments must never seed an empty GOP cache
+        cache.push(Bytes::from_static(b"audio_only"), false, 9);
         assert!(cache.coalesced_snapshot().is_none());
 
         cache.push(Bytes::from_static(b"key1"), true, 10);

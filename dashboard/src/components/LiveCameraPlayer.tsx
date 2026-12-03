@@ -231,8 +231,11 @@ function H264LiveSlot({
             const video = videoRef.current;
             if (!video || video.buffered.length === 0) return;
 
-            const start = video.buffered.start(0);
-            const end = video.buffered.end(video.buffered.length - 1);
+            // Always anchor to the LATEST contiguous buffered range so seeks can never land
+            // inside a discontinuity gap between two MSE TimeRanges.
+            const lastRangeIdx = video.buffered.length - 1;
+            const rangeStart = video.buffered.start(lastRangeIdx);
+            const end = video.buffered.end(lastRangeIdx);
 
             // Wait for the coalesced GOP burst + "live" marker (or 180ms max fallback) so
             // playback launches directly at the true live edge (`end - 110ms`), never seconds behind.
@@ -245,7 +248,7 @@ function H264LiveSlot({
                     return;
                 }
                 try {
-                    video.currentTime = Math.max(start, end - TARGET_LATENCY_S);
+                    video.currentTime = Math.max(rangeStart, end - TARGET_LATENCY_S);
                 } catch {
                     // ignore before metadata
                 }
@@ -258,10 +261,10 @@ function H264LiveSlot({
 
             const latency = end - video.currentTime;
 
-            // Snap straight back to the live edge if we ever drift past HARD_SEEK_S (e.g. tab wake)
-            if (latency > HARD_SEEK_S || video.currentTime < start) {
+            // Snap straight back to the live edge if we ever drift past HARD_SEEK_S or fall behind rangeStart
+            if (latency > HARD_SEEK_S || video.currentTime < rangeStart) {
                 try {
-                    video.currentTime = Math.max(start, end - TARGET_LATENCY_S);
+                    video.currentTime = Math.max(rangeStart, end - TARGET_LATENCY_S);
                 } catch {
                     // ignore
                 }
@@ -487,6 +490,7 @@ function H264LiveSlot({
         };
         video?.addEventListener("playing", onPlaying);
         video?.addEventListener("loadeddata", onLoadedData);
+        video?.addEventListener("canplay", onLoadedData);
 
         // Instant wake recovery when returning to tab / unlocking iPhone PWA or regaining Wi-Fi
         const handleWake = () => {
@@ -499,11 +503,12 @@ function H264LiveSlot({
             }
             const vid = videoRef.current;
             if (vid && vid.buffered.length > 0) {
-                const start = vid.buffered.start(0);
-                const end = vid.buffered.end(vid.buffered.length - 1);
-                if (end - vid.currentTime > 0.6 || vid.currentTime < start) {
+                const lastIdx = vid.buffered.length - 1;
+                const rangeStart = vid.buffered.start(lastIdx);
+                const end = vid.buffered.end(lastIdx);
+                if (end - vid.currentTime > 0.6 || vid.currentTime < rangeStart) {
                     try {
-                        vid.currentTime = Math.max(start, end - TARGET_LATENCY_S);
+                        vid.currentTime = Math.max(rangeStart, end - TARGET_LATENCY_S);
                     } catch {
                         // ignore seek race
                     }
@@ -527,6 +532,7 @@ function H264LiveSlot({
             window.removeEventListener("online", handleWake);
             video?.removeEventListener("playing", onPlaying);
             video?.removeEventListener("loadeddata", onLoadedData);
+            video?.removeEventListener("canplay", onLoadedData);
             cleanupMedia();
         };
     }, [cameraId, lens]);
