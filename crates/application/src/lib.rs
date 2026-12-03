@@ -38,7 +38,9 @@ pub use pwa_service::{
 pub use runtime_state::{
     AggregatedLiveDevice, LiveDeviceSession, RuntimeHub, RuntimeSignal, TargetedDeviceCommand,
 };
-pub use sentinel_integrations::CameraTimelineEvent;
+pub use sentinel_integrations::{
+    CameraTimelineEvent, DiscoveredLifxBulb, ParsedMatterQr, parse_matter_qr_payload,
+};
 pub use service::{
     AppService, AuthSessionInfo, CreatedToken, DatabaseHealthSummary, EventBus, RoleSummary,
     SaveRoleRequest, SecurityPosture, SystemDiagnostics, UpdateUserProfileRequest,

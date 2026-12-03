@@ -2393,6 +2393,306 @@ impl AppService {
         Ok(inst)
     }
 
+    /// Scans UniFi Network resources (if connected) for any LIFX clients (`D0:73:D5:*` OUI or
+    /// LIFX hostname) plus any non-primary RFC1918 `/24` IoT VLAN subnets so LIFX discovery works
+    /// seamlessly across VLANs (e.g. IoT VLAN) where UDP broadcast does not cross.
+    async fn collect_unifi_lifx_hints(&self) -> (Vec<String>, Vec<String>) {
+        let mut extra_ips: Vec<String> = Vec::new();
+        let mut iot_subnets: Vec<String> = Vec::new();
+        let Ok(resources) = self.store.list_resources().await else {
+            return (extra_ips, iot_subnets);
+        };
+        for r in resources {
+            if r.kind != ResourceKind::NetworkDevice {
+                continue;
+            }
+            if let Some(clients) = r.state.get("active_clients").and_then(Value::as_array) {
+                for cl in clients {
+                    let ip = cl.get("ip").and_then(Value::as_str).unwrap_or("").trim();
+                    let mac = cl
+                        .get("mac")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let host = cl
+                        .get("hostname")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let name = cl
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let oui = cl
+                        .get("oui")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let essid = cl
+                        .get("essid")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if !ip.is_empty()
+                        && (mac.starts_with("d0:73:d5")
+                            || host.contains("lifx")
+                            || name.contains("lifx")
+                            || oui.contains("lifx")
+                            || oui.contains("lifi"))
+                        && !extra_ips.iter().any(|x| x == ip)
+                    {
+                        extra_ips.push(ip.to_string());
+                    }
+                    if !ip.is_empty()
+                        && essid.contains("iot")
+                        && let Ok(v4) = ip.parse::<std::net::Ipv4Addr>()
+                    {
+                        let o = v4.octets();
+                        let cidr = format!("{}.{}.{}.0/24", o[0], o[1], o[2]);
+                        if !iot_subnets.iter().any(|s| s == &cidr) {
+                            iot_subnets.push(cidr);
+                        }
+                    }
+                }
+            }
+        }
+        (extra_ips, iot_subnets)
+    }
+
+    pub async fn discover_lifx_bulbs(
+        &self,
+        actor: &ActorContext,
+        target_ips: Vec<String>,
+        scan_subnets: Vec<String>,
+    ) -> DomainResult<Vec<sentinel_integrations::DiscoveredLifxBulb>> {
+        require_scope(actor, PermissionScope::Observe)?;
+        let (unifi_ips, unifi_iot_subnets) = self.collect_unifi_lifx_hints().await;
+
+        let mut merged_ips = target_ips;
+        for ip in unifi_ips {
+            if !merged_ips.iter().any(|x| x == &ip) {
+                merged_ips.push(ip);
+            }
+        }
+        let mut merged_subnets = scan_subnets;
+        for sub in unifi_iot_subnets {
+            if !merged_subnets.iter().any(|s| s == &sub) {
+                merged_subnets.push(sub);
+            }
+        }
+
+        // Also include any already-saved LIFX integration IPs/subnets
+        if let Ok(list) = self.store.list_integrations().await
+            && let Some(existing) = list.into_iter().find(|i| i.provider_key == "lifx")
+            && let Ok((_, raw_cfg)) = self
+                .store
+                .get_integration_decrypted_config(existing.id)
+                .await
+            && let Ok(saved) = serde_json::from_value::<sentinel_integrations::LifxConfig>(raw_cfg)
+        {
+            for ip in saved.target_ips {
+                if !merged_ips.iter().any(|x| x == &ip) {
+                    merged_ips.push(ip);
+                }
+            }
+            for sub in saved.scan_subnets {
+                if !merged_subnets.iter().any(|s| s == &sub) {
+                    merged_subnets.push(sub);
+                }
+            }
+        }
+
+        let cfg = sentinel_integrations::LifxConfig {
+            broadcast_addrs: vec!["255.255.255.255".into()],
+            target_ips: merged_ips,
+            scan_subnets: merged_subnets,
+            ..Default::default()
+        };
+        sentinel_integrations::discover_lifx_bulbs(&cfg, &[], 1500)
+            .await
+            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
+    }
+
+    pub async fn connect_lifx_integration(
+        &self,
+        actor: &ActorContext,
+        name: Option<String>,
+        target_ips: Vec<String>,
+        scan_subnets: Vec<String>,
+        bulb_matter_codes: std::collections::BTreeMap<String, String>,
+    ) -> DomainResult<IntegrationInstance> {
+        require_scope(actor, PermissionScope::Admin)?;
+        let (unifi_ips, unifi_iot_subnets) = self.collect_unifi_lifx_hints().await;
+        let existing = self
+            .store
+            .list_integrations()
+            .await
+            .map_err(map_storage)?
+            .into_iter()
+            .find(|i| i.provider_key == "lifx");
+
+        let mut cfg = if let Some(ref ex) = existing
+            && let Ok((_, raw)) = self.store.get_integration_decrypted_config(ex.id).await
+        {
+            serde_json::from_value::<sentinel_integrations::LifxConfig>(raw).unwrap_or_default()
+        } else {
+            sentinel_integrations::LifxConfig::default()
+        };
+
+        for ip in target_ips.into_iter().chain(unifi_ips) {
+            let clean = ip.trim().to_string();
+            if !clean.is_empty() && !cfg.target_ips.iter().any(|x| x == &clean) {
+                cfg.target_ips.push(clean);
+            }
+        }
+        for sub in scan_subnets.into_iter().chain(unifi_iot_subnets) {
+            let clean = sub.trim().to_string();
+            if !clean.is_empty() && !cfg.scan_subnets.iter().any(|x| x == &clean) {
+                cfg.scan_subnets.push(clean);
+            }
+        }
+        for (serial, code) in bulb_matter_codes {
+            if !serial.trim().is_empty() && !code.trim().is_empty() {
+                cfg.bulb_matter_codes
+                    .insert(serial.trim().to_ascii_lowercase(), code.trim().to_string());
+            }
+        }
+
+        let cfg_val =
+            serde_json::to_value(&cfg).map_err(|e| DomainError::Internal(e.to_string()))?;
+        let inst = if let Some(ex) = existing {
+            let updated = self
+                .store
+                .update_integration_config(ex.id, cfg_val)
+                .await
+                .map_err(map_storage)?;
+            let _ = self.sync_integration_instance(updated.id).await;
+            self.runtime.request_integration_restart(updated.id);
+            updated
+        } else {
+            let display_name = name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "LIFX Wi-Fi Lights".into());
+            let created = self
+                .create_integration(actor, "lifx".into(), display_name, true, cfg_val)
+                .await?;
+            let _ = self.sync_integration_instance(created.id).await;
+            created
+        };
+        Ok(inst)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn configure_lifx_bulb(
+        &self,
+        actor: &ActorContext,
+        resource_id: Option<ResourceId>,
+        serial: Option<String>,
+        ip: Option<String>,
+        name: Option<String>,
+        room_name: Option<String>,
+        matter_code: Option<String>,
+    ) -> DomainResult<Value> {
+        require_scope(actor, PermissionScope::Control)?;
+
+        // Resolve serial + ip either from an existing resource or direct parameters
+        let mut resolved_serial = serial
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let mut resolved_ip = ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        if let Some(rid) = resource_id
+            && let Ok(res) = self.store.get_resource(rid).await
+        {
+            if resolved_serial.is_none() {
+                resolved_serial = res
+                    .external_id
+                    .strip_prefix("light:")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        res.metadata
+                            .get("lifx_serial")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    });
+            }
+            if resolved_ip.is_none() {
+                resolved_ip = res
+                    .metadata
+                    .get("lifx_ip")
+                    .and_then(Value::as_str)
+                    .or_else(|| res.state.get("ip").and_then(Value::as_str))
+                    .map(str::to_string);
+            }
+        }
+
+        let bulb_serial = resolved_serial.ok_or_else(|| {
+            DomainError::Validation("LIFX bulb serial or resource_id is required".into())
+        })?;
+        let external_id = format!("light:{bulb_serial}");
+
+        // Ensure LIFX integration exists and persists IP + optional Matter QR backup
+        let mut matter_map = std::collections::BTreeMap::new();
+        if let Some(ref mc) = matter_code
+            && !mc.trim().is_empty()
+        {
+            matter_map.insert(bulb_serial.clone(), mc.trim().to_string());
+        }
+        let target_ips: Vec<String> = resolved_ip.clone().into_iter().collect();
+        let inst = self
+            .connect_lifx_integration(actor, None, target_ips, vec![], matter_map)
+            .await?;
+
+        let (_, cfg) = self
+            .store
+            .get_integration_decrypted_config(inst.id)
+            .await
+            .map_err(map_storage)?;
+        let provider = self
+            .registry
+            .get("lifx")
+            .ok_or_else(|| DomainError::IntegrationUnavailable("lifx".into()))?;
+
+        // Apply on-bulb label and/or room directly over local UDP
+        if let Some(ref next_name) = name
+            && !next_name.trim().is_empty()
+        {
+            provider
+                .execute_command(
+                    inst.id,
+                    &cfg,
+                    &external_id,
+                    "light.set_label",
+                    &json!({ "name": next_name.trim() }),
+                )
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+        }
+        if let Some(ref next_room) = room_name {
+            provider
+                .execute_command(
+                    inst.id,
+                    &cfg,
+                    &external_id,
+                    "light.set_room",
+                    &json!({ "room_name": next_room.trim() }),
+                )
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+        }
+
+        // Resync LIFX immediately so renamed bulb & new/updated LightGroup rooms appear live!
+        let synced = self.sync_integration_instance(inst.id).await?;
+        Ok(json!({
+            "integration_id": inst.id,
+            "serial": bulb_serial,
+            "name": name,
+            "room_name": room_name,
+            "synced_resources": synced.len(),
+        }))
+    }
+
     /// Creates a `unifi_network` integration server-side by reusing the already-encrypted
     /// UniFi OS host and credentials from an existing `unifi_protect` integration (zero secret exposure).
     pub async fn connect_unifi_network_from_protect(
@@ -4435,10 +4735,34 @@ fn build_canonical_command_registry() -> BTreeMap<String, CommandDescriptor> {
         CommandDescriptor {
             name: "scene.activate".into(),
             title: "Activate Lighting Scene".into(),
-            description: "Recall a room or zone scene on a lighting controller such as Philips Hue.".into(),
+            description: "Recall a room or zone scene on a lighting controller such as Philips Hue or LIFX.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::SceneActivatable),
             input_schema: json!({"type": "object", "required": ["scene_id"], "properties": {"scene_id": {"type": "string"}}}),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 5000,
+        },
+        CommandDescriptor {
+            name: "light.set_label".into(),
+            title: "Rename Smart Light".into(),
+            description: "Set the display label directly on a local Wi-Fi bulb such as LIFX.".into(),
+            required_scope: PermissionScope::Control,
+            required_capability: Some(CapabilityKind::Switchable),
+            input_schema: json!({"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 5000,
+        },
+        CommandDescriptor {
+            name: "light.set_room".into(),
+            title: "Assign Light to Room".into(),
+            description: "Assign a local Wi-Fi bulb to a Room group stored on-device.".into(),
+            required_scope: PermissionScope::Control,
+            required_capability: Some(CapabilityKind::Switchable),
+            input_schema: json!({"type": "object", "required": ["room_name"], "properties": {"room_name": {"type": "string"}}}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,

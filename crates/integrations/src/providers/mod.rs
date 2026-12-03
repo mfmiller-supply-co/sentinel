@@ -4,6 +4,7 @@ pub mod ecobee;
 pub mod frigidaire;
 pub mod home_assistant;
 pub mod lg_thinq;
+pub mod lifx;
 pub mod philips_hue;
 pub mod rtsp_cameras;
 pub mod smart_outlets;
@@ -16,6 +17,10 @@ pub use ecobee::EcobeeProvider;
 pub use frigidaire::FrigidaireProvider;
 pub use home_assistant::HomeAssistantProvider;
 pub use lg_thinq::LgThinQProvider;
+pub use lifx::{
+    DiscoveredLifxBulb, LifxConfig, LifxProvider, ParsedMatterQr, discover_lifx_bulbs,
+    parse_matter_qr_payload,
+};
 pub use philips_hue::{HuePairingResult, PhilipsHueProvider, pair_hue_bridge};
 pub use rtsp_cameras::RtspCamerasProvider;
 pub use smart_outlets::SmartOutletsProvider;

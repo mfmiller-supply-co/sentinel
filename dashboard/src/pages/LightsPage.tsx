@@ -16,6 +16,8 @@ import {
     Lightbulb,
     MoonStar,
     Palette,
+    Pencil,
+    QrCode,
     Sparkles,
     Sun,
     WifiOff,
@@ -38,7 +40,13 @@ import {
     resolveLightRgb,
     type HueScene,
 } from "../components/LightControls";
+import { LifxSetupModal } from "../components/LifxSetupModal";
 import { Badge, Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
+
+function isLifxLight(light: Resource): boolean {
+    const meta = (light.metadata ?? {}) as Record<string, unknown>;
+    return light.manufacturer?.toLowerCase() === "lifx" || typeof meta.lifx_serial === "string";
+}
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { toast } from "../store/toastStore";
@@ -75,10 +83,12 @@ const LIGHT_DROP_ANIMATION = {
 function LampTile({
     light,
     onCommand,
+    onConfigure,
     nested = false,
 }: {
     light: Resource;
     onCommand: (cmd: string, input: Record<string, unknown>) => void;
+    onConfigure?: () => void;
     nested?: boolean;
 }) {
     const st = asState(light);
@@ -158,12 +168,22 @@ function LampTile({
                         <div className="truncate text-[11px] text-[var(--text-muted)]">
                             {!reachable
                                 ? "Switched off or unreachable"
-                                : `${light.model ?? "Hue Light"}${colorTempK !== null && effectiveOn ? ` · ${Math.round(colorTempK)}K` : ""}`}
+                                : `${light.model ?? "Smart Light"}${colorTempK !== null && effectiveOn ? ` · ${Math.round(colorTempK)}K` : ""}`}
                         </div>
                     </div>
                 </Link>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                    {onConfigure && (
+                        <button
+                            type="button"
+                            onClick={onConfigure}
+                            title="Rename bulb, assign room, or view Matter QR"
+                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                        >
+                            <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                    )}
                     {(supportsColor || supportsCT) && reachable && (
                         <button
                             type="button"
@@ -265,12 +285,14 @@ function RoomContainerCard({
     reorderMode,
     memberLights,
     onCommand,
+    onConfigureLight,
 }: {
     room: Resource;
     index: number;
     reorderMode: boolean;
     memberLights: Resource[];
     onCommand: (resourceId: string, cmd: string, input: Record<string, unknown>) => void;
+    onConfigureLight: (light: Resource) => void;
 }) {
     const { ref, handleRef, isDragging } = useSortable({
         id: room.id,
@@ -406,7 +428,7 @@ function RoomContainerCard({
                             <div className="mt-0.5 text-xs text-[var(--text-muted)]">
                                 {memberLights.length > 0
                                     ? `${litMemberCount} of ${memberLights.length} lights on`
-                                    : (room.model ?? "Hue Room")}
+                                    : (room.model ?? "Light Room")}
                                 {offlineMemberCount > 0 ? (
                                     <span className="text-amber-400"> · {offlineMemberCount} offline</span>
                                 ) : null}
@@ -497,12 +519,12 @@ function RoomContainerCard({
                         </div>
                     )}
 
-                    {/* Authentic Hue Scene Gallery with real palette swatches */}
+                    {/* Room Scene Gallery with real palette swatches */}
                     {!allMembersOffline && scenes.length > 0 && (
                         <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
                             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                 <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                                Hue Scenes
+                                Scenes
                             </div>
                             <div className="flex flex-wrap gap-2">
                                 {scenes.map((sc) => {
@@ -568,6 +590,9 @@ function RoomContainerCard({
                                             key={light.id}
                                             light={light}
                                             nested
+                                            onConfigure={
+                                                isLifxLight(light) ? () => onConfigureLight(light) : undefined
+                                            }
                                             onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
                                         />
                                     ))}
@@ -588,6 +613,22 @@ export function LightsPage() {
     const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "schedules">("rooms");
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
+    const [lifxModalOpen, setLifxModalOpen] = useState(
+        () => new URLSearchParams(window.location.search).get("setup") === "lifx",
+    );
+    const [lifxModalTab, setLifxModalTab] = useState<"scan" | "discover">("scan");
+    const [editingLifxBulb, setEditingLifxBulb] = useState<Resource | null>(null);
+
+    const openAddLifx = (tab: "scan" | "discover" = "scan") => {
+        setEditingLifxBulb(null);
+        setLifxModalTab(tab);
+        setLifxModalOpen(true);
+    };
+
+    const openEditLifx = (light: Resource) => {
+        setEditingLifxBulb(light);
+        setLifxModalOpen(true);
+    };
 
     const rawRooms = useMemo(
         () => resources.filter((r) => (r.kind as string) === "light_group"),
@@ -739,35 +780,44 @@ export function LightsPage() {
                     )}
                 </div>
 
-                {/* Quick Whole-Home Light Actions */}
-                {(rooms.length > 0 || lights.length > 0) && (
-                    <div className="flex items-center gap-1.5">
-                        <button
-                            type="button"
-                            disabled={masterBusy}
-                            onClick={() => void setAllLights(true)}
-                            className="sentinel-btn sentinel-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
-                        >
-                            <Sun className="h-3.5 w-3.5" /> All On
-                        </button>
-                        <button
-                            type="button"
-                            disabled={masterBusy}
-                            onClick={() => void setAllLights(false)}
-                            className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                        >
-                            <MoonStar className="h-3.5 w-3.5" /> All Off
-                        </button>
-                        <button
-                            type="button"
-                            disabled={masterBusy}
-                            onClick={() => void setCozyEvening()}
-                            className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                        >
-                            <Flame className="h-3.5 w-3.5 text-[var(--accent)]" /> Cozy
-                        </button>
-                    </div>
-                )}
+                {/* Quick Whole-Home Light Actions + LIFX QR Setup */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => openAddLifx("scan")}
+                        className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-3.5 text-xs font-semibold text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/55"
+                    >
+                        <QrCode className="h-3.5 w-3.5" /> Add LIFX
+                    </button>
+                    {(rooms.length > 0 || lights.length > 0) && (
+                        <>
+                            <button
+                                type="button"
+                                disabled={masterBusy}
+                                onClick={() => void setAllLights(true)}
+                                className="sentinel-btn sentinel-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                            >
+                                <Sun className="h-3.5 w-3.5" /> All On
+                            </button>
+                            <button
+                                type="button"
+                                disabled={masterBusy}
+                                onClick={() => void setAllLights(false)}
+                                className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                            >
+                                <MoonStar className="h-3.5 w-3.5" /> All Off
+                            </button>
+                            <button
+                                type="button"
+                                disabled={masterBusy}
+                                onClick={() => void setCozyEvening()}
+                                className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                            >
+                                <Flame className="h-3.5 w-3.5 text-[var(--accent)]" /> Cozy
+                            </button>
+                        </>
+                    )}
+                </div>
             </div>
 
             {/* Animated Sliding Segmented Control */}
@@ -815,11 +865,16 @@ export function LightsPage() {
             {rooms.length === 0 && lights.length === 0 ? (
                 <EmptyState
                     title="No lights connected yet"
-                    description="Press the Link button on your Philips Hue Bridge and tap Pair in Integrations."
+                    description="Scan a LIFX Matter QR code to add local Wi-Fi bulbs, or pair a Philips Hue Bridge in Integrations."
                     action={
-                        <Link to="/integrations">
-                            <Button variant="primary">Open Integrations & Discovery →</Button>
-                        </Link>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                            <Button variant="primary" onClick={() => openAddLifx("scan")}>
+                                <QrCode className="h-4 w-4" /> Scan LIFX QR &amp; Discover
+                            </Button>
+                            <Link to="/integrations">
+                                <Button variant="secondary">Open Integrations →</Button>
+                            </Link>
+                        </div>
                     }
                 />
             ) : viewMode === "schedules" ? (
@@ -852,6 +907,7 @@ export function LightsPage() {
                                     reorderMode={reorderMode}
                                     memberLights={membersByRoomId.get(room.id) ?? []}
                                     onCommand={dispatch}
+                                    onConfigureLight={openEditLifx}
                                 />
                             ))}
                         </div>
@@ -882,6 +938,9 @@ export function LightsPage() {
                                     <LampTile
                                         key={light.id}
                                         light={light}
+                                        onConfigure={
+                                            isLifxLight(light) ? () => openEditLifx(light) : undefined
+                                        }
                                         onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                                     />
                                 ))}
@@ -901,6 +960,7 @@ export function LightsPage() {
                             <LampTile
                                 key={light.id}
                                 light={light}
+                                onConfigure={isLifxLight(light) ? () => openEditLifx(light) : undefined}
                                 onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                             />
                         ))}
@@ -912,10 +972,25 @@ export function LightsPage() {
                         <LampTile
                             key={light.id}
                             light={light}
+                            onConfigure={isLifxLight(light) ? () => openEditLifx(light) : undefined}
                             onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                         />
                     ))}
                 </div>
+            )}
+
+            {lifxModalOpen && (
+                <LifxSetupModal
+                    key={editingLifxBulb?.id ?? lifxModalTab}
+                    open={lifxModalOpen}
+                    onOpenChange={(next) => {
+                        setLifxModalOpen(next);
+                        if (!next) setEditingLifxBulb(null);
+                    }}
+                    existingRooms={rooms.map((r) => r.name)}
+                    initialBulb={editingLifxBulb}
+                    initialTab={lifxModalTab}
+                />
             )}
         </div>
     );

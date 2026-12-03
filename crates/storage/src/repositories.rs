@@ -487,6 +487,33 @@ impl Store {
             .await
     }
 
+    pub async fn update_integration_config(
+        &self,
+        id: IntegrationInstanceId,
+        config: Value,
+    ) -> StorageResult<IntegrationInstance> {
+        let raw_config = serde_json::to_string(&config)?;
+        let encrypted_config = self.secrets.encrypt_string(&raw_config)?;
+        let id_str = id.to_string();
+        let now_str = fmt_dt(Utc::now());
+        self.db
+            .run(move |conn| {
+                let rows = diesel::update(integrations::table.filter(integrations::id.eq(&id_str)))
+                    .set((
+                        integrations::encrypted_config.eq(&encrypted_config),
+                        integrations::updated_at.eq(&now_str),
+                    ))
+                    .execute(conn)?;
+                if rows == 0 {
+                    return Err(StorageError::NotFound(format!("integration {id_str}")));
+                }
+                Ok(())
+            })
+            .await?;
+        let (inst, _) = self.get_integration_decrypted_config(id).await?;
+        Ok(inst)
+    }
+
     pub async fn set_integration_enabled(
         &self,
         id: IntegrationInstanceId,

@@ -892,6 +892,13 @@ pub fn build_router_with_guest_info(
         )
         .route("/integrations/hap/pair", post(pair_hap_integration))
         .route("/integrations/hue/pair", post(pair_hue_integration))
+        .route("/integrations/lifx/parse-qr", post(parse_lifx_matter_qr))
+        .route("/integrations/lifx/discover", post(discover_lifx_bulbs_api))
+        .route("/integrations/lifx/connect", post(connect_lifx_api))
+        .route(
+            "/integrations/lifx/configure-bulb",
+            post(configure_lifx_bulb_api),
+        )
         .route(
             "/integrations/unifi-network/from-protect",
             post(connect_unifi_network_from_protect),
@@ -2737,6 +2744,111 @@ async fn pair_hue_integration(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(inst))
+}
+
+#[derive(Debug, Deserialize)]
+struct ParseMatterQrRequest {
+    raw: String,
+}
+
+async fn parse_lifx_matter_qr(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<ParseMatterQrRequest>,
+) -> Result<Json<sentinel_application::ParsedMatterQr>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    Ok(Json(sentinel_application::parse_matter_qr_payload(
+        &req.raw,
+    )))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct DiscoverLifxRequest {
+    target_ips: Vec<String>,
+    scan_subnets: Vec<String>,
+}
+
+async fn discover_lifx_bulbs_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<DiscoverLifxRequest>>,
+) -> Result<Json<Vec<sentinel_application::DiscoveredLifxBulb>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let bulbs = state
+        .app
+        .discover_lifx_bulbs(&actor, req.target_ips, req.scan_subnets)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(bulbs))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ConnectLifxRequest {
+    name: Option<String>,
+    target_ips: Vec<String>,
+    scan_subnets: Vec<String>,
+    bulb_matter_codes: std::collections::BTreeMap<String, String>,
+}
+
+async fn connect_lifx_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<ConnectLifxRequest>>,
+) -> Result<Json<IntegrationInstance>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let inst = state
+        .app
+        .connect_lifx_integration(
+            &actor,
+            req.name,
+            req.target_ips,
+            req.scan_subnets,
+            req.bulb_matter_codes,
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(inst))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ConfigureLifxBulbRequest {
+    resource_id: Option<ResourceId>,
+    serial: Option<String>,
+    ip: Option<String>,
+    name: Option<String>,
+    room_name: Option<String>,
+    matter_code: Option<String>,
+}
+
+async fn configure_lifx_bulb_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<ConfigureLifxBulbRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .configure_lifx_bulb(
+            &actor,
+            req.resource_id,
+            req.serial,
+            req.ip,
+            req.name,
+            req.room_name,
+            req.matter_code,
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
 }
 
 async fn connect_unifi_network_from_protect(

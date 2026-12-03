@@ -1717,7 +1717,87 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+
+    // ── LIFX Native Wi-Fi LAN & Matter QR Setup ─────────────────────────────
+    parseLifxMatterQr: (raw: string) =>
+        apiFetch<ParsedMatterQr>("/api/v1/integrations/lifx/parse-qr", {
+            method: "POST",
+            body: JSON.stringify({ raw }),
+        }),
+    discoverLifxBulbs: (body?: { target_ips?: string[]; scan_subnets?: string[] }) =>
+        apiFetch<DiscoveredLifxBulb[]>("/api/v1/integrations/lifx/discover", {
+            method: "POST",
+            body: JSON.stringify({
+                target_ips: body?.target_ips ?? [],
+                scan_subnets: body?.scan_subnets ?? [],
+            }),
+        }),
+    connectLifx: (body?: {
+        name?: string;
+        target_ips?: string[];
+        scan_subnets?: string[];
+        bulb_matter_codes?: Record<string, string>;
+    }) =>
+        apiFetch<IntegrationInstance>("/api/v1/integrations/lifx/connect", {
+            method: "POST",
+            body: JSON.stringify({
+                name: body?.name ?? null,
+                target_ips: body?.target_ips ?? [],
+                scan_subnets: body?.scan_subnets ?? [],
+                bulb_matter_codes: body?.bulb_matter_codes ?? {},
+            }),
+        }),
+    configureLifxBulb: (body: {
+        resource_id?: string | null;
+        serial?: string | null;
+        ip?: string | null;
+        name?: string | null;
+        room_name?: string | null;
+        matter_code?: string | null;
+    }) =>
+        apiFetch<{
+            ok: boolean;
+            serial: string;
+            ip: string;
+            name?: string | null;
+            room_name?: string | null;
+            integration_id: string;
+        }>("/api/v1/integrations/lifx/configure-bulb", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
 };
+
+export interface DiscoveredLifxBulb {
+    serial: string;
+    ip: string;
+    port: number;
+    label: string;
+    group_id: string;
+    group_label: string;
+    on: boolean;
+    brightness: number;
+    hue_deg: number;
+    saturation_pct: number;
+    kelvin: number;
+    product_id?: number | null;
+    model: string;
+    firmware_version?: string | null;
+    supports_color: boolean;
+}
+
+export interface ParsedMatterQr {
+    raw: string;
+    kind: "matter_qr" | "matter_manual_code" | "homekit_code" | "unknown" | string;
+    valid: boolean;
+    vendor_id?: number | null;
+    vendor_name?: string | null;
+    product_id?: number | null;
+    discriminator?: number | null;
+    passcode?: number | null;
+    formatted_manual_code?: string | null;
+    notes: string;
+}
 
 export interface GuestSearchEngine {
     prefix: string;

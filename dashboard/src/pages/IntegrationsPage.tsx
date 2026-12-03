@@ -8,6 +8,7 @@ import {
     Network,
     PlugZap,
     Plus,
+    QrCode,
     Radar,
     RefreshCw,
     RotateCcw,
@@ -18,6 +19,7 @@ import {
     Wifi,
 } from "lucide-react";
 import { api, sentinelQueries, type DiscoveredNetworkDevice } from "../api/client";
+import { LifxSetupModal } from "../components/LifxSetupModal";
 import { Badge, Button, EmptyState, ModalDialog, PageHeader, Section, healthTone } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -36,6 +38,7 @@ interface ManualRtspCameraDraft {
 const DEFAULT_NAMES: Record<string, string> = {
     ecobee: "Ecobee Smart Thermostat Premium",
     philips_hue: "Philips Hue Bridge",
+    lifx: "LIFX Wi-Fi Lights",
     unifi_protect: "Main UniFi Protect",
     rtsp_cameras: "Wyze & RTSP Cameras",
     unifi_network: "UniFi OS Network",
@@ -113,6 +116,7 @@ export function IntegrationsPage() {
     const [formError, setFormError] = useState<string | null>(null);
     const [formSuccess, setFormSuccess] = useState<string | null>(null);
     const [addOpen, setAddOpen] = useState(false);
+    const [lifxModalOpen, setLifxModalOpen] = useState(false);
     const [showAlreadyAdded, setShowAlreadyAdded] = useState(false);
     const [matrixOpen, setMatrixOpen] = useState(false);
 
@@ -269,6 +273,12 @@ export function IntegrationsPage() {
             return;
         }
 
+        if (selectedProvider === "lifx") {
+            setAddOpen(false);
+            setLifxModalOpen(true);
+            return;
+        }
+
         if (selectedProvider === "philips_hue") {
             if (apiKey.trim()) {
                 createMut.mutate({
@@ -401,18 +411,24 @@ export function IntegrationsPage() {
                 title="Integrations"
                 description="Connected smart home hubs and automatic local network discovery."
                 actions={
-                    <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                            setFormError(null);
-                            setFormSuccess(null);
-                            setAddOpen(true);
-                        }}
-                    >
-                        <Plus className="h-3.5 w-3.5" />
-                        Add Integration
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => setLifxModalOpen(true)}>
+                            <QrCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            Scan LIFX QR
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => {
+                                setFormError(null);
+                                setFormSuccess(null);
+                                setAddOpen(true);
+                            }}
+                        >
+                            <Plus className="h-3.5 w-3.5" />
+                            Add Integration
+                        </Button>
+                    </div>
                 }
             />
 
@@ -708,6 +724,33 @@ export function IntegrationsPage() {
                                     className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tracking-widest"
                                 />
                             </div>
+                        </div>
+                    )}
+
+                    {/* ── LIFX Wi-Fi Lights (Matter QR + Local UDP LAN) ── */}
+                    {selectedProvider === "lifx" && (
+                        <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                <QrCode className="h-4 w-4 text-[var(--accent)]" />
+                                100% Local LIFX Wi-Fi Control (No Bridge, No Cloud)
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                Open the interactive LIFX Setup &amp; Matter QR Scanner to scan bulb stickers,
+                                discover bulbs across your LAN &amp; IoT VLAN, name each bulb, and assign
+                                Rooms right inside Sentinel.
+                            </p>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                onClick={() => {
+                                    setAddOpen(false);
+                                    setLifxModalOpen(true);
+                                }}
+                            >
+                                <QrCode className="h-3.5 w-3.5" />
+                                Open LIFX QR Scanner &amp; Setup →
+                            </Button>
                         </div>
                     )}
 
@@ -1418,6 +1461,14 @@ export function IntegrationsPage() {
                     </div>
                 )}
             </section>
+
+            {lifxModalOpen && (
+                <LifxSetupModal
+                    open={lifxModalOpen}
+                    onOpenChange={setLifxModalOpen}
+                    onConfigured={invalidateAll}
+                />
+            )}
         </div>
     );
 }

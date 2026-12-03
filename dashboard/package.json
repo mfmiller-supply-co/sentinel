@@ -26,6 +26,7 @@
         "@tanstack/react-table": "^8.21.0",
         "@tanstack/react-virtual": "^3.14.28",
         "@xyflow/react": "^13.0.3",
+        "jsqr": "^1.4.0",
         "lucide-react": "^0.511.0",
         "qrcode": "^1.5.4",
         "react": "^19.1.0",
