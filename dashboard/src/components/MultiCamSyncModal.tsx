@@ -254,7 +254,7 @@ function SyncCameraViewport({
     const isLoadingVideo = Boolean(clipUrl && !videoReady && !videoFailed);
 
     return (
-        <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-terminal)]">
+        <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-terminal)] sm:aspect-auto sm:h-full">
             {!displayedSrc && !showVideo && !noRecording && (
                 <div className="sentinel-shimmer absolute inset-0 opacity-70" />
             )}
@@ -424,7 +424,7 @@ export function MultiCamSyncModal({
     const [stepSpeed, setStepSpeed] = useState<(typeof SPEED_OPTIONS)[number]>(1);
     const [filter, setFilter] = useState<FilterKind>("all");
     const [mobileTwoUp, setMobileTwoUp] = useState<boolean>(() => cameras.length >= 3);
-    const [eventsStripOpen, setEventsStripOpen] = useState<boolean>(true);
+    const [eventsStripOpen, setEventsStripOpen] = useState<boolean>(false);
     const [bookmarkOpen, setBookmarkOpen] = useState(false);
     const [hoveredTick, setHoveredTick] = useState<{
         event: UnifiedSyncEvent;
@@ -713,38 +713,43 @@ export function MultiCamSyncModal({
         }
     };
 
+    const desktopGridClass =
+        cameras.length <= 1
+            ? "sm:grid-cols-1 sm:grid-rows-1"
+            : cameras.length === 2
+              ? "sm:grid-cols-2 sm:grid-rows-1"
+              : cameras.length <= 4
+                ? "sm:grid-cols-2 sm:grid-rows-2"
+                : "sm:grid-cols-2 lg:grid-cols-3 sm:grid-rows-2";
+
     return (
         <div className="fixed inset-0 z-[72] flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-            {/* Clean Compact Header */}
-            <div className="shrink-0 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/94 px-3 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-xl sm:px-5">
-                <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
+            {/* Ultra-Slim Top Header Bar */}
+            <div className="shrink-0 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1.5 sm:px-4">
+                <div className="flex items-center justify-between gap-2">
+                    <div className="sentinel-glass-bar inline-flex min-w-0 items-center gap-2 rounded-full py-1 pr-3.5 pl-1.5 shadow-sm">
                         <button
                             type="button"
                             onClick={onClose}
                             aria-label="Close sync timeline"
-                            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
                         >
-                            <X className="h-4.5 w-4.5" />
+                            <X className="h-4 w-4" />
                         </button>
-                        <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                                <span className="truncate text-[15px] font-semibold tracking-tight">
-                                    Sync Timeline
-                                </span>
-                                {playing && (
-                                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--accent)]">
-                                        {stepSpeed}×
-                                    </span>
-                                )}
-                            </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11.5px] tabular-nums text-[var(--accent)]">
-                                <Clock className="h-3 w-3 shrink-0" />
-                                <span className="truncate">
-                                    {formatSyncDate(scrubTs)} · {formatSyncClock(scrubTs)}
-                                </span>
-                            </div>
-                        </div>
+                        <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+                            Sync Timeline
+                        </span>
+                        <span className="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+                        <span className="inline-flex items-center gap-1 font-mono text-[11.5px] font-medium tabular-nums text-[var(--accent)]">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            <span className="hidden sm:inline">{formatSyncDate(scrubTs)} ·</span>
+                            <span>{formatSyncClock(scrubTs)}</span>
+                        </span>
+                        {playing && (
+                            <span className="inline-flex items-center rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-fg)]">
+                                {stepSpeed}×
+                            </span>
+                        )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -756,7 +761,7 @@ export function MultiCamSyncModal({
                                     mobileTwoUp ? "Switch to 1 camera per row" : "Switch to 2 cameras per row"
                                 }
                                 title={mobileTwoUp ? "Larger 1-up cards" : "Compact 2-up grid"}
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 sm:hidden"
+                                className="sentinel-glass-bar flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 sm:hidden"
                             >
                                 {mobileTwoUp ? (
                                     <Rows2 className="h-3.5 w-3.5" />
@@ -766,7 +771,7 @@ export function MultiCamSyncModal({
                             </button>
                         )}
 
-                        <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5 text-[11px]">
+                        <div className="sentinel-glass-bar inline-flex items-center rounded-full p-0.5 text-[11px] shadow-sm">
                             {[1, 6, 12, 24].map((hrs) => (
                                 <button
                                     key={hrs}
@@ -778,7 +783,7 @@ export function MultiCamSyncModal({
                                             commitTimestamp(minStart, false);
                                         }
                                     }}
-                                    className={`cursor-pointer rounded-full px-2 py-1 font-mono font-semibold transition sm:px-2.5 ${
+                                    className={`cursor-pointer rounded-full px-2.5 py-1 font-mono font-semibold transition ${
                                         windowHours === hrs
                                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -794,7 +799,7 @@ export function MultiCamSyncModal({
                             onClick={handleRefreshNow}
                             aria-label="Refresh timelines"
                             title="Refresh events & latest timestamp"
-                            className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 sm:flex"
+                            className="sentinel-glass-bar hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 sm:flex"
                         >
                             <RefreshCw className="h-3.5 w-3.5" />
                         </button>
@@ -802,10 +807,10 @@ export function MultiCamSyncModal({
                 </div>
             </div>
 
-            {/* Synchronized Camera Wall */}
-            <div className="min-h-0 flex-1 overflow-y-auto p-2.5 sm:p-4">
+            {/* Full-Viewport Edge-to-Edge Synchronized Camera Wall */}
+            <div className="relative min-h-0 flex-1 overflow-y-auto px-2.5 pt-1 pb-28 sm:overflow-hidden sm:px-3.5 sm:pb-3">
                 <div
-                    className={`mx-auto grid max-w-[1600px] gap-2.5 sm:grid-cols-2 sm:gap-3.5 xl:grid-cols-2 ${
+                    className={`grid h-full w-full gap-2 sm:gap-2.5 ${desktopGridClass} ${
                         mobileTwoUp ? "grid-cols-2" : "grid-cols-1"
                     }`}
                 >
@@ -816,108 +821,64 @@ export function MultiCamSyncModal({
                                 key={cam.id}
                                 type="button"
                                 onClick={() => onOpenCameraAt(cam, scrubTs, activeEv?.id ?? null)}
-                                className={`sentinel-surface-card group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl text-left transition active:scale-[0.99] ${
+                                className={`group relative flex min-h-0 cursor-pointer overflow-hidden rounded-2xl border bg-[var(--bg-terminal)] text-left transition active:scale-[0.995] ${
                                     activeEv
-                                        ? "border-[var(--accent)]/75 ring-1 ring-[var(--accent)]/60"
-                                        : "hover:border-[var(--accent)]/60"
+                                        ? "border-[var(--accent)]/80 ring-1 ring-[var(--accent)]/60"
+                                        : "border-[var(--border-subtle)]/70 hover:border-[var(--accent)]/60"
                                 }`}
                             >
-                                <div className="relative w-full">
-                                    <SyncCameraViewport
-                                        cameraId={cam.id}
-                                        scrubTs={scrubTs}
-                                        commitTs={commitTs}
-                                        playbackWindow={playbackWindow}
-                                        playing={playing}
-                                        playbackRate={stepSpeed}
-                                        isScrubbing={isScrubbing}
-                                        alt={`${cam.name} at ${formatSyncClock(scrubTs)}`}
-                                    />
+                                <SyncCameraViewport
+                                    cameraId={cam.id}
+                                    scrubTs={scrubTs}
+                                    commitTs={commitTs}
+                                    playbackWindow={playbackWindow}
+                                    playing={playing}
+                                    playbackRate={stepSpeed}
+                                    isScrubbing={isScrubbing}
+                                    alt={`${cam.name} at ${formatSyncClock(scrubTs)}`}
+                                />
+
+                                {/* Top-Left Floating Glass Camera Name + Active Detection Pill */}
+                                <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 flex flex-wrap items-center gap-1.5">
+                                    <span className="sentinel-glass-bar inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-semibold text-[var(--text-primary)] shadow-sm">
+                                        <span
+                                            className={`h-1.5 w-1.5 rounded-full ${
+                                                activeEv
+                                                    ? "bg-[var(--accent)] shadow-[0_0_6px_var(--accent)]"
+                                                    : "bg-[var(--status-ok)]"
+                                            }`}
+                                        />
+                                        <span className="max-w-[160px] truncate">{cam.name}</span>
+                                    </span>
 
                                     {activeEv && (
                                         <span
                                             style={{ backgroundColor: activeEv.color }}
-                                            className="pointer-events-none absolute top-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-fg)] shadow-sm"
+                                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-fg)] shadow-sm"
                                         >
                                             <DetectionGlyph kind={activeEv.kind} className="h-3 w-3" />
                                             <span>{activeEv.label}</span>
                                         </span>
                                     )}
-
-                                    <span className="sentinel-glass-bar pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-primary)] opacity-90 transition group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)] sm:px-2.5 sm:py-1 sm:text-[11px]">
-                                        <Play className="h-2.5 w-2.5 fill-current" />
-                                        <span className={mobileTwoUp ? "hidden sm:inline" : ""}>
-                                            Open Full
-                                        </span>
-                                    </span>
                                 </div>
 
-                                <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] px-2.5 py-2 sm:px-3.5">
-                                    <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)] sm:text-[13.5px]">
-                                        {cam.name}
-                                    </span>
-                                    <span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
-                                        {activeEv ? activeEv.label : "Tap for full view"}
-                                    </span>
-                                </div>
+                                {/* Top-Right Hover-Revealed Open Full Pill (never obscured by bottom glass dock) */}
+                                <span className="sentinel-glass-bar pointer-events-none absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-semibold text-[var(--text-primary)] opacity-85 transition group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)] group-hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
+                                    <Play className="h-2.5 w-2.5 fill-current" />
+                                    <span>Open</span>
+                                </span>
                             </button>
                         );
                     })}
                 </div>
             </div>
 
-            {/* Unified Multi-Camera Timeline Dock */}
-            <div className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/96 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl sm:px-5">
-                <div className="mx-auto max-w-5xl space-y-2">
-                    {/* Row 1: Filter Chips + Detections Strip Toggle */}
-                    <div className="flex items-center justify-between gap-2">
-                        <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5 text-[11px]">
-                            {(
-                                [
-                                    { id: "all", label: "All" },
-                                    { id: "person", label: "Person" },
-                                    { id: "vehicle", label: "Vehicle" },
-                                    { id: "package", label: "Package" },
-                                    { id: "animal", label: "Animal" },
-                                    { id: "ring", label: "Ring" },
-                                ] as const
-                            ).map((opt) => (
-                                <button
-                                    key={opt.id}
-                                    type="button"
-                                    onClick={() => setFilter(opt.id)}
-                                    className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1 font-semibold transition ${
-                                        filter === opt.id
-                                            ? "sentinel-nav-pill-active"
-                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {opt.label}
-                                </button>
-                            ))}
-                        </div>
-
-                        <button
-                            type="button"
-                            onClick={() => setEventsStripOpen((v) => !v)}
-                            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-                        >
-                            <span>
-                                {isLoadingTimelines
-                                    ? "Loading…"
-                                    : `${filteredEvents.length} ${filteredEvents.length === 1 ? "event" : "events"}`}
-                            </span>
-                            {eventsStripOpen ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                            ) : (
-                                <ChevronUp className="h-3.5 w-3.5" />
-                            )}
-                        </button>
-                    </div>
-
-                    {/* Optional Compact Unified Cross-Camera Detections Strip */}
-                    {eventsStripOpen && filteredEvents.length > 0 && (
-                        <div className="no-scrollbar -mx-3 flex gap-2 overflow-x-auto px-3 pb-0.5 sm:mx-0 sm:px-0">
+            {/* Compact Floating Frosted Liquid-Glass Timeline Dock */}
+            <div className="pointer-events-none fixed inset-x-2.5 bottom-[max(0.65rem,env(safe-area-inset-bottom,0px))] z-30 flex flex-col items-center gap-2 sm:inset-x-5 sm:bottom-4">
+                {/* Pop-Up Frosted Glass Events Drawer (only when toggled open) */}
+                {eventsStripOpen && filteredEvents.length > 0 && (
+                    <div className="pointer-events-auto w-full max-w-4xl rounded-2xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_68%,transparent)] p-2 shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
+                        <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
                             {filteredEvents.slice(0, 30).map((ev) => {
                                 const isNear =
                                     Math.abs(scrubTs - ev.startMs) <= 8_000 ||
@@ -927,23 +888,23 @@ export function MultiCamSyncModal({
                                         key={`${ev.cameraId}-${ev.id}`}
                                         type="button"
                                         onClick={() => startPlaybackAt(ev.startMs, ev.endMs)}
-                                        className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border px-2 py-1.5 text-left transition active:scale-95 ${
+                                        className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border px-2 py-1 text-left transition active:scale-95 ${
                                             isNear
-                                                ? "border-[var(--accent)] bg-[var(--accent-soft)]/60 ring-1 ring-[var(--accent)]/60"
-                                                : "border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 hover:border-[var(--border-strong)]"
+                                                ? "border-[var(--accent)] bg-[var(--accent-soft)]/70 ring-1 ring-[var(--accent)]/60"
+                                                : "border-white/10 bg-[var(--bg-canvas)]/55 hover:border-white/25"
                                         }`}
                                     >
                                         <span
                                             style={{ backgroundColor: ev.color }}
-                                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[var(--accent-fg)] shadow-sm"
+                                            className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-md text-[var(--accent-fg)] shadow-sm"
                                         >
-                                            <DetectionGlyph kind={ev.kind} className="h-3.5 w-3.5" />
+                                            <DetectionGlyph kind={ev.kind} className="h-3 w-3" />
                                         </span>
                                         <div className="min-w-0 leading-tight">
-                                            <div className="max-w-[115px] truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                            <div className="max-w-[110px] truncate text-[11px] font-semibold text-[var(--text-primary)]">
                                                 {ev.cameraName}
                                             </div>
-                                            <div className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                            <div className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                                                 {ev.label} · {formatShortClock(ev.startMs)}
                                             </div>
                                         </div>
@@ -951,10 +912,17 @@ export function MultiCamSyncModal({
                                 );
                             })}
                         </div>
-                    )}
+                    </div>
+                )}
 
-                    {/* Row 2: Interactive Scrubber Rail with Hoverable/Clickable Event Ticks */}
-                    <div className="space-y-1">
+                {/* Main Compact 2-Row Liquid-Glass Control Pill */}
+                <div className="pointer-events-auto w-full max-w-4xl space-y-1.5 rounded-2xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_64%,transparent)] px-3 py-2 shadow-[0_14px_42px_rgba(0,0,0,0.48)] backdrop-blur-2xl sm:px-3.5">
+                    {/* Row 1: Slim Scrubber Rail with Inline Start / Now Labels */}
+                    <div className="flex items-center gap-2">
+                        <span className="hidden shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)] sm:inline">
+                            {formatShortClock(windowStart)}
+                        </span>
+
                         <div
                             role="slider"
                             tabIndex={0}
@@ -967,11 +935,10 @@ export function MultiCamSyncModal({
                             onPointerUp={handleTrackPointerUp}
                             onPointerCancel={handleTrackPointerUp}
                             onMouseLeave={() => setHoveredTick(null)}
-                            className="relative flex h-11 cursor-ew-resize touch-none items-center rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] px-2.5"
+                            className="relative flex h-8 flex-1 cursor-ew-resize touch-none items-center rounded-xl border border-white/10 bg-black/30 px-2"
                         >
-                            {/* Inner coordinate rail: ticks, hover card, and playhead share the exact 0–100% geometry */}
+                            {/* Inner coordinate rail */}
                             <div ref={trackRef} className="relative flex h-full w-full items-center">
-                                {/* Floating event preview card on tick hover */}
                                 {!isScrubbing && hoveredTick && (
                                     <TimelineEventHoverCard
                                         key={`${hoveredTick.event.cameraId}-${hoveredTick.event.id}`}
@@ -982,19 +949,18 @@ export function MultiCamSyncModal({
                                     />
                                 )}
 
-                                {/* Floating time tooltip while dragging */}
                                 {isScrubbing && (
                                     <div
                                         style={{
                                             left: `${Math.min(86, Math.max(14, scrubRatio * 100))}%`,
                                         }}
-                                        className="sentinel-glass-bar pointer-events-none absolute -top-9 z-30 -translate-x-1/2 rounded-full px-2.5 py-1 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)] shadow-md"
+                                        className="sentinel-glass-bar pointer-events-none absolute -top-9 z-30 -translate-x-1/2 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--text-primary)] shadow-md"
                                     >
                                         {formatSyncClock(scrubTs)}
                                     </div>
                                 )}
 
-                                <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/12">
                                     {playbackWindow && (
                                         <span
                                             style={{
@@ -1007,7 +973,7 @@ export function MultiCamSyncModal({
                                                         100,
                                                 )}%`,
                                             }}
-                                            className="pointer-events-none absolute top-0 bottom-0 rounded-full bg-[var(--accent)]/25"
+                                            className="pointer-events-none absolute top-0 bottom-0 rounded-full bg-[var(--accent)]/35"
                                         />
                                     )}
                                 </div>
@@ -1030,10 +996,9 @@ export function MultiCamSyncModal({
                                             style={{
                                                 left: `${leftPct}%`,
                                                 width: `${widthPct}%`,
-                                                minWidth: "12px",
+                                                minWidth: "10px",
                                             }}
                                             onPointerDown={(e) => {
-                                                // Prevent rail pointer capture from turning a tick click into a scrub
                                                 e.stopPropagation();
                                             }}
                                             onMouseEnter={() => {
@@ -1053,14 +1018,14 @@ export function MultiCamSyncModal({
                                                 e.stopPropagation();
                                                 startPlaybackAt(ev.startMs, ev.endMs);
                                             }}
-                                            className="group/tick absolute top-1/2 z-10 flex h-8 -translate-y-1/2 -translate-x-1 cursor-pointer items-center px-1 focus:outline-none"
+                                            className="group/tick absolute top-1/2 z-10 flex h-7 -translate-y-1/2 -translate-x-1 cursor-pointer items-center px-1 focus:outline-none"
                                         >
                                             <span
                                                 style={{ backgroundColor: ev.color }}
                                                 className={`block w-full min-w-[4px] rounded-full transition-all duration-150 ${
                                                     isHovered
-                                                        ? "h-4.5 scale-y-110 ring-2 ring-white/80 shadow-md"
-                                                        : "h-2.5 opacity-95 group-hover/tick:h-4"
+                                                        ? "h-4 scale-y-110 ring-2 ring-white/80 shadow-md"
+                                                        : "h-2 opacity-95 group-hover/tick:h-3.5"
                                                 }`}
                                             />
                                         </button>
@@ -1069,127 +1034,171 @@ export function MultiCamSyncModal({
 
                                 {/* Playhead needle */}
                                 <div
-                                    style={{ left: `calc(${scrubRatio * 100}% - 10px)` }}
-                                    className="pointer-events-none absolute top-1/2 z-20 flex h-9 w-5 -translate-y-1/2 items-center justify-center"
+                                    style={{ left: `calc(${scrubRatio * 100}% - 8px)` }}
+                                    className="pointer-events-none absolute top-1/2 z-20 flex h-7 w-4 -translate-y-1/2 items-center justify-center"
                                 >
-                                    <span className="h-8 w-1.5 rounded-full bg-[var(--accent)] shadow-[0_0_10px_var(--accent)]" />
+                                    <span className="h-6 w-1 rounded-full bg-[var(--accent)] shadow-[0_0_10px_var(--accent)]" />
                                 </div>
                             </div>
                         </div>
-
-                        {/* Clean non-wrapping rail labels */}
-                        <div className="flex items-center justify-between px-0.5 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
-                            <span>{formatShortClock(windowStart)}</span>
-                            <span className="text-[var(--text-secondary)]">
-                                {formatSyncClock(scrubTs)} · Hover ticks to preview, click to play
-                            </span>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setPlaying(false);
-                                    const freshNow = Date.now();
-                                    setAnchorNow(freshNow);
-                                    commitTimestamp(freshNow - 2_000, false);
-                                }}
-                                className="cursor-pointer font-semibold text-[var(--text-muted)] transition hover:text-[var(--accent)]"
-                            >
-                                Now
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* Row 3: Single-Line Transport Controls */}
-                    <div className="flex items-center justify-between gap-1.5 pt-0.5 sm:justify-center sm:gap-2">
-                        <button
-                            type="button"
-                            onClick={() => jumpToEvent(-1)}
-                            disabled={filteredEvents.length === 0}
-                            title="Previous event ([)"
-                            aria-label="Previous event"
-                            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35 sm:w-auto sm:gap-1 sm:px-3"
-                        >
-                            <ChevronLeft className="h-4 w-4" />
-                            <span className="hidden text-[11.5px] font-semibold sm:inline">Prev Event</span>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => jumpBy(-30_000)}
-                            title="Back 30 seconds"
-                            aria-label="Back 30 seconds"
-                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 font-mono text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
-                        >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            <span>30s</span>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={togglePlay}
-                            aria-label={
-                                playing ? "Pause synchronized playback" : "Play synchronized timeline"
-                            }
-                            className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--accent)] px-5 text-[13px] font-semibold text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95"
-                        >
-                            {playing ? (
-                                <>
-                                    <Pause className="h-4 w-4 fill-current" />
-                                    <span>Pause</span>
-                                </>
-                            ) : (
-                                <>
-                                    <Play className="h-4 w-4 fill-current" />
-                                    <span>Play</span>
-                                </>
-                            )}
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => jumpBy(30_000)}
-                            title="Forward 30 seconds"
-                            aria-label="Forward 30 seconds"
-                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 font-mono text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
-                        >
-                            <span>30s</span>
-                            <RotateCw className="h-3.5 w-3.5" />
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => jumpToEvent(1)}
-                            disabled={filteredEvents.length === 0}
-                            title="Next event (])"
-                            aria-label="Next event"
-                            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35 sm:w-auto sm:gap-1 sm:px-3"
-                        >
-                            <span className="hidden text-[11.5px] font-semibold sm:inline">Next Event</span>
-                            <ChevronRight className="h-4 w-4" />
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={cycleSpeed}
-                            title="Playback speed (1× / 2× / 4× / 8×)"
-                            aria-label={`Change playback speed, currently ${stepSpeed}x`}
-                            className="inline-flex h-9 min-w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 font-mono text-[11.5px] font-semibold text-[var(--accent)] transition hover:border-[var(--accent)]/60 active:scale-95"
-                        >
-                            {stepSpeed}×
-                        </button>
 
                         <button
                             type="button"
                             onClick={() => {
                                 setPlaying(false);
-                                setBookmarkOpen(true);
+                                const freshNow = Date.now();
+                                setAnchorNow(freshNow);
+                                commitTimestamp(freshNow - 2_000, false);
                             }}
-                            title="Bookmark this timeline moment with a tag & note"
-                            aria-label="Bookmark moment"
-                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-3 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95"
+                            className="shrink-0 cursor-pointer font-mono text-[10.5px] font-semibold text-[var(--text-muted)] transition hover:text-[var(--accent)]"
                         >
-                            <Bookmark className="h-3.5 w-3.5" />
-                            <span className="hidden sm:inline">Bookmark</span>
+                            Now
                         </button>
+                    </div>
+
+                    {/* Row 2: Compact Unified Filters + Transport + Events Drawer Toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        {/* Left: Sleek Filter Pills */}
+                        <div className="no-scrollbar flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-white/10 bg-black/25 p-0.5 text-[10.5px]">
+                            {(
+                                [
+                                    { id: "all", label: "All" },
+                                    { id: "person", label: "Person" },
+                                    { id: "vehicle", label: "Vehicle" },
+                                    { id: "package", label: "Pkg" },
+                                    { id: "animal", label: "Animal" },
+                                    { id: "ring", label: "Ring" },
+                                ] as const
+                            ).map((opt) => (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setFilter(opt.id)}
+                                    className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 font-semibold transition ${
+                                        filter === opt.id
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Center: Tight Transport Cluster */}
+                        <div className="flex items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={() => jumpToEvent(-1)}
+                                disabled={filteredEvents.length === 0}
+                                title="Previous event ([)"
+                                aria-label="Previous event"
+                                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                            >
+                                <ChevronLeft className="h-3.5 w-3.5" />
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => jumpBy(-30_000)}
+                                title="Back 30 seconds"
+                                aria-label="Back 30 seconds"
+                                className="inline-flex h-7.5 cursor-pointer items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>30</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={togglePlay}
+                                aria-label={
+                                    playing ? "Pause synchronized playback" : "Play synchronized timeline"
+                                }
+                                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--accent)] px-4 text-[12px] font-semibold text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95"
+                            >
+                                {playing ? (
+                                    <>
+                                        <Pause className="h-3.5 w-3.5 fill-current" />
+                                        <span>Pause</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Play className="h-3.5 w-3.5 fill-current" />
+                                        <span>Play</span>
+                                    </>
+                                )}
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => jumpBy(30_000)}
+                                title="Forward 30 seconds"
+                                aria-label="Forward 30 seconds"
+                                className="inline-flex h-7.5 cursor-pointer items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <span>30</span>
+                                <RotateCw className="h-3 w-3" />
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => jumpToEvent(1)}
+                                disabled={filteredEvents.length === 0}
+                                title="Next event (])"
+                                aria-label="Next event"
+                                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-white/25 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                            >
+                                <ChevronRight className="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+
+                        {/* Right: Speed · Bookmark · Expandable Events Drawer */}
+                        <div className="flex items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={cycleSpeed}
+                                title="Playback speed (1× / 2× / 4× / 8×)"
+                                aria-label={`Change playback speed, currently ${stepSpeed}x`}
+                                className="inline-flex h-7.5 min-w-[34px] cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-[var(--accent)] transition hover:border-[var(--accent)]/60 active:scale-95"
+                            >
+                                {stepSpeed}×
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setPlaying(false);
+                                    setBookmarkOpen(true);
+                                }}
+                                title="Bookmark this timeline moment"
+                                aria-label="Bookmark moment"
+                                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95"
+                            >
+                                <Bookmark className="h-3.5 w-3.5" />
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setEventsStripOpen((v) => !v)}
+                                className={`inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-semibold transition active:scale-95 ${
+                                    eventsStripOpen
+                                        ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-white/10 bg-white/5 text-[var(--text-secondary)] hover:border-white/25 hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <span>
+                                    {isLoadingTimelines
+                                        ? "…"
+                                        : `${filteredEvents.length} ${filteredEvents.length === 1 ? "event" : "events"}`}
+                                </span>
+                                {eventsStripOpen ? (
+                                    <ChevronDown className="h-3 w-3" />
+                                ) : (
+                                    <ChevronUp className="h-3 w-3" />
+                                )}
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>

@@ -1092,11 +1092,11 @@ export function AppShell({
                 {weatherOpen && (
                     <WeatherPillPopover
                         onClose={() => setWeatherOpen(false)}
-                        centeredDesktop={!showTopNavBar && headerStyle !== "minimal"}
+                        rightRailDesktop={!showTopNavBar && headerStyle !== "minimal"}
                     />
                 )}
 
-                {/* Shared Theme Switcher Popover (anchored under centered pill on desktop, top-right on mobile/topbar) */}
+                {/* Shared Theme Switcher Popover (anchored beside right-gutter rail on desktop, top-right on mobile/topbar) */}
                 {themeMenuOpen && (
                     <>
                         <div
@@ -1107,7 +1107,7 @@ export function AppShell({
                         <div
                             className={`sentinel-modal-in sentinel-elevated-panel fixed top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] right-4 z-[86] w-[min(304px,calc(100vw-24px))] overflow-hidden rounded-2xl p-2 ${
                                 !showTopNavBar && headerStyle !== "minimal"
-                                    ? "md:absolute md:top-[4.25rem] md:right-auto md:left-1/2 md:-translate-x-1/2"
+                                    ? "md:top-4 md:right-[4.5rem]"
                                     : "md:right-8"
                             }`}
                         >
@@ -1239,140 +1239,159 @@ export function AppShell({
 
                 <main
                     data-skin-slot="main"
-                    className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 pt-3 pb-28 sm:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] lg:px-8 ${
-                        showDesktopDock ? "md:pb-24" : "md:pb-8"
-                    }`}
+                    className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 pt-3 pb-28 sm:px-6 md:pt-4 ${
+                        !showTopNavBar && headerStyle !== "minimal"
+                            ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
+                            : "lg:px-8"
+                    } ${showDesktopDock ? "md:pb-24" : "md:pb-8"}`}
                 >
-                    {/* Truly Floating Glass Command Pill (centered Dynamic Island style in main content area) */}
-                    {!showTopNavBar && headerStyle !== "minimal" && (
-                        <div className="pointer-events-none sticky top-0 z-30 mb-3.5 hidden justify-center md:flex">
-                            <div className="sentinel-glass-bar pointer-events-auto relative flex items-center gap-1.5 rounded-full py-1.5 pr-2 pl-4">
-                                <div
-                                    title={`Live sync: ${wsStatus.state}${wsStatus.lastPongMs !== null ? ` (${wsStatus.lastPongMs}ms)` : ""}`}
-                                    className="flex items-center gap-2 pr-1 text-[13px] font-medium text-[var(--text-primary)]"
-                                >
-                                    <StatusDot tone={wsTone} />
-                                    <span className="font-mono tabular-nums">{clockText}</span>
-                                </div>
-
-                                <span className="h-4 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
-
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setThemeMenuOpen(false);
-                                        setWeatherOpen((o) => !o);
-                                    }}
-                                    title={
-                                        weatherConfigured
-                                            ? `Weather in ${weatherLoc.label} — click for forecast or change location`
-                                            : "Click to set your home city for weather & sunrise/sunset"
-                                    }
-                                    aria-label="Local weather and forecast"
-                                    className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-colors ${
-                                        weatherOpen
-                                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                            : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                                    }`}
-                                >
-                                    <WeatherIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span className="font-mono tabular-nums">
-                                        {weatherConfigured && weatherData
-                                            ? `${weatherData.current.temperature}°`
-                                            : "Set city"}
-                                    </span>
-                                </button>
-
-                                <span className="h-4 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
-
-                                <button
-                                    type="button"
-                                    onClick={() => setPaletteOpen(true)}
-                                    aria-label="Search Sentinel"
-                                    title="Search (⌘K)"
-                                    className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                    <Search className="h-3.5 w-3.5 shrink-0" />
-                                    <KbdChord
-                                        keys={formatShortcutParts(
-                                            resolveShortcutKey("command_palette.open", overrides),
-                                        )}
-                                        size="xs"
-                                        className="hidden lg:inline-flex"
-                                    />
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => setGuestWifiOpen(true)}
-                                    title="Guest Wi-Fi QR Pass"
-                                    aria-label="Guest Wi-Fi QR Pass"
-                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                                >
-                                    <QrCode className="h-3.5 w-3.5" />
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setWeatherOpen(false);
-                                        setThemeMenuOpen((o) => !o);
-                                    }}
-                                    title={`Theme: ${activeTheme.name}`}
-                                    aria-label="Switch theme"
-                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--accent)] transition-colors hover:bg-[var(--bg-hover)]"
-                                >
-                                    <Palette className="h-3.5 w-3.5" />
-                                </button>
-
-                                {!pwa.isStandalone && (
-                                    <button
-                                        type="button"
-                                        onClick={() => void handleInstallApp()}
-                                        title="Install Sentinel App"
-                                        aria-label="Install Sentinel App"
-                                        className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
-                                    >
-                                        <Download className="h-3.5 w-3.5" />
-                                        <span className="hidden lg:inline">Install</span>
-                                    </button>
-                                )}
-
-                                <button
-                                    type="button"
-                                    onClick={handleToggleKiosk}
-                                    title={kioskMode ? "Exit Wall Mode" : "Wall Mode"}
-                                    aria-label={kioskMode ? "Exit Wall Mode" : "Enter Wall Mode"}
-                                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors ${
-                                        kioskMode
-                                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {kioskMode ? (
-                                        <Minimize2 className="h-3.5 w-3.5" />
-                                    ) : (
-                                        <Maximize2 className="h-3.5 w-3.5" />
-                                    )}
-                                </button>
-
-                                {!kioskMode && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setShortcutsOpen(true)}
-                                        title="Keyboard Shortcuts (?)"
-                                        aria-label="Keyboard shortcuts"
-                                        className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] xl:flex"
-                                    >
-                                        <Keyboard className="h-3.5 w-3.5" />
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    )}
-
                     <div data-skin-slot="main-inner">{children}</div>
                 </main>
+
+                {/* Floating Right-Gutter Liquid-Glass Command Rail (zero top vertical space lost!) */}
+                {!showTopNavBar && headerStyle !== "minimal" && (
+                    <div className="pointer-events-none fixed top-4 right-3 z-30 hidden md:flex">
+                        <div className="sentinel-glass-bar pointer-events-auto flex w-[50px] flex-col items-center gap-1 rounded-2xl px-1.5 py-2.5 shadow-[var(--shadow-md)]">
+                            {/* Live Status + Compact Stacked Clock */}
+                            <div
+                                title={`Live sync: ${wsStatus.state}${wsStatus.lastPongMs !== null ? ` (${wsStatus.lastPongMs}ms)` : ""}`}
+                                className="flex flex-col items-center gap-0.5 py-0.5 text-center"
+                            >
+                                <StatusDot tone={wsTone} />
+                                <span className="mt-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums text-[var(--text-primary)]">
+                                    {clockText.split(" ")[0]}
+                                </span>
+                                {clockText.includes(" ") && (
+                                    <span className="font-mono text-[9px] font-semibold leading-none tracking-wider text-[var(--text-muted)]">
+                                        {clockText.split(" ")[1]}
+                                    </span>
+                                )}
+                            </div>
+
+                            <span
+                                className="my-0.5 h-px w-5 bg-[var(--border-subtle)]/80"
+                                aria-hidden="true"
+                            />
+
+                            {/* Local Weather */}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setThemeMenuOpen(false);
+                                    setWeatherOpen((o) => !o);
+                                }}
+                                title={
+                                    weatherConfigured
+                                        ? `Weather in ${weatherLoc.label} — click for forecast or change location`
+                                        : "Click to set your home city for weather & sunrise/sunset"
+                                }
+                                aria-label="Local weather and forecast"
+                                className={`flex w-full cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 transition-colors ${
+                                    weatherOpen
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                }`}
+                            >
+                                <WeatherIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span className="font-mono text-[10.5px] font-semibold leading-none tabular-nums">
+                                    {weatherConfigured && weatherData
+                                        ? `${weatherData.current.temperature}°`
+                                        : "City"}
+                                </span>
+                            </button>
+
+                            <span
+                                className="my-0.5 h-px w-5 bg-[var(--border-subtle)]/80"
+                                aria-hidden="true"
+                            />
+
+                            {/* Search (⌘K) */}
+                            <button
+                                type="button"
+                                onClick={() => setPaletteOpen(true)}
+                                aria-label="Search Sentinel"
+                                title="Search (⌘K)"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <Search className="h-3.5 w-3.5" />
+                            </button>
+
+                            {/* Guest Wi-Fi QR */}
+                            <button
+                                type="button"
+                                onClick={() => setGuestWifiOpen(true)}
+                                title="Guest Wi-Fi QR Pass"
+                                aria-label="Guest Wi-Fi QR Pass"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                            >
+                                <QrCode className="h-3.5 w-3.5" />
+                            </button>
+
+                            {/* Theme / Skin Switcher */}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setWeatherOpen(false);
+                                    setThemeMenuOpen((o) => !o);
+                                }}
+                                title={`Theme: ${activeTheme.name}`}
+                                aria-label="Switch theme"
+                                className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                                    themeMenuOpen
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                                }`}
+                            >
+                                <Palette className="h-3.5 w-3.5" />
+                            </button>
+
+                            {/* Install PWA */}
+                            {!pwa.isStandalone && (
+                                <button
+                                    type="button"
+                                    onClick={() => void handleInstallApp()}
+                                    title="Install Sentinel App"
+                                    aria-label="Install Sentinel App"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                >
+                                    <Download className="h-3.5 w-3.5" />
+                                </button>
+                            )}
+
+                            {/* Wall Mode */}
+                            <button
+                                type="button"
+                                onClick={handleToggleKiosk}
+                                title={kioskMode ? "Exit Wall Mode" : "Wall Mode"}
+                                aria-label={kioskMode ? "Exit Wall Mode" : "Enter Wall Mode"}
+                                className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                                    kioskMode
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {kioskMode ? (
+                                    <Minimize2 className="h-3.5 w-3.5" />
+                                ) : (
+                                    <Maximize2 className="h-3.5 w-3.5" />
+                                )}
+                            </button>
+
+                            {/* Keyboard Shortcuts */}
+                            {!kioskMode && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShortcutsOpen(true)}
+                                    title="Keyboard Shortcuts (?)"
+                                    aria-label="Keyboard shortcuts"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                    <Keyboard className="h-3.5 w-3.5" />
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                )}
 
                 {/* Desktop Floating Bottom Dock (for `dock-bottom` & Winamp `compact-strip` skins) */}
                 {showDesktopDock && !kioskMode && (

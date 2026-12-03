@@ -19,10 +19,10 @@ function formatShortDay(isoDate: string, idx: number): string {
 
 export function WeatherPillPopover({
     onClose,
-    centeredDesktop = false,
+    rightRailDesktop = false,
 }: {
     onClose: () => void;
-    centeredDesktop?: boolean;
+    rightRailDesktop?: boolean;
 }) {
     const queryClient = useQueryClient();
     const { location, configured, data, isLoading } = useLocalWeather();
@@ -88,9 +88,7 @@ export function WeatherPillPopover({
             <div className="fixed inset-0 z-[84]" onClick={onClose} aria-hidden="true" />
             <div
                 className={`sentinel-modal-in sentinel-elevated-panel fixed top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] right-4 z-[86] w-[min(328px,calc(100vw-24px))] overflow-hidden rounded-2xl p-4 ${
-                    centeredDesktop
-                        ? "md:absolute md:top-[4.25rem] md:right-auto md:left-1/2 md:-translate-x-1/2"
-                        : "md:right-8"
+                    rightRailDesktop ? "md:top-4 md:right-[4.5rem]" : "md:right-8"
                 }`}
             >
                 <div className="flex items-center justify-between gap-2">
