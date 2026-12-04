@@ -241,6 +241,8 @@ struct DayObsAggRow {
     peak_poe_watts: Option<f64>,
     #[diesel(sql_type = BigInt)]
     peak_clients: i64,
+    #[diesel(sql_type = BigInt)]
+    network_obs_count: i64,
 }
 
 #[derive(QueryableByName)]
@@ -677,7 +679,8 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
                 AVG(CASE WHEN metric = 'humidity_pct' THEN CAST(value_json AS REAL) END) AS avg_humidity_pct,
                 AVG(CASE WHEN metric IN ('poe_watts', 'power_watts') AND CAST(value_json AS REAL) > 0 THEN CAST(value_json AS REAL) END) AS avg_poe_watts,
                 MAX(CASE WHEN metric IN ('poe_watts', 'power_watts') THEN CAST(value_json AS REAL) END) AS peak_poe_watts,
-                COALESCE(MAX(CASE WHEN metric = 'connected_clients' THEN CAST(value_json AS INTEGER) END), 0) AS peak_clients
+                COALESCE(MAX(CASE WHEN metric = 'connected_clients' THEN CAST(value_json AS INTEGER) END), 0) AS peak_clients,
+                SUM(CASE WHEN metric IN ('connected_clients', 'poe_watts', 'power_watts') THEN 1 ELSE 0 END) AS network_obs_count
              FROM house_observations
              WHERE observed_at >= ?
              GROUP BY substr(observed_at, 1, 10)",
@@ -694,7 +697,8 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
                 AVG(CASE WHEN metric = 'humidity_pct' THEN CAST(value_json AS REAL) END) AS avg_humidity_pct,
                 AVG(CASE WHEN metric IN ('poe_watts', 'power_watts') AND CAST(value_json AS REAL) > 0 THEN CAST(value_json AS REAL) END) AS avg_poe_watts,
                 MAX(CASE WHEN metric IN ('poe_watts', 'power_watts') THEN CAST(value_json AS REAL) END) AS peak_poe_watts,
-                COALESCE(MAX(CASE WHEN metric = 'connected_clients' THEN CAST(value_json AS INTEGER) END), 0) AS peak_clients
+                COALESCE(MAX(CASE WHEN metric = 'connected_clients' THEN CAST(value_json AS INTEGER) END), 0) AS peak_clients,
+                SUM(CASE WHEN metric IN ('connected_clients', 'poe_watts', 'power_watts') THEN 1 ELSE 0 END) AS network_obs_count
              FROM house_observations
              GROUP BY substr(observed_at, 1, 10)",
         )
@@ -799,6 +803,35 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
         entry.avg_poe_watts = r.avg_poe_watts.map(round1);
         entry.peak_poe_watts = r.peak_poe_watts.map(round1);
         entry.peak_clients = r.peak_clients;
+        // Since network.telemetry_updated is ephemeral, count compact network observations
+        // so network activity stats remain rich without storing 300+ MB of raw JSON blobs.
+        if r.network_obs_count > entry.network_events {
+            let delta = r.network_obs_count - entry.network_events;
+            entry.network_events = r.network_obs_count;
+            entry.total_events += delta;
+        }
+    }
+
+    // Preserve historical rollup counts on days whose legacy raw rows have already been pruned.
+    let existing_rollups: HashMap<String, (i64, i64)> = stats_daily_rollups::table
+        .select((
+            stats_daily_rollups::day,
+            stats_daily_rollups::total_events,
+            stats_daily_rollups::network_events,
+        ))
+        .load::<(String, i64, i64)>(conn)?
+        .into_iter()
+        .map(|(d, tot, net)| (d, (tot, net)))
+        .collect();
+    for (day, entry) in &mut by_day {
+        if let Some(&(prev_tot, prev_net)) = existing_rollups.get(day) {
+            if prev_net > entry.network_events {
+                entry.network_events = prev_net;
+            }
+            if prev_tot > entry.total_events {
+                entry.total_events = prev_tot;
+            }
+        }
     }
 
     let mut hourly_map: HashMap<String, [i64; 24]> = HashMap::new();

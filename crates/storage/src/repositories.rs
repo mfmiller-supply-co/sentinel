@@ -2977,9 +2977,17 @@ impl Store {
     ) -> StorageResult<(usize, usize)> {
         let event_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(event_days.max(1)));
         let audit_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(audit_days.max(1)));
+        let noisy_telemetry_cutoff = fmt_dt(Utc::now() - chrono::Duration::hours(1));
+        let obs_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(90));
         self.db
             .run(move |conn| {
-                let deleted_events = diesel::delete(
+                let deleted_noisy = diesel::delete(
+                    domain_events::table
+                        .filter(domain_events::event_type.eq("network.telemetry_updated"))
+                        .filter(domain_events::timestamp.lt(&noisy_telemetry_cutoff)),
+                )
+                .execute(conn)?;
+                let deleted_old_events = diesel::delete(
                     domain_events::table.filter(domain_events::timestamp.lt(&event_cutoff)),
                 )
                 .execute(conn)?;
@@ -2987,7 +2995,14 @@ impl Store {
                     audit_records::table.filter(audit_records::created_at.lt(&audit_cutoff)),
                 )
                 .execute(conn)?;
-                Ok((deleted_events, deleted_audits))
+                let _ = diesel::delete(
+                    crate::schema::house_observations::table
+                        .filter(crate::schema::house_observations::observed_at.lt(&obs_cutoff)),
+                )
+                .execute(conn);
+                let _ =
+                    diesel::connection::SimpleConnection::batch_execute(conn, "PRAGMA optimize;");
+                Ok((deleted_noisy + deleted_old_events, deleted_audits))
             })
             .await
     }

@@ -307,10 +307,17 @@ impl RuntimeSupervisor {
                 .await;
             let mut interval = tokio::time::interval(Duration::from_secs(3600));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Delay initial maintenance pass briefly so boot & camera startup stay lock-free
+            tokio::select! {
+                _ = cancel_prune.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(25)) => {}
+            }
             loop {
                 tokio::select! {
                     _ = cancel_prune.cancelled() => break,
                     _ = interval.tick() => {
+                        // Ensure daily stats rollups capture recent telemetry before pruning raw rows.
+                        let _ = app_prune.store().refresh_stats_rollups(false).await;
                         match app_prune.store().prune_retention(ev_days, aud_days).await {
                             Ok((e, a)) if e > 0 || a > 0 => {
                                 tracing::info!(deleted_events = e, deleted_audits = a, "Pruned expired records");
@@ -504,11 +511,16 @@ async fn supervise_integration(
                     .find(|r| r.integration_instance_id == instance_id && r.external_id == ext)
                     .cloned()
             });
+            let is_ephemeral_telemetry = ev.event_type == "network.telemetry_updated";
             let mut payload = ev.payload;
             if let Some(ref res) = matched_resource
                 && let Some(patch) = ev.state_patch
             {
-                let prev = res.state.clone();
+                let prev = if is_ephemeral_telemetry {
+                    serde_json::Value::Null
+                } else {
+                    res.state.clone()
+                };
                 if let Ok(updated) = app
                     .store()
                     .update_resource_state(res.id, patch.clone(), ev.health)
@@ -524,20 +536,26 @@ async fn supervise_integration(
                         .notify_resource_event(res.id, &ev.event_type, &updated.state)
                         .await;
                 }
-                payload = json!({
-                    "raw": payload,
-                    "state_patch": patch,
-                    "previous_state": prev,
-                });
+                if !is_ephemeral_telemetry {
+                    payload = json!({
+                        "raw": payload,
+                        "state_patch": patch,
+                        "previous_state": prev,
+                    });
+                }
             }
-            app.events()
-                .publish(DomainEvent::new(
-                    ev.event_type,
-                    provider_source.clone(),
-                    matched_resource.map(|r| r.id),
-                    payload,
-                ))
-                .await;
+            let domain_ev = DomainEvent::new(
+                ev.event_type,
+                provider_source.clone(),
+                matched_resource.map(|r| r.id),
+                payload,
+            );
+            let domain_ev = if is_ephemeral_telemetry {
+                domain_ev.ephemeral()
+            } else {
+                domain_ev
+            };
+            app.events().publish(domain_ev).await;
         }
 
         sub_cancel.cancel();
