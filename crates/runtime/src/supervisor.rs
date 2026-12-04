@@ -188,8 +188,10 @@ impl RuntimeSupervisor {
                 )
                 .await;
             let sys_actor = ActorContext::system("snapshot-warmer");
-            let mut interval = tokio::time::interval(Duration::from_secs(6));
+            let mut interval = tokio::time::interval(Duration::from_secs(8));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Limit concurrency to 2 so UniFi Protect isn't hammered by 7 simultaneous force=true captures.
+            let sem = Arc::new(tokio::sync::Semaphore::new(2));
             // Brief startup delay so integrations finish initial discovery
             tokio::select! {
                 _ = cancel_warm.cancelled() => return,
@@ -215,7 +217,12 @@ impl RuntimeSupervisor {
                                         .is_some_and(|m| m.to_ascii_lowercase().contains("doorbell pro"));
                                 let app_c = app_warm.clone();
                                 let actor_c = sys_actor.clone();
+                                let sem_c = sem.clone();
                                 set.spawn(async move {
+                                    let _permit = match sem_c.acquire_owned().await {
+                                        Ok(p) => p,
+                                        Err(_) => return,
+                                    };
                                     let _ = app_c.fetch_resource_snapshot(&actor_c, r.id).await;
                                     if has_pkg {
                                         let _ = app_c

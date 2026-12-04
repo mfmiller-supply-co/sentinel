@@ -189,13 +189,16 @@ struct CachedClip {
     fetched_at: Instant,
 }
 
+type SnapshotKey = (IntegrationInstanceId, String);
+
 #[derive(Default)]
 struct ProtectSessionPool {
     login_lock: Mutex<()>,
     clients: RwLock<HashMap<IntegrationInstanceId, CachedClient>>,
-    snapshots: RwLock<HashMap<(IntegrationInstanceId, String), CachedSnapshot>>,
-    snapshot_inflight: Mutex<HashSet<(IntegrationInstanceId, String)>>,
-    rtsp_urls: RwLock<HashMap<(IntegrationInstanceId, String), String>>,
+    snapshots: RwLock<HashMap<SnapshotKey, CachedSnapshot>>,
+    snapshot_inflight: Mutex<HashSet<SnapshotKey>>,
+    snapshot_locks: Mutex<HashMap<SnapshotKey, Arc<Mutex<()>>>>,
+    rtsp_urls: RwLock<HashMap<SnapshotKey, String>>,
     clips: RwLock<HashMap<(IntegrationInstanceId, String, i64, i64), CachedClip>>,
 }
 
@@ -1157,15 +1160,17 @@ impl IntegrationProvider for UniFiProtectProvider {
         let cache_key = (instance_id, raw_id.to_string());
 
         // Stale-while-revalidate RAM cache:
-        // - < 3s old: serve immediately from RAM (< 1ms)
-        // - 3s..30s old: serve immediately from RAM (< 1ms) AND refresh in background (single-flight)
-        // - > 30s old: fetch fresh live frame synchronously so stale motion frames are never flashed
+        // - < 4s old: serve immediately from RAM (< 1ms)
+        // - 4s..60s old: serve immediately from RAM (< 1ms) AND refresh in background (single-flight)
+        // - > 60s old: single-flight synchronous refresh with stale-if-error fallback (up to 15 min)
+        //   so transient Protect hiccups never cause 502 broken image errors on camera tiles.
+        let mut stale_fallback: Option<Vec<u8>> = None;
         if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key) {
             let age = cached.fetched_at.elapsed();
-            if age < Duration::from_secs(3) {
+            if age < Duration::from_secs(4) {
                 return Ok(cached.bytes.clone());
             }
-            if age < Duration::from_secs(30) {
+            if age < Duration::from_secs(60) {
                 let bytes = cached.bytes.clone();
                 let should_spawn = {
                     let mut inflight = self.pool.snapshot_inflight.lock().await;
@@ -1206,27 +1211,62 @@ impl IntegrationProvider for UniFiProtectProvider {
                 }
                 return Ok(bytes);
             }
+            if age < Duration::from_secs(900) {
+                stale_fallback = Some(cached.bytes.clone());
+            }
+        }
+
+        // Single-flight lock so concurrent cold/expired requests never stampede UniFi Protect
+        let key_lock = {
+            let mut locks = self.pool.snapshot_locks.lock().await;
+            locks
+                .entry(cache_key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = key_lock.lock().await;
+
+        // Re-check cache after acquiring single-flight lock (another caller may have just refreshed it!)
+        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key)
+            && cached.fetched_at.elapsed() < Duration::from_secs(15)
+        {
+            return Ok(cached.bytes.clone());
         }
 
         let cfg = Self::parse_config(config)?;
-        let client = self.pool.get_client(instance_id, &cfg).await?;
-        let bytes = match client.fetch_camera_snapshot(raw_id).await {
-            Ok(b) => b,
-            Err(IntegrationError::AuthFailed(_)) => {
-                self.pool.invalidate(instance_id).await;
-                let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                fresh.fetch_camera_snapshot(raw_id).await?
+        let fetch_res = async {
+            let client = self.pool.get_client(instance_id, &cfg).await?;
+            match client.fetch_camera_snapshot(raw_id).await {
+                Ok(b) => Ok(b),
+                Err(IntegrationError::AuthFailed(_)) => {
+                    self.pool.invalidate(instance_id).await;
+                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                    fresh.fetch_camera_snapshot(raw_id).await
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => return Err(e),
-        };
-        self.pool.snapshots.write().await.insert(
-            cache_key,
-            CachedSnapshot {
-                bytes: bytes.clone(),
-                fetched_at: Instant::now(),
-            },
-        );
-        Ok(bytes)
+        }
+        .await;
+
+        match fetch_res {
+            Ok(bytes) => {
+                self.pool.snapshots.write().await.insert(
+                    cache_key,
+                    CachedSnapshot {
+                        bytes: bytes.clone(),
+                        fetched_at: Instant::now(),
+                    },
+                );
+                Ok(bytes)
+            }
+            Err(err) => {
+                if let Some(fallback) = stale_fallback {
+                    tracing::warn!(camera_id = raw_id, error = %err, "Protect snapshot refresh failed; serving stale cached frame");
+                    return Ok(fallback);
+                }
+                Err(err)
+            }
+        }
     }
 
     async fn fetch_package_snapshot(
@@ -1240,12 +1280,13 @@ impl IntegrationProvider for UniFiProtectProvider {
             .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
         let cache_key = (instance_id, format!("pkg:{raw_id}"));
 
+        let mut stale_fallback: Option<Vec<u8>> = None;
         if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key) {
             let age = cached.fetched_at.elapsed();
-            if age < Duration::from_secs(3) {
+            if age < Duration::from_secs(4) {
                 return Ok(cached.bytes.clone());
             }
-            if age < Duration::from_secs(30) {
+            if age < Duration::from_secs(60) {
                 let bytes = cached.bytes.clone();
                 let should_spawn = {
                     let mut inflight = self.pool.snapshot_inflight.lock().await;
@@ -1288,27 +1329,60 @@ impl IntegrationProvider for UniFiProtectProvider {
                 }
                 return Ok(bytes);
             }
+            if age < Duration::from_secs(900) {
+                stale_fallback = Some(cached.bytes.clone());
+            }
+        }
+
+        let key_lock = {
+            let mut locks = self.pool.snapshot_locks.lock().await;
+            locks
+                .entry(cache_key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = key_lock.lock().await;
+
+        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key)
+            && cached.fetched_at.elapsed() < Duration::from_secs(15)
+        {
+            return Ok(cached.bytes.clone());
         }
 
         let cfg = Self::parse_config(config)?;
-        let client = self.pool.get_client(instance_id, &cfg).await?;
-        let bytes = match client.fetch_camera_package_snapshot(raw_id).await {
-            Ok(b) => b,
-            Err(IntegrationError::AuthFailed(_)) => {
-                self.pool.invalidate(instance_id).await;
-                let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                fresh.fetch_camera_package_snapshot(raw_id).await?
+        let fetch_res = async {
+            let client = self.pool.get_client(instance_id, &cfg).await?;
+            match client.fetch_camera_package_snapshot(raw_id).await {
+                Ok(b) => Ok(b),
+                Err(IntegrationError::AuthFailed(_)) => {
+                    self.pool.invalidate(instance_id).await;
+                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                    fresh.fetch_camera_package_snapshot(raw_id).await
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => return Err(e),
-        };
-        self.pool.snapshots.write().await.insert(
-            cache_key,
-            CachedSnapshot {
-                bytes: bytes.clone(),
-                fetched_at: Instant::now(),
-            },
-        );
-        Ok(bytes)
+        }
+        .await;
+
+        match fetch_res {
+            Ok(bytes) => {
+                self.pool.snapshots.write().await.insert(
+                    cache_key,
+                    CachedSnapshot {
+                        bytes: bytes.clone(),
+                        fetched_at: Instant::now(),
+                    },
+                );
+                Ok(bytes)
+            }
+            Err(err) => {
+                if let Some(fallback) = stale_fallback {
+                    tracing::warn!(camera_id = raw_id, error = %err, "Protect package snapshot refresh failed; serving stale cached frame");
+                    return Ok(fallback);
+                }
+                Err(err)
+            }
+        }
     }
 
     async fn provision_stream(

@@ -50,8 +50,8 @@ impl CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for SqliteConnec
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA cache_size = -32000;
-             PRAGMA mmap_size = 134217728;
+             PRAGMA cache_size = -8000;
+             PRAGMA mmap_size = 33554432;
              PRAGMA temp_store = MEMORY;",
             self.busy_timeout_ms
         ))

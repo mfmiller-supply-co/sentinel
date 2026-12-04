@@ -132,8 +132,9 @@ struct CameraChannel {
 
 impl CameraChannel {
     fn new(resource_id: ResourceId, keep_warm: bool) -> Self {
-        // 512 slots covers ~15–20 seconds of headroom at ~30ms ultra-low-latency fragment cadence.
-        let (tx, _) = broadcast::channel(512);
+        // 128 slots covers ~4–5 seconds of burst headroom at ~30–40ms fragment cadence
+        // without pinning hundreds of megabytes of idle video frames in RAM.
+        let (tx, _) = broadcast::channel(128);
         Self {
             resource_id,
             init: RwLock::new(None),
@@ -780,9 +781,21 @@ async fn run_ffmpeg_fmp4_worker(
     };
     let stderr_handle = child.stderr.take().map(|mut err_pipe| {
         tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = err_pipe.read_to_end(&mut buf).await;
-            String::from_utf8_lossy(&buf)
+            // Keep only the last 4 KiB of stderr so long-running persistent ffmpeg
+            // workers can never leak memory if RTSP logs warnings over days/weeks.
+            let mut tail = Vec::with_capacity(4096);
+            let mut tmp = [0u8; 2048];
+            while let Ok(n) = err_pipe.read(&mut tmp).await {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&tmp[..n]);
+                if tail.len() > 8192 {
+                    let drop_n = tail.len() - 4096;
+                    tail.drain(..drop_n);
+                }
+            }
+            String::from_utf8_lossy(&tail)
                 .lines()
                 .rev()
                 .find(|l| !l.trim().is_empty())
@@ -855,13 +868,20 @@ async fn run_ffmpeg_fmp4_worker(
                                 }
                                 Mp4Event::Fragment { data, is_keyframe } => {
                                     let seq = channel.next_seq.fetch_add(1, Ordering::AcqRel) + 1;
-                                    channel.gop.write().await.push(data.clone(), is_keyframe, seq);
-                                    let _ = channel.tx.send(LiveFragment {
-                                        data,
-                                        is_keyframe,
-                                        generation,
-                                        seq,
-                                    });
+                                    let has_viewers = channel.tx.receiver_count() > 0;
+                                    if has_viewers {
+                                        channel.gop.write().await.push(data.clone(), is_keyframe, seq);
+                                        let _ = channel.tx.send(LiveFragment {
+                                            data,
+                                            is_keyframe,
+                                            generation,
+                                            seq,
+                                        });
+                                    } else {
+                                        // Still keep the latest GOP hot in RAM for instant viewer attach,
+                                        // without pinning idle fragments inside the broadcast ring buffer.
+                                        channel.gop.write().await.push(data, is_keyframe, seq);
+                                    }
                                 }
                             }
                         }
@@ -1026,6 +1046,10 @@ impl Mp4StreamSplitter {
                 }
                 _ => {}
             }
+        }
+
+        if self.buf.is_empty() && self.buf.capacity() > 512 * 1024 {
+            self.buf.shrink_to(128 * 1024);
         }
 
         events

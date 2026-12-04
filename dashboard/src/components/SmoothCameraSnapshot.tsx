@@ -38,10 +38,21 @@ export function SmoothCameraSnapshot({
     const [mountTs, setMountTs] = useState(() => Date.now());
     const [latest, setLatest] = useState<{ base: string; src: string } | null>(null);
     const [loadedBase, setLoadedBase] = useState<string | null>(null);
+    const [errorRetries, setErrorRetries] = useState(0);
 
     const initialSrc = cameraSnapshotUrl(cameraId, lens, mountTs);
     const activeSrc = !paused && latest && latest.base === baseUrl ? latest.src : initialSrc;
     const loaded = loadedBase === baseUrl;
+
+    // Auto-retry initial poster load on transient 502/network hiccups even when paused
+    useEffect(() => {
+        if (loaded || errorRetries === 0) return;
+        const delayMs = Math.min(8_000, 1_200 * errorRetries);
+        const timer = window.setTimeout(() => {
+            setMountTs(Date.now());
+        }, delayMs);
+        return () => window.clearTimeout(timer);
+    }, [loaded, errorRetries]);
 
     useEffect(() => {
         const onVisible = () => {
@@ -89,7 +100,15 @@ export function SmoothCameraSnapshot({
                 alt={alt}
                 draggable={false}
                 decoding="async"
-                onLoad={() => setLoadedBase(baseUrl)}
+                onLoad={() => {
+                    setLoadedBase(baseUrl);
+                    setErrorRetries(0);
+                }}
+                onError={() => {
+                    if (!loaded) {
+                        setErrorRetries((n) => n + 1);
+                    }
+                }}
                 className={`pointer-events-none h-full w-full select-none object-cover transition-opacity duration-150 ${
                     loaded ? "opacity-100" : "opacity-0"
                 } ${className}`}
