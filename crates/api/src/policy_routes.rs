@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use sentinel_application::{
-    AccessMatrixSummary, CurrentDeviceTrustStatus, EnrollmentPublicInfo, PolicyDecision,
+    AccessMatrixSummary, ActionApprovalRecord, CurrentDeviceTrustStatus, EnrollmentPublicInfo,
+    FirewallFlowEntry, PolicyDecision,
 };
 use sentinel_core::ActorId;
 use sentinel_storage::{
@@ -183,6 +184,13 @@ pub fn policy_router() -> Router<ApiState> {
         .route("/policies/{id}", put(update_policy).delete(delete_policy))
         .route("/policies/evaluate", post(evaluate_policy))
         .route("/policies/matrix", get(get_access_matrix))
+        .route("/policies/approvals", get(list_action_approvals))
+        .route("/policies/approvals/test", post(send_test_push_approval))
+        .route(
+            "/policies/approvals/{id}/resolve",
+            post(resolve_action_approval),
+        )
+        .route("/policies/flows", get(list_firewall_flows))
         // 1-Tap Device Enrollment
         .route(
             "/enrollments",
@@ -624,4 +632,64 @@ async fn forward_auth_check(
         h.insert(HeaderName::from_static("x-sentinel-reason"), v);
     }
     resp
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveApprovalBody {
+    approve: bool,
+    #[serde(default)]
+    create_block_rule: bool,
+}
+
+async fn list_action_approvals(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<ActionApprovalRecord>>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let list = state
+        .app
+        .list_action_approvals()
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(list))
+}
+
+async fn send_test_push_approval(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<ActionApprovalRecord>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let rec = state
+        .app
+        .send_test_push_approval(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(rec))
+}
+
+async fn resolve_action_approval(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(body): Json<ResolveApprovalBody>,
+) -> Result<Json<ActionApprovalRecord>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let rec = state
+        .app
+        .resolve_action_approval(&actor, &id, body.approve, body.create_block_rule)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(rec))
+}
+
+async fn list_firewall_flows(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<FirewallFlowEntry>>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    Ok(Json(state.app.list_firewall_flows()))
 }

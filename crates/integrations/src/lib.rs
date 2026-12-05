@@ -9,8 +9,9 @@ pub use contract::{
 pub use mock::MockHouseholdProvider;
 pub use providers::{
     BlueairProvider, BoschHomeConnectProvider, DiscoveredLifxBulb, EcobeeProvider,
-    FrigidaireProvider, HatchRestProvider, HomeAssistantProvider, HuePairingResult,
-    LgThinQProvider, LifxConfig, LifxProvider, ParsedMatterQr, PhilipsHueProvider,
-    RtspCamerasProvider, SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider,
-    discover_lifx_bulbs, pair_hue_bridge, parse_matter_qr_payload,
+    EvVehicleProvider, FrigidaireProvider, HatchRestProvider, HomeAssistantProvider,
+    HuePairingResult, LgThinQProvider, LifxConfig, LifxProvider, LocksGarageProvider,
+    MediaHubProvider, MqttBridgeProvider, ParsedMatterQr, PhilipsHueProvider, RtspCamerasProvider,
+    SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider, discover_lifx_bulbs,
+    pair_hue_bridge, parse_matter_qr_payload,
 };

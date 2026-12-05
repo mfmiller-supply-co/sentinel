@@ -53,8 +53,9 @@ pub use nas_backup::{
     NasManualsSyncResult, SaveNasBackupRequest,
 };
 pub use policy_engine::{
-    AccessMatrixServiceEntry, AccessMatrixSummary, CurrentDeviceTrustStatus, EnrollmentPublicInfo,
-    ForwardAuthResult, PolicyDecision, PolicyEvalInput, PolicyTraceEntry, RedeemEnrollmentResult,
+    AccessMatrixServiceEntry, AccessMatrixSummary, ActionApprovalRecord, CurrentDeviceTrustStatus,
+    EnrollmentPublicInfo, FirewallFlowEntry, ForwardAuthResult, PolicyDecision, PolicyEvalInput,
+    PolicyTraceEntry, RedeemEnrollmentResult,
 };
 pub use pwa_service::{
     FinishPasskeyLoginRequest, FinishPasskeyRegisterRequest, PasskeyChallengeResponse,

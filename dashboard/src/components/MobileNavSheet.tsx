@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
+    Baby,
     BarChart3,
     Check,
     ChevronDown,
@@ -84,7 +85,7 @@ const SHEET_LINKS = [
     {
         path: "/appliances",
         label: "Devices & Hatch",
-        description: "Hatch sleep machine, air purifiers & smart plugs",
+        description: "Hatch, locks, garage, media, MQTT & EVs",
         icon: Plug,
     },
     {
@@ -966,6 +967,17 @@ export function MobileNavSheet({
                                 >
                                     <Smartphone className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                                     <span className="truncate">iOS Shortcuts</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        closeSheet();
+                                        void navigate({ to: "/system", search: { tab: "guest" } });
+                                    }}
+                                    className="flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-400/35 bg-indigo-500/12 px-3 text-[13px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                                >
+                                    <Baby className="h-4 w-4 shrink-0 text-indigo-400" />
+                                    <span className="truncate">Babysitter Mode</span>
                                 </button>
                                 <button
                                     type="button"

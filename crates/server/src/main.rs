@@ -22,9 +22,10 @@ use sentinel_core::{ActorContext, PermissionScope, TransportKind};
 use sentinel_homekit::HomeKitBridge;
 use sentinel_integration_protect::UniFiProtectProvider;
 use sentinel_integrations::{
-    BlueairProvider, BoschHomeConnectProvider, EcobeeProvider, FrigidaireProvider,
-    HatchRestProvider, HomeAssistantProvider, IntegrationRegistry, LgThinQProvider, LifxProvider,
-    MockHouseholdProvider, PhilipsHueProvider, RtspCamerasProvider, SmartOutletsProvider,
+    BlueairProvider, BoschHomeConnectProvider, EcobeeProvider, EvVehicleProvider,
+    FrigidaireProvider, HatchRestProvider, HomeAssistantProvider, IntegrationRegistry,
+    LgThinQProvider, LifxProvider, LocksGarageProvider, MediaHubProvider, MockHouseholdProvider,
+    MqttBridgeProvider, PhilipsHueProvider, RtspCamerasProvider, SmartOutletsProvider,
     TuyaSmartLifeProvider, UniFiNetworkProvider,
 };
 use sentinel_runtime::{RuntimeConfig, RuntimeSupervisor};
@@ -411,6 +412,10 @@ fn compose_app(cfg: &SentinelConfig) -> anyhow::Result<AppService> {
     registry.register(Arc::new(HatchRestProvider::new()));
     registry.register(Arc::new(BoschHomeConnectProvider::new()));
     registry.register(Arc::new(LgThinQProvider::new()));
+    registry.register(Arc::new(MqttBridgeProvider::new()));
+    registry.register(Arc::new(MediaHubProvider::new()));
+    registry.register(Arc::new(LocksGarageProvider::new()));
+    registry.register(Arc::new(EvVehicleProvider::new()));
     registry.register(Arc::new(MockHouseholdProvider::new()));
 
     let homekit = HomeKitBridge::new(

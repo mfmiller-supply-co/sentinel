@@ -1,14 +1,14 @@
 //! Sentinel Layer-7 Household Access Policy Firewall Engine, 1-Tap Device Enrollment,
 //! Access Request Approval Workflow, and Forward-Auth SSO Evaluation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, OnceLock};
 
 use chrono::{DateTime, Datelike, Duration, Local, Timelike, Utc};
 use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use sentinel_core::{
@@ -22,8 +22,77 @@ use sentinel_storage::{
     UpsertLinkedDeviceRecord,
 };
 
+use crate::ai_agent::ExecuteAgentActionRequest;
 use crate::devices_service::hash_session_token;
+use crate::pwa_service::{PushNotificationAction, PushNotificationPayload};
 use crate::service::{AppService, AuthSessionInfo, map_storage, require_scope};
+
+const ACTION_APPROVALS_PREF_KEY: &str = "firewall.action_approvals_v1";
+const MAX_FIREWALL_FLOWS: usize = 150;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionApprovalRecord {
+    pub id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub arguments: Value,
+    pub ai_provider: String,
+    pub summary: String,
+    pub policy_id: Option<String>,
+    pub policy_name: Option<String>,
+    pub requested_by_actor_id: String,
+    pub requested_by_label: String,
+    /// "pending" | "approved" | "denied" | "expired"
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub resolved_by: Option<String>,
+    pub execution_result: Option<Value>,
+    #[serde(default)]
+    pub push_delivered: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirewallFlowEntry {
+    pub id: String,
+    pub timestamp: DateTime<Utc>,
+    pub subject: String,
+    pub source_zone: String,
+    pub dest_zone: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub action: String,
+    pub effect: String,
+    pub allowed: bool,
+    pub requires_approval: bool,
+    pub dry_run: bool,
+    pub simulated: bool,
+    pub policy_id: Option<String>,
+    pub policy_name: Option<String>,
+    pub reason: String,
+}
+
+static FIREWALL_FLOWS: OnceLock<Mutex<VecDeque<FirewallFlowEntry>>> = OnceLock::new();
+
+pub fn record_firewall_flow(entry: FirewallFlowEntry) {
+    let buf =
+        FIREWALL_FLOWS.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_FIREWALL_FLOWS)));
+    if let Ok(mut guard) = buf.lock() {
+        guard.push_front(entry);
+        while guard.len() > MAX_FIREWALL_FLOWS {
+            guard.pop_back();
+        }
+    }
+}
+
+pub fn list_recent_firewall_flows() -> Vec<FirewallFlowEntry> {
+    let buf =
+        FIREWALL_FLOWS.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_FIREWALL_FLOWS)));
+    buf.lock()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default()
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PolicyEvalInput {
@@ -1109,6 +1178,35 @@ impl AppService {
             }
         }
 
+        record_firewall_flow(FirewallFlowEntry {
+            id: Uuid::new_v4().to_string(),
+            timestamp: now,
+            subject: format!("ai_agent:{ai_provider}"),
+            source_zone: input
+                .source_zone
+                .clone()
+                .unwrap_or_else(|| "ai_agents".into()),
+            dest_zone: match inferred_resource_kind {
+                Some("camera" | "doorbell") => "cameras".into(),
+                Some("thermostat") => "climate".into(),
+                Some("light" | "switch" | "appliance" | "lock" | "garage_door") => {
+                    "smart_home".into()
+                }
+                _ => "ai_tools".into(),
+            },
+            target_type: "ai_tool".into(),
+            target_id: tool_name.to_string(),
+            action: action.into(),
+            effect: decision.effect.clone(),
+            allowed: decision.allowed,
+            requires_approval: decision.requires_approval,
+            dry_run: decision.dry_run_matched,
+            simulated: false,
+            policy_id: decision.matched_policy_id.clone(),
+            policy_name: decision.matched_policy_name.clone(),
+            reason: decision.reason.clone(),
+        });
+
         if decision.audit_logged || !decision.allowed || decision.requires_approval {
             self.events()
                 .publish(
@@ -1136,6 +1234,281 @@ impl AppService {
         }
 
         decision
+    }
+
+    // ── Lock-Screen Push Approvals for Firewall-Gated AI & High-Impact Actions ──
+
+    async fn load_action_approvals_raw(&self) -> Vec<ActionApprovalRecord> {
+        let Ok(Some(val)) = self.store().get_preference(ACTION_APPROVALS_PREF_KEY).await else {
+            return Vec::new();
+        };
+        serde_json::from_value(val).unwrap_or_default()
+    }
+
+    async fn save_action_approvals_raw(&self, mut records: Vec<ActionApprovalRecord>) {
+        records.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        records.truncate(60);
+        if let Ok(val) = serde_json::to_value(&records) {
+            let _ = self
+                .store()
+                .set_preference(ACTION_APPROVALS_PREF_KEY.to_string(), val)
+                .await;
+        }
+    }
+
+    pub async fn list_action_approvals(&self) -> DomainResult<Vec<ActionApprovalRecord>> {
+        let mut records = self.load_action_approvals_raw().await;
+        let now = Utc::now();
+        let mut changed = false;
+        for rec in &mut records {
+            if rec.status == "pending" && rec.expires_at < now {
+                rec.status = "expired".into();
+                rec.resolved_at = Some(now);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_action_approvals_raw(records.clone()).await;
+        }
+        Ok(records)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_action_approval_and_push(
+        &self,
+        actor: &ActorContext,
+        ai_provider: &str,
+        tool_name: &str,
+        arguments: Value,
+        summary: String,
+        policy_id: Option<String>,
+        policy_name: Option<String>,
+    ) -> DomainResult<ActionApprovalRecord> {
+        let now = Utc::now();
+        let id = Uuid::new_v4().to_string();
+        let approve_url = format!("/trust?approval={id}&decision=approve");
+        let deny_url = format!("/trust?approval={id}&decision=deny");
+        let detail_url = format!("/trust?approval={id}");
+
+        let rule_label = policy_name.as_deref().unwrap_or("Firewall Rule");
+        let push_payload = PushNotificationPayload {
+            title: "Sentinel Firewall · Approval Needed".into(),
+            body: format!("{ai_provider} requested: {summary} ({rule_label})"),
+            url: detail_url,
+            tag: format!("sentinel-approval-{id}"),
+            badge_increment: 1,
+            image: None,
+            event_type: Some("security.approval_requested".into()),
+            resource_id: None,
+            actions: vec![
+                PushNotificationAction {
+                    action: "approve".into(),
+                    title: "Approve & Run".into(),
+                    url: Some(approve_url),
+                },
+                PushNotificationAction {
+                    action: "deny".into(),
+                    title: "Deny".into(),
+                    url: Some(deny_url),
+                },
+            ],
+        };
+        let push_delivered = self.dispatch_household_push(&push_payload).await;
+
+        let record = ActionApprovalRecord {
+            id: id.clone(),
+            tool_name: tool_name.to_string(),
+            arguments,
+            ai_provider: ai_provider.to_string(),
+            summary: summary.clone(),
+            policy_id: policy_id.clone(),
+            policy_name: policy_name.clone(),
+            requested_by_actor_id: actor.actor_id.to_string(),
+            requested_by_label: actor.label.clone(),
+            status: "pending".into(),
+            created_at: now,
+            expires_at: now + Duration::minutes(15),
+            resolved_at: None,
+            resolved_by: None,
+            execution_result: None,
+            push_delivered,
+        };
+
+        let mut all = self.load_action_approvals_raw().await;
+        all.insert(0, record.clone());
+        self.save_action_approvals_raw(all).await;
+
+        self.events()
+            .publish(
+                DomainEvent::new(
+                    "security.approval_requested",
+                    "policy_engine",
+                    None,
+                    json!({
+                        "approval_id": id,
+                        "tool_name": tool_name,
+                        "ai_provider": ai_provider,
+                        "summary": summary,
+                        "policy_id": policy_id,
+                        "policy_name": policy_name,
+                        "push_delivered": push_delivered,
+                    }),
+                )
+                .with_severity(EventSeverity::Warning),
+            )
+            .await;
+
+        Ok(record)
+    }
+
+    pub async fn send_test_push_approval(
+        &self,
+        actor: &ActorContext,
+    ) -> DomainResult<ActionApprovalRecord> {
+        require_scope(actor, PermissionScope::Admin)?;
+        self.create_action_approval_and_push(
+            actor,
+            "sentinel_test",
+            "get_home_overview",
+            json!({}),
+            "Test Lock-Screen Approval · Read Home Overview".into(),
+            None,
+            Some("Lock-Screen Push Test".into()),
+        )
+        .await
+    }
+
+    pub async fn resolve_action_approval(
+        &self,
+        actor: &ActorContext,
+        approval_id: &str,
+        approve: bool,
+        create_block_rule: bool,
+    ) -> DomainResult<ActionApprovalRecord> {
+        if !actor.has_scope(PermissionScope::Admin) && !actor.has_scope(PermissionScope::Control) {
+            return Err(DomainError::Forbidden(
+                "Admin or Control scope required to resolve firewall approvals".into(),
+            ));
+        }
+        let mut records = self.load_action_approvals_raw().await;
+        let idx = records
+            .iter()
+            .position(|r| r.id == approval_id)
+            .ok_or_else(|| DomainError::NotFound(format!("approval {approval_id} not found")))?;
+
+        let now = Utc::now();
+        if records[idx].status != "pending" {
+            return Ok(records[idx].clone());
+        }
+        if records[idx].expires_at < now {
+            records[idx].status = "expired".into();
+            records[idx].resolved_at = Some(now);
+            let expired = records[idx].clone();
+            self.save_action_approvals_raw(records).await;
+            return Ok(expired);
+        }
+
+        let tool_name = records[idx].tool_name.clone();
+        let arguments = records[idx].arguments.clone();
+        let ai_provider = records[idx].ai_provider.clone();
+
+        if approve {
+            let exec_result = self
+                .execute_approved_agent_action(
+                    actor,
+                    ExecuteAgentActionRequest {
+                        tool_name: tool_name.clone(),
+                        arguments,
+                    },
+                )
+                .await?;
+            records[idx].status = "approved".into();
+            records[idx].execution_result = Some(exec_result);
+        } else {
+            records[idx].status = "denied".into();
+            if create_block_rule && actor.has_scope(PermissionScope::Admin) {
+                let _ = self
+                    .create_access_policy(
+                        actor,
+                        NewAccessPolicyRecord {
+                            name: format!("Block AI Tool: {tool_name}"),
+                            description: format!(
+                                "Auto-created after denying {ai_provider} approval request"
+                            ),
+                            enabled: true,
+                            priority: 15,
+                            effect: "deny".into(),
+                            subject_type: "ai_agent".into(),
+                            subject_id: Some("*".into()),
+                            target_type: "ai_tool".into(),
+                            target_id: Some(tool_name.clone()),
+                            actions: vec!["*".into()],
+                            conditions: PolicyConditions {
+                                source_zone: Some("ai_agents".into()),
+                                dest_zone: Some("ai_tools".into()),
+                                log_matches: true,
+                                ..Default::default()
+                            },
+                            created_by: actor.label.clone(),
+                        },
+                    )
+                    .await;
+            }
+        }
+        records[idx].resolved_at = Some(now);
+        records[idx].resolved_by = Some(actor.label.clone());
+        let updated = records[idx].clone();
+        self.save_action_approvals_raw(records).await;
+
+        record_firewall_flow(FirewallFlowEntry {
+            id: Uuid::new_v4().to_string(),
+            timestamp: now,
+            subject: format!("approval:{}", actor.label),
+            source_zone: "ai_agents".into(),
+            dest_zone: "ai_tools".into(),
+            target_type: "ai_tool".into(),
+            target_id: tool_name,
+            action: if approve {
+                "approve_run".into()
+            } else {
+                "deny".into()
+            },
+            effect: if approve {
+                "allow".into()
+            } else {
+                "deny".into()
+            },
+            allowed: approve,
+            requires_approval: false,
+            dry_run: false,
+            simulated: false,
+            policy_id: updated.policy_id.clone(),
+            policy_name: updated.policy_name.clone(),
+            reason: if approve {
+                format!("Approved by {} from push/firewall", actor.label)
+            } else {
+                format!("Denied by {}", actor.label)
+            },
+        });
+
+        self.events()
+            .publish(DomainEvent::new(
+                "security.approval_resolved",
+                "policy_engine",
+                None,
+                json!({
+                    "approval_id": updated.id,
+                    "status": updated.status,
+                    "resolved_by": actor.label,
+                }),
+            ))
+            .await;
+
+        Ok(updated)
+    }
+
+    pub fn list_firewall_flows(&self) -> Vec<FirewallFlowEntry> {
+        list_recent_firewall_flows()
     }
 
     /// Filters a list of resources using the Layer-7 Policy Firewall (fast single-query batch).

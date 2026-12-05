@@ -3377,20 +3377,35 @@ impl AppService {
                 .evaluate_ai_tool_policy(actor, ai_provider, name, risk_tier, inferred_kind)
                 .await;
             if pol_dec.requires_approval {
+                let summary = format!(
+                    "{}: {}",
+                    pol_dec
+                        .matched_policy_name
+                        .as_deref()
+                        .unwrap_or("Firewall Policy"),
+                    human_tool_label(name)
+                );
+                let approval = self
+                    .create_action_approval_and_push(
+                        actor,
+                        ai_provider,
+                        name,
+                        args.clone(),
+                        summary.clone(),
+                        pol_dec.matched_policy_id.clone(),
+                        pol_dec.matched_policy_name.clone(),
+                    )
+                    .await
+                    .ok();
                 return json!({
                     "pending_approval": true,
+                    "approval_id": approval.as_ref().map(|a| a.id.clone()),
+                    "push_delivered": approval.as_ref().map_or(0, |a| a.push_delivered),
                     "tool_name": name,
                     "arguments": args,
                     "policy_id": pol_dec.matched_policy_id,
                     "policy_name": pol_dec.matched_policy_name,
-                    "summary": format!(
-                        "{}: {}",
-                        pol_dec
-                            .matched_policy_name
-                            .as_deref()
-                            .unwrap_or("Firewall Policy"),
-                        human_tool_label(name)
-                    ),
+                    "summary": summary,
                 });
             }
             if !pol_dec.allowed {

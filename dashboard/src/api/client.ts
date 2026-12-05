@@ -37,6 +37,10 @@ export type ResourceKind =
     | "light_group"
     | "appliance"
     | "outlet"
+    | "lock"
+    | "garage_door"
+    | "media_player"
+    | "vehicle"
     | "network_device";
 export type ResourceHealth = components["schemas"]["ResourceHealth"];
 export type TrustState = components["schemas"]["TrustState"];
@@ -49,6 +53,11 @@ export type CapabilityKind =
     | "color_temp_control"
     | "scene_activatable"
     | "appliance_control"
+    | "leak_sensing"
+    | "lock_control"
+    | "cover_control"
+    | "media_playback"
+    | "vehicle_control"
     | "air_quality_sensing";
 
 export interface DiscoveredNetworkDevice {
@@ -2367,6 +2376,28 @@ export const api = {
             body: JSON.stringify(body),
         }),
     getAccessMatrix: () => apiFetch<AccessMatrixSummary>("/api/v1/policies/matrix"),
+    listActionApprovals: () => apiFetch<ActionApprovalRecord[]>("/api/v1/policies/approvals"),
+    sendTestPushApproval: () =>
+        apiFetch<ActionApprovalRecord>("/api/v1/policies/approvals/test", { method: "POST" }),
+    resolveActionApproval: (id: string, body: { approve: boolean; create_block_rule?: boolean }) =>
+        apiFetch<ActionApprovalRecord>(`/api/v1/policies/approvals/${encodeURIComponent(id)}/resolve`, {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    listFirewallFlows: () => apiFetch<FirewallFlowEntry[]>("/api/v1/policies/flows"),
+    createQuickBabysitterPass: (body: {
+        label?: string;
+        expires_in_hours?: number;
+        include_wifi?: boolean;
+        babysitter?: BabysitterProfile;
+    }) =>
+        apiFetch<{ pass: GuestPassRecord; babysitter: BabysitterProfile; portal_enabled: boolean }>(
+            "/api/v1/admin/babysitter-pass/quick",
+            {
+                method: "POST",
+                body: JSON.stringify(body),
+            },
+        ),
 
     listEnrollments: () => apiFetch<DeviceEnrollmentRecord[]>("/api/v1/enrollments"),
     createEnrollment: (body: {
@@ -2691,14 +2722,71 @@ export interface GuestLink {
     category: string;
 }
 
+export interface ActionApprovalRecord {
+    id: string;
+    tool_name: string;
+    arguments: Record<string, unknown>;
+    ai_provider: string;
+    summary: string;
+    policy_id: string | null;
+    policy_name: string | null;
+    requested_by_actor_id: string;
+    requested_by_label: string;
+    status: "pending" | "approved" | "denied" | "expired" | string;
+    created_at: string;
+    expires_at: string;
+    resolved_at: string | null;
+    resolved_by: string | null;
+    execution_result: Record<string, unknown> | null;
+    push_delivered: number;
+}
+
+export interface FirewallFlowEntry {
+    id: string;
+    timestamp: string;
+    subject: string;
+    source_zone: string;
+    dest_zone: string;
+    target_type: string;
+    target_id: string;
+    action: string;
+    effect: string;
+    allowed: boolean;
+    requires_approval: boolean;
+    dry_run: boolean;
+    simulated: boolean;
+    policy_id: string | null;
+    policy_name: string | null;
+    reason: string;
+}
+
 export interface GuestAllowedDevice {
     resource_id: string;
     label?: string | null;
     allow_power: boolean;
     allow_brightness: boolean;
     allow_climate: boolean;
+    allow_hatch?: boolean;
+    read_only?: boolean;
     min_temp_f?: number | null;
     max_temp_f?: number | null;
+}
+
+export interface SitterContact {
+    name: string;
+    role: string;
+    phone: string;
+}
+
+export interface BabysitterProfile {
+    child_name: string;
+    bedtime_hhmm: string;
+    monitor_notes: string;
+    bedtime_routine: string;
+    allergies_notes: string;
+    house_address: string;
+    emergency_contacts: SitterContact[];
+    allowed_devices: GuestAllowedDevice[];
 }
 
 export interface GuestPortalConfig {
@@ -2727,6 +2815,7 @@ export interface GuestPortalConfig {
     public_url?: string;
     captive_auto_authorize?: boolean;
     captive_session_minutes?: number;
+    babysitter?: BabysitterProfile;
 }
 
 export interface GuestDeviceView {
@@ -2734,9 +2823,12 @@ export interface GuestDeviceView {
     name: string;
     kind: string;
     health: string;
+    is_hatch?: boolean;
     allow_power: boolean;
     allow_brightness: boolean;
     allow_climate: boolean;
+    allow_hatch?: boolean;
+    read_only?: boolean;
     min_temp_f: number;
     max_temp_f: number;
     state: Record<string, unknown>;
@@ -2763,6 +2855,7 @@ export interface GuestPortalPublicResponse {
         expires_at?: string | null;
         include_binder: boolean;
     } | null;
+    babysitter?: BabysitterProfile | null;
     house_binder?: HouseBinderResponse | null;
     weather_location?: {
         label: string;

@@ -16,6 +16,7 @@ import {
 import QRCode from "qrcode";
 import { api, sentinelQueries, type GuestPortalConfig, type Resource } from "../api/client";
 import { toast } from "../store/toastStore";
+import { BabysitterModePanel } from "./BabysitterModePanel";
 import { GuestPassesManager } from "./GuestPassesManager";
 import { GuestPortalBuilder } from "./GuestPortalBuilder";
 import { Badge, Button, IosSwitch, Section } from "./ui";
@@ -146,6 +147,19 @@ function GuestPortalEditorForm({
 
     return (
         <div className="space-y-5">
+            <BabysitterModePanel
+                initialProfile={cfg.babysitter}
+                publicUrl={cfg.public_url}
+                resources={resources}
+                onProfileSaved={(babysitter) => {
+                    setCfg((prev) => {
+                        const next = { ...prev, babysitter };
+                        setLastSavedJson(JSON.stringify(next));
+                        return next;
+                    });
+                }}
+            />
+
             <Section
                 title="Guest Landing Portal"
                 subtitle="A sandboxed, zero-login hospitality page for visitors on your network — strictly isolated from cameras, locks, admin controls, and other rooms."

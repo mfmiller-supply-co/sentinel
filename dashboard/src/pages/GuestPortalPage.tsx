@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+    Baby,
     Check,
+    Clock,
     Copy,
     ExternalLink,
     KeyRound,
@@ -9,11 +11,15 @@ import {
     Loader2,
     Lock,
     Minus,
+    Moon,
+    Phone,
     Plus,
     Power,
     QrCode,
+    Radio,
     Search,
     ShieldAlert,
+    ShieldCheck,
     Sparkles,
     Thermometer,
     Wifi,
@@ -28,6 +34,7 @@ import {
     type GuestSectionId,
 } from "../api/client";
 import { resolveGuestNoteIcon } from "../components/GuestPortalBuilder";
+import { HatchControlPanel } from "../components/HatchControlPanel";
 import { SentinelLogo } from "../components/SentinelLogo";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { BUILTIN_THEMES, DEFAULT_APPEARANCE, DEFAULT_THEME, applyThemeToDocument } from "../theme/themes";
@@ -720,6 +727,25 @@ export function GuestPortalPage() {
     const devices = portal.devices ?? [];
     const links = portal.links ?? [];
     const notes = portal.house_notes ?? [];
+    const isSitterPass = portal.active_pass?.pass_type === "sitter";
+    const sitter = portal.babysitter ?? null;
+    const hatchDevices = devices.filter((d) => d.is_hatch || d.allow_hatch);
+    const sensorDevices = devices.filter(
+        (d) => !d.is_hatch && !d.allow_hatch && (d.kind === "sensor" || d.read_only),
+    );
+    const standardDevices = devices.filter(
+        (d) => !d.is_hatch && !d.allow_hatch && d.kind !== "sensor" && !d.read_only,
+    );
+    const formatBedtime = (hhmm?: string) => {
+        if (!hhmm || !hhmm.includes(":")) return hhmm ?? "";
+        const [hRaw, mRaw] = hhmm.split(":");
+        const h = Number(hRaw);
+        const m = Number(mRaw);
+        if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+        const suffix = h >= 12 ? "PM" : "AM";
+        const h12 = h % 12 || 12;
+        return `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
+    };
     const hiddenSections = new Set<GuestSectionId>(portal.hidden_sections ?? []);
     const sectionOrder: GuestSectionId[] = [];
     for (const s of portal.section_order ?? DEFAULT_GUEST_SECTIONS) {
@@ -893,16 +919,233 @@ export function GuestPortalPage() {
                     )}
                 </header>
 
+                {/* Dedicated Babysitter Mode Dashboard (Hatch Rest + Nursery Temp + Emergency Contacts · Zero Cameras) */}
+                {(isSitterPass || hatchDevices.length > 0 || sensorDevices.length > 0) && (
+                    <section className="space-y-4">
+                        {isSitterPass && sitter && (
+                            <div className="sentinel-surface-card space-y-4 rounded-[24px] border border-indigo-500/35 bg-gradient-to-br from-indigo-500/[0.08] via-[var(--bg-surface)]/95 to-sky-500/[0.06] p-5 shadow-[var(--shadow-sm)]">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                    <div className="flex items-center gap-3">
+                                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-indigo-400/35 bg-indigo-500/15 text-indigo-300">
+                                            <Baby className="h-5 w-5" />
+                                        </div>
+                                        <div>
+                                            <div className="inline-flex items-center gap-1.5 text-[10.5px] font-bold tracking-wider text-indigo-300 uppercase">
+                                                <ShieldCheck className="h-3 w-3" />
+                                                Babysitter Mode · Scoped Access
+                                            </div>
+                                            <h2 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">
+                                                {sitter.child_name
+                                                    ? `${sitter.child_name}'s Evening Guide`
+                                                    : "Evening Care & Nursery Guide"}
+                                            </h2>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        {sitter.bedtime_hhmm && (
+                                            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/15 px-3 py-1 text-xs font-semibold text-indigo-200">
+                                                <Moon className="h-3.5 w-3.5" />
+                                                Bedtime {formatBedtime(sitter.bedtime_hhmm)}
+                                            </span>
+                                        )}
+                                        {portal.active_pass?.expires_at && (
+                                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                                                <Clock className="h-3 w-3" />
+                                                Until{" "}
+                                                {new Date(portal.active_pass.expires_at).toLocaleTimeString(
+                                                    [],
+                                                    {
+                                                        hour: "numeric",
+                                                        minute: "2-digit",
+                                                    },
+                                                )}
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    {sitter.bedtime_routine && (
+                                        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5">
+                                            <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+                                                <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                                                Bedtime Routine
+                                            </div>
+                                            <p className="mt-1.5 whitespace-pre-line text-[13px] leading-relaxed text-[var(--text-primary)]">
+                                                {sitter.bedtime_routine}
+                                            </p>
+                                        </div>
+                                    )}
+                                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5">
+                                        <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+                                            <Radio className="h-3.5 w-3.5 text-sky-400" />
+                                            Dedicated Baby Monitor
+                                        </div>
+                                        <p className="mt-1.5 whitespace-pre-line text-[13px] leading-relaxed text-[var(--text-primary)]">
+                                            {sitter.monitor_notes ||
+                                                "No Wi-Fi cameras in the nursery — use the dedicated handheld baby monitor."}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {(sitter.allergies_notes || sitter.house_address) && (
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        {sitter.allergies_notes && (
+                                            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/8 p-3 text-xs text-[var(--text-primary)]">
+                                                <span className="font-bold text-amber-300">
+                                                    Notes / Allergies:{" "}
+                                                </span>
+                                                <span className="whitespace-pre-line">
+                                                    {sitter.allergies_notes}
+                                                </span>
+                                            </div>
+                                        )}
+                                        {sitter.house_address && (
+                                            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3 text-xs text-[var(--text-primary)]">
+                                                <span className="font-bold text-[var(--text-muted)]">
+                                                    House Address (for 911):{" "}
+                                                </span>
+                                                <span>{sitter.house_address}</span>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {sitter.emergency_contacts && sitter.emergency_contacts.length > 0 && (
+                                    <div className="space-y-2">
+                                        <div className="text-[11px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+                                            1-Tap Emergency Contacts
+                                        </div>
+                                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                            {sitter.emergency_contacts.map((c, idx) => (
+                                                <a
+                                                    key={`${c.name}-${idx}`}
+                                                    href={`tel:${c.phone.replace(/[^\d+*#]/g, "")}`}
+                                                    className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 no-underline transition hover:bg-emerald-500/15 active:scale-[0.98]"
+                                                >
+                                                    <div className="min-w-0">
+                                                        <div className="truncate text-[13.5px] font-bold text-[var(--text-primary)]">
+                                                            {c.name}
+                                                        </div>
+                                                        <div className="truncate text-[11.5px] text-[var(--text-secondary)]">
+                                                            {c.role ? `${c.role} · ` : ""}
+                                                            {c.phone}
+                                                        </div>
+                                                    </div>
+                                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs">
+                                                        <Phone className="h-4 w-4" />
+                                                    </span>
+                                                </a>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Live Read-Only Nursery Room Sensors */}
+                        {sensorDevices.length > 0 && (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                {sensorDevices.map((sensor) => {
+                                    const tempF =
+                                        typeof sensor.state.temperature_f === "number"
+                                            ? sensor.state.temperature_f
+                                            : typeof sensor.state.current_temp_f === "number"
+                                              ? sensor.state.current_temp_f
+                                              : typeof sensor.state.temperature_c === "number"
+                                                ? Math.round((sensor.state.temperature_c * 9) / 5 + 32)
+                                                : null;
+                                    const humidity =
+                                        typeof sensor.state.humidity === "number"
+                                            ? Math.round(sensor.state.humidity)
+                                            : typeof sensor.state.humidity_pct === "number"
+                                              ? Math.round(sensor.state.humidity_pct)
+                                              : null;
+                                    const comfortLabel =
+                                        tempF !== null
+                                            ? tempF < 67
+                                                ? "Cool"
+                                                : tempF > 73
+                                                  ? "Warm"
+                                                  : "Ideal Sleep Temp"
+                                            : "Live Sensor";
+                                    return (
+                                        <div
+                                            key={sensor.id}
+                                            className="sentinel-surface-card flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4"
+                                        >
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                                                    <Thermometer className="h-3.5 w-3.5 text-sky-400" />
+                                                    <span>{sensor.name}</span>
+                                                </div>
+                                                <div className="mt-1 flex items-baseline gap-2">
+                                                    <span className="font-mono text-2xl font-bold text-[var(--text-primary)]">
+                                                        {tempF !== null ? `${Math.round(tempF)}°F` : "—"}
+                                                    </span>
+                                                    {humidity !== null && (
+                                                        <span className="font-mono text-xs text-[var(--text-secondary)]">
+                                                            {humidity}% RH
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                            <span className="rounded-full border border-sky-400/35 bg-sky-500/12 px-2.5 py-1 text-[11px] font-semibold text-sky-300">
+                                                {comfortLabel}
+                                            </span>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {/* Full Hatch Rest Sleep Machine Control Panel */}
+                        {hatchDevices.map((hatch) => (
+                            <div
+                                key={hatch.id}
+                                className="sentinel-surface-card rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-4 sm:p-5"
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <Moon className="h-4 w-4 text-indigo-400" />
+                                        <h3 className="text-[15px] font-bold text-[var(--text-primary)]">
+                                            {hatch.name}
+                                        </h3>
+                                    </div>
+                                    {commandNotice && (
+                                        <span className="text-xs font-medium text-[var(--accent)]">
+                                            {commandNotice}
+                                        </span>
+                                    )}
+                                </div>
+                                <HatchControlPanel
+                                    state={hatch.state}
+                                    busy={cmdMut.isPending}
+                                    onCommand={(commandName, input) =>
+                                        cmdMut.mutate({
+                                            resource_id: hatch.id,
+                                            command_name: commandName,
+                                            input,
+                                            pass: creds.pass || undefined,
+                                            pin: creds.pin || undefined,
+                                        })
+                                    }
+                                />
+                            </div>
+                        ))}
+                    </section>
+                )}
+
                 {/* Admin-Ordered Portal Sections */}
                 {sectionOrder.map((sec) => {
                     if (hiddenSections.has(sec)) return null;
 
-                    if (sec === "devices" && devices.length > 0) {
+                    if (sec === "devices" && standardDevices.length > 0) {
                         return (
                             <section key="devices" className="space-y-3">
                                 <div className="flex items-center justify-between">
                                     <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                        Room Controls
+                                        {isSitterPass ? "Approved Room Lights & Controls" : "Room Controls"}
                                     </h2>
                                     {commandNotice && (
                                         <span className="text-xs font-medium text-[var(--accent)]">
@@ -911,7 +1154,7 @@ export function GuestPortalPage() {
                                     )}
                                 </div>
                                 <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                                    {devices.map((dev) => (
+                                    {standardDevices.map((dev) => (
                                         <GuestDeviceCard
                                             key={dev.id}
                                             device={dev}

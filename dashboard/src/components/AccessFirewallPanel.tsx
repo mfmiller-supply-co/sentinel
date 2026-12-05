@@ -7,6 +7,7 @@ import {
     ArrowDown,
     ArrowRight,
     ArrowUp,
+    BellRing,
     Bot,
     Check,
     CheckCircle2,
@@ -40,6 +41,7 @@ import {
     type AccessPolicyRecord,
     type CreatePolicyInput,
     type DeviceEnrollmentRecord,
+    type FirewallFlowEntry,
     type PolicyDecision,
     type PolicyEffect,
     type PolicySubjectType,
@@ -61,9 +63,10 @@ import {
     type DestZoneId,
     type SourceZoneId,
 } from "./firewallCatalog";
+import { FirewallApprovalsAndFlows } from "./FirewallApprovalsAndFlows";
 import { Badge, Button, IosSwitch, ModalDialog, Section } from "./ui";
 
-type FirewallTab = "matrix" | "policies" | "ai" | "devices" | "simulator";
+type FirewallTab = "matrix" | "policies" | "ai" | "flows" | "devices" | "simulator";
 
 function DeviceIcon({ kind }: { kind: string }) {
     const k = kind.toLowerCase();
@@ -212,6 +215,15 @@ export function AccessFirewallPanel() {
         queryFn: api.listAccessRequests,
         staleTime: 10_000,
     });
+    const { data: actionApprovals = [] } = useQuery({
+        queryKey: ["firewall-approvals"],
+        queryFn: api.listActionApprovals,
+        refetchInterval: 10_000,
+    });
+    const pendingActionApprovalsCount = useMemo(
+        () => actionApprovals.filter((a) => a.status === "pending").length,
+        [actionApprovals],
+    );
     const { data: matrix } = useQuery({
         queryKey: ["access-matrix"],
         queryFn: api.getAccessMatrix,
@@ -247,7 +259,12 @@ export function AccessFirewallPanel() {
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
 
     // UniFi Console Navigation & Filters
-    const [activeTab, setActiveTab] = useState<FirewallTab>("matrix");
+    const [activeTab, setActiveTab] = useState<FirewallTab>(() => {
+        if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("approval")) {
+            return "flows";
+        }
+        return "matrix";
+    });
     const [selectedPair, setSelectedPair] = useState<{ src: SourceZoneId; dst: DestZoneId } | null>(null);
     const [mobileSourceZone, setMobileSourceZone] = useState<SourceZoneId>("ai_agents");
     const [ruleSearch, setRuleSearch] = useState("");
@@ -934,7 +951,7 @@ export function AccessFirewallPanel() {
                     </button>
                     <button
                         type="button"
-                        onClick={() => setActiveTab("devices")}
+                        onClick={() => setActiveTab(pendingActionApprovalsCount > 0 ? "flows" : "devices")}
                         className="cursor-pointer rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 p-2.5 text-left transition hover:border-[var(--accent)]/55"
                     >
                         <div className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
@@ -942,10 +959,12 @@ export function AccessFirewallPanel() {
                         </div>
                         <div
                             className={`mt-0.5 font-mono text-xl font-bold ${
-                                pendingRequests.length > 0 ? "text-amber-400" : "text-[var(--text-primary)]"
+                                pendingRequests.length + pendingActionApprovalsCount > 0
+                                    ? "text-amber-400"
+                                    : "text-[var(--text-primary)]"
                             }`}
                         >
-                            {pendingRequests.length}
+                            {pendingRequests.length + pendingActionApprovalsCount}
                         </div>
                     </button>
                     <button
@@ -988,6 +1007,14 @@ export function AccessFirewallPanel() {
                             { id: "policies", label: `Policies (${policies.length})`, icon: Shield },
                             { id: "ai", label: "AI & Agents", icon: Bot },
                             {
+                                id: "flows",
+                                label:
+                                    pendingActionApprovalsCount > 0
+                                        ? `Push Approvals (${pendingActionApprovalsCount})`
+                                        : "Approvals & Flows",
+                                icon: BellRing,
+                            },
+                            {
                                 id: "devices",
                                 label:
                                     pendingRequests.length > 0
@@ -1022,6 +1049,22 @@ export function AccessFirewallPanel() {
                     })}
                 </div>
             </div>
+
+            {/* Always surface Pending Push Action Approvals banner at top if > 0 */}
+            {pendingActionApprovalsCount > 0 && activeTab !== "flows" && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/50 bg-amber-500/12 px-4 py-3">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-amber-300">
+                        <BellRing className="h-4 w-4 shrink-0" />
+                        <span>
+                            {pendingActionApprovalsCount} Lock-Screen Push Approval
+                            {pendingActionApprovalsCount === 1 ? "" : "s"} waiting for 1-tap decision
+                        </span>
+                    </div>
+                    <Button size="sm" variant="primary" onClick={() => setActiveTab("flows")}>
+                        Approve / Deny
+                    </Button>
+                </div>
+            )}
 
             {/* Always surface Pending Approvals banner at top if > 0 */}
             {pendingRequests.length > 0 && activeTab !== "devices" && (
@@ -1659,6 +1702,44 @@ export function AccessFirewallPanel() {
                         </div>
                     </Section>
                 </div>
+            )}
+
+            {/* ── TAB 3.5: LOCK-SCREEN PUSH APPROVALS & LIVE FIREWALL FLOWS ───────── */}
+            {activeTab === "flows" && (
+                <FirewallApprovalsAndFlows
+                    onCreateRuleFromFlow={(flow: FirewallFlowEntry, effect: "deny" | "require_approval") => {
+                        const isAi = flow.source_zone === "ai_agents" || flow.target_type === "ai_tool";
+                        const targetType: PolicyTargetType =
+                            flow.target_type === "ai_tool" ||
+                            flow.target_type === "resource" ||
+                            flow.target_type === "resource_kind" ||
+                            flow.target_type === "service" ||
+                            flow.target_type === "command" ||
+                            flow.target_type === "ai_risk"
+                                ? flow.target_type
+                                : "ai_tool";
+                        const subjectType: PolicySubjectType = isAi
+                            ? "ai_agent"
+                            : flow.source_zone === "api_mcp"
+                              ? "api_token"
+                              : "zone";
+                        createPolicyMut.mutate({
+                            name: `${effect === "deny" ? "Block" : "Require Approval"}: ${flow.subject} → ${flow.target_id || flow.target_type}`,
+                            description: `Created from Live Firewall Flow (${flow.action})`,
+                            enabled: true,
+                            priority: 20,
+                            effect,
+                            subject_type: subjectType,
+                            subject_id: isAi ? "*" : flow.source_zone || "*",
+                            target_type: targetType,
+                            target_id: flow.target_id || "*",
+                            actions: flow.action ? [flow.action] : ["*"],
+                            conditions: {
+                                log_matches: true,
+                            },
+                        });
+                    }}
+                />
             )}
 
             {/* ── TAB 4: DEVICES, APPROVALS & NGINX SSO GATEKEEPER ───────────────── */}

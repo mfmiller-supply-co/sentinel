@@ -20,6 +20,12 @@ import {
 } from "lucide-react";
 import { api, sentinelQueries, type DiscoveredNetworkDevice } from "../api/client";
 import { LifxSetupModal } from "../components/LifxSetupModal";
+import {
+    EvVehicleSetupCard,
+    LocksGarageSetupCard,
+    MediaHubSetupCard,
+    MqttBridgeSetupCard,
+} from "../components/UniversalHardwareCards";
 import { Badge, Button, EmptyState, ModalDialog, PageHeader, Section, healthTone } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -45,6 +51,10 @@ const DEFAULT_NAMES: Record<string, string> = {
     smart_outlets: "Smart Outlet",
     bosch_home_connect: "Bosch Home Connect",
     lg_thinq: "LG ThinQ Appliances",
+    mqtt_bridge: "Local MQTT Broker",
+    media_hub: "Whole-Home Media",
+    locks_garage: "Locks & Garage Doors",
+    ev_vehicle: "Connected EV",
     mock_household: "Household Simulator",
 };
 
@@ -647,7 +657,7 @@ export function IntegrationsPage() {
                 title="Add Integration"
                 description="Credentials are encrypted at rest inside Sentinel's local vault."
             >
-                <form onSubmit={handleSubmit} className="space-y-3">
+                <div className="space-y-3">
                     <div>
                         <label className="mb-1 block text-xs text-[var(--text-secondary)]">Provider</label>
                         <select
@@ -663,750 +673,837 @@ export function IntegrationsPage() {
                         </select>
                     </div>
 
-                    <div>
-                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                            Instance Name
-                        </label>
-                        <input
-                            value={name}
-                            onChange={(e) => setName(e.target.value)}
-                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                    {selectedProvider === "mqtt_bridge" ? (
+                        <MqttBridgeSetupCard
+                            instance={null}
+                            resourceCount={0}
+                            onConnected={() => {
+                                setAddOpen(false);
+                                invalidateAll();
+                            }}
+                            onRestart={(id) => restartMut.mutate(id)}
+                            onDelete={(id) => deleteMut.mutate(id)}
+                            restarting={restartMut.isPending}
+                            deleting={deleteMut.isPending}
                         />
-                    </div>
-
-                    {/* ── Ecobee Smart Thermostat Premium (Local HAP-IP) ── */}
-                    {selectedProvider === "ecobee" && (
-                        <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                                <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
-                                100% Local HomeKit Pairing (Zero Cloud)
-                            </div>
-                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                On your Ecobee Premium, open <strong>Menu → Settings → HomeKit</strong> (or
-                                Reset → Disconnect from HomeKit if already in Apple Home) to show its 8-digit
-                                pairing code.
-                            </p>
-                            <div className="grid grid-cols-3 gap-2">
-                                <div className="col-span-2">
-                                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                        Ecobee IP
-                                    </label>
-                                    <input
-                                        value={host}
-                                        onChange={(e) => setHost(e.target.value)}
-                                        placeholder="e.g. 192.168.1.25"
-                                        required
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                        HAP Port
-                                    </label>
-                                    <input
-                                        value={port}
-                                        onChange={(e) => setPort(e.target.value)}
-                                        placeholder="3689"
-                                        required
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                            </div>
+                    ) : selectedProvider === "media_hub" ? (
+                        <MediaHubSetupCard
+                            instance={null}
+                            resourceCount={0}
+                            onConnected={() => {
+                                setAddOpen(false);
+                                invalidateAll();
+                            }}
+                            onRestart={(id) => restartMut.mutate(id)}
+                            onDelete={(id) => deleteMut.mutate(id)}
+                            restarting={restartMut.isPending}
+                            deleting={deleteMut.isPending}
+                        />
+                    ) : selectedProvider === "locks_garage" ? (
+                        <LocksGarageSetupCard
+                            instance={null}
+                            resourceCount={0}
+                            onConnected={() => {
+                                setAddOpen(false);
+                                invalidateAll();
+                            }}
+                            onRestart={(id) => restartMut.mutate(id)}
+                            onDelete={(id) => deleteMut.mutate(id)}
+                            restarting={restartMut.isPending}
+                            deleting={deleteMut.isPending}
+                        />
+                    ) : selectedProvider === "ev_vehicle" ? (
+                        <EvVehicleSetupCard
+                            instance={null}
+                            resourceCount={0}
+                            onConnected={() => {
+                                setAddOpen(false);
+                                invalidateAll();
+                            }}
+                            onRestart={(id) => restartMut.mutate(id)}
+                            onDelete={(id) => deleteMut.mutate(id)}
+                            restarting={restartMut.isPending}
+                            deleting={deleteMut.isPending}
+                        />
+                    ) : (
+                        <form onSubmit={handleSubmit} className="space-y-3">
                             <div>
-                                <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                    8-Digit HomeKit Setup Code
+                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                    Instance Name
                                 </label>
                                 <input
-                                    value={hapCode}
-                                    onChange={(e) => setHapCode(e.target.value)}
-                                    placeholder="123-45-678"
-                                    required
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tracking-widest"
+                                    value={name}
+                                    onChange={(e) => setName(e.target.value)}
+                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
                                 />
                             </div>
-                        </div>
-                    )}
 
-                    {/* ── LIFX Wi-Fi Lights (Matter QR + Local UDP LAN) ── */}
-                    {selectedProvider === "lifx" && (
-                        <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                                <QrCode className="h-4 w-4 text-[var(--accent)]" />
-                                100% Local LIFX Wi-Fi Control (No Bridge, No Cloud)
-                            </div>
-                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                Open the interactive LIFX Setup &amp; Matter QR Scanner to scan bulb stickers,
-                                discover bulbs across your LAN &amp; IoT VLAN, name each bulb, and assign
-                                Rooms right inside Sentinel.
-                            </p>
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="primary"
-                                onClick={() => {
-                                    setAddOpen(false);
-                                    setLifxModalOpen(true);
-                                }}
-                            >
-                                <QrCode className="h-3.5 w-3.5" />
-                                Open LIFX QR Scanner &amp; Setup →
-                            </Button>
-                        </div>
-                    )}
-
-                    {/* ── Philips Hue Bridge (1-Tap Link Button) ── */}
-                    {selectedProvider === "philips_hue" && (
-                        <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                                <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
-                                1-Tap Physical Bridge Pairing
-                            </div>
-                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                Press the round physical <strong>Link button</strong> on top of your Hue
-                                Bridge, then tap <strong>Pair Hue Bridge</strong> within 30 seconds.
-                            </p>
-                            <div>
-                                <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                    Hue Bridge IP
-                                </label>
-                                <input
-                                    value={host}
-                                    onChange={(e) => setHost(e.target.value)}
-                                    placeholder="192.168.1.40"
-                                    required
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                />
-                            </div>
-                            <div>
-                                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                    Existing Hue API Key (optional — leave blank to pair)
-                                </label>
-                                <input
-                                    type="password"
-                                    value={apiKey}
-                                    onChange={(e) => setApiKey(e.target.value)}
-                                    placeholder="Auto-generated via Link button"
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                />
-                            </div>
-                        </div>
-                    )}
-
-                    {/* ── RTSP, Wyze Bridge, go2rtc & Frigate Cameras ── */}
-                    {selectedProvider === "rtsp_cameras" && (
-                        <div className="space-y-3 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/20 p-3">
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                                <Camera className="h-4 w-4 text-[var(--accent)]" />
-                                Wyze Bridge &amp; Generic RTSP Cameras
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                                {(
-                                    [
-                                        { id: "wyze_bridge", label: "Wyze Bridge" },
-                                        { id: "go2rtc", label: "go2rtc" },
-                                        { id: "frigate", label: "Frigate" },
-                                        { id: "manual", label: "Direct RTSP" },
-                                    ] as const
-                                ).map((preset) => (
-                                    <button
-                                        key={preset.id}
-                                        type="button"
-                                        onClick={() => {
-                                            setRtspSourceMode(preset.id);
-                                            setFormError(null);
-                                            if (preset.id === "wyze_bridge") {
-                                                setName("Wyze Bridge Cameras");
-                                                setRtspPort("8554");
-                                            } else if (preset.id === "go2rtc") {
-                                                setName("go2rtc Cameras");
-                                                setRtspPort("8554");
-                                            } else if (preset.id === "frigate") {
-                                                setName("Frigate Cameras");
-                                                setRtspPort("8554");
-                                            } else {
-                                                setName("Direct RTSP Cameras");
-                                            }
-                                        }}
-                                        className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-center text-[11.5px] font-semibold transition ${
-                                            rtspSourceMode === preset.id
-                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        {preset.label}
-                                    </button>
-                                ))}
-                            </div>
-
-                            {rtspSourceMode !== "manual" ? (
-                                <>
+                            {/* ── Ecobee Smart Thermostat Premium (Local HAP-IP) ── */}
+                            {selectedProvider === "ecobee" && (
+                                <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
+                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                        <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
+                                        100% Local HomeKit Pairing (Zero Cloud)
+                                    </div>
                                     <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                        {rtspSourceMode === "wyze_bridge" ? (
-                                            <>
-                                                Point Sentinel at your local{" "}
-                                                <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
-                                                    docker-wyze-bridge
-                                                </code>{" "}
-                                                container to auto-discover every Wyze Cam v2/v3/v4, Pan,
-                                                Outdoor, and Doorbell with zero firmware flashing.
-                                            </>
-                                        ) : rtspSourceMode === "go2rtc" ? (
-                                            <>
-                                                Auto-discovers every configured stream from{" "}
-                                                <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
-                                                    /api/streams
-                                                </code>{" "}
-                                                with instant JPEG snapshots and RTSP relay.
-                                            </>
-                                        ) : (
-                                            <>
-                                                Auto-discovers enabled cameras from Frigate&apos;s{" "}
-                                                <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
-                                                    /api/config
-                                                </code>{" "}
-                                                and pulls RTSP + live snapshots over your LAN.
-                                            </>
-                                        )}
+                                        On your Ecobee Premium, open{" "}
+                                        <strong>Menu → Settings → HomeKit</strong> (or Reset → Disconnect from
+                                        HomeKit if already in Apple Home) to show its 8-digit pairing code.
                                     </p>
-
                                     <div className="grid grid-cols-3 gap-2">
                                         <div className="col-span-2">
                                             <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                                Bridge URL
+                                                Ecobee IP
                                             </label>
                                             <input
-                                                value={rtspBridgeUrl}
-                                                onChange={(e) => setRtspBridgeUrl(e.target.value)}
-                                                placeholder={
-                                                    rtspSourceMode === "go2rtc"
-                                                        ? "http://192.168.1.50:1984"
-                                                        : "http://192.168.1.50:5000"
-                                                }
+                                                value={host}
+                                                onChange={(e) => setHost(e.target.value)}
+                                                placeholder="e.g. 192.168.1.25"
                                                 required
                                                 className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                             />
                                         </div>
                                         <div>
                                             <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                                                RTSP Port
+                                                HAP Port
                                             </label>
                                             <input
-                                                value={rtspPort}
-                                                onChange={(e) => setRtspPort(e.target.value)}
-                                                placeholder="8554"
+                                                value={port}
+                                                onChange={(e) => setPort(e.target.value)}
+                                                placeholder="3689"
+                                                required
                                                 className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                             />
                                         </div>
                                     </div>
+                                    <div>
+                                        <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                            8-Digit HomeKit Setup Code
+                                        </label>
+                                        <input
+                                            value={hapCode}
+                                            onChange={(e) => setHapCode(e.target.value)}
+                                            placeholder="123-45-678"
+                                            required
+                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tracking-widest"
+                                        />
+                                    </div>
+                                </div>
+                            )}
 
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                                Bridge / RTSP Username (optional)
-                                            </label>
-                                            <input
-                                                value={username}
-                                                onChange={(e) => setUsername(e.target.value)}
-                                                placeholder="wb"
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                                Bridge / RTSP Password (optional)
-                                            </label>
-                                            <input
-                                                type="password"
-                                                value={password}
-                                                onChange={(e) => setPassword(e.target.value)}
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
+                            {/* ── LIFX Wi-Fi Lights (Matter QR + Local UDP LAN) ── */}
+                            {selectedProvider === "lifx" && (
+                                <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
+                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                        <QrCode className="h-4 w-4 text-[var(--accent)]" />
+                                        100% Local LIFX Wi-Fi Control (No Bridge, No Cloud)
                                     </div>
-
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                                API Key / WB_API (optional)
-                                            </label>
-                                            <input
-                                                type="password"
-                                                value={apiKey}
-                                                onChange={(e) => setApiKey(e.target.value)}
-                                                placeholder="Leave blank if open on LAN"
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                                                RTSP Host Override (optional)
-                                            </label>
-                                            <input
-                                                value={rtspHostOverride}
-                                                onChange={(e) => setRtspHostOverride(e.target.value)}
-                                                placeholder="Same as Bridge URL host"
-                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                            />
-                                        </div>
-                                    </div>
-                                </>
-                            ) : (
-                                <>
                                     <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                        Add any local RTSP camera directly — Wyze with Thingino /{" "}
-                                        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
-                                            wz_mini_hacks
-                                        </code>
-                                        , Reolink, TP-Link Tapo, Amcrest, Hikvision, or Dahua. H.265/HEVC and
-                                        PCM audio are converted automatically for browser playback.
+                                        Open the interactive LIFX Setup &amp; Matter QR Scanner to scan bulb
+                                        stickers, discover bulbs across your LAN &amp; IoT VLAN, name each
+                                        bulb, and assign Rooms right inside Sentinel.
                                     </p>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="primary"
+                                        onClick={() => {
+                                            setAddOpen(false);
+                                            setLifxModalOpen(true);
+                                        }}
+                                    >
+                                        <QrCode className="h-3.5 w-3.5" />
+                                        Open LIFX QR Scanner &amp; Setup →
+                                    </Button>
+                                </div>
+                            )}
 
-                                    <div className="max-h-64 space-y-2.5 overflow-y-auto pr-0.5">
-                                        {rtspCameras.map((cam, idx) => (
-                                            <div
-                                                key={cam.id}
-                                                className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
+                            {/* ── Philips Hue Bridge (1-Tap Link Button) ── */}
+                            {selectedProvider === "philips_hue" && (
+                                <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3">
+                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                        <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
+                                        1-Tap Physical Bridge Pairing
+                                    </div>
+                                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                        Press the round physical <strong>Link button</strong> on top of your
+                                        Hue Bridge, then tap <strong>Pair Hue Bridge</strong> within 30
+                                        seconds.
+                                    </p>
+                                    <div>
+                                        <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                            Hue Bridge IP
+                                        </label>
+                                        <input
+                                            value={host}
+                                            onChange={(e) => setHost(e.target.value)}
+                                            placeholder="192.168.1.40"
+                                            required
+                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                            Existing Hue API Key (optional — leave blank to pair)
+                                        </label>
+                                        <input
+                                            type="password"
+                                            value={apiKey}
+                                            onChange={(e) => setApiKey(e.target.value)}
+                                            placeholder="Auto-generated via Link button"
+                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* ── RTSP, Wyze Bridge, go2rtc & Frigate Cameras ── */}
+                            {selectedProvider === "rtsp_cameras" && (
+                                <div className="space-y-3 rounded-[var(--radius-sm)] border border-[var(--accent)]/30 bg-[var(--accent-soft)]/20 p-3">
+                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                        <Camera className="h-4 w-4 text-[var(--accent)]" />
+                                        Wyze Bridge &amp; Generic RTSP Cameras
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                        {(
+                                            [
+                                                { id: "wyze_bridge", label: "Wyze Bridge" },
+                                                { id: "go2rtc", label: "go2rtc" },
+                                                { id: "frigate", label: "Frigate" },
+                                                { id: "manual", label: "Direct RTSP" },
+                                            ] as const
+                                        ).map((preset) => (
+                                            <button
+                                                key={preset.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    setRtspSourceMode(preset.id);
+                                                    setFormError(null);
+                                                    if (preset.id === "wyze_bridge") {
+                                                        setName("Wyze Bridge Cameras");
+                                                        setRtspPort("8554");
+                                                    } else if (preset.id === "go2rtc") {
+                                                        setName("go2rtc Cameras");
+                                                        setRtspPort("8554");
+                                                    } else if (preset.id === "frigate") {
+                                                        setName("Frigate Cameras");
+                                                        setRtspPort("8554");
+                                                    } else {
+                                                        setName("Direct RTSP Cameras");
+                                                    }
+                                                }}
+                                                className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-center text-[11.5px] font-semibold transition ${
+                                                    rtspSourceMode === preset.id
+                                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                                }`}
                                             >
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                                                        Camera #{idx + 1}
-                                                    </span>
-                                                    <div className="flex items-center gap-3">
-                                                        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                                                {preset.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    {rtspSourceMode !== "manual" ? (
+                                        <>
+                                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                                {rtspSourceMode === "wyze_bridge" ? (
+                                                    <>
+                                                        Point Sentinel at your local{" "}
+                                                        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                                            docker-wyze-bridge
+                                                        </code>{" "}
+                                                        container to auto-discover every Wyze Cam v2/v3/v4,
+                                                        Pan, Outdoor, and Doorbell with zero firmware
+                                                        flashing.
+                                                    </>
+                                                ) : rtspSourceMode === "go2rtc" ? (
+                                                    <>
+                                                        Auto-discovers every configured stream from{" "}
+                                                        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                                            /api/streams
+                                                        </code>{" "}
+                                                        with instant JPEG snapshots and RTSP relay.
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        Auto-discovers enabled cameras from Frigate&apos;s{" "}
+                                                        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                                            /api/config
+                                                        </code>{" "}
+                                                        and pulls RTSP + live snapshots over your LAN.
+                                                    </>
+                                                )}
+                                            </p>
+
+                                            <div className="grid grid-cols-3 gap-2">
+                                                <div className="col-span-2">
+                                                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                                        Bridge URL
+                                                    </label>
+                                                    <input
+                                                        value={rtspBridgeUrl}
+                                                        onChange={(e) => setRtspBridgeUrl(e.target.value)}
+                                                        placeholder={
+                                                            rtspSourceMode === "go2rtc"
+                                                                ? "http://192.168.1.50:1984"
+                                                                : "http://192.168.1.50:5000"
+                                                        }
+                                                        required
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                                                        RTSP Port
+                                                    </label>
+                                                    <input
+                                                        value={rtspPort}
+                                                        onChange={(e) => setRtspPort(e.target.value)}
+                                                        placeholder="8554"
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <div>
+                                                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                        Bridge / RTSP Username (optional)
+                                                    </label>
+                                                    <input
+                                                        value={username}
+                                                        onChange={(e) => setUsername(e.target.value)}
+                                                        placeholder="wb"
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                        Bridge / RTSP Password (optional)
+                                                    </label>
+                                                    <input
+                                                        type="password"
+                                                        value={password}
+                                                        onChange={(e) => setPassword(e.target.value)}
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <div>
+                                                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                        API Key / WB_API (optional)
+                                                    </label>
+                                                    <input
+                                                        type="password"
+                                                        value={apiKey}
+                                                        onChange={(e) => setApiKey(e.target.value)}
+                                                        placeholder="Leave blank if open on LAN"
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                                                        RTSP Host Override (optional)
+                                                    </label>
+                                                    <input
+                                                        value={rtspHostOverride}
+                                                        onChange={(e) => setRtspHostOverride(e.target.value)}
+                                                        placeholder="Same as Bridge URL host"
+                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                                    />
+                                                </div>
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                                Add any local RTSP camera directly — Wyze with Thingino /{" "}
+                                                <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                                    wz_mini_hacks
+                                                </code>
+                                                , Reolink, TP-Link Tapo, Amcrest, Hikvision, or Dahua.
+                                                H.265/HEVC and PCM audio are converted automatically for
+                                                browser playback.
+                                            </p>
+
+                                            <div className="max-h-64 space-y-2.5 overflow-y-auto pr-0.5">
+                                                {rtspCameras.map((cam, idx) => (
+                                                    <div
+                                                        key={cam.id}
+                                                        className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
+                                                    >
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                                                                Camera #{idx + 1}
+                                                            </span>
+                                                            <div className="flex items-center gap-3">
+                                                                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={cam.is_doorbell}
+                                                                        onChange={(e) =>
+                                                                            setRtspCameras((prev) =>
+                                                                                prev.map((row) =>
+                                                                                    row.id === cam.id
+                                                                                        ? {
+                                                                                              ...row,
+                                                                                              is_doorbell:
+                                                                                                  e.target
+                                                                                                      .checked,
+                                                                                          }
+                                                                                        : row,
+                                                                                ),
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                    Doorbell
+                                                                </label>
+                                                                {rtspCameras.length > 1 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setRtspCameras((prev) =>
+                                                                                prev.filter(
+                                                                                    (row) =>
+                                                                                        row.id !== cam.id,
+                                                                                ),
+                                                                            )
+                                                                        }
+                                                                        className="cursor-pointer text-[11px] font-medium text-[var(--status-err)] hover:underline"
+                                                                    >
+                                                                        Remove
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                                             <input
-                                                                type="checkbox"
-                                                                checked={cam.is_doorbell}
+                                                                value={cam.name}
                                                                 onChange={(e) =>
                                                                     setRtspCameras((prev) =>
                                                                         prev.map((row) =>
                                                                             row.id === cam.id
                                                                                 ? {
                                                                                       ...row,
-                                                                                      is_doorbell:
-                                                                                          e.target.checked,
+                                                                                      name: e.target.value,
                                                                                   }
                                                                                 : row,
                                                                         ),
                                                                     )
                                                                 }
+                                                                placeholder="Name (e.g. Front Porch)"
+                                                                required
+                                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
                                                             />
-                                                            Doorbell
-                                                        </label>
-                                                        {rtspCameras.length > 1 && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
+                                                            <input
+                                                                value={cam.rtsp_url}
+                                                                onChange={(e) =>
                                                                     setRtspCameras((prev) =>
-                                                                        prev.filter(
-                                                                            (row) => row.id !== cam.id,
+                                                                        prev.map((row) =>
+                                                                            row.id === cam.id
+                                                                                ? {
+                                                                                      ...row,
+                                                                                      rtsp_url:
+                                                                                          e.target.value,
+                                                                                  }
+                                                                                : row,
                                                                         ),
                                                                     )
                                                                 }
-                                                                className="cursor-pointer text-[11px] font-medium text-[var(--status-err)] hover:underline"
-                                                            >
-                                                                Remove
-                                                            </button>
-                                                        )}
+                                                                placeholder="rtsp://192.168.1.90/ch0"
+                                                                required
+                                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                                                            />
+                                                        </div>
+                                                        <div className="grid grid-cols-2 gap-2">
+                                                            <input
+                                                                value={cam.username}
+                                                                onChange={(e) =>
+                                                                    setRtspCameras((prev) =>
+                                                                        prev.map((row) =>
+                                                                            row.id === cam.id
+                                                                                ? {
+                                                                                      ...row,
+                                                                                      username:
+                                                                                          e.target.value,
+                                                                                  }
+                                                                                : row,
+                                                                        ),
+                                                                    )
+                                                                }
+                                                                placeholder="Username (optional)"
+                                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                                                            />
+                                                            <input
+                                                                type="password"
+                                                                value={cam.password}
+                                                                onChange={(e) =>
+                                                                    setRtspCameras((prev) =>
+                                                                        prev.map((row) =>
+                                                                            row.id === cam.id
+                                                                                ? {
+                                                                                      ...row,
+                                                                                      password:
+                                                                                          e.target.value,
+                                                                                  }
+                                                                                : row,
+                                                                        ),
+                                                                    )
+                                                                }
+                                                                placeholder="Password (optional)"
+                                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                                                            />
+                                                        </div>
+                                                        <input
+                                                            value={cam.snapshot_url}
+                                                            onChange={(e) =>
+                                                                setRtspCameras((prev) =>
+                                                                    prev.map((row) =>
+                                                                        row.id === cam.id
+                                                                            ? {
+                                                                                  ...row,
+                                                                                  snapshot_url:
+                                                                                      e.target.value,
+                                                                              }
+                                                                            : row,
+                                                                    ),
+                                                                )
+                                                            }
+                                                            placeholder="Optional Snapshot URL (auto-grabs frame from RTSP if blank)"
+                                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                                                        />
                                                     </div>
-                                                </div>
-                                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                                    <input
-                                                        value={cam.name}
-                                                        onChange={(e) =>
-                                                            setRtspCameras((prev) =>
-                                                                prev.map((row) =>
-                                                                    row.id === cam.id
-                                                                        ? { ...row, name: e.target.value }
-                                                                        : row,
-                                                                ),
-                                                            )
-                                                        }
-                                                        placeholder="Name (e.g. Front Porch)"
-                                                        required
-                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
-                                                    />
-                                                    <input
-                                                        value={cam.rtsp_url}
-                                                        onChange={(e) =>
-                                                            setRtspCameras((prev) =>
-                                                                prev.map((row) =>
-                                                                    row.id === cam.id
-                                                                        ? { ...row, rtsp_url: e.target.value }
-                                                                        : row,
-                                                                ),
-                                                            )
-                                                        }
-                                                        placeholder="rtsp://192.168.1.90/ch0"
-                                                        required
-                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
-                                                    />
-                                                </div>
-                                                <div className="grid grid-cols-2 gap-2">
-                                                    <input
-                                                        value={cam.username}
-                                                        onChange={(e) =>
-                                                            setRtspCameras((prev) =>
-                                                                prev.map((row) =>
-                                                                    row.id === cam.id
-                                                                        ? { ...row, username: e.target.value }
-                                                                        : row,
-                                                                ),
-                                                            )
-                                                        }
-                                                        placeholder="Username (optional)"
-                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
-                                                    />
-                                                    <input
-                                                        type="password"
-                                                        value={cam.password}
-                                                        onChange={(e) =>
-                                                            setRtspCameras((prev) =>
-                                                                prev.map((row) =>
-                                                                    row.id === cam.id
-                                                                        ? { ...row, password: e.target.value }
-                                                                        : row,
-                                                                ),
-                                                            )
-                                                        }
-                                                        placeholder="Password (optional)"
-                                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
-                                                    />
-                                                </div>
+                                                ))}
+                                            </div>
+
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="secondary"
+                                                onClick={() =>
+                                                    setRtspCameras((prev) => [
+                                                        ...prev,
+                                                        {
+                                                            id: `cam-${Date.now()}-${prev.length + 1}`,
+                                                            name: "",
+                                                            rtsp_url: "",
+                                                            snapshot_url: "",
+                                                            username: "",
+                                                            password: "",
+                                                            is_doorbell: false,
+                                                        },
+                                                    ])
+                                                }
+                                            >
+                                                <Plus className="h-3.5 w-3.5" /> Add Another Camera
+                                            </Button>
+                                        </>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* ── UniFi Protect & UniFi Network ── */}
+                            {(selectedProvider === "unifi_protect" ||
+                                selectedProvider === "unifi_network") && (
+                                <>
+                                    {selectedProvider === "unifi_network" && hasProtectInstance && (
+                                        <div className="rounded-[var(--radius-sm)] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 p-3">
+                                            <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                                1-Click Connect from UniFi Protect
+                                            </div>
+                                            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                                                Reuse your existing encrypted UniFi OS console credentials
+                                                server-side without re-typing your password.
+                                            </p>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="primary"
+                                                className="mt-2"
+                                                disabled={isSubmitting}
+                                                onClick={() => reuseProtectMut.mutate()}
+                                            >
+                                                {reuseProtectMut.isPending
+                                                    ? "Connecting UniFi Network…"
+                                                    : "Reuse UniFi Protect Credentials"}
+                                            </Button>
+                                        </div>
+                                    )}
+                                    <div>
+                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                            UniFi OS Console Host / IP
+                                        </label>
+                                        <input
+                                            value={host}
+                                            onChange={(e) => setHost(e.target.value)}
+                                            placeholder="192.168.1.1"
+                                            required
+                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                        />
+                                    </div>
+                                    {selectedProvider === "unifi_network" && (
+                                        <div>
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Site Name
+                                            </label>
+                                            <input
+                                                value={site}
+                                                onChange={(e) => setSite(e.target.value)}
+                                                placeholder="default"
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                    )}
+                                    <div>
+                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                            Authentication Method
+                                        </label>
+                                        <select
+                                            value={protectAuthMode}
+                                            onChange={(e) =>
+                                                setProtectAuthMode(
+                                                    e.target.value as "local_login" | "api_key",
+                                                )
+                                            }
+                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                                        >
+                                            <option value="local_login">
+                                                Local UniFi OS Username & Password (Recommended)
+                                            </option>
+                                            <option value="api_key">
+                                                Local Integration API Key (X-API-Key)
+                                            </option>
+                                        </select>
+                                    </div>
+                                    {protectAuthMode === "local_login" ? (
+                                        <>
+                                            <div>
+                                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                    Local Admin Username
+                                                </label>
                                                 <input
-                                                    value={cam.snapshot_url}
-                                                    onChange={(e) =>
-                                                        setRtspCameras((prev) =>
-                                                            prev.map((row) =>
-                                                                row.id === cam.id
-                                                                    ? { ...row, snapshot_url: e.target.value }
-                                                                    : row,
-                                                            ),
-                                                        )
-                                                    }
-                                                    placeholder="Optional Snapshot URL (auto-grabs frame from RTSP if blank)"
-                                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                                                    value={username}
+                                                    onChange={(e) => setUsername(e.target.value)}
+                                                    placeholder="sentinel"
+                                                    required
+                                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                                 />
                                             </div>
-                                        ))}
-                                    </div>
-
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="secondary"
-                                        onClick={() =>
-                                            setRtspCameras((prev) => [
-                                                ...prev,
-                                                {
-                                                    id: `cam-${Date.now()}-${prev.length + 1}`,
-                                                    name: "",
-                                                    rtsp_url: "",
-                                                    snapshot_url: "",
-                                                    username: "",
-                                                    password: "",
-                                                    is_doorbell: false,
-                                                },
-                                            ])
-                                        }
-                                    >
-                                        <Plus className="h-3.5 w-3.5" /> Add Another Camera
-                                    </Button>
+                                            <div>
+                                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                    Local Admin Password
+                                                </label>
+                                                <input
+                                                    type="password"
+                                                    value={password}
+                                                    onChange={(e) => setPassword(e.target.value)}
+                                                    required
+                                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                                />
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <div>
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Local Integration API Key (X-API-Key)
+                                            </label>
+                                            <input
+                                                type="password"
+                                                value={apiKey}
+                                                onChange={(e) => setApiKey(e.target.value)}
+                                                required
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                    )}
+                                    <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                        <input
+                                            type="checkbox"
+                                            checked={acceptInvalidCerts}
+                                            onChange={(e) => setAcceptInvalidCerts(e.target.checked)}
+                                        />
+                                        Accept self-signed local controller TLS certificate
+                                    </label>
                                 </>
                             )}
-                        </div>
-                    )}
 
-                    {/* ── UniFi Protect & UniFi Network ── */}
-                    {(selectedProvider === "unifi_protect" || selectedProvider === "unifi_network") && (
-                        <>
-                            {selectedProvider === "unifi_network" && hasProtectInstance && (
-                                <div className="rounded-[var(--radius-sm)] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 p-3">
-                                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                                        1-Click Connect from UniFi Protect
-                                    </div>
-                                    <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                                        Reuse your existing encrypted UniFi OS console credentials server-side
-                                        without re-typing your password.
-                                    </p>
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="primary"
-                                        className="mt-2"
-                                        disabled={isSubmitting}
-                                        onClick={() => reuseProtectMut.mutate()}
-                                    >
-                                        {reuseProtectMut.isPending
-                                            ? "Connecting UniFi Network…"
-                                            : "Reuse UniFi Protect Credentials"}
-                                    </Button>
-                                </div>
-                            )}
-                            <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    UniFi OS Console Host / IP
-                                </label>
-                                <input
-                                    value={host}
-                                    onChange={(e) => setHost(e.target.value)}
-                                    placeholder="192.168.1.1"
-                                    required
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                />
-                            </div>
-                            {selectedProvider === "unifi_network" && (
-                                <div>
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Site Name
-                                    </label>
-                                    <input
-                                        value={site}
-                                        onChange={(e) => setSite(e.target.value)}
-                                        placeholder="default"
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                            )}
-                            <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    Authentication Method
-                                </label>
-                                <select
-                                    value={protectAuthMode}
-                                    onChange={(e) =>
-                                        setProtectAuthMode(e.target.value as "local_login" | "api_key")
-                                    }
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
-                                >
-                                    <option value="local_login">
-                                        Local UniFi OS Username & Password (Recommended)
-                                    </option>
-                                    <option value="api_key">Local Integration API Key (X-API-Key)</option>
-                                </select>
-                            </div>
-                            {protectAuthMode === "local_login" ? (
+                            {/* ── Smart Outlets (Kasa / Shelly) ── */}
+                            {selectedProvider === "smart_outlets" && (
                                 <>
                                     <div>
                                         <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            Local Admin Username
+                                            Local Protocol
+                                        </label>
+                                        <select
+                                            value={outletProtocol}
+                                            onChange={(e) => {
+                                                setOutletProtocol(e.target.value);
+                                                setPort(e.target.value === "kasa_local" ? "9999" : "80");
+                                            }}
+                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                                        >
+                                            <option value="kasa_local">TP-Link Kasa (Local TCP 9999)</option>
+                                            <option value="shelly_rpc">
+                                                Shelly Gen2 / Gen3 (Local HTTP RPC)
+                                            </option>
+                                            <option value="shelly_gen1">Shelly Gen1 (Local HTTP)</option>
+                                        </select>
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-2">
+                                        <div className="col-span-2">
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Outlet IP Address
+                                            </label>
+                                            <input
+                                                value={host}
+                                                onChange={(e) => setHost(e.target.value)}
+                                                placeholder="192.168.1.75"
+                                                required
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Port
+                                            </label>
+                                            <input
+                                                value={port}
+                                                onChange={(e) => setPort(e.target.value)}
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                    </div>
+                                </>
+                            )}
+
+                            {/* ── Bosch Home Connect ── */}
+                            {selectedProvider === "bosch_home_connect" && (
+                                <>
+                                    <div>
+                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                            OAuth2 Access Token
                                         </label>
                                         <input
-                                            value={username}
-                                            onChange={(e) => setUsername(e.target.value)}
-                                            placeholder="sentinel"
+                                            type="password"
+                                            value={apiKey}
+                                            onChange={(e) => setApiKey(e.target.value)}
                                             required
                                             className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                         />
                                     </div>
                                     <div>
                                         <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                            Local Admin Password
+                                            Refresh Token (optional)
                                         </label>
                                         <input
                                             type="password"
-                                            value={password}
-                                            onChange={(e) => setPassword(e.target.value)}
+                                            value={boschRefreshToken}
+                                            onChange={(e) => setBoschRefreshToken(e.target.value)}
+                                            className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                        />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Client ID (opt)
+                                            </label>
+                                            <input
+                                                value={boschClientId}
+                                                onChange={(e) => setBoschClientId(e.target.value)}
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Client Secret (opt)
+                                            </label>
+                                            <input
+                                                type="password"
+                                                value={boschClientSecret}
+                                                onChange={(e) => setBoschClientSecret(e.target.value)}
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                    </div>
+                                </>
+                            )}
+
+                            {/* ── LG ThinQ Connect ── */}
+                            {selectedProvider === "lg_thinq" && (
+                                <>
+                                    <div>
+                                        <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                            LG ThinQ Personal Access Token (PAT)
+                                        </label>
+                                        <input
+                                            type="password"
+                                            value={apiKey}
+                                            onChange={(e) => setApiKey(e.target.value)}
+                                            placeholder="From connect-pat.lgthinq.com"
                                             required
                                             className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
                                         />
                                     </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Country
+                                            </label>
+                                            <input
+                                                value={lgCountry}
+                                                onChange={(e) => setLgCountry(e.target.value)}
+                                                placeholder="US"
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                                                Region
+                                            </label>
+                                            <select
+                                                value={lgRegion}
+                                                onChange={(e) => setLgRegion(e.target.value)}
+                                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
+                                            >
+                                                <option value="aic">Americas (aic)</option>
+                                                <option value="eic">Europe (eic)</option>
+                                                <option value="kic">Korea (kic)</option>
+                                            </select>
+                                        </div>
+                                    </div>
                                 </>
-                            ) : (
-                                <div>
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Local Integration API Key (X-API-Key)
-                                    </label>
-                                    <input
-                                        type="password"
-                                        value={apiKey}
-                                        onChange={(e) => setApiKey(e.target.value)}
-                                        required
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
+                            )}
+
+                            {formError && (
+                                <div className="rounded bg-[var(--status-err-bg)] px-2.5 py-2 text-xs text-[var(--status-err)]">
+                                    {formError}
                                 </div>
                             )}
-                            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                                <input
-                                    type="checkbox"
-                                    checked={acceptInvalidCerts}
-                                    onChange={(e) => setAcceptInvalidCerts(e.target.checked)}
-                                />
-                                Accept self-signed local controller TLS certificate
-                            </label>
-                        </>
-                    )}
+                            {formSuccess && (
+                                <div className="rounded bg-[var(--status-ok-bg)] px-2.5 py-2 text-xs text-[var(--status-ok)]">
+                                    {formSuccess}
+                                </div>
+                            )}
 
-                    {/* ── Smart Outlets (Kasa / Shelly) ── */}
-                    {selectedProvider === "smart_outlets" && (
-                        <>
-                            <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    Local Protocol
-                                </label>
-                                <select
-                                    value={outletProtocol}
-                                    onChange={(e) => {
-                                        setOutletProtocol(e.target.value);
-                                        setPort(e.target.value === "kasa_local" ? "9999" : "80");
-                                    }}
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
-                                >
-                                    <option value="kasa_local">TP-Link Kasa (Local TCP 9999)</option>
-                                    <option value="shelly_rpc">Shelly Gen2 / Gen3 (Local HTTP RPC)</option>
-                                    <option value="shelly_gen1">Shelly Gen1 (Local HTTP)</option>
-                                </select>
-                            </div>
-                            <div className="grid grid-cols-3 gap-2">
-                                <div className="col-span-2">
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Outlet IP Address
-                                    </label>
-                                    <input
-                                        value={host}
-                                        onChange={(e) => setHost(e.target.value)}
-                                        placeholder="192.168.1.75"
-                                        required
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Port
-                                    </label>
-                                    <input
-                                        value={port}
-                                        onChange={(e) => setPort(e.target.value)}
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                            </div>
-                        </>
+                            <Button type="submit" variant="primary" size="sm" disabled={isSubmitting}>
+                                {selectedProvider === "ecobee"
+                                    ? pairHapMut.isPending
+                                        ? "Pairing via HAP-IP…"
+                                        : "Pair Ecobee Locally"
+                                    : selectedProvider === "philips_hue" && !apiKey.trim()
+                                      ? pairHueMut.isPending
+                                          ? "Contacting Hue Bridge…"
+                                          : "Pair Hue Bridge"
+                                      : createMut.isPending
+                                        ? "Connecting…"
+                                        : "Configure Integration"}
+                            </Button>
+                        </form>
                     )}
-
-                    {/* ── Bosch Home Connect ── */}
-                    {selectedProvider === "bosch_home_connect" && (
-                        <>
-                            <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    OAuth2 Access Token
-                                </label>
-                                <input
-                                    type="password"
-                                    value={apiKey}
-                                    onChange={(e) => setApiKey(e.target.value)}
-                                    required
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                />
-                            </div>
-                            <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    Refresh Token (optional)
-                                </label>
-                                <input
-                                    type="password"
-                                    value={boschRefreshToken}
-                                    onChange={(e) => setBoschRefreshToken(e.target.value)}
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                />
-                            </div>
-                            <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Client ID (opt)
-                                    </label>
-                                    <input
-                                        value={boschClientId}
-                                        onChange={(e) => setBoschClientId(e.target.value)}
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Client Secret (opt)
-                                    </label>
-                                    <input
-                                        type="password"
-                                        value={boschClientSecret}
-                                        onChange={(e) => setBoschClientSecret(e.target.value)}
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                            </div>
-                        </>
-                    )}
-
-                    {/* ── LG ThinQ Connect ── */}
-                    {selectedProvider === "lg_thinq" && (
-                        <>
-                            <div>
-                                <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                    LG ThinQ Personal Access Token (PAT)
-                                </label>
-                                <input
-                                    type="password"
-                                    value={apiKey}
-                                    onChange={(e) => setApiKey(e.target.value)}
-                                    placeholder="From connect-pat.lgthinq.com"
-                                    required
-                                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                />
-                            </div>
-                            <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Country
-                                    </label>
-                                    <input
-                                        value={lgCountry}
-                                        onChange={(e) => setLgCountry(e.target.value)}
-                                        placeholder="US"
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-xs"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                                        Region
-                                    </label>
-                                    <select
-                                        value={lgRegion}
-                                        onChange={(e) => setLgRegion(e.target.value)}
-                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs"
-                                    >
-                                        <option value="aic">Americas (aic)</option>
-                                        <option value="eic">Europe (eic)</option>
-                                        <option value="kic">Korea (kic)</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </>
-                    )}
-
-                    {formError && (
-                        <div className="rounded bg-[var(--status-err-bg)] px-2.5 py-2 text-xs text-[var(--status-err)]">
-                            {formError}
-                        </div>
-                    )}
-                    {formSuccess && (
-                        <div className="rounded bg-[var(--status-ok-bg)] px-2.5 py-2 text-xs text-[var(--status-ok)]">
-                            {formSuccess}
-                        </div>
-                    )}
-
-                    <Button type="submit" variant="primary" size="sm" disabled={isSubmitting}>
-                        {selectedProvider === "ecobee"
-                            ? pairHapMut.isPending
-                                ? "Pairing via HAP-IP…"
-                                : "Pair Ecobee Locally"
-                            : selectedProvider === "philips_hue" && !apiKey.trim()
-                              ? pairHueMut.isPending
-                                  ? "Contacting Hue Bridge…"
-                                  : "Pair Hue Bridge"
-                              : createMut.isPending
-                                ? "Connecting…"
-                                : "Configure Integration"}
-                    </Button>
-                </form>
+                </div>
             </ModalDialog>
 
             {/* Collapsible Supported Providers Reference */}

@@ -114,6 +114,8 @@ pub struct GuestAllowedDevice {
     pub allow_power: bool,
     pub allow_brightness: bool,
     pub allow_climate: bool,
+    pub allow_hatch: bool,
+    pub read_only: bool,
     pub min_temp_f: Option<f64>,
     pub max_temp_f: Option<f64>,
 }
@@ -126,8 +128,46 @@ impl Default for GuestAllowedDevice {
             allow_power: true,
             allow_brightness: true,
             allow_climate: false,
+            allow_hatch: false,
+            read_only: false,
             min_temp_f: Some(64.0),
             max_temp_f: Some(76.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SitterContact {
+    pub name: String,
+    pub role: String,
+    pub phone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BabysitterProfile {
+    pub child_name: String,
+    pub bedtime_hhmm: String,
+    pub monitor_notes: String,
+    pub bedtime_routine: String,
+    pub allergies_notes: String,
+    pub house_address: String,
+    pub emergency_contacts: Vec<SitterContact>,
+    pub allowed_devices: Vec<GuestAllowedDevice>,
+}
+
+impl Default for BabysitterProfile {
+    fn default() -> Self {
+        Self {
+            child_name: String::new(),
+            bedtime_hhmm: "19:00".into(),
+            monitor_notes: "Dedicated audio/video monitor is plugged in on the kitchen counter — no nursery cameras are exposed here.".into(),
+            bedtime_routine: "Dim lights, turn on Hatch sound machine, and check the room temperature sensor below.".into(),
+            allergies_notes: String::new(),
+            house_address: String::new(),
+            emergency_contacts: Vec::new(),
+            allowed_devices: Vec::new(),
         }
     }
 }
@@ -167,6 +207,9 @@ pub struct GuestPortalConfig {
     pub captive_auto_authorize: bool,
     /// Wi-Fi authorization duration in minutes when acting as a UniFi External Portal Server.
     pub captive_session_minutes: u32,
+    /// Babysitter / Sitter Mode profile (Hatch sleep machine, room temp sensor, approved lights, bedtime & emergency card).
+    #[serde(default)]
+    pub babysitter: BabysitterProfile,
 }
 
 fn default_section_order() -> Vec<String> {
@@ -242,6 +285,7 @@ impl Default for GuestPortalConfig {
             public_url: String::new(),
             captive_auto_authorize: true,
             captive_session_minutes: 1440,
+            babysitter: BabysitterProfile::default(),
         }
     }
 }
@@ -267,6 +311,10 @@ pub fn guest_admin_router() -> Router<ApiState> {
         )
         .route("/admin/guest-passes/{id}/revoke", post(revoke_guest_pass))
         .route("/admin/guest-passes/{id}", delete(delete_guest_pass))
+        .route(
+            "/admin/babysitter-pass/quick",
+            post(create_quick_babysitter_pass),
+        )
 }
 
 fn generate_pass_token() -> String {
@@ -508,18 +556,40 @@ fn project_safe_device_state(resource: &Resource, rule: &GuestAllowedDevice) -> 
     let mut safe_state = serde_json::Map::new();
     for key in [
         "online",
+        "reachable",
         "on",
         "brightness",
         "color_temp_k",
         "temperature_f",
         "temperature_c",
+        "current_temperature_f",
+        "temperature",
         "target_temp_f",
         "target_temp_c",
         "heat_setpoint_f",
         "cool_setpoint_f",
         "humidity_pct",
+        "humidity",
         "mode",
         "hvac_action",
+        // Hatch Rest sleep machine safe telemetry
+        "is_playing",
+        "is_light_on",
+        "volume",
+        "sound_name",
+        "sound_id",
+        "rgb",
+        "playing_source",
+        "active_routine_name",
+        "current_routine_id",
+        "current_step",
+        "toddler_lock",
+        "clock_on",
+        "clock_brightness",
+        "favorites",
+        "routines",
+        "schedules",
+        "available_sounds",
     ] {
         if let Some(v) = resource.state.get(key) {
             safe_state.insert(key.into(), v.clone());
@@ -527,14 +597,23 @@ fn project_safe_device_state(resource: &Resource, rule: &GuestAllowedDevice) -> 
     }
     let min_f = rule.min_temp_f.unwrap_or(64.0).clamp(55.0, 80.0);
     let max_f = rule.max_temp_f.unwrap_or(76.0).clamp(min_f, 85.0);
+    let is_hatch = resource
+        .metadata
+        .get("provider")
+        .and_then(Value::as_str)
+        .is_some_and(|p| p.contains("hatch"))
+        || resource.name.to_ascii_lowercase().contains("hatch");
     json!({
         "id": resource.id,
         "name": rule.label.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&resource.name),
         "kind": resource.kind,
         "health": resource.health,
+        "is_hatch": is_hatch,
         "allow_power": rule.allow_power,
         "allow_brightness": rule.allow_brightness,
         "allow_climate": rule.allow_climate,
+        "allow_hatch": rule.allow_hatch || is_hatch,
+        "read_only": rule.read_only,
         "min_temp_f": min_f,
         "max_temp_f": max_f,
         "state": Value::Object(safe_state),
@@ -610,17 +689,37 @@ async fn get_guest_portal(
         }
     };
 
+    let is_sitter_pass = active_pass
+        .as_ref()
+        .is_some_and(|p| p.pass_type.eq_ignore_ascii_case("sitter"));
+    let effective_allowed_devices: &[GuestAllowedDevice] =
+        if is_sitter_pass && !cfg.babysitter.allowed_devices.is_empty() {
+            &cfg.babysitter.allowed_devices
+        } else {
+            &cfg.allowed_devices
+        };
+
     // Load only explicitly allowlisted devices (strict default-deny!)
     let mut safe_devices = Vec::new();
-    if !cfg.allowed_devices.is_empty() {
+    if !effective_allowed_devices.is_empty() {
         let sys_actor = ActorContext::system("guest-portal-read");
         if let Ok(all_resources) = state.app.list_resources(&sys_actor).await {
             let by_id: BTreeMap<String, Resource> = all_resources
                 .into_iter()
                 .map(|r| (r.id.to_string(), r))
                 .collect();
-            for rule in &cfg.allowed_devices {
+            for rule in effective_allowed_devices {
                 if let Some(res) = by_id.get(rule.resource_id.trim()) {
+                    // Never expose cameras/doorbells inside Babysitter Mode
+                    if is_sitter_pass
+                        && matches!(
+                            res.kind,
+                            sentinel_core::ResourceKind::Camera
+                                | sentinel_core::ResourceKind::Doorbell
+                        )
+                    {
+                        continue;
+                    }
                     safe_devices.push(project_safe_device_state(res, rule));
                 }
             }
@@ -680,6 +779,11 @@ async fn get_guest_portal(
         "weather_location": weather_location,
         "wifi": wifi,
         "active_pass": active_pass_meta,
+        "babysitter": if is_sitter_pass {
+            Some(&cfg.babysitter)
+        } else {
+            None
+        },
         "house_binder": house_binder,
         "search": {
             "enabled": cfg.search_enabled,
@@ -874,7 +978,7 @@ async fn post_guest_command(
         ));
     }
 
-    let unlocked = match resolve_guest_access(
+    let (unlocked, active_pass) = match resolve_guest_access(
         &state,
         &cfg,
         &headers,
@@ -884,8 +988,8 @@ async fn post_guest_command(
     )
     .await
     {
-        Ok(GuestAccessResult::Allowed { .. }) => true,
-        Ok(GuestAccessResult::Expired { .. } | GuestAccessResult::Denied) => false,
+        Ok(GuestAccessResult::Allowed { named_pass }) => (true, named_pass),
+        Ok(GuestAccessResult::Expired { .. } | GuestAccessResult::Denied) => (false, None),
         Err(wait_secs) => {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -904,8 +1008,17 @@ async fn post_guest_command(
         ));
     }
 
-    let Some(rule) = cfg
-        .allowed_devices
+    let is_sitter_pass = active_pass
+        .as_ref()
+        .is_some_and(|p| p.pass_type.eq_ignore_ascii_case("sitter"));
+    let effective_allowed_devices: &[GuestAllowedDevice] =
+        if is_sitter_pass && !cfg.babysitter.allowed_devices.is_empty() {
+            &cfg.babysitter.allowed_devices
+        } else {
+            &cfg.allowed_devices
+        };
+
+    let Some(rule) = effective_allowed_devices
         .iter()
         .find(|d| d.resource_id.trim() == req.resource_id.trim())
     else {
@@ -916,6 +1029,14 @@ async fn post_guest_command(
             corr,
         ));
     };
+    if rule.read_only {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "guest_device_read_only",
+            "This sensor is read-only".to_string(),
+            corr,
+        ));
+    }
 
     let resource_uuid: sentinel_core::ResourceId =
         req.resource_id.trim().parse().map_err(|_| {
@@ -1023,6 +1144,67 @@ async fn post_guest_command(
                     "Missing target temperature".to_string(),
                     corr,
                 ));
+            }
+            Value::Object(out)
+        }
+        "appliance.control" if rule.allow_hatch => {
+            let action = req
+                .input
+                .get("action")
+                .and_then(Value::as_str)
+                .filter(|a| {
+                    matches!(
+                        *a,
+                        "on" | "off"
+                            | "stop_sound"
+                            | "turn_light_off"
+                            | "set_volume"
+                            | "set_brightness"
+                            | "set_sound"
+                            | "set_color"
+                            | "play_favorite"
+                            | "set_toddler_lock"
+                    )
+                })
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_input",
+                        "Unsupported Hatch action for Babysitter Mode".to_string(),
+                        corr.clone(),
+                    )
+                })?;
+            let mut out = serde_json::Map::new();
+            out.insert("action".into(), json!(action));
+            if let Some(v) = req.input.get("volume").and_then(Value::as_u64) {
+                out.insert("volume".into(), json!(v.min(100)));
+            }
+            if let Some(b) = req.input.get("brightness").and_then(Value::as_u64) {
+                out.insert("brightness".into(), json!(b.min(100)));
+            }
+            if let Some(s) = req.input.get("sound").and_then(Value::as_str) {
+                out.insert(
+                    "sound".into(),
+                    json!(s.chars().take(48).collect::<String>()),
+                );
+            }
+            if let Some(sid) = req.input.get("sound_id").and_then(Value::as_i64) {
+                out.insert("sound_id".into(), json!(sid));
+            }
+            if let Some(fid) = req.input.get("favorite_id").and_then(Value::as_i64) {
+                out.insert("favorite_id".into(), json!(fid));
+            }
+            if let Some(r) = req.input.get("r").and_then(Value::as_u64) {
+                out.insert("r".into(), json!(r.min(255)));
+            }
+            if let Some(g) = req.input.get("g").and_then(Value::as_u64) {
+                out.insert("g".into(), json!(g.min(255)));
+            }
+            if let Some(b) = req.input.get("b").and_then(Value::as_u64) {
+                out.insert("b".into(), json!(b.min(255)));
+            }
+            if let Some(tl) = req.input.get("enabled").and_then(Value::as_bool) {
+                out.insert("enabled".into(), json!(tl));
             }
             Value::Object(out)
         }
@@ -1312,6 +1494,147 @@ async fn create_guest_pass(
     state.app.events().publish(ev).await;
 
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(Debug, Deserialize)]
+struct QuickBabysitterPassRequest {
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default = "default_sitter_hours")]
+    expires_in_hours: i64,
+    #[serde(default = "default_true_flag")]
+    include_wifi: bool,
+    #[serde(default)]
+    babysitter: Option<BabysitterProfile>,
+}
+
+fn default_sitter_hours() -> i64 {
+    6
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+async fn create_quick_babysitter_pass(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<QuickBabysitterPassRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.scopes.contains(&PermissionScope::Admin) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "Admin permission required to create a Babysitter Pass".to_string(),
+            corr,
+        ));
+    }
+
+    let mut cfg = load_guest_config(&state).await;
+    let mut cfg_changed = false;
+    if !cfg.enabled {
+        cfg.enabled = true;
+        cfg_changed = true;
+    }
+    if let Some(profile) = req.babysitter {
+        cfg.babysitter = profile;
+        cfg_changed = true;
+    }
+
+    // If no sitter devices are configured yet, auto-pick Hatch Rest + any nursery/child temperature sensor
+    if cfg.babysitter.allowed_devices.is_empty()
+        && let Ok(all) = state.app.list_resources(&actor).await
+    {
+        for res in &all {
+            let lname = res.name.to_ascii_lowercase();
+            let is_hatch = res
+                .metadata
+                .get("provider")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.contains("hatch"))
+                || lname.contains("hatch");
+            let is_temp_sensor = res.kind == sentinel_core::ResourceKind::Sensor
+                && (res.state.get("temperature_f").is_some()
+                    || res.state.get("temperature").is_some());
+            if is_hatch {
+                cfg.babysitter.allowed_devices.push(GuestAllowedDevice {
+                    resource_id: res.id.to_string(),
+                    label: Some(res.name.clone()),
+                    allow_power: true,
+                    allow_brightness: true,
+                    allow_climate: false,
+                    allow_hatch: true,
+                    read_only: false,
+                    min_temp_f: None,
+                    max_temp_f: None,
+                });
+                cfg_changed = true;
+            } else if is_temp_sensor
+                && (lname.contains("nursery")
+                    || lname.contains("kid")
+                    || lname.contains("baby")
+                    || (!cfg.babysitter.child_name.trim().is_empty()
+                        && lname.contains(&cfg.babysitter.child_name.trim().to_ascii_lowercase())))
+            {
+                cfg.babysitter.allowed_devices.push(GuestAllowedDevice {
+                    resource_id: res.id.to_string(),
+                    label: Some(res.name.clone()),
+                    allow_power: false,
+                    allow_brightness: false,
+                    allow_climate: false,
+                    allow_hatch: false,
+                    read_only: true,
+                    min_temp_f: None,
+                    max_temp_f: None,
+                });
+                cfg_changed = true;
+            }
+        }
+    }
+
+    if cfg_changed && let Ok(val) = serde_json::to_value(&cfg) {
+        let _ = state
+            .app
+            .store()
+            .set_preference(GUEST_PORTAL_PREF_KEY.to_string(), val)
+            .await;
+    }
+
+    let label = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("Babysitter · {}", Utc::now().format("%b %d")));
+    let hours = req.expires_in_hours.clamp(1, 72);
+    let expires_at = Some(Utc::now() + Duration::hours(hours));
+
+    let created = state
+        .app
+        .store()
+        .create_guest_pass(NewGuestPassRecord {
+            label: label.chars().take(64).collect(),
+            pass_type: "sitter".into(),
+            token: generate_pass_token(),
+            expires_at,
+            include_wifi: req.include_wifi,
+            include_binder: false,
+            created_by: actor.label.clone(),
+        })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "pass": created,
+            "babysitter": cfg.babysitter,
+            "portal_enabled": cfg.enabled,
+        })),
+    ))
 }
 
 async fn revoke_guest_pass(
