@@ -72,6 +72,17 @@ export function applyOptimisticLightCommand(
             patchFields.color_temp_k = input.color_temp_k;
             patchFields.color_mode = "ct";
         }
+        if (typeof input.hue === "number") {
+            patchFields.hue = input.hue;
+            patchFields.color_mode = "hs";
+        }
+        if (typeof input.saturation === "number") {
+            patchFields.saturation = input.saturation;
+            patchFields.color_mode = "hs";
+        }
+        if (typeof input.brightness === "number" && input.brightness > 0) {
+            patchFields.brightness = input.brightness;
+        }
     } else {
         return resources;
     }
@@ -93,6 +104,14 @@ export function applyOptimisticLightCommand(
     if (typeof patchFields.color_temp_k === "number") {
         memberCascadePatch.color_temp_k = patchFields.color_temp_k;
         memberCascadePatch.color_mode = "ct";
+    }
+    if (typeof patchFields.hue === "number") {
+        memberCascadePatch.hue = patchFields.hue;
+        memberCascadePatch.color_mode = "hs";
+    }
+    if (typeof patchFields.saturation === "number") {
+        memberCascadePatch.saturation = patchFields.saturation;
+        memberCascadePatch.color_mode = "hs";
     }
 
     const afterDirect = resources.map((r) => {
@@ -180,16 +199,70 @@ function kelvinToRgb(k: number): [number, number, number] {
     return [210, 234, 255];
 }
 
+export function hsvToRgb(hueDeg: number, satPct: number): [number, number, number] {
+    const h = ((hueDeg % 360) + 360) % 360;
+    const s = Math.max(0, Math.min(1, satPct / 100));
+    const c = s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = 1 - c;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (h < 60) {
+        r = c;
+        g = x;
+    } else if (h < 120) {
+        r = x;
+        g = c;
+    } else if (h < 180) {
+        g = c;
+        b = x;
+    } else if (h < 240) {
+        g = x;
+        b = c;
+    } else if (h < 300) {
+        r = x;
+        b = c;
+    } else {
+        r = c;
+        b = x;
+    }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
 export function resolveLightRgb(resource: Resource): [number, number, number] {
     const st = asState(resource);
     const colorMode = typeof st.color_mode === "string" ? st.color_mode : null;
     const k = asNum(st.color_temp_k);
+    const hue = asNum(st.hue);
+    const sat = asNum(st.saturation);
+
+    if (colorMode === "hs" && hue !== null && sat !== null && sat > 8) {
+        return hsvToRgb(hue, sat);
+    }
     if (colorMode === "ct" && k !== null) {
         return kelvinToRgb(k);
+    }
+    const rgb = st.rgb;
+    if (
+        Array.isArray(rgb) &&
+        rgb.length >= 3 &&
+        typeof rgb[0] === "number" &&
+        typeof rgb[1] === "number" &&
+        typeof rgb[2] === "number"
+    ) {
+        return [
+            Math.max(0, Math.min(255, Math.round(rgb[0]))),
+            Math.max(0, Math.min(255, Math.round(rgb[1]))),
+            Math.max(0, Math.min(255, Math.round(rgb[2]))),
+        ];
     }
     const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
     if (xy && typeof xy.x === "number" && typeof xy.y === "number") {
         return cieXyToRgb(xy.x, xy.y);
+    }
+    if (hue !== null && sat !== null && sat > 8) {
+        return hsvToRgb(hue, sat);
     }
     if (k !== null) {
         return kelvinToRgb(k);
@@ -359,8 +432,8 @@ export function LuminousBrightnessBar({
             aria-valuemax={100}
             aria-valuenow={shown}
             style={{ touchAction: "pan-y" }}
-            className={`relative w-full cursor-pointer select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 ${
-                compact ? "h-9" : "h-11"
+            className={`relative w-full cursor-pointer select-none overflow-hidden rounded-full border border-[var(--border-subtle)]/90 bg-[var(--bg-canvas)]/90 shadow-inner ${
+                compact ? "h-9" : "h-12"
             }`}
         >
             <div
@@ -372,17 +445,150 @@ export function LuminousBrightnessBar({
                     background: shown > 0 ? fillBg : "transparent",
                 }}
             />
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-3 text-xs font-semibold">
-                <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+            {shown >= 6 && (
+                <div
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full bg-white/90 shadow-sm ${
+                        compact ? "h-4.5 w-1" : "h-5.5 w-1.5"
+                    } ${dragPct !== null ? "" : "transition-[left] duration-150 ease-out"}`}
+                    style={{ left: `calc(${shown}% - ${compact ? 10 : 12}px)` }}
+                />
+            )}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-3.5 text-xs font-semibold">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)] drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
                     <SunDim
                         className="h-4 w-4"
                         style={{ color: shown > 0 ? `rgb(${r},${g},${b})` : "var(--text-muted)" }}
                     />
                     {compact ? "Dimmer" : "Brightness"}
                 </span>
-                <span className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)]">
+                <span className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)] drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
                     {shown > 0 ? `${shown}%` : "Off"}
                 </span>
+            </div>
+        </div>
+    );
+}
+
+/**
+ * Tactile 2D Hue × Saturation Color Canvas (X = 0°..359° Hue, Y = 100%..12% Saturation).
+ * Lets users smoothly pick vivid hues along the top and soft pastels toward the bottom.
+ */
+export function ColorWheelPad({
+    currentHue,
+    currentSat,
+    label,
+    onCommit,
+}: {
+    currentHue?: number | null;
+    currentSat?: number | null;
+    label: string;
+    onCommit: (hue: number, saturation: number) => void;
+}) {
+    const padRef = useRef<HTMLDivElement | null>(null);
+    const rectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+    const dragRef = useRef<{ hue: number; sat: number } | null>(null);
+    const [drag, setDrag] = useState<{ hue: number; sat: number } | null>(null);
+
+    const shownHue = drag?.hue ?? (currentHue != null ? Math.round(currentHue) : 34);
+    const shownSat = drag?.sat ?? (currentSat != null ? Math.round(currentSat) : 85);
+
+    const calc = (clientX: number, clientY: number) => {
+        const rect = rectRef.current;
+        if (!rect || rect.width <= 0 || rect.height <= 0) return { hue: shownHue, sat: shownSat };
+        const rx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const ry = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        const hue = Math.round(rx * 359);
+        const sat = Math.round(100 - ry * 85); // 100% vivid at top -> 15% pastel at bottom
+        return { hue, sat };
+    };
+
+    const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+        e.stopPropagation();
+        const el = padRef.current;
+        if (el) {
+            const r = el.getBoundingClientRect();
+            rectRef.current = { left: r.left, top: r.top, width: r.width, height: r.height };
+        }
+        try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+            // ignore
+        }
+        const pt = calc(e.clientX, e.clientY);
+        dragRef.current = pt;
+        setDrag(pt);
+        hapticTap("light");
+    };
+
+    const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+        if (!dragRef.current) return;
+        const pt = calc(e.clientX, e.clientY);
+        dragRef.current = pt;
+        setDrag(pt);
+    };
+
+    const onUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+        if (!dragRef.current) return;
+        const pt = calc(e.clientX, e.clientY);
+        dragRef.current = null;
+        rectRef.current = null;
+        setDrag(null);
+        hapticTap("light");
+        onCommit(pt.hue, pt.sat);
+    };
+
+    const onCancel = () => {
+        dragRef.current = null;
+        rectRef.current = null;
+        setDrag(null);
+    };
+
+    const dotLeft = `${(shownHue / 359) * 100}%`;
+    const dotTop = `${Math.max(0, Math.min(100, ((100 - shownSat) / 85) * 100))}%`;
+    const [pr, pg, pb] = hsvToRgb(shownHue, shownSat);
+
+    return (
+        <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                    <span
+                        className="h-3 w-3 rounded-full border border-white/40 shadow-sm"
+                        style={{ backgroundColor: `rgb(${pr},${pg},${pb})` }}
+                    />
+                    Color Canvas
+                </span>
+                <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                    {shownHue}° · {shownSat}% sat
+                </span>
+            </div>
+            <div
+                ref={padRef}
+                onPointerDown={onDown}
+                onPointerMove={onMove}
+                onPointerUp={onUp}
+                onPointerCancel={onCancel}
+                role="slider"
+                aria-label={`${label} color picker`}
+                aria-valuemin={0}
+                aria-valuemax={359}
+                aria-valuenow={shownHue}
+                style={{
+                    touchAction: "none",
+                    background:
+                        "linear-gradient(180deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.82) 100%), linear-gradient(90deg, #ff3b30 0%, #ff9500 16%, #ffcc00 30%, #34c759 46%, #00c7be 60%, #007aff 74%, #af52de 88%, #ff2d55 100%)",
+                }}
+                className="relative h-36 w-full cursor-crosshair select-none overflow-hidden rounded-2xl border border-white/15 shadow-inner sm:h-40"
+            >
+                <span
+                    className={`pointer-events-none absolute h-7 w-7 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-white shadow-[0_2px_12px_rgba(0,0,0,0.45)] ${
+                        drag ? "scale-110" : "transition-all duration-150"
+                    }`}
+                    style={{
+                        left: dotLeft,
+                        top: dotTop,
+                        backgroundColor: `rgb(${pr},${pg},${pb})`,
+                    }}
+                />
             </div>
         </div>
     );

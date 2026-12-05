@@ -50,7 +50,7 @@ import {
 } from "../components/LightControls";
 import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
-import { Badge, Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
+import { Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 import {
     extractUniFiClientWifiMap,
     resolveBulbWifiInfo,
@@ -141,7 +141,6 @@ function LampTile({
     onCommand,
     onConfigure,
     onAssign,
-    nested = false,
 }: {
     light: Resource;
     members?: HouseholdMemberSummary[];
@@ -149,7 +148,6 @@ function LampTile({
     onCommand: (cmd: string, input: Record<string, unknown>) => void;
     onConfigure?: () => void;
     onAssign?: () => void;
-    nested?: boolean;
 }) {
     const st = asState(light);
     const reachable = isLightReachable(light);
@@ -163,16 +161,36 @@ function LampTile({
     const serverBriRounded = Math.round(serverBri);
     const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
     const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
-    const [expandedColor, setExpandedColor] = useState(!nested && supportsColor);
+    const [expandedColor, setExpandedColor] = useState(false);
 
     const effectiveOn = reachable && isOn;
     const rgb = resolveLightRgb(light);
     const [r, g, b] = rgb;
-    const glowOpacity = effectiveOn ? Math.max(0.08, (brightness / 100) * 0.22) : 0;
+    const glowOpacity = effectiveOn ? Math.max(0.1, (brightness / 100) * 0.24) : 0;
+    const assignedCount = readAssignedUserIds(light).length;
+
+    const handleToggle = (next: boolean) => {
+        if (!reachable) return;
+        hapticTap("light");
+        setOptOn(next);
+        if (next && brightness === 0) setOptBri(100);
+        onCommand("switch.set_state", { on: next });
+    };
+
+    const statusSummary = !reachable
+        ? "Off at switch"
+        : effectiveOn
+          ? [
+                supportsDim ? `${brightness || 100}%` : "On",
+                colorTempK !== null && st.color_mode !== "hs" ? `${Math.round(colorTempK)}K` : null,
+            ]
+                .filter(Boolean)
+                .join(" · ")
+          : "Off";
 
     return (
         <div
-            className={`flex min-w-0 max-w-full flex-col justify-between gap-2.5 overflow-hidden rounded-2xl border p-3 transition-all sm:gap-3 sm:p-3.5 ${
+            className={`flex min-w-0 max-w-full flex-col justify-between gap-2.5 overflow-hidden rounded-2xl border p-3 transition-all duration-200 sm:p-3.5 ${
                 !reachable ? "border-dashed opacity-75" : ""
             }`}
             style={{
@@ -182,19 +200,19 @@ function LampTile({
                       ? `rgba(${r},${g},${b},0.46)`
                       : "var(--border-subtle)",
                 background: effectiveOn
-                    ? `radial-gradient(ellipse at 18% 0%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 72%), var(--bg-canvas)`
+                    ? `radial-gradient(ellipse at 12% 0%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 72%), var(--bg-canvas)`
                     : "var(--bg-canvas)",
             }}
         >
-            {/* Row 1: Lamp Identity + Master Switch (never clips on narrow phones) */}
+            {/* Row 1: Interactive Orb + Name + Master Switch */}
             <div className="flex min-w-0 items-center justify-between gap-2.5">
-                <Link
-                    to="/resources/$resourceId"
-                    params={{ resourceId: light.id }}
-                    className="group/link flex min-w-0 flex-1 items-center gap-2.5 rounded-xl focus:outline-none"
-                >
-                    <div
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition sm:h-10 sm:w-10"
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <button
+                        type="button"
+                        disabled={!reachable}
+                        onClick={() => handleToggle(!effectiveOn)}
+                        aria-label={effectiveOn ? `Turn off ${light.name}` : `Turn on ${light.name}`}
+                        className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95 disabled:cursor-default"
                         style={
                             !reachable
                                 ? {
@@ -204,10 +222,10 @@ function LampTile({
                                   }
                                 : effectiveOn
                                   ? {
-                                        borderColor: `rgba(${r},${g},${b},0.55)`,
-                                        backgroundColor: `rgba(${r},${g},${b},0.18)`,
+                                        borderColor: `rgba(${r},${g},${b},0.6)`,
+                                        backgroundColor: `rgba(${r},${g},${b},0.22)`,
                                         color: `rgb(${r},${g},${b})`,
-                                        boxShadow: `0 0 18px rgba(${r},${g},${b},0.28)`,
+                                        boxShadow: `0 0 20px rgba(${r},${g},${b},0.32)`,
                                     }
                                   : {
                                         borderColor: "var(--border-subtle)",
@@ -216,30 +234,36 @@ function LampTile({
                                     }
                         }
                     >
-                        {reachable ? (
-                            <Lamp className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
-                        ) : (
-                            <WifiOff className="h-4 w-4" />
-                        )}
-                    </div>
-                    <div className="min-w-0 flex-1">
+                        {reachable ? <Lamp className="h-4.5 w-4.5" /> : <WifiOff className="h-4 w-4" />}
+                    </button>
+
+                    <Link
+                        to="/resources/$resourceId"
+                        params={{ resourceId: light.id }}
+                        className="group/link min-w-0 flex-1 focus:outline-none"
+                    >
                         <div className="flex min-w-0 items-center gap-1">
                             <span className="truncate text-[14px] font-semibold text-[var(--text-primary)] transition-colors group-hover/link:text-[var(--accent)]">
                                 {light.name}
                             </span>
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-60 transition-transform group-hover/link:translate-x-0.5 group-hover/link:text-[var(--accent)] group-hover/link:opacity-100" />
-                            {!reachable && <Badge tone="warn">No Power</Badge>}
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-50 transition-transform group-hover/link:translate-x-0.5 group-hover/link:text-[var(--accent)] group-hover/link:opacity-100" />
                         </div>
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                            <span className="truncate">
-                                {!reachable
-                                    ? "Switched off or unreachable"
-                                    : `${light.model ?? "Smart Light"}${colorTempK !== null && effectiveOn ? ` · ${Math.round(colorTempK)}K` : ""}`}
+                        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+                            <span
+                                className={`truncate font-medium ${
+                                    !reachable
+                                        ? "text-amber-400"
+                                        : effectiveOn
+                                          ? "text-[var(--text-secondary)]"
+                                          : ""
+                                }`}
+                            >
+                                {statusSummary}
                             </span>
                             {wifiInfo && (
                                 <span
-                                    title={`Wi-Fi: ${wifiInfo.displayLabel}${wifiInfo.vlan ? ` (VLAN ${wifiInfo.vlan})` : ""}${wifiInfo.ip ? ` · ${wifiInfo.ip}` : ""}${wifiInfo.signalDbm !== null ? ` · ${wifiInfo.signalDbm} dBm` : ""}`}
-                                    className={`inline-flex max-w-[116px] shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    title={`Wi-Fi: ${wifiInfo.displayLabel}${wifiInfo.vlan ? ` (VLAN ${wifiInfo.vlan})` : ""}${wifiInfo.ip ? ` · ${wifiInfo.ip}` : ""}`}
+                                    className={`inline-flex max-w-[96px] shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold ${
                                         wifiInfo.isIot
                                             ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-400"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)]"
@@ -250,8 +274,8 @@ function LampTile({
                                 </span>
                             )}
                         </div>
-                    </div>
-                </Link>
+                    </Link>
+                </div>
 
                 <div className="shrink-0">
                     <IosSwitch
@@ -259,74 +283,12 @@ function LampTile({
                         checked={effectiveOn}
                         disabled={!reachable}
                         ariaLabel={`Toggle ${light.name}`}
-                        onChange={(next) => {
-                            if (!reachable) return;
-                            setOptOn(next);
-                            if (next && brightness === 0) setOptBri(100);
-                            onCommand("switch.set_state", { on: next });
-                        }}
+                        onChange={handleToggle}
                     />
                 </div>
             </div>
 
-            {/* Row 2: Assigned Family Pills + Compact Action Controls */}
-            {(readAssignedUserIds(light).length > 0 ||
-                onAssign ||
-                onConfigure ||
-                ((supportsColor || supportsCT) && reachable)) && (
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-                    <div className="min-w-0 flex-1">
-                        <AssignedMembersPills resource={light} members={members} />
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                        {onAssign && (
-                            <button
-                                type="button"
-                                onClick={onAssign}
-                                title="Assign light to a family member"
-                                aria-label={`Assign ${light.name} to a family member`}
-                                className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-xl border px-2 text-[11px] font-medium transition ${
-                                    readAssignedUserIds(light).length > 0
-                                        ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <UserCheck className="h-3.5 w-3.5" />
-                                <span className="hidden xs:inline">Assign</span>
-                            </button>
-                        )}
-                        {onConfigure && (
-                            <button
-                                type="button"
-                                onClick={onConfigure}
-                                title="Rename bulb, assign room, or view Apple Home bridge"
-                                aria-label={`Configure ${light.name}`}
-                                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-2 text-[11px] font-medium text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                            >
-                                <Pencil className="h-3.5 w-3.5" />
-                                <span className="hidden xs:inline">Edit</span>
-                            </button>
-                        )}
-                        {(supportsColor || supportsCT) && reachable && (
-                            <button
-                                type="button"
-                                onClick={() => setExpandedColor((v) => !v)}
-                                title="Color & white temperature controls"
-                                aria-label={`Color controls for ${light.name}`}
-                                className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-xl border px-2 text-[11px] font-medium transition ${
-                                    expandedColor
-                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <Palette className="h-3.5 w-3.5" />
-                                <span className="hidden xs:inline">Color</span>
-                            </button>
-                        )}
-                    </div>
-                </div>
-            )}
-
+            {/* Row 2: Luminous Brightness Bar */}
             {supportsDim && reachable && (
                 <LuminousBrightnessBar
                     value={brightness}
@@ -342,8 +304,71 @@ function LampTile({
                 />
             )}
 
+            {/* Row 3: Minimal Action Footer */}
+            {(assignedCount > 0 ||
+                onAssign ||
+                onConfigure ||
+                ((supportsColor || supportsCT) && reachable)) && (
+                <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
+                    <div className="min-w-0 flex-1">
+                        {assignedCount > 0 ? (
+                            <AssignedMembersPills resource={light} members={members} />
+                        ) : (
+                            <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                {providerBrandLabel(light)}
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                        {(supportsColor || supportsCT) && reachable && (
+                            <button
+                                type="button"
+                                onClick={() => setExpandedColor((v) => !v)}
+                                title="Color & white temperature"
+                                aria-label={`Color controls for ${light.name}`}
+                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition active:scale-95 ${
+                                    expandedColor
+                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Palette className="h-3 w-3" />
+                                <span>Color</span>
+                            </button>
+                        )}
+                        {onConfigure && (
+                            <button
+                                type="button"
+                                onClick={onConfigure}
+                                title="Edit name, room, or Wi-Fi"
+                                aria-label={`Configure ${light.name}`}
+                                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/45 text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <Pencil className="h-3 w-3" />
+                            </button>
+                        )}
+                        {onAssign && (
+                            <button
+                                type="button"
+                                onClick={onAssign}
+                                title="Assign to a family member"
+                                aria-label={`Assign ${light.name} to a family member`}
+                                className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 ${
+                                    assignedCount > 0
+                                        ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/45 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <UserCheck className="h-3 w-3" />
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* Expandable Inline Color & White Studio */}
             {expandedColor && reachable && (supportsColor || supportsCT) && (
-                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
+                <div className="space-y-3 border-t border-[var(--border-subtle)]/70 pt-3">
                     {supportsColor && (
                         <>
                             <SpectrumColorBar
@@ -353,26 +378,24 @@ function LampTile({
                                     onCommand("light.set_color", { hue, saturation: 92 });
                                 }}
                             />
-                            <div className="grid grid-cols-4 gap-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
                                 {COLOR_SWATCHES.map((sw) => (
                                     <button
                                         key={sw.name}
                                         type="button"
+                                        title={sw.name}
+                                        aria-label={`Set ${light.name} to ${sw.name}`}
                                         onClick={() => {
+                                            hapticTap("light");
                                             setOptOn(true);
                                             onCommand("light.set_color", {
                                                 hue: sw.hue,
                                                 saturation: sw.sat,
                                             });
                                         }}
-                                        className="flex min-h-[32px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
-                                    >
-                                        <span
-                                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                            style={{ backgroundColor: sw.hex }}
-                                        />
-                                        <span className="truncate">{sw.name}</span>
-                                    </button>
+                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/20 shadow-sm transition hover:scale-110 active:scale-95"
+                                        style={{ backgroundColor: sw.hex }}
+                                    />
                                 ))}
                             </div>
                         </>
@@ -397,7 +420,7 @@ function RoomContainerCard({
     unified,
     index,
     reorderMode,
-    compactAll = false,
+    defaultExpanded = false,
     householdMembers,
     wifiMap,
     onCommand,
@@ -407,7 +430,7 @@ function RoomContainerCard({
     unified: UnifiedLightRoom;
     index: number;
     reorderMode: boolean;
-    compactAll?: boolean;
+    defaultExpanded?: boolean;
     householdMembers: HouseholdMemberSummary[];
     wifiMap: UniFiClientWifiMap;
     onCommand: (resourceId: string, cmd: string, input: Record<string, unknown>) => void;
@@ -441,7 +464,6 @@ function RoomContainerCard({
     const offlineMemberCount = memberLights.length - reachableMembers.length;
     const allMembersOffline = memberLights.length > 0 && offlineMemberCount === memberLights.length;
 
-    // Derive authoritative room power & brightness across ALL merged member lamps (Hue + LIFX)
     const serverOn =
         memberLights.length > 0
             ? litMemberCount > 0
@@ -467,15 +489,18 @@ function RoomContainerCard({
     const supportsCT =
         unified.rooms.some((rm) => hasCap(rm, "color_temp_control")) ||
         memberLights.some((l) => hasCap(l, "color_temp_control"));
+    const supportsColor =
+        unified.rooms.some((rm) => hasCap(rm, "color_control")) ||
+        memberLights.some((l) => hasCap(l, "color_control"));
 
     const serverBriRounded = Math.round(serverBrightness);
     const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2500);
     const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2500);
     const [selectedSceneKey, setOptSceneKey] = useOptimisticValue<string | null>(activeSceneName, 2500);
     const [lampsOverride, setLampsOverride] = useState<boolean | null>(null);
-    const showLamps = lampsOverride ?? !compactAll;
+    const [showToneDrawer, setShowToneDrawer] = useState(false);
+    const showLamps = lampsOverride ?? defaultExpanded;
 
-    // Fan out room-level controls across ALL merged provider groups (e.g. Philips Hue + LIFX "Master")
     const dispatchToAllRooms = (cmd: string, input: Record<string, unknown>, requireCap?: string) => {
         const targets = requireCap ? unified.rooms.filter((rm) => hasCap(rm, requireCap)) : unified.rooms;
         for (const rm of targets) {
@@ -483,22 +508,32 @@ function RoomContainerCard({
         }
     };
 
-    // Derive room ambient glow from first lit color member light (or warm amber default)
+    const handleRoomToggle = (next: boolean) => {
+        if (allMembersOffline) return;
+        hapticTap("light");
+        setOptOn(next);
+        if (next && brightness === 0) setOptBri(100);
+        dispatchToAllRooms("switch.set_state", { on: next });
+    };
+
+    // Derive room ambient glow from first lit color/temp member light
     const activeColorMember =
-        memberLights.find((l) => asBool(asState(l).on) === true && hasCap(l, "color_control")) ??
-        memberLights.find((l) => hasCap(l, "color_control"));
+        litMembers.find((l) => hasCap(l, "color_control")) ??
+        litMembers[0] ??
+        memberLights.find((l) => hasCap(l, "color_control")) ??
+        memberLights[0];
     const rgb = activeColorMember
         ? resolveLightRgb(activeColorMember)
         : ([250, 189, 47] as [number, number, number]);
     const [r, g, b] = rgb;
 
     const effectiveRoomOn = allMembersOffline ? false : isOn;
-    const glowOpacity = effectiveRoomOn ? Math.max(0.08, (brightness / 100) * 0.24) : 0;
+    const glowOpacity = effectiveRoomOn ? Math.max(0.1, (brightness / 100) * 0.25) : 0;
 
     return (
         <section
             ref={setCardRefs}
-            className={`group flex min-w-0 max-w-full flex-col gap-3.5 overflow-hidden rounded-[22px] border p-3.5 shadow-[var(--shadow-sm)] transition-[opacity,box-shadow,border-color] duration-150 sm:gap-4 sm:p-5 ${
+            className={`group flex min-w-0 max-w-full flex-col gap-3.5 overflow-hidden rounded-[24px] border p-4 shadow-[var(--shadow-sm)] transition-all duration-200 sm:p-5 ${
                 reorderMode ? "cursor-grab touch-none select-none active:cursor-grabbing" : ""
             } ${
                 isDragging
@@ -511,13 +546,13 @@ function RoomContainerCard({
                 ...(reorderMode ? { WebkitTouchCallout: "none" } : undefined),
                 borderColor: effectiveRoomOn ? `rgba(${r},${g},${b},0.46)` : "var(--border-subtle)",
                 background: effectiveRoomOn
-                    ? `radial-gradient(ellipse at 16% 0%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 62%), var(--bg-surface)`
+                    ? `radial-gradient(ellipse at 14% 0%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 65%), var(--bg-surface)`
                     : "var(--bg-surface)",
             }}
         >
-            {/* Room Header */}
-            <div className="flex min-w-0 items-start justify-between gap-2.5 sm:gap-3">
-                <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
+            {/* Room Header: Interactive Luminous Orb + Title + Switch */}
+            <div className="flex min-w-0 items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
                     {reorderMode ? (
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]">
                             <GripVertical className="h-4 w-4" />
@@ -528,66 +563,83 @@ function RoomContainerCard({
                             type="button"
                             aria-label={`Drag to reorder ${room.name}`}
                             title="Drag to reorder"
-                            className="hidden h-9 w-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-xl text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:cursor-grabbing md:inline-flex"
+                            className="hidden h-9 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:cursor-grabbing md:inline-flex"
                         >
                             <GripVertical className="h-4 w-4" />
                         </button>
                     )}
+
+                    <button
+                        type="button"
+                        disabled={allMembersOffline || reorderMode}
+                        onClick={() => handleRoomToggle(!effectiveRoomOn)}
+                        aria-label={effectiveRoomOn ? `Turn off ${unified.name}` : `Turn on ${unified.name}`}
+                        className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95 disabled:cursor-default"
+                        style={
+                            effectiveRoomOn
+                                ? {
+                                      borderColor: `rgba(${r},${g},${b},0.6)`,
+                                      backgroundColor: `rgba(${r},${g},${b},0.2)`,
+                                      color: `rgb(${r},${g},${b})`,
+                                      boxShadow: `0 0 26px rgba(${r},${g},${b},0.34)`,
+                                  }
+                                : {
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-subtle)",
+                                      color: "var(--text-muted)",
+                                  }
+                        }
+                    >
+                        <Lightbulb className="h-5.5 w-5.5" />
+                    </button>
+
                     <Link
                         to="/resources/$resourceId"
                         params={{ resourceId: room.id }}
-                        className={`group/room flex min-w-0 flex-1 items-center gap-2.5 focus:outline-none sm:gap-3 ${
+                        className={`group/room min-w-0 flex-1 focus:outline-none ${
                             reorderMode ? "pointer-events-none" : ""
                         }`}
                     >
-                        <div
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition sm:h-12 sm:w-12"
-                            style={
-                                effectiveRoomOn
-                                    ? {
-                                          borderColor: `rgba(${r},${g},${b},0.55)`,
-                                          backgroundColor: `rgba(${r},${g},${b},0.18)`,
-                                          color: `rgb(${r},${g},${b})`,
-                                          boxShadow: `0 0 24px rgba(${r},${g},${b},0.3)`,
-                                      }
-                                    : {
-                                          borderColor: "var(--border-subtle)",
-                                          backgroundColor: "var(--bg-subtle)",
-                                          color: "var(--text-muted)",
-                                      }
-                            }
-                        >
-                            <Lightbulb className="h-5 w-5 sm:h-6 sm:w-6" />
+                        <div className="flex min-w-0 items-center gap-1.5">
+                            <h2 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors group-hover/room:text-[var(--accent)] sm:text-[18px]">
+                                {unified.name}
+                            </h2>
+                            {!reorderMode && (
+                                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50 transition-transform group-hover/room:translate-x-0.5 group-hover/room:text-[var(--accent)] group-hover/room:opacity-100" />
+                            )}
                         </div>
-                        <div className="min-w-0 flex-1">
-                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                <h2 className="truncate text-[17px] font-semibold text-[var(--text-primary)] transition-colors group-hover/room:text-[var(--accent)] sm:text-[18px]">
-                                    {unified.name}
-                                </h2>
-                                {!reorderMode && (
-                                    <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-55 transition-transform group-hover/room:translate-x-0.5 group-hover/room:text-[var(--accent)] group-hover/room:opacity-100" />
-                                )}
-                                <Badge tone={allMembersOffline ? "warn" : effectiveRoomOn ? "ok" : "neutral"}>
-                                    {allMembersOffline
-                                        ? "All Offline"
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                            <span
+                                className={`font-medium ${
+                                    allMembersOffline
+                                        ? "text-amber-400"
                                         : effectiveRoomOn
-                                          ? `${brightness > 0 ? brightness : 100}%`
-                                          : "Off"}
-                                </Badge>
-                            </div>
-                            <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
-                                {memberLights.length > 0
-                                    ? `${litMemberCount} of ${memberLights.length} lights on`
-                                    : (room.model ?? "Light Room")}
-                                {unified.providers.length > 1 ? ` · ${unified.providers.join(" + ")}` : ""}
-                                {offlineMemberCount > 0 ? (
-                                    <span className="text-amber-400"> · {offlineMemberCount} offline</span>
-                                ) : null}
-                            </div>
+                                          ? "text-[var(--text-secondary)]"
+                                          : ""
+                                }`}
+                            >
+                                {allMembersOffline
+                                    ? "All offline"
+                                    : effectiveRoomOn
+                                      ? `${brightness > 0 ? brightness : 100}% · ${litMemberCount} of ${memberLights.length || 1} on`
+                                      : memberLights.length > 0
+                                        ? `Off · ${memberLights.length} ${memberLights.length === 1 ? "light" : "lights"}`
+                                        : "Off"}
+                            </span>
+                            {unified.providers.length > 1 && (
+                                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                                    {unified.providers.join(" + ")}
+                                </span>
+                            )}
+                            {offlineMemberCount > 0 && !allMembersOffline && (
+                                <span className="text-amber-400">· {offlineMemberCount} offline</span>
+                            )}
+                        </div>
+                        {readAssignedUserIds(room).length > 0 && (
                             <div className="mt-1">
                                 <AssignedMembersPills resource={room} members={householdMembers} />
                             </div>
-                        </div>
+                        )}
                     </Link>
                 </div>
 
@@ -596,202 +648,266 @@ function RoomContainerCard({
                         {index + 1}
                     </span>
                 ) : (
-                    <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-                        <button
-                            type="button"
-                            onClick={() => onAssignLight(room)}
-                            title={`Assign ${unified.name} to family members`}
-                            aria-label={`Assign ${unified.name} to family members`}
-                            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition ${
-                                readAssignedUserIds(room).length > 0
-                                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <UserCheck className="h-4 w-4" />
-                        </button>
-                        <IosSwitch
-                            checked={effectiveRoomOn}
-                            disabled={allMembersOffline}
-                            ariaLabel={`Toggle ${unified.name}`}
-                            onChange={(next) => {
-                                if (allMembersOffline) return;
-                                setOptOn(next);
-                                if (next && brightness === 0) setOptBri(100);
-                                dispatchToAllRooms("switch.set_state", { on: next });
-                            }}
-                        />
-                    </div>
+                    <IosSwitch
+                        checked={effectiveRoomOn}
+                        disabled={allMembersOffline}
+                        ariaLabel={`Toggle ${unified.name}`}
+                        onChange={handleRoomToggle}
+                    />
                 )}
             </div>
 
             {!reorderMode && (
                 <>
-                    {/* Room Master Brightness Bar + 1-Tap Steps */}
+                    {/* Full-Width Luminous Room Brightness Bar */}
                     {!allMembersOffline && (
-                        <div className="min-w-0 space-y-2">
-                            <LuminousBrightnessBar
-                                value={brightness}
-                                isOn={effectiveRoomOn}
-                                label={unified.name}
-                                rgb={rgb}
-                                onCommit={(next) => {
-                                    setOptBri(next);
-                                    setOptOn(next > 0);
-                                    dispatchToAllRooms("light.set_brightness", { brightness: next });
-                                }}
-                            />
+                        <LuminousBrightnessBar
+                            value={brightness}
+                            isOn={effectiveRoomOn}
+                            label={unified.name}
+                            rgb={rgb}
+                            onCommit={(next) => {
+                                setOptBri(next);
+                                setOptOn(next > 0);
+                                dispatchToAllRooms("light.set_brightness", { brightness: next });
+                            }}
+                        />
+                    )}
+
+                    {/* Single-Row Horizontal Scene Strip (zero vertical wrap bloat) */}
+                    {!allMembersOffline && scenes.length > 0 && (
+                        <div className="no-scrollbar -mx-1 flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+                            {scenes.map((sc) => {
+                                const active = selectedSceneKey === sc.key;
+                                const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
+                                const orbBg =
+                                    palette.length >= 2
+                                        ? `linear-gradient(135deg, ${palette[0]} 0%, ${palette[1]} 100%)`
+                                        : palette[0];
+                                return (
+                                    <button
+                                        key={sc.key}
+                                        type="button"
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            setOptOn(true);
+                                            setOptSceneKey(sc.key);
+                                            for (const t of sc.targets) {
+                                                onCommand(t.roomId, "scene.activate", {
+                                                    scene_id: t.sceneId,
+                                                });
+                                            }
+                                        }}
+                                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold whitespace-nowrap transition active:scale-95 ${
+                                            active
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                : "border-[var(--border-subtle)]/90 bg-[var(--bg-canvas)]/75 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {orbBg ? (
+                                            <span
+                                                className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/25 shadow-xs"
+                                                style={{ background: orbBg }}
+                                            />
+                                        ) : (
+                                            <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                        )}
+                                        <span>{sc.name}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+
+                    {/* Compact Pill Toolbar: Lights Drawer · Tone & Color · Assign */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {memberLights.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setLampsOverride(!showLamps);
+                                    }}
+                                    className={`inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
+                                        showLamps
+                                            ? "border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <span className="flex items-center -space-x-1">
+                                        {memberLights.slice(0, 4).map((m) => {
+                                            const mReach = isLightReachable(m);
+                                            const mOn = mReach && asBool(asState(m).on) === true;
+                                            const [mr, mg, mb] = resolveLightRgb(m);
+                                            return (
+                                                <span
+                                                    key={m.id}
+                                                    className="h-2.5 w-2.5 rounded-full border border-[var(--bg-surface)]"
+                                                    style={{
+                                                        backgroundColor: !mReach
+                                                            ? "#f59e0b"
+                                                            : mOn
+                                                              ? `rgb(${mr},${mg},${mb})`
+                                                              : "var(--text-muted)",
+                                                        opacity: mOn ? 1 : 0.4,
+                                                    }}
+                                                />
+                                            );
+                                        })}
+                                    </span>
+                                    <span>
+                                        {memberLights.length} {memberLights.length === 1 ? "Light" : "Lights"}
+                                    </span>
+                                    {showLamps ? (
+                                        <ChevronUp className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <ChevronDown className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                            )}
+
+                            {!allMembersOffline && (supportsCT || supportsColor) && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setShowToneDrawer((v) => !v);
+                                    }}
+                                    className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
+                                        showToneDrawer
+                                            ? "border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <Palette className="h-3.5 w-3.5" />
+                                    <span>Tone &amp; Presets</span>
+                                </button>
+                            )}
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={() => onAssignLight(room)}
+                            title={`Assign ${unified.name} to family members`}
+                            aria-label={`Assign ${unified.name} to family members`}
+                            className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 ${
+                                readAssignedUserIds(room).length > 0
+                                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <UserCheck className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+
+                    {/* Expandable Tone, Brightness & Color Presets Drawer */}
+                    {showToneDrawer && !allMembersOffline && (
+                        <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 p-3">
                             <div className="grid grid-cols-4 gap-1.5">
                                 {QUICK_BRIGHTNESS.map((pct) => (
                                     <button
                                         key={pct}
                                         type="button"
                                         onClick={() => {
+                                            hapticTap("light");
                                             setOptBri(pct);
                                             setOptOn(true);
                                             dispatchToAllRooms("light.set_brightness", { brightness: pct });
                                         }}
-                                        className={`min-h-[32px] min-w-0 cursor-pointer rounded-xl border font-mono text-[11px] font-semibold transition active:scale-95 ${
+                                        className={`min-h-[32px] cursor-pointer rounded-xl border font-mono text-[11px] font-semibold transition active:scale-95 ${
                                             isOn && Math.abs((brightness || 100) - pct) <= 4
                                                 ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
                                         {pct}%
                                     </button>
                                 ))}
                             </div>
-                        </div>
-                    )}
 
-                    {/* Color Temp Quick Row (2x2 on narrow mobile, 4-across on sm+ — zero right-edge clipping) */}
-                    {!allMembersOffline && supportsCT && (
-                        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                            {COLOR_TEMP_PRESETS.map((ct) => (
-                                <button
-                                    key={ct.k}
-                                    type="button"
-                                    onClick={() => {
-                                        setOptOn(true);
-                                        dispatchToAllRooms(
-                                            "light.set_color_temp",
-                                            { color_temp_k: ct.k },
-                                            "color_temp_control",
-                                        );
-                                    }}
-                                    className="flex min-h-[36px] min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
-                                >
-                                    <span
-                                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                        style={{ backgroundColor: ct.swatch }}
-                                    />
-                                    <span className="truncate">{ct.label}</span>
-                                </button>
-                            ))}
-                        </div>
-                    )}
-
-                    {/* Room Scene Gallery with real palette swatches */}
-                    {!allMembersOffline && scenes.length > 0 && (
-                        <div className="min-w-0 space-y-2 border-t border-[var(--border-subtle)] pt-3">
-                            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                                Scenes
-                            </div>
-                            <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                                {scenes.map((sc) => {
-                                    const active = selectedSceneKey === sc.key;
-                                    const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
-                                    return (
+                            {supportsCT && (
+                                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                    {COLOR_TEMP_PRESETS.map((ct) => (
                                         <button
-                                            key={sc.key}
+                                            key={ct.k}
                                             type="button"
                                             onClick={() => {
+                                                hapticTap("light");
                                                 setOptOn(true);
-                                                setOptSceneKey(sc.key);
-                                                for (const t of sc.targets) {
-                                                    onCommand(t.roomId, "scene.activate", {
-                                                        scene_id: t.sceneId,
-                                                    });
-                                                }
+                                                dispatchToAllRooms(
+                                                    "light.set_color_temp",
+                                                    { color_temp_k: ct.k },
+                                                    "color_temp_control",
+                                                );
                                             }}
-                                            className={`inline-flex min-h-[36px] max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 sm:min-h-[38px] sm:gap-2 sm:px-3.5 ${
-                                                active
-                                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                                            }`}
+                                            className="flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
                                         >
-                                            {palette.length > 0 ? (
-                                                <span className="flex shrink-0 -space-x-1">
-                                                    {palette.map((hex, i) => (
-                                                        <span
-                                                            key={`${sc.key}-${i}`}
-                                                            className="h-3 w-3 rounded-full border border-black/30"
-                                                            style={{ backgroundColor: hex }}
-                                                        />
-                                                    ))}
-                                                </span>
-                                            ) : (
-                                                <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                                            )}
-                                            <span className="truncate">{sc.name}</span>
+                                            <span
+                                                className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                                                style={{ backgroundColor: ct.swatch }}
+                                            />
+                                            <span className="truncate">{ct.label}</span>
                                         </button>
-                                    );
-                                })}
-                            </div>
-                        </div>
-                    )}
+                                    ))}
+                                </div>
+                            )}
 
-                    {/* Nested Member Lamps */}
-                    {memberLights.length > 0 && (
-                        <div className="min-w-0 space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
-                            <button
-                                type="button"
-                                onClick={() => setLampsOverride(!showLamps)}
-                                className="flex w-full cursor-pointer items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            >
-                                <span className="truncate">
-                                    Lights in {unified.name} ({memberLights.length})
-                                </span>
-                                {showLamps ? (
-                                    <ChevronUp className="h-3.5 w-3.5 shrink-0" />
-                                ) : (
-                                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                                )}
-                            </button>
-                            {showLamps && (
-                                <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
-                                    {memberLights.map((light) => (
-                                        <LampTile
-                                            key={light.id}
-                                            light={light}
-                                            members={householdMembers}
-                                            wifiInfo={
-                                                isLifxLight(light)
-                                                    ? resolveBulbWifiInfo(
-                                                          {
-                                                              metadata: (light.metadata ?? {}) as Record<
-                                                                  string,
-                                                                  unknown
-                                                              >,
-                                                              state: asState(light),
-                                                          },
-                                                          wifiMap,
-                                                      )
-                                                    : null
-                                            }
-                                            nested
-                                            onAssign={() => onAssignLight(light)}
-                                            onConfigure={
-                                                canConfigureLight(light)
-                                                    ? () => onConfigureLight(light)
-                                                    : undefined
-                                            }
-                                            onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
+                            {supportsColor && (
+                                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                                    {COLOR_SWATCHES.map((sw) => (
+                                        <button
+                                            key={sw.name}
+                                            type="button"
+                                            title={sw.name}
+                                            aria-label={`Set ${unified.name} to ${sw.name}`}
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                setOptOn(true);
+                                                dispatchToAllRooms(
+                                                    "light.set_color",
+                                                    { hue: sw.hue, saturation: sw.sat },
+                                                    "color_control",
+                                                );
+                                            }}
+                                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/20 shadow-sm transition hover:scale-110 active:scale-95"
+                                            style={{ backgroundColor: sw.hex }}
                                         />
                                     ))}
                                 </div>
                             )}
+                        </div>
+                    )}
+
+                    {/* Nested Member Lamps */}
+                    {showLamps && memberLights.length > 0 && (
+                        <div className="grid min-w-0 gap-2.5 pt-0.5 sm:grid-cols-2">
+                            {memberLights.map((light) => (
+                                <LampTile
+                                    key={light.id}
+                                    light={light}
+                                    members={householdMembers}
+                                    wifiInfo={
+                                        isLifxLight(light)
+                                            ? resolveBulbWifiInfo(
+                                                  {
+                                                      metadata: (light.metadata ?? {}) as Record<
+                                                          string,
+                                                          unknown
+                                                      >,
+                                                      state: asState(light),
+                                                  },
+                                                  wifiMap,
+                                              )
+                                            : null
+                                    }
+                                    onAssign={() => onAssignLight(light)}
+                                    onConfigure={
+                                        canConfigureLight(light) ? () => onConfigureLight(light) : undefined
+                                    }
+                                    onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
+                                />
+                            ))}
                         </div>
                     )}
                 </>
@@ -812,7 +928,7 @@ export function LightsPage() {
     const [assigningLight, setAssigningLight] = useState<Resource | null>(null);
     const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "adaptive" | "schedules">("rooms");
     const [selectedRoomKey, setSelectedRoomKey] = useState<string>("__all__");
-    const [compactRooms, setCompactRooms] = useState(false);
+    const [expandAllRooms, setExpandAllRooms] = useState(false);
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
     const [lifxModalOpen, setLifxModalOpen] = useState(
@@ -1066,6 +1182,25 @@ export function LightsPage() {
 
     const litLights = lights.filter((l) => isLightReachable(l) && asBool(asState(l).on) === true);
 
+    const heroRgb = useMemo<[number, number, number]>(() => {
+        if (litLights.length === 0) return [250, 189, 47];
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        for (const l of litLights) {
+            const [lr, lg, lb] = resolveLightRgb(l);
+            sr += lr;
+            sg += lg;
+            sb += lb;
+        }
+        return [
+            Math.round(sr / litLights.length),
+            Math.round(sg / litLights.length),
+            Math.round(sb / litLights.length),
+        ];
+    }, [litLights]);
+    const [hr, hg, hb] = heroRgb;
+
     const activeRoomFilter =
         selectedRoomKey === "__all__" ||
         (selectedRoomKey === "__other__" && unassignedLights.length > 0) ||
@@ -1083,69 +1218,116 @@ export function LightsPage() {
 
     return (
         <div className="w-full min-w-0 max-w-full space-y-4 overflow-x-hidden sm:space-y-5">
-            {/* Calm, Human Header */}
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-                <div className="min-w-0">
-                    <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
-                        Lights
-                    </h1>
-                    {lights.length > 0 && (
-                        <p className="text-[13.5px] text-[var(--text-muted)] md:mt-0.5 md:text-xs">
-                            {lightsOnCount} of {lights.length} on
-                            {offlineLightsCount > 0 ? (
-                                <span className="text-[var(--status-warn)]">
-                                    {" "}
-                                    · {offlineLightsCount} off at switch
-                                </span>
-                            ) : null}
-                        </p>
-                    )}
-                </div>
+            {/* Ambient Whole-Home Lighting Hero Bar */}
+            <section
+                className="relative overflow-hidden rounded-[24px] border p-4 shadow-[var(--shadow-sm)] transition-all duration-300 sm:p-5"
+                style={{
+                    borderColor: lightsOnCount > 0 ? `rgba(${hr},${hg},${hb},0.42)` : "var(--border-subtle)",
+                    background:
+                        lightsOnCount > 0
+                            ? `radial-gradient(ellipse at 10% 0%, rgba(${hr},${hg},${hb},0.20), transparent 60%), var(--bg-surface)`
+                            : "var(--bg-surface)",
+                }}
+            >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                        <div
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition"
+                            style={
+                                lightsOnCount > 0
+                                    ? {
+                                          borderColor: `rgba(${hr},${hg},${hb},0.55)`,
+                                          backgroundColor: `rgba(${hr},${hg},${hb},0.2)`,
+                                          color: `rgb(${hr},${hg},${hb})`,
+                                          boxShadow: `0 0 24px rgba(${hr},${hg},${hb},0.32)`,
+                                      }
+                                    : {
+                                          borderColor: "var(--border-subtle)",
+                                          backgroundColor: "var(--bg-subtle)",
+                                          color: "var(--text-muted)",
+                                      }
+                            }
+                        >
+                            <Lightbulb className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                                <h1 className="text-[20px] font-bold tracking-tight text-[var(--text-primary)] sm:text-[24px]">
+                                    Lights
+                                </h1>
+                                {lights.length > 0 && (
+                                    <span
+                                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                                            lightsOnCount > 0
+                                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                        }`}
+                                    >
+                                        {lightsOnCount}/{lights.length} on
+                                    </span>
+                                )}
+                            </div>
+                            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                                {lights.length === 0
+                                    ? "Connect Philips Hue or LIFX bulbs"
+                                    : lightsOnCount === 0
+                                      ? "All rooms off"
+                                      : `${unifiedRooms.length} ${unifiedRooms.length === 1 ? "room" : "rooms"}`}
+                                {offlineLightsCount > 0 ? (
+                                    <span className="text-amber-400">
+                                        {" "}
+                                        · {offlineLightsCount} off at switch
+                                    </span>
+                                ) : null}
+                            </p>
+                        </div>
+                    </div>
 
-                {/* Quick Whole-Home Light Actions + LIFX Setup (contained horizontal scroll on mobile) */}
-                <div className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
-                    <button
-                        type="button"
-                        onClick={() => openAddLifx("discover")}
-                        className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/55"
-                    >
-                        <QrCode className="h-3.5 w-3.5" /> Add LIFX
-                    </button>
-                    {(rooms.length > 0 || lights.length > 0) && (
-                        <>
-                            <button
-                                type="button"
-                                disabled={masterBusy}
-                                onClick={() => void setAllLights(true)}
-                                className="sentinel-btn sentinel-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--accent-fg)] disabled:opacity-50"
-                            >
-                                <Sun className="h-3.5 w-3.5" /> All On
-                            </button>
-                            <button
-                                type="button"
-                                disabled={masterBusy}
-                                onClick={() => void setAllLights(false)}
-                                className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                            >
-                                <MoonStar className="h-3.5 w-3.5" /> All Off
-                            </button>
-                            <button
-                                type="button"
-                                disabled={masterBusy}
-                                onClick={() => void setCozyEvening()}
-                                className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                            >
-                                <Flame className="h-3.5 w-3.5 text-[var(--accent)]" /> Cozy
-                            </button>
-                        </>
-                    )}
+                    {/* Quick Whole-Home Controls */}
+                    <div className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5">
+                        {(rooms.length > 0 || lights.length > 0) && (
+                            <>
+                                <button
+                                    type="button"
+                                    disabled={masterBusy}
+                                    onClick={() => void setAllLights(true)}
+                                    className="sentinel-btn sentinel-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--accent-fg)] disabled:opacity-50"
+                                >
+                                    <Sun className="h-3.5 w-3.5" /> All On
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={masterBusy}
+                                    onClick={() => void setAllLights(false)}
+                                    className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                >
+                                    <MoonStar className="h-3.5 w-3.5" /> All Off
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={masterBusy}
+                                    onClick={() => void setCozyEvening()}
+                                    className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                >
+                                    <Flame className="h-3.5 w-3.5 text-[var(--accent)]" /> Cozy
+                                </button>
+                            </>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => openAddLifx("discover")}
+                            className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 px-3 text-xs font-semibold whitespace-nowrap text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/50"
+                        >
+                            <QrCode className="h-3.5 w-3.5" /> Add LIFX
+                        </button>
+                    </div>
                 </div>
-            </div>
+            </section>
 
             {/* 1-Tap Unified Cross-Brand Scenes Bar */}
-            <UnifiedScenesStrip />
+            <UnifiedScenesStrip compact />
 
-            {/* Scrollable Segmented View Control (zero overlap on mobile) */}
+            {/* Scrollable Segmented View Control */}
             {(rooms.length > 0 || lights.length > 0) && (
                 <div className="flex items-center justify-between gap-2">
                     <SegmentedControl
@@ -1159,7 +1341,7 @@ export function LightsPage() {
                             { value: "rooms", label: "Rooms" },
                             { value: "grid", label: "Lamps" },
                             { value: "on", label: `On (${lightsOnCount})` },
-                            { value: "adaptive", label: "Circadian & Scenes" },
+                            { value: "adaptive", label: "Circadian" },
                             {
                                 value: "schedules",
                                 label: lightScheduleCount > 0 ? `Timers (${lightScheduleCount})` : "Timers",
@@ -1172,13 +1354,13 @@ export function LightsPage() {
                             {activeRoomFilter === "__all__" && !reorderMode && (
                                 <Button
                                     size="sm"
-                                    variant={compactRooms ? "secondary" : "ghost"}
+                                    variant={expandAllRooms ? "secondary" : "ghost"}
                                     onClick={() => {
                                         hapticTap("light");
-                                        setCompactRooms((v) => !v);
+                                        setExpandAllRooms((v) => !v);
                                     }}
                                 >
-                                    <span>{compactRooms ? "Expand" : "Compact"}</span>
+                                    <span>{expandAllRooms ? "Collapse" : "Show Lights"}</span>
                                 </Button>
                             )}
                             <Button
@@ -1203,7 +1385,7 @@ export function LightsPage() {
                 </div>
             )}
 
-            {/* Sticky 1-Tap Room Selector Strip (instant room jump — zero endless scrolling) */}
+            {/* 1-Tap Live-Color Room Selector Strip */}
             {viewMode === "rooms" &&
                 (unifiedRooms.length > 1 || unassignedLights.length > 0) &&
                 !reorderMode && (
@@ -1233,9 +1415,12 @@ export function LightsPage() {
                         </button>
                         {unifiedRooms.map((u) => {
                             const active = activeRoomFilter === u.key;
-                            const litCount = u.memberLights.filter(
+                            const litInRoom = u.memberLights.filter(
                                 (l) => isLightReachable(l) && asBool(asState(l).on) === true,
-                            ).length;
+                            );
+                            const litCount = litInRoom.length;
+                            const colorSample = litInRoom[0] ?? u.memberLights[0];
+                            const [rr, rg, rb] = colorSample ? resolveLightRgb(colorSample) : [250, 189, 47];
                             return (
                                 <button
                                     key={u.key}
@@ -1251,13 +1436,17 @@ export function LightsPage() {
                                     }`}
                                 >
                                     <span
-                                        className={`h-2 w-2 shrink-0 rounded-full ${
+                                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                        style={
                                             litCount > 0
                                                 ? active
-                                                    ? "bg-white"
-                                                    : "bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
-                                                : "bg-[var(--text-muted)]/40"
-                                        }`}
+                                                    ? { backgroundColor: "#ffffff" }
+                                                    : {
+                                                          backgroundColor: `rgb(${rr},${rg},${rb})`,
+                                                          boxShadow: `0 0 8px rgba(${rr},${rg},${rb},0.85)`,
+                                                      }
+                                                : { backgroundColor: "var(--text-muted)", opacity: 0.35 }
+                                        }
                                     />
                                     <span>{u.name}</span>
                                     <span
@@ -1341,11 +1530,11 @@ export function LightsPage() {
                         >
                             {visibleRooms.map((unified, index) => (
                                 <RoomContainerCard
-                                    key={unified.key}
+                                    key={`${unified.key}-${activeRoomFilter === "__all__" ? "all" : "solo"}`}
                                     unified={unified}
                                     index={index}
                                     reorderMode={reorderMode}
-                                    compactAll={activeRoomFilter === "__all__" && compactRooms}
+                                    defaultExpanded={activeRoomFilter !== "__all__" || expandAllRooms}
                                     householdMembers={householdMembers}
                                     wifiMap={wifiMap}
                                     onCommand={dispatch}

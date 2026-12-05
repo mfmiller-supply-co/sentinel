@@ -37,10 +37,11 @@ import {
 import {
     COLOR_SWATCHES,
     COLOR_TEMP_PRESETS,
+    ColorWheelPad,
     KelvinTempBar,
     LuminousBrightnessBar,
     QUICK_BRIGHTNESS,
-    SpectrumColorBar,
+    applyOptimisticLightCommand,
     asBool,
     asNum,
     hasCap,
@@ -157,30 +158,68 @@ function LightHeroControl({
     const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2200);
     const [selectedScene, setOptScene] = useOptimisticValue<string | null>(activeScene, 2200);
 
+    const studioTabs = useMemo<Array<{ value: "color" | "white" | "scenes"; label: string }>>(() => {
+        const list: Array<{ value: "color" | "white" | "scenes"; label: string }> = [];
+        if (supportsColor) list.push({ value: "color", label: "Color" });
+        if (supportsCT) list.push({ value: "white", label: "White" });
+        if (scenes.length > 0) list.push({ value: "scenes", label: `Scenes (${scenes.length})` });
+        return list;
+    }, [scenes.length, supportsCT, supportsColor]);
+
+    const defaultTab: "color" | "white" | "scenes" =
+        scenes.length > 0 && isGroup
+            ? "scenes"
+            : supportsColor && stateObj.color_mode === "hs"
+              ? "color"
+              : supportsCT
+                ? "white"
+                : supportsColor
+                  ? "color"
+                  : "scenes";
+    const [studioTab, setStudioTab] = useState<"color" | "white" | "scenes">(defaultTab);
+    const activeTab = studioTabs.some((t) => t.value === studioTab)
+        ? studioTab
+        : (studioTabs[0]?.value ?? "white");
+
+    const currentHue = asNum(stateObj.hue);
+    const currentSat = asNum(stateObj.saturation);
     const effectiveOn = reachable && isOn;
 
     const rgb = resolveLightRgb({ ...resource, state: stateObj });
     const [r, g, b] = rgb;
-    const glowOpacity = effectiveOn ? Math.max(0.1, (brightness / 100) * 0.28) : 0;
+    const glowOpacity = effectiveOn ? Math.max(0.14, (brightness / 100) * 0.34) : 0;
+
+    const handlePowerToggle = (next: boolean) => {
+        if (!reachable) return;
+        hapticTap("light");
+        setOptOn(next);
+        if (next && brightness === 0) setOptBri(100);
+        onCommand("switch.set_state", { on: next });
+    };
 
     return (
         <section
-            className="space-y-5 rounded-[24px] border p-5 shadow-[var(--shadow-sm)] sm:p-6"
+            className="space-y-5 overflow-hidden rounded-[26px] border p-5 shadow-[var(--shadow-sm)] transition-all duration-300 sm:p-6"
             style={{
                 borderColor: !reachable
                     ? "rgba(245,158,11,0.4)"
                     : effectiveOn
-                      ? `rgba(${r},${g},${b},0.48)`
+                      ? `rgba(${r},${g},${b},0.5)`
                       : "var(--border-subtle)",
                 background: effectiveOn
-                    ? `radial-gradient(ellipse at 14% 0%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 62%), var(--bg-surface)`
+                    ? `radial-gradient(ellipse at 20% 0%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 65%), var(--bg-surface)`
                     : "var(--bg-surface)",
             }}
         >
+            {/* Illuminated Hero Row: Interactive Power Orb + Status + Switch */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex min-w-0 items-center gap-3.5">
-                    <div
-                        className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border transition"
+                <div className="flex min-w-0 items-center gap-4">
+                    <button
+                        type="button"
+                        disabled={!reachable}
+                        onClick={() => handlePowerToggle(!effectiveOn)}
+                        aria-label={effectiveOn ? `Turn off ${resource.name}` : `Turn on ${resource.name}`}
+                        className="flex h-16 w-16 shrink-0 cursor-pointer items-center justify-center rounded-[22px] border transition active:scale-95 disabled:cursor-default"
                         style={
                             !reachable
                                 ? {
@@ -190,10 +229,10 @@ function LightHeroControl({
                                   }
                                 : effectiveOn
                                   ? {
-                                        borderColor: `rgba(${r},${g},${b},0.55)`,
-                                        backgroundColor: `rgba(${r},${g},${b},0.2)`,
+                                        borderColor: `rgba(${r},${g},${b},0.65)`,
+                                        backgroundColor: `rgba(${r},${g},${b},0.24)`,
                                         color: `rgb(${r},${g},${b})`,
-                                        boxShadow: `0 0 28px rgba(${r},${g},${b},0.35)`,
+                                        boxShadow: `0 0 36px rgba(${r},${g},${b},0.42)`,
                                     }
                                   : {
                                         borderColor: "var(--border-subtle)",
@@ -203,24 +242,24 @@ function LightHeroControl({
                         }
                     >
                         {!reachable ? (
-                            <WifiOff className="h-6 w-6" />
+                            <WifiOff className="h-7 w-7" />
                         ) : isGroup ? (
-                            <Lightbulb className="h-7 w-7" />
+                            <Lightbulb className="h-8 w-8" />
                         ) : (
-                            <Lamp className="h-7 w-7" />
+                            <Lamp className="h-8 w-8" />
                         )}
-                    </div>
+                    </button>
                     <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-[22px] font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
+                            <span className="font-mono text-[28px] leading-none font-bold tracking-tight tabular-nums text-[var(--text-primary)]">
                                 {!reachable ? "Offline" : effectiveOn ? `${brightness || 100}%` : "Off"}
                             </span>
-                            {colorTempK !== null && effectiveOn && (
+                            {colorTempK !== null && effectiveOn && stateObj.color_mode !== "hs" && (
                                 <Badge tone="neutral">{Math.round(colorTempK)}K</Badge>
                             )}
                             {!reachable && <Badge tone="warn">No Power</Badge>}
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
                             <span className="truncate">
                                 {[resource.manufacturer, resource.model ?? (isGroup ? "Room" : "Light")]
                                     .filter(Boolean)
@@ -248,46 +287,13 @@ function LightHeroControl({
                     checked={effectiveOn}
                     disabled={!reachable}
                     ariaLabel={`Toggle ${resource.name}`}
-                    onChange={(next) => {
-                        if (!reachable) return;
-                        setOptOn(next);
-                        if (next && brightness === 0) setOptBri(100);
-                        onCommand("switch.set_state", { on: next });
-                    }}
+                    onChange={handlePowerToggle}
                 />
             </div>
 
-            {!isGroup && canEdit && (
-                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)]/70 pt-3.5">
-                    {onEdit && (
-                        <Button size="sm" variant="secondary" onClick={onEdit} className="min-h-[38px]">
-                            <Pencil className="h-3.5 w-3.5" />
-                            Edit Name &amp; Room
-                        </Button>
-                    )}
-                    {onBlink && (
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={blinking || !reachable}
-                            onClick={onBlink}
-                            className="min-h-[38px]"
-                        >
-                            <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            {blinking ? "Blinking…" : "Blink Bulb"}
-                        </Button>
-                    )}
-                    {isLifx && onOpenWifi && (
-                        <Button size="sm" variant="secondary" onClick={onOpenWifi} className="min-h-[38px]">
-                            <ArrowRightLeft className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            {wifiInfo?.isIot ? "Wi-Fi Settings" : "Move to IoT Wi-Fi"}
-                        </Button>
-                    )}
-                </div>
-            )}
-
+            {/* Tactile Brightness Slider + Quick Steps */}
             {supportsDim && reachable && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                     <LuminousBrightnessBar
                         value={brightness}
                         isOn={effectiveOn}
@@ -305,11 +311,12 @@ function LightHeroControl({
                                 key={pct}
                                 type="button"
                                 onClick={() => {
+                                    hapticTap("light");
                                     setOptBri(pct);
                                     setOptOn(true);
                                     onCommand("light.set_brightness", { brightness: pct });
                                 }}
-                                className={`min-h-[36px] cursor-pointer rounded-xl border font-mono text-xs font-semibold transition active:scale-95 ${
+                                className={`min-h-[34px] cursor-pointer rounded-full border font-mono text-xs font-semibold transition active:scale-95 ${
                                     effectiveOn && Math.abs((brightness || 100) - pct) <= 4
                                         ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                         : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -322,112 +329,193 @@ function LightHeroControl({
                 </div>
             )}
 
-            {supportsColor && reachable && (
-                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
-                    <SpectrumColorBar
-                        label={resource.name}
-                        onCommitHue={(hue) => {
-                            setOptOn(true);
-                            onCommand("light.set_color", { hue, saturation: 92 });
-                        }}
-                    />
-                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
-                        {COLOR_SWATCHES.map((sw) => (
-                            <button
-                                key={sw.name}
-                                type="button"
-                                onClick={() => {
-                                    setOptOn(true);
-                                    onCommand("light.set_color", { hue: sw.hue, saturation: sw.sat });
-                                }}
-                                className="flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
-                            >
-                                <span
-                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                    style={{ backgroundColor: sw.hex }}
-                                />
-                                <span className="truncate">{sw.name}</span>
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            )}
+            {/* Segmented Lighting Studio: Color Canvas | White Kelvin | Scene Cards */}
+            {reachable && studioTabs.length > 0 && (
+                <div className="space-y-4 border-t border-[var(--border-subtle)]/70 pt-4">
+                    {studioTabs.length > 1 && (
+                        <SegmentedControl<"color" | "white" | "scenes">
+                            ariaLabel="Light studio mode"
+                            value={activeTab}
+                            onChange={setStudioTab}
+                            tone="accent"
+                            className="w-full"
+                            options={studioTabs}
+                        />
+                    )}
 
-            {supportsCT && (
-                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
-                    <KelvinTempBar
-                        currentK={colorTempK}
-                        label={resource.name}
-                        onCommitK={(k) => {
-                            setOptOn(true);
-                            onCommand("light.set_color_temp", { color_temp_k: k });
-                        }}
-                    />
-                    <div className="grid grid-cols-4 gap-2">
-                        {COLOR_TEMP_PRESETS.map((ct) => (
-                            <button
-                                key={ct.k}
-                                type="button"
-                                onClick={() => {
+                    {activeTab === "color" && supportsColor && (
+                        <div className="space-y-4">
+                            <ColorWheelPad
+                                currentHue={currentHue}
+                                currentSat={currentSat}
+                                label={resource.name}
+                                onCommit={(hue, saturation) => {
                                     setOptOn(true);
-                                    onCommand("light.set_color_temp", { color_temp_k: ct.k });
+                                    onCommand("light.set_color", { hue, saturation });
                                 }}
-                                className="flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
-                            >
-                                <span
-                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                    style={{ backgroundColor: ct.swatch }}
-                                />
-                                {ct.label}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            )}
+                            />
+                            <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+                                {COLOR_SWATCHES.map((sw) => (
+                                    <button
+                                        key={sw.name}
+                                        type="button"
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            setOptOn(true);
+                                            onCommand("light.set_color", {
+                                                hue: sw.hue,
+                                                saturation: sw.sat,
+                                            });
+                                        }}
+                                        className="group/sw flex cursor-pointer flex-col items-center gap-1.5 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                                    >
+                                        <span
+                                            className="h-6 w-6 rounded-full border border-white/25 shadow-sm transition-transform group-hover/sw:scale-110"
+                                            style={{ backgroundColor: sw.hex }}
+                                        />
+                                        <span className="max-w-full truncate">{sw.name}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
 
-            {scenes.length > 0 && (
-                <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-4">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                        Hue Scenes
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                        {scenes.map((sc) => {
-                            const active = selectedScene === sc.id;
-                            const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
-                            return (
-                                <button
-                                    key={sc.id}
-                                    type="button"
-                                    onClick={() => {
-                                        setOptOn(true);
-                                        setOptScene(sc.id);
-                                        onCommand("scene.activate", { scene_id: sc.id });
-                                    }}
-                                    className={`inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-full border px-3.5 text-xs font-semibold transition active:scale-95 ${
-                                        active
-                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {palette.length > 0 ? (
-                                        <span className="flex -space-x-1">
-                                            {palette.map((hex, i) => (
-                                                <span
-                                                    key={`${sc.id}-${i}`}
-                                                    className="h-3 w-3 rounded-full border border-black/30"
-                                                    style={{ backgroundColor: hex }}
-                                                />
-                                            ))}
+                    {activeTab === "white" && supportsCT && (
+                        <div className="space-y-3.5">
+                            <KelvinTempBar
+                                currentK={colorTempK}
+                                label={resource.name}
+                                onCommitK={(k) => {
+                                    setOptOn(true);
+                                    onCommand("light.set_color_temp", { color_temp_k: k });
+                                }}
+                            />
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                {COLOR_TEMP_PRESETS.map((ct) => {
+                                    const active =
+                                        effectiveOn &&
+                                        colorTempK !== null &&
+                                        Math.abs(colorTempK - ct.k) <= 250;
+                                    return (
+                                        <button
+                                            key={ct.k}
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                setOptOn(true);
+                                                onCommand("light.set_color_temp", { color_temp_k: ct.k });
+                                            }}
+                                            className={`flex min-h-[54px] cursor-pointer items-center gap-2.5 rounded-2xl border px-3 py-2 text-left transition active:scale-95 ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)]/35 text-[var(--text-primary)]"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            <span
+                                                className="h-6 w-6 shrink-0 rounded-full border border-black/15 shadow-sm"
+                                                style={{ backgroundColor: ct.swatch }}
+                                            />
+                                            <div className="min-w-0">
+                                                <div className="truncate text-xs font-semibold">
+                                                    {ct.label}
+                                                </div>
+                                                <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                                                    {ct.k}K
+                                                </div>
+                                            </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === "scenes" && scenes.length > 0 && (
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                            {scenes.map((sc) => {
+                                const active = selectedScene === sc.id;
+                                const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
+                                const grad =
+                                    palette.length >= 2
+                                        ? `linear-gradient(135deg, ${palette[0]}40 0%, ${palette[1]}28 100%)`
+                                        : palette[0]
+                                          ? `radial-gradient(circle at 20% 20%, ${palette[0]}38, transparent 70%)`
+                                          : undefined;
+                                return (
+                                    <button
+                                        key={sc.id}
+                                        type="button"
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            setOptOn(true);
+                                            setOptScene(sc.id);
+                                            onCommand("scene.activate", { scene_id: sc.id });
+                                        }}
+                                        style={{ backgroundImage: grad }}
+                                        className={`flex min-h-[64px] cursor-pointer flex-col justify-between gap-2 rounded-2xl border p-3 text-left transition active:scale-[0.98] ${
+                                            active
+                                                ? "border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/25"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 hover:border-[var(--border-strong)]"
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            {palette.length > 0 ? (
+                                                <span className="flex -space-x-1">
+                                                    {palette.map((hex, i) => (
+                                                        <span
+                                                            key={`${sc.id}-${i}`}
+                                                            className="h-4 w-4 rounded-full border border-white/25 shadow-xs"
+                                                            style={{ backgroundColor: hex }}
+                                                        />
+                                                    ))}
+                                                </span>
+                                            ) : (
+                                                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+                                            )}
+                                            {active && (
+                                                <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-[var(--accent-fg)]">
+                                                    Active
+                                                </span>
+                                            )}
+                                        </div>
+                                        <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                            {sc.name}
                                         </span>
-                                    ) : (
-                                        <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                                    )}
-                                    {sc.name}
-                                </button>
-                            );
-                        })}
-                    </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* Quick Bulb Management Strip */}
+            {!isGroup && canEdit && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)]/70 pt-3.5">
+                    {onEdit && (
+                        <Button size="sm" variant="secondary" onClick={onEdit} className="min-h-[36px]">
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit Name &amp; Room
+                        </Button>
+                    )}
+                    {onBlink && (
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={blinking || !reachable}
+                            onClick={onBlink}
+                            className="min-h-[36px]"
+                        >
+                            <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            {blinking ? "Blinking…" : "Blink Bulb"}
+                        </Button>
+                    )}
+                    {isLifx && onOpenWifi && (
+                        <Button size="sm" variant="secondary" onClick={onOpenWifi} className="min-h-[36px]">
+                            <ArrowRightLeft className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            {wifiInfo?.isIot ? "Wi-Fi Settings" : "Move to IoT Wi-Fi"}
+                        </Button>
+                    )}
                 </div>
             )}
         </section>
@@ -844,6 +932,27 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                 input: payload.input,
                 confirmation_token: payload.confirmation_token,
             }),
+        onMutate: (payload) => {
+            const targetId = payload.resource_id ?? resourceId;
+            qc.setQueryData<Resource[]>(["resources"], (old) =>
+                applyOptimisticLightCommand(old, {
+                    command_name: payload.command_name,
+                    resource_id: targetId,
+                    input: payload.input,
+                }),
+            );
+            if (targetId === resourceId) {
+                qc.setQueryData<Resource>(["resource", resourceId], (old) => {
+                    if (!old) return old;
+                    const updated = applyOptimisticLightCommand([old], {
+                        command_name: payload.command_name,
+                        resource_id: targetId,
+                        input: payload.input,
+                    });
+                    return updated?.[0] ?? old;
+                });
+            }
+        },
         onSuccess: () => {
             setConfirmPending(null);
             void qc.invalidateQueries({ queryKey: ["resource", resourceId] });
@@ -1038,83 +1147,129 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                           )
                                         : null;
                                     const mCanEdit = isLifxResource(m) || isHueResource(m);
+                                    const [mr, mg, mb] = resolveLightRgb(m);
+                                    const mGlow = mEffectiveOn ? Math.max(0.08, (mBri / 100) * 0.22) : 0;
                                     return (
                                         <div
                                             key={m.id}
-                                            className={`flex items-center justify-between gap-2.5 rounded-xl border bg-[var(--bg-canvas)]/60 px-3.5 py-3 ${
-                                                !mReachable
-                                                    ? "border-dashed border-amber-500/40 opacity-75"
-                                                    : "border-[var(--border-subtle)]"
+                                            style={{
+                                                borderColor: !mReachable
+                                                    ? "rgba(245,158,11,0.38)"
+                                                    : mEffectiveOn
+                                                      ? `rgba(${mr},${mg},${mb},0.46)`
+                                                      : "var(--border-subtle)",
+                                                background: mEffectiveOn
+                                                    ? `radial-gradient(ellipse at 12% 0%, rgba(${mr},${mg},${mb},${mGlow.toFixed(2)}), transparent 72%), var(--bg-canvas)`
+                                                    : "var(--bg-canvas)",
+                                            }}
+                                            className={`flex flex-col gap-2.5 rounded-2xl border px-3.5 py-3 transition ${
+                                                !mReachable ? "border-dashed opacity-75" : ""
                                             }`}
                                         >
-                                            <Link
-                                                to="/resources/$resourceId"
-                                                params={{ resourceId: m.id }}
-                                                className="group flex min-w-0 flex-1 items-center gap-2.5"
-                                            >
-                                                <Lamp
-                                                    className={`h-4.5 w-4.5 shrink-0 ${
-                                                        mEffectiveOn
-                                                            ? "text-[var(--accent)]"
-                                                            : "text-[var(--text-muted)]"
-                                                    }`}
-                                                />
-                                                <div className="min-w-0">
-                                                    <div className="flex items-center gap-1.5">
-                                                        <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
-                                                            {m.name}
-                                                        </span>
-                                                        {!mReachable && <Badge tone="warn">No Power</Badge>}
-                                                    </div>
-                                                    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
-                                                        <span>
-                                                            {!mReachable
-                                                                ? "Unreachable"
-                                                                : mEffectiveOn
-                                                                  ? `On · ${mBri}%`
-                                                                  : "Off"}
-                                                        </span>
-                                                        {mWifi && (
-                                                            <span
-                                                                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                                                                    mWifi.isIot
-                                                                        ? "bg-emerald-500/15 text-emerald-400"
-                                                                        : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-                                                                }`}
-                                                            >
-                                                                <Wifi className="h-2.5 w-2.5" />
-                                                                {mWifi.displayLabel}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </Link>
-                                            <div className="flex shrink-0 items-center gap-2">
-                                                {mCanEdit && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openBulbEditor(m, false)}
-                                                        aria-label={`Edit ${m.name}`}
-                                                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                            <div className="flex items-center justify-between gap-2.5">
+                                                <Link
+                                                    to="/resources/$resourceId"
+                                                    params={{ resourceId: m.id }}
+                                                    className="group flex min-w-0 flex-1 items-center gap-2.5"
+                                                >
+                                                    <span
+                                                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
+                                                        style={
+                                                            mEffectiveOn
+                                                                ? {
+                                                                      borderColor: `rgba(${mr},${mg},${mb},0.55)`,
+                                                                      backgroundColor: `rgba(${mr},${mg},${mb},0.2)`,
+                                                                      color: `rgb(${mr},${mg},${mb})`,
+                                                                      boxShadow: `0 0 16px rgba(${mr},${mg},${mb},0.28)`,
+                                                                  }
+                                                                : {
+                                                                      borderColor: "var(--border-subtle)",
+                                                                      backgroundColor: "var(--bg-subtle)",
+                                                                      color: "var(--text-muted)",
+                                                                  }
+                                                        }
                                                     >
-                                                        <Pencil className="h-3.5 w-3.5" />
-                                                    </button>
-                                                )}
-                                                <IosSwitch
-                                                    size="sm"
-                                                    checked={mEffectiveOn}
-                                                    disabled={!mReachable}
-                                                    ariaLabel={`Toggle ${m.name}`}
-                                                    onChange={(next) => {
-                                                        if (!mReachable) return;
+                                                        {mReachable ? (
+                                                            <Lamp className="h-4.5 w-4.5" />
+                                                        ) : (
+                                                            <WifiOff className="h-4 w-4 text-amber-400" />
+                                                        )}
+                                                    </span>
+                                                    <div className="min-w-0">
+                                                        <div className="flex items-center gap-1.5">
+                                                            <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                                                {m.name}
+                                                            </span>
+                                                            {!mReachable && (
+                                                                <Badge tone="warn">No Power</Badge>
+                                                            )}
+                                                        </div>
+                                                        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+                                                            <span>
+                                                                {!mReachable
+                                                                    ? "Off at switch"
+                                                                    : mEffectiveOn
+                                                                      ? `On · ${mBri}%`
+                                                                      : "Off"}
+                                                            </span>
+                                                            {mWifi && (
+                                                                <span
+                                                                    className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                                        mWifi.isIot
+                                                                            ? "bg-emerald-500/15 text-emerald-400"
+                                                                            : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                                                                    }`}
+                                                                >
+                                                                    <Wifi className="h-2.5 w-2.5" />
+                                                                    {mWifi.displayLabel}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                </Link>
+                                                <div className="flex shrink-0 items-center gap-2">
+                                                    {mCanEdit && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openBulbEditor(m, false)}
+                                                            aria-label={`Edit ${m.name}`}
+                                                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                                        >
+                                                            <Pencil className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    )}
+                                                    <IosSwitch
+                                                        size="sm"
+                                                        checked={mEffectiveOn}
+                                                        disabled={!mReachable}
+                                                        ariaLabel={`Toggle ${m.name}`}
+                                                        onChange={(next) => {
+                                                            if (!mReachable) return;
+                                                            execMutation.mutate({
+                                                                resource_id: m.id,
+                                                                command_name: "switch.set_state",
+                                                                input: { on: next },
+                                                            });
+                                                        }}
+                                                    />
+                                                </div>
+                                            </div>
+                                            {mReachable && hasCap(m, "dimmable") && (
+                                                <LuminousBrightnessBar
+                                                    value={mBri}
+                                                    isOn={mEffectiveOn}
+                                                    label={m.name}
+                                                    rgb={[mr, mg, mb]}
+                                                    compact
+                                                    onCommit={(next) =>
                                                         execMutation.mutate({
                                                             resource_id: m.id,
-                                                            command_name: "switch.set_state",
-                                                            input: { on: next },
-                                                        });
-                                                    }}
+                                                            command_name: "light.set_brightness",
+                                                            input: { brightness: next },
+                                                        })
+                                                    }
                                                 />
-                                            </div>
+                                            )}
                                         </div>
                                     );
                                 })}
