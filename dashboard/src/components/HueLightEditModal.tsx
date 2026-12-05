@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FolderPlus, Lightbulb, Save, Sparkles } from "lucide-react";
+import { FolderPlus, Lightbulb, Save, Sparkles, X } from "lucide-react";
 import { api, type Resource } from "../api/client";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
@@ -75,22 +75,31 @@ export function HueLightEditModal({
             toast.err("Enter a bulb name");
             return;
         }
+        const nameChanged = cleanName !== light.name.trim();
+        const wantsClearRoom = cleanRoom.length === 0 && initialRoom.length > 0;
         const roomChanged = cleanRoom.length > 0 && cleanRoom.toLowerCase() !== initialRoom.toLowerCase();
+        if (!nameChanged && !roomChanged && !wantsClearRoom) {
+            onClose();
+            return;
+        }
         setSaving(true);
         hapticTap("medium");
         try {
             const res = await api.configureHueBulb({
                 resource_id: light.id,
-                name: cleanName,
+                name: nameChanged ? cleanName : null,
                 room_name: roomChanged ? cleanRoom : null,
+                clear_room: wantsClearRoom,
             });
             hapticTap("success");
             toast.ok(
-                roomChanged
-                    ? res.created_room
-                        ? `Renamed "${cleanName}" & created Hue room "${cleanRoom}"`
-                        : `Updated "${cleanName}" → ${cleanRoom}`
-                    : `Renamed Hue bulb to "${cleanName}"`,
+                wantsClearRoom
+                    ? `Removed "${cleanName}" from ${initialRoom}`
+                    : roomChanged
+                      ? res.created_room
+                          ? `Moved "${cleanName}" to new Hue room "${cleanRoom}"`
+                          : `Updated "${cleanName}" → ${cleanRoom}`
+                      : `Renamed Hue bulb to "${cleanName}"`,
             );
             void qc.invalidateQueries({ queryKey: ["resources"] });
             onClose();
@@ -120,7 +129,7 @@ export function HueLightEditModal({
                                 {light.model ?? "Philips Hue Light"}
                             </div>
                             <div className="truncate text-[11px] text-[var(--text-muted)]">
-                                {initialRoom ? `Currently in ${initialRoom}` : "Philips Hue Bridge"}
+                                {initialRoom ? `Currently in ${initialRoom}` : "No Room (Unassigned)"}
                             </div>
                         </div>
                     </div>
@@ -159,10 +168,22 @@ export function HueLightEditModal({
                         <input
                             value={room}
                             onChange={(e) => setRoom(e.target.value)}
-                            placeholder="e.g. Office, Living Room, Guest Room"
+                            placeholder="Leave empty for No Room, or enter a room name"
                             className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:h-10 sm:text-sm"
                         />
                         <div className="mt-2 flex flex-wrap gap-1.5">
+                            <button
+                                type="button"
+                                onClick={() => setRoom("")}
+                                className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-full border px-3 text-xs font-medium transition active:scale-95 ${
+                                    room.trim() === ""
+                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <X className="h-3 w-3" />
+                                No Room
+                            </button>
                             {roomSuggestions.map((rm) => {
                                 const active = room.trim().toLowerCase() === rm.toLowerCase();
                                 return (

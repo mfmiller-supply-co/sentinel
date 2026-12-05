@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2735,6 +2735,8 @@ impl AppService {
         name: Option<String>,
         room_name: Option<String>,
         matter_code: Option<String>,
+        identify: bool,
+        clear_room: bool,
     ) -> DomainResult<Value> {
         require_scope(actor, PermissionScope::Control)?;
 
@@ -2774,17 +2776,62 @@ impl AppService {
         })?;
         let external_id = format!("light:{bulb_serial}");
 
-        // Ensure LIFX integration exists and persists IP + optional Matter QR backup
-        let mut matter_map = std::collections::BTreeMap::new();
-        if let Some(ref mc) = matter_code
-            && !mc.trim().is_empty()
-        {
-            matter_map.insert(bulb_serial.clone(), mc.trim().to_string());
-        }
-        let target_ips: Vec<String> = resolved_ip.clone().into_iter().collect();
-        let inst = self
-            .connect_lifx_integration(actor, None, target_ips, vec![], matter_map)
-            .await?;
+        // Reuse existing LIFX integration WITHOUT triggering an extra concurrent restart/sync storm
+        // right before SetLabel/SetGroup (which previously caused UDP packet collisions!).
+        let integrations = self.store.list_integrations().await.map_err(map_storage)?;
+        let existing_lifx = integrations.into_iter().find(|i| i.provider_key == "lifx");
+        let mut added_new_target_ip = false;
+
+        let inst = if let Some(ex) = existing_lifx {
+            let (_, cur_cfg) = self
+                .store
+                .get_integration_decrypted_config(ex.id)
+                .await
+                .map_err(map_storage)?;
+            let mut lifx_cfg: sentinel_integrations::providers::lifx::LifxConfig =
+                serde_json::from_value(cur_cfg).unwrap_or_default();
+            let mut cfg_changed = false;
+            if let Some(ref ip_str) = resolved_ip
+                && !lifx_cfg.target_ips.iter().any(|x| x == ip_str)
+            {
+                lifx_cfg.target_ips.push(ip_str.clone());
+                cfg_changed = true;
+                added_new_target_ip = true;
+            }
+            if let Some(ref mc) = matter_code
+                && !mc.trim().is_empty()
+                && lifx_cfg
+                    .bulb_matter_codes
+                    .get(&bulb_serial)
+                    .map(String::as_str)
+                    != Some(mc.trim())
+            {
+                lifx_cfg
+                    .bulb_matter_codes
+                    .insert(bulb_serial.clone(), mc.trim().to_string());
+                cfg_changed = true;
+            }
+            if cfg_changed {
+                let cfg_val = serde_json::to_value(&lifx_cfg)
+                    .map_err(|e| DomainError::Internal(e.to_string()))?;
+                self.store
+                    .update_integration_config(ex.id, cfg_val)
+                    .await
+                    .map_err(map_storage)?
+            } else {
+                ex
+            }
+        } else {
+            let mut matter_map = std::collections::BTreeMap::new();
+            if let Some(ref mc) = matter_code
+                && !mc.trim().is_empty()
+            {
+                matter_map.insert(bulb_serial.clone(), mc.trim().to_string());
+            }
+            let target_ips: Vec<String> = resolved_ip.clone().into_iter().collect();
+            self.connect_lifx_integration(actor, None, target_ips, vec![], matter_map)
+                .await?
+        };
 
         let (_, cfg) = self
             .store
@@ -2796,36 +2843,99 @@ impl AppService {
             .get("lifx")
             .ok_or_else(|| DomainError::IntegrationUnavailable("lifx".into()))?;
 
-        // Apply on-bulb label and/or room directly over local UDP
-        if let Some(ref next_name) = name
-            && !next_name.trim().is_empty()
-        {
+        if identify {
+            provider
+                .execute_command(inst.id, &cfg, &external_id, "light.identify", &json!({}))
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            return Ok(json!({
+                "ok": true,
+                "identified": true,
+                "integration_id": inst.id,
+                "serial": bulb_serial,
+            }));
+        }
+
+        // Apply on-bulb label and/or room directly over ACK-verified local UDP
+        let mut wrote_bulb_nvram = false;
+        let clean_name = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let clean_room = room_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(ref next_name) = clean_name {
             provider
                 .execute_command(
                     inst.id,
                     &cfg,
                     &external_id,
                     "light.set_label",
-                    &json!({ "name": next_name.trim() }),
+                    &json!({ "name": next_name }),
                 )
                 .await
                 .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            wrote_bulb_nvram = true;
         }
-        if let Some(ref next_room) = room_name {
+        if clear_room {
             provider
                 .execute_command(
                     inst.id,
                     &cfg,
                     &external_id,
                     "light.set_room",
-                    &json!({ "room_name": next_room.trim() }),
+                    &json!({ "room_name": "", "clear_room": true }),
                 )
                 .await
                 .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            // Persist user-owned flag so even Matter 4.x firmware that ignores empty group labels
+            // stays cleanly in "No Room" across future syncs until reassigned.
+            if let Some(rid) = resource_id {
+                let _ = self
+                    .store
+                    .set_resource_metadata_key(
+                        rid,
+                        "sentinel_room_cleared".into(),
+                        Some(json!(true)),
+                    )
+                    .await;
+            }
+            wrote_bulb_nvram = true;
+        } else if let Some(ref next_room) = clean_room {
+            provider
+                .execute_command(
+                    inst.id,
+                    &cfg,
+                    &external_id,
+                    "light.set_room",
+                    &json!({ "room_name": next_room }),
+                )
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            if let Some(rid) = resource_id {
+                let _ = self
+                    .store
+                    .set_resource_metadata_key(rid, "sentinel_room_cleared".into(), None)
+                    .await;
+            }
+            wrote_bulb_nvram = true;
         }
 
-        // Resync LIFX immediately so renamed bulb, updated LightGroup rooms, and auto Apple HomeKit publishing apply live!
+        // Give bulb flash NVRAM a brief beat to settle after ACK before reading back full state
+        if wrote_bulb_nvram {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+
+        // Resync LIFX cleanly so renamed bulb, updated LightGroup rooms, and auto Apple HomeKit publishing apply live!
         let synced = self.sync_integration_instance(inst.id).await?;
+        if added_new_target_ip {
+            self.runtime.request_integration_restart(inst.id);
+        }
         let homekit_published = synced
             .iter()
             .find(|r| r.external_id == external_id)
@@ -2833,8 +2943,8 @@ impl AppService {
         Ok(json!({
             "integration_id": inst.id,
             "serial": bulb_serial,
-            "name": name,
-            "room_name": room_name,
+            "name": clean_name,
+            "room_name": clean_room,
             "synced_resources": synced.len(),
             "homekit_published": homekit_published,
         }))
@@ -2982,8 +3092,8 @@ impl AppService {
         Ok(out)
     }
 
-    /// Renames, moves to another room (creating it on the Bridge if needed), or blinks/identifies
-    /// a Philips Hue light directly against the local Hue Bridge CLIP v2 API — zero Hue app required.
+    /// Renames, moves to another room (creating it on the Bridge if needed), removes from room,
+    /// or blinks/identifies a Philips Hue light directly against the local Hue Bridge CLIP v2 API.
     pub async fn configure_hue_bulb(
         &self,
         actor: &ActorContext,
@@ -2991,6 +3101,7 @@ impl AppService {
         name: Option<String>,
         room_name: Option<String>,
         identify: bool,
+        clear_room: bool,
     ) -> DomainResult<Value> {
         require_scope(actor, PermissionScope::Control)?;
 
@@ -3050,7 +3161,19 @@ impl AppService {
 
         let mut updated_room: Option<String> = None;
         let mut created_room = false;
-        if let Some(next_room) = room_name
+        if clear_room {
+            provider
+                .execute_command(
+                    inst.id,
+                    &cfg,
+                    &res.external_id,
+                    "light.set_room",
+                    &json!({ "room_name": "", "clear_room": true }),
+                )
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            updated_room = Some(String::new());
+        } else if let Some(next_room) = room_name
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
         {
@@ -3339,7 +3462,249 @@ impl AppService {
         })?;
 
         match provider.discover_and_sync(instance_id, &config).await {
-            Ok(discovered) => {
+            Ok(mut discovered) => {
+                let existing_all = self.store.list_resources().await.unwrap_or_default();
+                let existing_for_inst: HashMap<String, Resource> = existing_all
+                    .iter()
+                    .filter(|r| r.integration_instance_id == instance_id)
+                    .map(|r| (r.external_id.clone(), r.clone()))
+                    .collect();
+
+                // Build UniFi live Wi-Fi / VLAN client lookup (by normalized MAC hex + IP)
+                // so LIFX bulbs automatically show which Wi-Fi SSID / VLAN they are connected to.
+                let mut wifi_by_mac: HashMap<String, (String, String, Option<i64>, Option<i64>)> =
+                    HashMap::new();
+                let mut wifi_by_ip: HashMap<String, (String, String, Option<i64>, Option<i64>)> =
+                    HashMap::new();
+                if inst.provider_key == "lifx" {
+                    for res in &existing_all {
+                        if let Some(clients) =
+                            res.state.get("active_clients").and_then(Value::as_array)
+                        {
+                            for c in clients {
+                                let essid = c
+                                    .get("essid")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                let network = c
+                                    .get("network")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                if essid.is_empty() && network.is_empty() {
+                                    continue;
+                                }
+                                let vlan = c.get("vlan").and_then(Value::as_i64);
+                                let signal = c.get("signal").and_then(Value::as_i64);
+                                let info = (essid, network, vlan, signal);
+                                if let Some(mac) = c.get("mac").and_then(Value::as_str) {
+                                    let norm: String = mac
+                                        .chars()
+                                        .filter(char::is_ascii_hexdigit)
+                                        .map(|ch| ch.to_ascii_lowercase())
+                                        .collect();
+                                    if norm.len() == 12 {
+                                        wifi_by_mac.insert(norm, info.clone());
+                                    }
+                                }
+                                if let Some(ip) = c.get("ip").and_then(Value::as_str) {
+                                    let clean_ip = ip.trim();
+                                    if !clean_ip.is_empty() {
+                                        wifi_by_ip.insert(clean_ip.to_string(), info);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // LIFX identity guard, explicit "No Room" enforcement, & UniFi Wi-Fi enrichment:
+                // Never overwrite a bulb's saved name or drop it from its room if a UDP reply timed out!
+                let mut confirmed_lifx_light_groups: HashMap<String, String> = HashMap::new();
+                let mut restored_room_members: HashMap<String, Vec<String>> = HashMap::new();
+                let mut cleared_room_lights: HashSet<String> = HashSet::new();
+                if inst.provider_key == "lifx" {
+                    for item in &mut discovered {
+                        if item.kind != ResourceKind::Light {
+                            continue;
+                        }
+                        let prev = existing_for_inst.get(&item.external_id);
+                        let label_confirmed = item
+                            .metadata
+                            .get("lifx_label_confirmed")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let group_confirmed = item
+                            .metadata
+                            .get("lifx_group_confirmed")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let user_cleared_room = prev.is_some_and(|p| {
+                            p.metadata
+                                .get("sentinel_room_cleared")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        });
+
+                        if !label_confirmed
+                            && let Some(prev_res) = prev
+                            && !prev_res.name.trim().is_empty()
+                        {
+                            item.name = prev_res.name.clone();
+                        }
+
+                        if user_cleared_room {
+                            // User explicitly removed this bulb to "No Room"
+                            item.metadata.insert("lifx_room".into(), json!(""));
+                            item.metadata.insert("lifx_group_id".into(), json!(""));
+                            if let Some(obj) = item.state.as_object_mut() {
+                                obj.insert("room_name".into(), json!(""));
+                            }
+                            cleared_room_lights.insert(item.external_id.clone());
+                            confirmed_lifx_light_groups
+                                .insert(item.external_id.clone(), String::new());
+                        } else if !group_confirmed
+                            && let Some(prev_res) = prev
+                            && let Some(prev_room) = prev_res
+                                .metadata
+                                .get("lifx_room")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            let prev_gid = prev_res
+                                .metadata
+                                .get("lifx_group_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            item.metadata.insert("lifx_room".into(), json!(prev_room));
+                            if !prev_gid.is_empty() {
+                                item.metadata
+                                    .insert("lifx_group_id".into(), json!(prev_gid));
+                                restored_room_members
+                                    .entry(format!("group:{prev_gid}"))
+                                    .or_default()
+                                    .push(item.external_id.clone());
+                            }
+                            if let Some(obj) = item.state.as_object_mut() {
+                                obj.insert("room_name".into(), json!(prev_room));
+                            }
+                        } else if group_confirmed {
+                            let cur_gid = item
+                                .metadata
+                                .get("lifx_group_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            confirmed_lifx_light_groups.insert(item.external_id.clone(), cur_gid);
+                        }
+
+                        // Attach live UniFi Wi-Fi SSID / VLAN / signal (matched by serial MAC or IP)
+                        let serial_hex = item
+                            .metadata
+                            .get("lifx_serial")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let ip_str = item
+                            .metadata
+                            .get("lifx_ip")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if let Some((essid, network, vlan, signal)) = wifi_by_mac
+                            .get(&serial_hex)
+                            .or_else(|| wifi_by_ip.get(ip_str))
+                        {
+                            if !essid.is_empty() {
+                                item.metadata.insert("wifi_ssid".into(), json!(essid));
+                                if let Some(obj) = item.state.as_object_mut() {
+                                    obj.insert("wifi_ssid".into(), json!(essid));
+                                }
+                            }
+                            if !network.is_empty() {
+                                item.metadata.insert("wifi_network".into(), json!(network));
+                                if let Some(obj) = item.state.as_object_mut() {
+                                    obj.insert("wifi_network".into(), json!(network));
+                                }
+                            }
+                            if let Some(v) = vlan {
+                                item.metadata.insert("wifi_vlan".into(), json!(v));
+                            }
+                            if let Some(sig) = signal {
+                                item.metadata.insert("wifi_signal_dbm".into(), json!(sig));
+                            }
+                        } else if let Some(prev_res) = prev {
+                            // Keep last known Wi-Fi network until UniFi refreshes
+                            for key in ["wifi_ssid", "wifi_network", "wifi_vlan", "wifi_signal_dbm"]
+                            {
+                                if let Some(val) = prev_res.metadata.get(key) {
+                                    item.metadata.insert(key.into(), val.clone());
+                                }
+                            }
+                        }
+                    }
+
+                    // Strip explicitly room-cleared bulbs from emitted LIFX LightGroups
+                    // and drop any LightGroup that becomes empty as a result.
+                    if !cleared_room_lights.is_empty() {
+                        discovered.retain_mut(|item| {
+                            if item.kind != ResourceKind::LightGroup {
+                                return true;
+                            }
+                            let filtered: Vec<String> = item
+                                .metadata
+                                .get("member_light_external_ids")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|v| v.as_str().map(str::to_string))
+                                        .filter(|ext| !cleared_room_lights.contains(ext))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if filtered.is_empty() {
+                                return false;
+                            }
+                            item.metadata
+                                .insert("member_light_external_ids".into(), json!(filtered));
+                            true
+                        });
+                    }
+
+                    // Ensure restored unconfirmed bulbs remain listed inside any matching emitted LightGroup
+                    if !restored_room_members.is_empty() {
+                        for item in &mut discovered {
+                            if item.kind != ResourceKind::LightGroup {
+                                continue;
+                            }
+                            if let Some(extra) = restored_room_members.get(&item.external_id) {
+                                let mut list: Vec<String> = item
+                                    .metadata
+                                    .get("member_light_external_ids")
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|v| v.as_str().map(str::to_string))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                for ext in extra {
+                                    if !list.contains(ext) {
+                                        list.push(ext.clone());
+                                    }
+                                }
+                                item.metadata
+                                    .insert("member_light_external_ids".into(), json!(list));
+                            }
+                        }
+                    }
+                }
+
                 let already_published: BTreeSet<ResourceId> = self
                     .store
                     .list_homekit_published()
@@ -3351,7 +3716,11 @@ impl AppService {
                     .collect();
                 let mut homekit_changed = false;
                 let mut synced = Vec::with_capacity(discovered.len());
+                let mut synced_group_ext_ids: HashSet<String> = HashSet::new();
                 for item in discovered {
+                    if item.kind == ResourceKind::LightGroup {
+                        synced_group_ext_ids.insert(item.external_id.clone());
+                    }
                     let mut res = self
                         .store
                         .upsert_resource_by_external_id(
@@ -3397,6 +3766,50 @@ impl AppService {
                         .await;
                     self.bridge_resource_to_house_telemetry(&res).await;
                     synced.push(res);
+                }
+
+                // Prune stale LightGroups so moving/removing the last bulb out of a room NEVER
+                // leaves a ghost duplicate room in SQLite!
+                if inst.provider_key == "lifx" && !confirmed_lifx_light_groups.is_empty() {
+                    for (ext_id, old_res) in &existing_for_inst {
+                        if old_res.kind != ResourceKind::LightGroup
+                            || synced_group_ext_ids.contains(ext_id)
+                        {
+                            continue;
+                        }
+                        let old_gid = old_res
+                            .metadata
+                            .get("lifx_group_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let old_members: Vec<&str> = old_res
+                            .metadata
+                            .get("member_light_external_ids")
+                            .and_then(Value::as_array)
+                            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        let all_members_moved = old_members.is_empty()
+                            || old_members.iter().all(|member_ext| {
+                                confirmed_lifx_light_groups
+                                    .get(*member_ext)
+                                    .is_some_and(|new_gid| new_gid != old_gid)
+                            });
+                        if all_members_moved {
+                            let _ = self.store.delete_resource(old_res.id).await;
+                        }
+                    }
+                } else if inst.provider_key == "philips_hue"
+                    && synced.iter().any(|r| r.kind == ResourceKind::Light)
+                {
+                    // When a Hue Room loses its last bulb, the Bridge removes its `grouped_light`
+                    // service; delete stale Hue LightGroups no longer returned by the Bridge.
+                    for (ext_id, old_res) in &existing_for_inst {
+                        if old_res.kind == ResourceKind::LightGroup
+                            && !synced_group_ext_ids.contains(ext_id)
+                        {
+                            let _ = self.store.delete_resource(old_res.id).await;
+                        }
+                    }
                 }
                 if homekit_changed {
                     self.homekit.refresh_mdns().await;

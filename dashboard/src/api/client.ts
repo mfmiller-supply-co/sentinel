@@ -2500,9 +2500,12 @@ export const api = {
         name?: string | null;
         room_name?: string | null;
         matter_code?: string | null;
+        identify?: boolean;
+        clear_room?: boolean;
     }) =>
         apiFetch<{
             ok?: boolean;
+            identified?: boolean;
             serial: string;
             ip?: string;
             name?: string | null;
@@ -2519,6 +2522,7 @@ export const api = {
         name?: string | null;
         room_name?: string | null;
         identify?: boolean;
+        clear_room?: boolean;
     }) =>
         apiFetch<{
             ok: boolean;

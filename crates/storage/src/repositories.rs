@@ -852,6 +852,53 @@ impl Store {
             .await
     }
 
+    pub async fn delete_resource(&self, id: ResourceId) -> StorageResult<()> {
+        let id_str = id.to_string();
+        self.db
+            .run(move |conn| {
+                diesel::delete(resources::table.filter(resources::id.eq(&id_str))).execute(conn)?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn set_resource_metadata_key(
+        &self,
+        id: ResourceId,
+        key: String,
+        value: Option<Value>,
+    ) -> StorageResult<()> {
+        let id_str = id.to_string();
+        let now_str = fmt_dt(Utc::now());
+        self.db
+            .run(move |conn| {
+                conn.transaction::<_, StorageError, _>(|tx| {
+                    let existing_meta_s: String = resources::table
+                        .filter(resources::id.eq(&id_str))
+                        .select(resources::metadata_json)
+                        .first(tx)
+                        .optional()?
+                        .ok_or_else(|| StorageError::NotFound(format!("resource {id_str}")))?;
+                    let mut meta: BTreeMap<String, Value> =
+                        serde_json::from_str(&existing_meta_s).unwrap_or_default();
+                    if let Some(val) = value {
+                        meta.insert(key, val);
+                    } else {
+                        meta.remove(&key);
+                    }
+                    let meta_json = serde_json::to_string(&meta)?;
+                    diesel::update(resources::table.filter(resources::id.eq(&id_str)))
+                        .set((
+                            resources::metadata_json.eq(&meta_json),
+                            resources::updated_at.eq(&now_str),
+                        ))
+                        .execute(tx)?;
+                    Ok(())
+                })
+            })
+            .await
+    }
+
     // ==================== SPACES & RELATIONSHIPS ====================
 
     pub async fn create_space(&self, space: Space) -> StorageResult<Space> {

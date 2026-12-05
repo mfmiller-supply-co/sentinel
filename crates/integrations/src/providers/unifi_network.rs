@@ -859,6 +859,8 @@ impl IntegrationProvider for UniFiNetworkProvider {
                             "is_guest": c.get("is_guest").and_then(Value::as_bool).unwrap_or(false),
                             "signal": c.get("signal").and_then(Value::as_i64),
                             "essid": c.get("essid").and_then(Value::as_str),
+                            "network": c.get("network").and_then(Value::as_str),
+                            "vlan": c.get("vlan").and_then(Value::as_i64),
                             "last_seen": c.get("last_seen").and_then(Value::as_i64),
                         }))
                     })

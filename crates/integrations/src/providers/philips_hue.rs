@@ -1483,12 +1483,20 @@ impl IntegrationProvider for PhilipsHueProvider {
                     "light.set_room only applies to individual Hue lights".into(),
                 ));
             }
+            let clear_room = input
+                .get("clear_room")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let target_room_name = input
                 .get("room_name")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| IntegrationError::InvalidConfig("missing 'room_name'".into()))?;
+                .filter(|s| !s.is_empty());
+            if !clear_room && target_room_name.is_none() {
+                return Err(IntegrationError::InvalidConfig(
+                    "missing 'room_name' (or set clear_room: true to remove from room)".into(),
+                ));
+            }
 
             let light_rows =
                 Self::get_v2(&client, &host, &cfg.api_key, &format!("light/{rid}")).await?;
@@ -1521,25 +1529,28 @@ impl IntegrationProvider for PhilipsHueProvider {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                let contains_dev = children.iter().any(|c| {
-                    c.get("rtype").and_then(Value::as_str) == Some("device")
-                        && c.get("rid").and_then(Value::as_str) == Some(device_id.as_str())
-                });
+                let matches_this_light = |c: &Value| {
+                    let rt = c.get("rtype").and_then(Value::as_str);
+                    let r = c.get("rid").and_then(Value::as_str);
+                    (rt == Some("device") && r == Some(device_id.as_str()))
+                        || (rt == Some("light") && r == Some(rid))
+                };
+                let contains_dev = children.iter().any(matches_this_light);
 
-                if rm_name.eq_ignore_ascii_case(target_room_name) {
+                if !clear_room
+                    && let Some(want_room) = target_room_name
+                    && rm_name.eq_ignore_ascii_case(want_room)
+                {
                     target_room_id = Some(rm_id.to_string());
                     target_children = children;
                     continue;
                 }
 
-                // Remove the device from its previous Hue Room (Hue devices belong to 1 room)
+                // Remove the device from its previous Hue Room (Hue devices belong to 0 or 1 room)
                 if contains_dev {
                     let filtered: Vec<Value> = children
                         .into_iter()
-                        .filter(|c| {
-                            !(c.get("rtype").and_then(Value::as_str) == Some("device")
-                                && c.get("rid").and_then(Value::as_str) == Some(device_id.as_str()))
-                        })
+                        .filter(|c| !matches_this_light(c))
                         .collect();
                     let resp = client
                         .put(format!("https://{host}/clip/v2/resource/room/{rm_id}"))
@@ -1557,6 +1568,20 @@ impl IntegrationProvider for PhilipsHueProvider {
                 }
             }
 
+            if clear_room {
+                return Ok(ProviderCommandResult {
+                    confirmed: true,
+                    state_patch: None,
+                    output: json!({
+                        "room_name": "",
+                        "cleared_room": true,
+                        "device_id": device_id,
+                        "created_room": false,
+                    }),
+                });
+            }
+
+            let target_room_name = target_room_name.unwrap_or_default();
             let created_room = if let Some(dest_id) = target_room_id {
                 let already_in = target_children.iter().any(|c| {
                     c.get("rtype").and_then(Value::as_str) == Some("device")

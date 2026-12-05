@@ -21,6 +21,7 @@ import {
     Sparkles,
     Sun,
     UserCheck,
+    Wifi,
     WifiOff,
 } from "lucide-react";
 import { api, sentinelQueries, type HouseholdMemberSummary, type Resource } from "../api/client";
@@ -50,6 +51,12 @@ import {
 import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
 import { Badge, Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
+import {
+    extractUniFiClientWifiMap,
+    resolveBulbWifiInfo,
+    type BulbWifiInfo,
+    type UniFiClientWifiMap,
+} from "../lib/lightNetwork";
 
 function isLifxLight(light: Resource): boolean {
     const meta = (light.metadata ?? {}) as Record<string, unknown>;
@@ -129,6 +136,7 @@ function providerBrandLabel(r: Resource): string {
 function LampTile({
     light,
     members = [],
+    wifiInfo = null,
     onCommand,
     onConfigure,
     onAssign,
@@ -136,6 +144,7 @@ function LampTile({
 }: {
     light: Resource;
     members?: HouseholdMemberSummary[];
+    wifiInfo?: BulbWifiInfo | null;
     onCommand: (cmd: string, input: Record<string, unknown>) => void;
     onConfigure?: () => void;
     onAssign?: () => void;
@@ -220,10 +229,25 @@ function LampTile({
                             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-60 transition-transform group-hover/link:translate-x-0.5 group-hover/link:text-[var(--accent)] group-hover/link:opacity-100" />
                             {!reachable && <Badge tone="warn">No Power</Badge>}
                         </div>
-                        <div className="truncate text-[11px] text-[var(--text-muted)]">
-                            {!reachable
-                                ? "Switched off or unreachable"
-                                : `${light.model ?? "Smart Light"}${colorTempK !== null && effectiveOn ? ` · ${Math.round(colorTempK)}K` : ""}`}
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                            <span className="truncate">
+                                {!reachable
+                                    ? "Switched off or unreachable"
+                                    : `${light.model ?? "Smart Light"}${colorTempK !== null && effectiveOn ? ` · ${Math.round(colorTempK)}K` : ""}`}
+                            </span>
+                            {wifiInfo && (
+                                <span
+                                    title={`Wi-Fi: ${wifiInfo.displayLabel}${wifiInfo.vlan ? ` (VLAN ${wifiInfo.vlan})` : ""}${wifiInfo.ip ? ` · ${wifiInfo.ip}` : ""}${wifiInfo.signalDbm !== null ? ` · ${wifiInfo.signalDbm} dBm` : ""}`}
+                                    className={`inline-flex max-w-[116px] shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        wifiInfo.isIot
+                                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-400"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    <Wifi className="h-2.5 w-2.5 shrink-0" />
+                                    <span className="truncate">{wifiInfo.displayLabel}</span>
+                                </span>
+                            )}
                         </div>
                     </div>
                 </Link>
@@ -373,6 +397,7 @@ function RoomContainerCard({
     index,
     reorderMode,
     householdMembers,
+    wifiMap,
     onCommand,
     onConfigureLight,
     onAssignLight,
@@ -381,6 +406,7 @@ function RoomContainerCard({
     index: number;
     reorderMode: boolean;
     householdMembers: HouseholdMemberSummary[];
+    wifiMap: UniFiClientWifiMap;
     onCommand: (resourceId: string, cmd: string, input: Record<string, unknown>) => void;
     onConfigureLight: (light: Resource) => void;
     onAssignLight: (light: Resource) => void;
@@ -736,6 +762,20 @@ function RoomContainerCard({
                                             key={light.id}
                                             light={light}
                                             members={householdMembers}
+                                            wifiInfo={
+                                                isLifxLight(light)
+                                                    ? resolveBulbWifiInfo(
+                                                          {
+                                                              metadata: (light.metadata ?? {}) as Record<
+                                                                  string,
+                                                                  unknown
+                                                              >,
+                                                              state: asState(light),
+                                                          },
+                                                          wifiMap,
+                                                      )
+                                                    : null
+                                            }
                                             nested
                                             onAssign={() => onAssignLight(light)}
                                             onConfigure={
@@ -819,10 +859,14 @@ export function LightsPage() {
             ),
     ).length;
 
+    const wifiMap = useMemo(() => extractUniFiClientWifiMap(resources), [resources]);
+
     // Merge same-name LightGroups across brands (e.g. Philips Hue "Master" + LIFX "Master")
     // into a single unified Room card with combined member lamps and cross-brand control fan-out.
+    // Also prevents ghost duplicate room placements when a bulb moves rooms or is cleared to No Room.
     const { unifiedRooms, unassignedLights } = useMemo(() => {
         const assignedLightIds = new Set<string>();
+        const roomAssignedLightIds = new Set<string>();
         const groupedByName = new Map<string, Resource[]>();
         for (const room of rooms) {
             const key = room.name.trim().toLowerCase() || room.id;
@@ -836,6 +880,12 @@ export function LightsPage() {
             const primaryRoom = groupRooms[0];
             if (!primaryRoom) continue;
 
+            const isZoneGroup = groupRooms.every((rm) => {
+                const rmMeta = (rm.metadata ?? {}) as Record<string, unknown>;
+                const rmSt = asState(rm);
+                return rmMeta.hue_group_kind === "zone" || rmSt.group_kind === "zone";
+            });
+
             const memberList: Resource[] = [];
             const seenMemberIds = new Set<string>();
             for (const rm of groupRooms) {
@@ -843,18 +893,42 @@ export function LightsPage() {
                 const extIds = Array.isArray(meta.member_light_external_ids)
                     ? (meta.member_light_external_ids as string[])
                     : [];
-                const rmMembers = lights.filter(
-                    (l) =>
-                        l.integration_instance_id === rm.integration_instance_id &&
-                        extIds.includes(l.external_id),
-                );
+                const rmNameKey = rm.name.trim().toLowerCase();
+                const rmMembers = lights.filter((l) => {
+                    if (l.integration_instance_id !== rm.integration_instance_id) return false;
+                    if (!extIds.includes(l.external_id)) return false;
+                    if (isZoneGroup) return true;
+                    const lMeta = (l.metadata ?? {}) as Record<string, unknown>;
+                    if (lMeta.sentinel_room_cleared === true) return false;
+                    // If the light carries an authoritative room name, ensure it matches this room
+                    const authRoom =
+                        typeof lMeta.lifx_room === "string"
+                            ? lMeta.lifx_room.trim().toLowerCase()
+                            : typeof lMeta.hue_room === "string"
+                              ? lMeta.hue_room.trim().toLowerCase()
+                              : "";
+                    if (authRoom && authRoom !== rmNameKey) return false;
+                    // A bulb belongs to at most one Room (Zones may still overlay)
+                    return !roomAssignedLightIds.has(l.id);
+                });
                 for (const m of rmMembers) {
                     if (!seenMemberIds.has(m.id)) {
                         seenMemberIds.add(m.id);
                         assignedLightIds.add(m.id);
+                        if (!isZoneGroup) {
+                            roomAssignedLightIds.add(m.id);
+                        }
                         memberList.push(m);
                     }
                 }
+            }
+
+            // Hide empty Hue / LIFX rooms (e.g. after moving or removing the last bulb)
+            const allHueOrLifx = groupRooms.every(
+                (rm) => providerBrandLabel(rm) === "Hue" || providerBrandLabel(rm) === "LIFX",
+            );
+            if (allHueOrLifx && memberList.length === 0) {
+                continue;
             }
 
             const providerSet = new Set<string>();
@@ -1140,6 +1214,7 @@ export function LightsPage() {
                                     index={index}
                                     reorderMode={reorderMode}
                                     householdMembers={householdMembers}
+                                    wifiMap={wifiMap}
                                     onCommand={dispatch}
                                     onConfigureLight={openEditLight}
                                     onAssignLight={setAssigningLight}
@@ -1174,6 +1249,20 @@ export function LightsPage() {
                                         key={light.id}
                                         light={light}
                                         members={householdMembers}
+                                        wifiInfo={
+                                            isLifxLight(light)
+                                                ? resolveBulbWifiInfo(
+                                                      {
+                                                          metadata: (light.metadata ?? {}) as Record<
+                                                              string,
+                                                              unknown
+                                                          >,
+                                                          state: asState(light),
+                                                      },
+                                                      wifiMap,
+                                                  )
+                                                : null
+                                        }
                                         onAssign={() => setAssigningLight(light)}
                                         onConfigure={
                                             canConfigureLight(light) ? () => openEditLight(light) : undefined
@@ -1198,6 +1287,17 @@ export function LightsPage() {
                                 key={light.id}
                                 light={light}
                                 members={householdMembers}
+                                wifiInfo={
+                                    isLifxLight(light)
+                                        ? resolveBulbWifiInfo(
+                                              {
+                                                  metadata: (light.metadata ?? {}) as Record<string, unknown>,
+                                                  state: asState(light),
+                                              },
+                                              wifiMap,
+                                          )
+                                        : null
+                                }
                                 onAssign={() => setAssigningLight(light)}
                                 onConfigure={
                                     canConfigureLight(light) ? () => openEditLight(light) : undefined
@@ -1214,6 +1314,17 @@ export function LightsPage() {
                             key={light.id}
                             light={light}
                             members={householdMembers}
+                            wifiInfo={
+                                isLifxLight(light)
+                                    ? resolveBulbWifiInfo(
+                                          {
+                                              metadata: (light.metadata ?? {}) as Record<string, unknown>,
+                                              state: asState(light),
+                                          },
+                                          wifiMap,
+                                      )
+                                    : null
+                            }
                             onAssign={() => setAssigningLight(light)}
                             onConfigure={canConfigureLight(light) ? () => openEditLight(light) : undefined}
                             onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
@@ -1232,6 +1343,13 @@ export function LightsPage() {
                     }}
                     existingRooms={unifiedRooms.map((r) => r.name)}
                     initialBulb={editingLifxBulb}
+                    currentRoom={
+                        editingLifxBulb
+                            ? (unifiedRooms.find((u) =>
+                                  u.memberLights.some((m) => m.id === editingLifxBulb.id),
+                              )?.name ?? "")
+                            : ""
+                    }
                     initialTab={lifxModalTab}
                 />
             )}

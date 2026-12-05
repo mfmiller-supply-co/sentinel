@@ -48,6 +48,7 @@ const MSG_SET_GROUP: u16 = 52;
 const MSG_STATE_GROUP: u16 = 53;
 const MSG_GET_COLOR: u16 = 101;
 const MSG_SET_COLOR: u16 = 102;
+const MSG_SET_WAVEFORM: u16 = 103;
 const MSG_LIGHT_STATE: u16 = 107;
 const MSG_SET_LIGHT_POWER: u16 = 117;
 /// LIFX SoftAP Wi-Fi onboarding packet (`SetAccessPoint`) sent to `172.16.0.1:56700`.
@@ -68,6 +69,10 @@ pub struct LifxConfig {
     pub transition_ms: Option<u32>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredLifxBulb {
     pub serial: String,
@@ -85,6 +90,12 @@ pub struct DiscoveredLifxBulb {
     pub model: String,
     pub firmware_version: Option<String>,
     pub supports_color: bool,
+    /// True only when the bulb actually replied to `GetColor` (prevents fallback `"LIFX XXXX"` from overwriting real names).
+    #[serde(default = "default_true")]
+    pub label_confirmed: bool,
+    /// True only when the bulb actually replied to `GetGroup` (prevents timeout from dropping a bulb out of its room).
+    #[serde(default = "default_true")]
+    pub group_confirmed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +129,8 @@ struct LifxBulbEndpoint {
 
 type LifxBulbCache = Arc<Mutex<HashMap<String, LifxBulbEndpoint>>>;
 type LifxRecentCommands = Arc<Mutex<HashMap<String, (Instant, bool)>>>;
+type LifxRecentIdentity =
+    Arc<Mutex<HashMap<String, (Instant, Option<String>, Option<(String, String)>)>>>;
 
 #[derive(Debug, Default, Clone)]
 pub struct LifxProvider {
@@ -128,12 +141,47 @@ pub struct LifxProvider {
     group_members: Arc<Mutex<HashMap<String, Vec<String>>>>,
     /// Short guard so a 3s poll tick in flight doesn't briefly revert a command just sent.
     recent_commands: LifxRecentCommands,
+    /// Short guard (20s) after `light.set_label` / `light.set_room` so bulb flash-write delay
+    /// or Matter-firmware caching never reverts a freshly saved name or room on immediate resync.
+    recent_identity: LifxRecentIdentity,
 }
 
 impl LifxProvider {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn record_recent_identity(
+        &self,
+        external_id: &str,
+        label: Option<String>,
+        group: Option<(String, String)>,
+    ) {
+        if let Ok(mut guard) = self.recent_identity.lock() {
+            let now = Instant::now();
+            guard.retain(|_, (ts, _, _)| now.duration_since(*ts) < Duration::from_secs(20));
+            let entry = guard
+                .entry(external_id.to_string())
+                .or_insert_with(|| (now, None, None));
+            entry.0 = now;
+            if let Some(l) = label {
+                entry.1 = Some(l);
+            }
+            if let Some(g) = group {
+                entry.2 = Some(g);
+            }
+        }
+    }
+
+    fn recent_identity_for(&self, external_id: &str) -> (Option<String>, Option<(String, String)>) {
+        if let Ok(guard) = self.recent_identity.lock()
+            && let Some((ts, label, group)) = guard.get(external_id)
+            && ts.elapsed() < Duration::from_secs(20)
+        {
+            return (label.clone(), group.clone());
+        }
+        (None, None)
     }
 
     fn record_recent_command(&self, external_id: &str, on: bool) {
@@ -549,54 +597,77 @@ pub async fn discover_lifx_bulbs(
         let mut got_ver = false;
         let mut got_fw = false;
 
-        let q_deadline = Instant::now() + Duration::from_millis(650);
-        while Instant::now() < q_deadline && !(got_color && got_group && got_ver && got_fw) {
-            let rem = q_deadline.saturating_duration_since(Instant::now());
-            match tokio::time::timeout(rem, socket.recv_from(&mut rx_buf)).await {
-                Ok(Ok((n, _))) => {
-                    let Some(frame) = parse_lifx_packet(&rx_buf[..n]) else {
-                        continue;
-                    };
-                    if target_to_serial(&frame.target) != serial {
-                        continue;
-                    }
-                    match frame.pkt_type {
-                        MSG_LIGHT_STATE if frame.payload.len() >= 44 => {
-                            hue = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
-                            sat = u16::from_le_bytes([frame.payload[2], frame.payload[3]]);
-                            bri = u16::from_le_bytes([frame.payload[4], frame.payload[5]]);
-                            kelvin = u16::from_le_bytes([frame.payload[6], frame.payload[7]]);
-                            power = u16::from_le_bytes([frame.payload[10], frame.payload[11]]);
-                            let decoded = decode_cstr32(&frame.payload[12..44]);
-                            if !decoded.is_empty() {
-                                label = decoded;
-                            }
-                            got_color = true;
-                        }
-                        MSG_STATE_GROUP if frame.payload.len() >= 48 => {
-                            group_id = bytes16_to_hex(&frame.payload[0..16]);
-                            group_label = decode_cstr32(&frame.payload[16..48]);
-                            got_group = true;
-                        }
-                        MSG_STATE_VERSION if frame.payload.len() >= 8 => {
-                            product_id = Some(u32::from_le_bytes([
-                                frame.payload[4],
-                                frame.payload[5],
-                                frame.payload[6],
-                                frame.payload[7],
-                            ]));
-                            got_ver = true;
-                        }
-                        MSG_STATE_HOST_FIRMWARE if frame.payload.len() >= 20 => {
-                            let minor = u16::from_le_bytes([frame.payload[16], frame.payload[17]]);
-                            let major = u16::from_le_bytes([frame.payload[18], frame.payload[19]]);
-                            firmware_version = Some(format!("{major}.{minor}"));
-                            got_fw = true;
-                        }
-                        _ => {}
-                    }
+        // Retransmit missing queries up to 3 attempts (380ms each) so Wi-Fi UDP packet loss
+        // after SetLabel/SetGroup never drops the bulb's real name or room!
+        for attempt in 0..3 {
+            if attempt > 0 {
+                if !got_color {
+                    let _ = socket.send_to(&p_color, addr).await;
                 }
-                _ => break,
+                if !got_group {
+                    let _ = socket.send_to(&p_group, addr).await;
+                }
+                if !got_ver {
+                    let _ = socket.send_to(&p_ver, addr).await;
+                }
+                if !got_fw {
+                    let _ = socket.send_to(&p_fw, addr).await;
+                }
+            }
+            let q_deadline = Instant::now() + Duration::from_millis(380);
+            while Instant::now() < q_deadline && !(got_color && got_group && got_ver && got_fw) {
+                let rem = q_deadline.saturating_duration_since(Instant::now());
+                match tokio::time::timeout(rem, socket.recv_from(&mut rx_buf)).await {
+                    Ok(Ok((n, _))) => {
+                        let Some(frame) = parse_lifx_packet(&rx_buf[..n]) else {
+                            continue;
+                        };
+                        if target_to_serial(&frame.target) != serial {
+                            continue;
+                        }
+                        match frame.pkt_type {
+                            MSG_LIGHT_STATE if frame.payload.len() >= 44 => {
+                                hue = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                                sat = u16::from_le_bytes([frame.payload[2], frame.payload[3]]);
+                                bri = u16::from_le_bytes([frame.payload[4], frame.payload[5]]);
+                                kelvin = u16::from_le_bytes([frame.payload[6], frame.payload[7]]);
+                                power = u16::from_le_bytes([frame.payload[10], frame.payload[11]]);
+                                let decoded = decode_cstr32(&frame.payload[12..44]);
+                                if !decoded.is_empty() {
+                                    label = decoded;
+                                }
+                                got_color = true;
+                            }
+                            MSG_STATE_GROUP if frame.payload.len() >= 48 => {
+                                group_id = bytes16_to_hex(&frame.payload[0..16]);
+                                group_label = decode_cstr32(&frame.payload[16..48]);
+                                got_group = true;
+                            }
+                            MSG_STATE_VERSION if frame.payload.len() >= 8 => {
+                                product_id = Some(u32::from_le_bytes([
+                                    frame.payload[4],
+                                    frame.payload[5],
+                                    frame.payload[6],
+                                    frame.payload[7],
+                                ]));
+                                got_ver = true;
+                            }
+                            MSG_STATE_HOST_FIRMWARE if frame.payload.len() >= 20 => {
+                                let minor =
+                                    u16::from_le_bytes([frame.payload[16], frame.payload[17]]);
+                                let major =
+                                    u16::from_le_bytes([frame.payload[18], frame.payload[19]]);
+                                firmware_version = Some(format!("{major}.{minor}"));
+                                got_fw = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if got_color && got_group && got_ver && got_fw {
+                break;
             }
         }
 
@@ -620,6 +691,8 @@ pub async fn discover_lifx_bulbs(
             model: model.into(),
             firmware_version,
             supports_color,
+            label_confirmed: got_color,
+            group_confirmed: got_group,
         });
     }
 
@@ -649,11 +722,11 @@ async fn send_lifx_udp(
     };
 
     let mut rx_buf = [0u8; 512];
-    for attempt in 0..2 {
-        if attempt == 1 {
+    for attempt in 0..3 {
+        if attempt > 0 {
             let _ = socket.send_to(pkt, addr).await;
         }
-        let deadline = Instant::now() + Duration::from_millis(350);
+        let deadline = Instant::now() + Duration::from_millis(320);
         while Instant::now() < deadline {
             let rem = deadline.saturating_duration_since(Instant::now());
             match tokio::time::timeout(rem, socket.recv_from(&mut rx_buf)).await {
@@ -906,7 +979,40 @@ impl IntegrationProvider for LifxProvider {
         config: &Value,
     ) -> IntegrationResult<Vec<DiscoveredResource>> {
         let cfg: LifxConfig = serde_json::from_value(config.clone()).unwrap_or_default();
-        let bulbs = discover_lifx_bulbs(&cfg, &[], 1200).await?;
+        let mut bulbs = discover_lifx_bulbs(&cfg, &[], 1200).await?;
+
+        // Preserve cached label & room if a bulb's GetColor or GetGroup UDP reply timed out,
+        // and honor freshly saved `light.set_label` / `light.set_room` overrides for 20s while
+        // the bulb commits to NVRAM so editing info NEVER renames a bulb or drops it from its room!
+        if let Ok(cached_map) = self.bulbs.lock() {
+            for b in &mut bulbs {
+                let key = format!("light:{}", b.serial);
+                if let Some(prev) = cached_map.get(&key) {
+                    if !b.label_confirmed && !prev.label.trim().is_empty() {
+                        b.label = prev.label.clone();
+                        b.label_confirmed = true;
+                    }
+                    if !b.group_confirmed && !prev.group_label.trim().is_empty() {
+                        b.group_label = prev.group_label.clone();
+                        b.group_id = prev.group_id.clone();
+                        b.group_confirmed = true;
+                    }
+                }
+            }
+        }
+        for b in &mut bulbs {
+            let key = format!("light:{}", b.serial);
+            let (recent_label, recent_group) = self.recent_identity_for(&key);
+            if let Some(lbl) = recent_label {
+                b.label = lbl;
+                b.label_confirmed = true;
+            }
+            if let Some((gid, glbl)) = recent_group {
+                b.group_id = gid;
+                b.group_label = glbl;
+                b.group_confirmed = true;
+            }
+        }
 
         // Group bulbs by their LIFX on-bulb Room (`group_label`)
         let mut rooms: BTreeMap<String, (String, Vec<&DiscoveredLifxBulb>)> = BTreeMap::new();
@@ -1038,6 +1144,8 @@ impl IntegrationProvider for LifxProvider {
             metadata.insert("lifx_port".into(), json!(b.port));
             metadata.insert("lifx_room".into(), json!(b.group_label));
             metadata.insert("lifx_group_id".into(), json!(b.group_id));
+            metadata.insert("lifx_label_confirmed".into(), json!(b.label_confirmed));
+            metadata.insert("lifx_group_confirmed".into(), json!(b.group_confirmed));
             if let Some(code) = cfg.bulb_matter_codes.get(&b.serial) {
                 metadata.insert("matter_setup_code".into(), json!(code));
             }
@@ -1104,7 +1212,27 @@ impl IntegrationProvider for LifxProvider {
                     // If cache is empty or every 2 minutes, re-discover in case a bulb got a new DHCP IP
                     if cached_list.is_empty() || rediscover_counter.is_multiple_of(40) {
                         if let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 800).await {
-                            for b in fresh {
+                            for mut b in fresh {
+                                let ext = format!("light:{}", b.serial);
+                                if let Ok(map) = self.bulbs.lock()
+                                    && let Some(prev) = map.get(&ext)
+                                {
+                                    if !b.label_confirmed && !prev.label.trim().is_empty() {
+                                        b.label = prev.label.clone();
+                                    }
+                                    if !b.group_confirmed && !prev.group_label.trim().is_empty() {
+                                        b.group_label = prev.group_label.clone();
+                                        b.group_id = prev.group_id.clone();
+                                    }
+                                }
+                                let (recent_label, recent_group) = self.recent_identity_for(&ext);
+                                if let Some(lbl) = recent_label {
+                                    b.label = lbl;
+                                }
+                                if let Some((gid, glbl)) = recent_group {
+                                    b.group_id = gid;
+                                    b.group_label = glbl;
+                                }
                                 if let Ok(ip) = b.ip.parse::<Ipv4Addr>()
                                     && let Some(target) = serial_to_target(&b.serial)
                                 {
@@ -1635,6 +1763,77 @@ impl IntegrationProvider for LifxProvider {
                     patch.insert("xy".into(), Value::Null);
                 }
             }
+            "light.identify" => {
+                // Visual identify pulse (transient sine flash that restores exact original state)
+                let mut payload = Vec::with_capacity(21);
+                payload.push(0); // reserved
+                payload.push(1); // transient = true
+                payload.extend_from_slice(&0u16.to_le_bytes()); // hue
+                payload.extend_from_slice(&0u16.to_le_bytes()); // sat (white)
+                payload.extend_from_slice(&65535u16.to_le_bytes()); // full brightness
+                payload.extend_from_slice(&4000u16.to_le_bytes()); // crisp white 4000K
+                payload.extend_from_slice(&550u32.to_le_bytes()); // 550ms per cycle
+                payload.extend_from_slice(&2.0f32.to_le_bytes()); // 2 pulses
+                payload.extend_from_slice(&0i16.to_le_bytes()); // 50% duty
+                payload.push(1); // SINE waveform
+
+                for ep in &target_eps {
+                    let was_off = ep.power == 0;
+                    if was_off {
+                        let mut on_p = Vec::with_capacity(6);
+                        on_p.extend_from_slice(&65535u16.to_le_bytes());
+                        on_p.extend_from_slice(&120u32.to_le_bytes());
+                        let on_pkt = build_lifx_packet(
+                            MSG_SET_LIGHT_POWER,
+                            false,
+                            ep.target,
+                            source,
+                            21,
+                            false,
+                            false,
+                            &on_p,
+                        );
+                        let _ = send_lifx_udp(ep.addr, &on_pkt, None).await;
+                    }
+                    let pkt = build_lifx_packet(
+                        MSG_SET_WAVEFORM,
+                        false,
+                        ep.target,
+                        source,
+                        22,
+                        false,
+                        false,
+                        &payload,
+                    );
+                    send_lifx_udp(ep.addr, &pkt, None).await?;
+                    if was_off {
+                        let addr = ep.addr;
+                        let target = ep.target;
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(1200)).await;
+                            let mut off_p = Vec::with_capacity(6);
+                            off_p.extend_from_slice(&0u16.to_le_bytes());
+                            off_p.extend_from_slice(&200u32.to_le_bytes());
+                            let off_pkt = build_lifx_packet(
+                                MSG_SET_LIGHT_POWER,
+                                false,
+                                target,
+                                source,
+                                23,
+                                false,
+                                false,
+                                &off_p,
+                            );
+                            let _ = send_lifx_udp(addr, &off_pkt, None).await;
+                        });
+                    }
+                }
+                return Ok(ProviderCommandResult {
+                    confirmed: true,
+                    state_patch: None,
+                    output: json!({ "identified": true }),
+                });
+            }
             "light.set_label" => {
                 let name = input
                     .get("name")
@@ -1654,9 +1853,11 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &payload,
                     );
-                    send_lifx_udp(ep.addr, &pkt, None).await?;
+                    let _ = send_lifx_udp(ep.addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await?;
+                    let ext = format!("light:{}", ep.serial);
+                    self.record_recent_identity(&ext, Some(name.to_string()), None);
                     if let Ok(mut map) = self.bulbs.lock()
-                        && let Some(entry) = map.get_mut(&format!("light:{}", ep.serial))
+                        && let Some(entry) = map.get_mut(&ext)
                     {
                         entry.label = name.to_string();
                     }
@@ -1673,6 +1874,15 @@ impl IntegrationProvider for LifxProvider {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .ok_or_else(|| IntegrationError::InvalidConfig("missing 'room_name'".into()))?;
+                let clear_room = input
+                    .get("clear_room")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if room_name.is_empty() && !clear_room {
+                    return Err(IntegrationError::InvalidConfig(
+                        "room_name cannot be empty unless clear_room is true".into(),
+                    ));
+                }
                 let group_bytes = if room_name.is_empty() {
                     [0u8; 16]
                 } else {
@@ -1700,9 +1910,15 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &payload,
                     );
-                    send_lifx_udp(ep.addr, &pkt, None).await?;
+                    let _ = send_lifx_udp(ep.addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await?;
+                    let ext = format!("light:{}", ep.serial);
+                    self.record_recent_identity(
+                        &ext,
+                        None,
+                        Some((group_hex.clone(), room_name.to_string())),
+                    );
                     if let Ok(mut map) = self.bulbs.lock()
-                        && let Some(entry) = map.get_mut(&format!("light:{}", ep.serial))
+                        && let Some(entry) = map.get_mut(&ext)
                     {
                         entry.group_id = group_hex.clone();
                         entry.group_label = room_name.to_string();

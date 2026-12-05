@@ -21,6 +21,7 @@ import {
     Sparkles,
     StopCircle,
     Wifi,
+    X,
 } from "lucide-react";
 import {
     api,
@@ -29,6 +30,7 @@ import {
     type ParsedMatterQr,
     type Resource,
 } from "../api/client";
+import { extractUniFiClientWifiMap, resolveBulbWifiInfo, type UniFiClientWifiMap } from "../lib/lightNetwork";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { Badge, Button, ModalDialog } from "./ui";
@@ -445,12 +447,14 @@ function LifxWifiTransferPanel({
     targetBulb,
     allLifxResources,
     unifiSsids,
+    wifiMap,
     onSelectBulbId,
     onMigrated,
 }: {
     targetBulb: Resource | null;
     allLifxResources: Resource[];
     unifiSsids: UniFiSsidOption[];
+    wifiMap: UniFiClientWifiMap;
     onSelectBulbId?: (id: string) => void;
     onMigrated: () => void;
 }) {
@@ -462,6 +466,22 @@ function LifxWifiTransferPanel({
     const [result, setResult] = useState<WifiMoveResult | null>(null);
     const [showSoftApHelp, setShowSoftApHelp] = useState(false);
     const [copiedCli, setCopiedCli] = useState(false);
+
+    const targetBulbWifi = useMemo(() => {
+        if (!targetBulb) return null;
+        return resolveBulbWifiInfo(
+            {
+                serial: getLifxSerial(targetBulb),
+                ip: getLifxIp(targetBulb),
+                metadata: (targetBulb.metadata ?? {}) as Record<string, unknown>,
+                state:
+                    typeof targetBulb.state === "object" && targetBulb.state !== null
+                        ? (targetBulb.state as Record<string, unknown>)
+                        : {},
+            },
+            wifiMap,
+        );
+    }, [targetBulb, wifiMap]);
 
     const matchedUniFiSsid = useMemo(
         () => unifiSsids.find((s) => s.name.toLowerCase() === ssid.trim().toLowerCase()) ?? null,
@@ -535,6 +555,18 @@ function LifxWifiTransferPanel({
                         {allLifxResources.map((b) => {
                             const active = targetBulb?.id === b.id;
                             const ip = getLifxIp(b);
+                            const wifi = resolveBulbWifiInfo(
+                                {
+                                    serial: getLifxSerial(b),
+                                    ip,
+                                    metadata: (b.metadata ?? {}) as Record<string, unknown>,
+                                    state:
+                                        typeof b.state === "object" && b.state !== null
+                                            ? (b.state as Record<string, unknown>)
+                                            : {},
+                                },
+                                wifiMap,
+                            );
                             return (
                                 <button
                                     key={b.id}
@@ -551,11 +583,23 @@ function LifxWifiTransferPanel({
                                 >
                                     <Lightbulb className="h-3.5 w-3.5 shrink-0" />
                                     <span className="truncate">{b.name}</span>
-                                    {ip && (
+                                    {wifi ? (
+                                        <span
+                                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                                active
+                                                    ? "bg-black/20 text-current"
+                                                    : wifi.isIot
+                                                      ? "bg-emerald-500/15 text-emerald-400"
+                                                      : "bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                                            }`}
+                                        >
+                                            {wifi.displayLabel}
+                                        </span>
+                                    ) : ip ? (
                                         <span className="font-mono text-[10px] opacity-75">
                                             .{ip.split(".").pop()}
                                         </span>
-                                    )}
+                                    ) : null}
                                 </button>
                             );
                         })}
@@ -578,6 +622,36 @@ function LifxWifiTransferPanel({
                 </div>
             )}
 
+            {/* Live Current Network Strip for the Selected Bulb */}
+            {targetBulb && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3 py-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+                        <Wifi
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                                targetBulbWifi?.isIot ? "text-emerald-400" : "text-[var(--accent)]"
+                            }`}
+                        />
+                        <span className="text-[var(--text-muted)]">Current Wi-Fi:</span>
+                        <span className="truncate font-semibold text-[var(--text-primary)]">
+                            {targetBulbWifi?.displayLabel ?? "Unknown (awaiting UniFi sync)"}
+                        </span>
+                        {targetBulbWifi?.vlan ? (
+                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                VLAN {targetBulbWifi.vlan}
+                            </span>
+                        ) : null}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        {getLifxIp(targetBulb) && (
+                            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                {getLifxIp(targetBulb)}
+                            </span>
+                        )}
+                        {targetBulbWifi?.isIot && <Badge tone="ok">On IoT</Badge>}
+                    </div>
+                </div>
+            )}
+
             {/* 1-Tap UniFi Wi-Fi Network Picker */}
             {unifiSsids.length > 0 && (
                 <div className="space-y-1.5">
@@ -587,6 +661,9 @@ function LifxWifiTransferPanel({
                     <div className="flex flex-wrap gap-1.5">
                         {unifiSsids.map((w) => {
                             const active = ssid.trim().toLowerCase() === w.name.toLowerCase();
+                            const isCurrent =
+                                Boolean(targetBulbWifi?.ssid) &&
+                                targetBulbWifi?.ssid.toLowerCase() === w.name.toLowerCase();
                             return (
                                 <button
                                     key={w.name}
@@ -606,6 +683,11 @@ function LifxWifiTransferPanel({
                                     {w.isIot && (
                                         <span className="rounded bg-[var(--accent)]/20 px-1 py-0.5 text-[9.5px] font-bold text-[var(--accent)]">
                                             IoT
+                                        </span>
+                                    )}
+                                    {isCurrent && (
+                                        <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9.5px] font-bold text-emerald-400">
+                                            Current
                                         </span>
                                     )}
                                 </button>
@@ -740,6 +822,7 @@ export function LifxSetupModal({
     onOpenChange,
     existingRooms = [],
     initialBulb = null,
+    currentRoom = "",
     initialTab = "discover",
     onConfigured,
 }: {
@@ -747,6 +830,7 @@ export function LifxSetupModal({
     onOpenChange: (open: boolean) => void;
     existingRooms?: string[];
     initialBulb?: Resource | null;
+    currentRoom?: string;
     initialTab?: "scan" | "discover";
     onConfigured?: () => void;
 }) {
@@ -774,6 +858,7 @@ export function LifxSetupModal({
     }, [existingLifxResources]);
 
     const unifiSsids = useMemo(() => extractUniFiSsids(allResources), [allResources]);
+    const wifiMap = useMemo(() => extractUniFiClientWifiMap(allResources), [allResources]);
 
     type ModalTab = "discover" | "wifi" | "qr";
     const [activeTab, setActiveTab] = useState<ModalTab>(initialTab === "scan" ? "wifi" : "discover");
@@ -799,14 +884,20 @@ export function LifxSetupModal({
 
     // Edit-existing-bulb state
     const initialMeta = (initialBulb?.metadata ?? {}) as Record<string, unknown>;
+    const initialState =
+        typeof initialBulb?.state === "object" && initialBulb.state !== null
+            ? (initialBulb.state as Record<string, unknown>)
+            : {};
     const initialSerial = initialBulb ? getLifxSerial(initialBulb) : "";
     const initialIp = initialBulb ? getLifxIp(initialBulb) : "";
     const initialRoom =
-        typeof initialMeta.lifx_room === "string"
-            ? initialMeta.lifx_room
-            : typeof initialMeta.room_name === "string"
-              ? initialMeta.room_name
-              : "";
+        initialMeta.sentinel_room_cleared === true
+            ? ""
+            : (typeof initialMeta.lifx_room === "string" && initialMeta.lifx_room.trim()) ||
+              (typeof initialState.room_name === "string" && initialState.room_name.trim()) ||
+              (typeof initialMeta.room_name === "string" && initialMeta.room_name.trim()) ||
+              currentRoom.trim() ||
+              "";
     const initialSavedMatter =
         typeof initialMeta.matter_setup_code === "string"
             ? initialMeta.matter_setup_code
@@ -814,12 +905,29 @@ export function LifxSetupModal({
               ? initialMeta.matter_code
               : "";
 
+    const editWifiInfo = useMemo(() => {
+        if (!initialBulb) return null;
+        return resolveBulbWifiInfo(
+            {
+                serial: initialSerial,
+                ip: initialIp,
+                metadata: (initialBulb.metadata ?? {}) as Record<string, unknown>,
+                state:
+                    typeof initialBulb.state === "object" && initialBulb.state !== null
+                        ? (initialBulb.state as Record<string, unknown>)
+                        : {},
+            },
+            wifiMap,
+        );
+    }, [initialBulb, initialIp, initialSerial, wifiMap]);
+
     const [editName, setEditName] = useState(initialBulb?.name ?? "");
     const [editRoom, setEditRoom] = useState(initialRoom);
     const [editMatterCode, setEditMatterCode] = useState(initialSavedMatter);
     const [showEditWifiMove, setShowEditWifiMove] = useState(false);
     const [showEditQrScanner, setShowEditQrScanner] = useState(false);
     const [savingEdit, setSavingEdit] = useState(false);
+    const [blinkingEdit, setBlinkingEdit] = useState(false);
 
     const newBulbs = useMemo(
         () => bulbs.filter((b) => !addedSerials.has(b.serial.toLowerCase())),
@@ -971,28 +1079,63 @@ export function LifxSetupModal({
         }
     };
 
-    const handleSaveExistingEdit = async () => {
+    const handleBlinkExisting = async () => {
         if (!initialBulb) return;
-        const cleanName = editName.trim();
-        if (!cleanName) {
-            toast.err("Bulb name cannot be empty");
-            return;
-        }
-        setSavingEdit(true);
+        setBlinkingEdit(true);
+        hapticTap("light");
         try {
             await api.configureLifxBulb({
                 resource_id: initialBulb.id,
                 serial: initialSerial || null,
                 ip: initialIp || null,
-                name: cleanName,
-                room_name: editRoom.trim() || null,
-                matter_code: editMatterCode.trim() || null,
+                identify: true,
+            });
+            toast.ok(`Blinked "${initialBulb.name}"`);
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not blink bulb");
+        } finally {
+            setBlinkingEdit(false);
+        }
+    };
+
+    const handleSaveExistingEdit = async () => {
+        if (!initialBulb) return;
+        const cleanName = editName.trim();
+        const cleanRoom = editRoom.trim();
+        const cleanMatter = editMatterCode.trim();
+        if (!cleanName) {
+            toast.err("Bulb name cannot be empty");
+            return;
+        }
+        const nameChanged = cleanName !== (initialBulb.name ?? "").trim();
+        const wantsClearRoom = cleanRoom.length === 0 && initialRoom.length > 0;
+        const roomChanged = cleanRoom.length > 0 && cleanRoom.toLowerCase() !== initialRoom.toLowerCase();
+        const matterChanged = cleanMatter !== initialSavedMatter.trim();
+        if (!nameChanged && !roomChanged && !wantsClearRoom && !matterChanged) {
+            onOpenChange(false);
+            return;
+        }
+        setSavingEdit(true);
+        hapticTap("medium");
+        try {
+            await api.configureLifxBulb({
+                resource_id: initialBulb.id,
+                serial: initialSerial || null,
+                ip: initialIp || null,
+                name: nameChanged ? cleanName : null,
+                room_name: roomChanged ? cleanRoom : null,
+                clear_room: wantsClearRoom,
+                matter_code: matterChanged ? cleanMatter || null : null,
             });
             hapticTap("success");
             toast.ok(
-                editRoom.trim()
-                    ? `Updated "${cleanName}" → ${editRoom.trim()}`
-                    : `Renamed bulb to "${cleanName}"`,
+                wantsClearRoom
+                    ? `Removed "${cleanName}" from ${initialRoom}`
+                    : roomChanged
+                      ? `Updated "${cleanName}" → ${cleanRoom}`
+                      : nameChanged
+                        ? `Renamed bulb to "${cleanName}"`
+                        : "Saved LIFX bulb changes",
             );
             invalidateLighting();
             onOpenChange(false);
@@ -1022,15 +1165,36 @@ export function LifxSetupModal({
         >
             {isEditMode && initialBulb ? (
                 <div className="space-y-4">
-                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2 text-xs text-[var(--text-secondary)]">
-                        <Wifi className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                        <span className="font-mono text-[11.5px]">{initialIp || "LAN"}</span>
-                        {initialSerial && (
-                            <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                · {initialSerial.slice(-6)}
-                            </span>
-                        )}
-                        <Badge tone="ok">Apple Home Bridged</Badge>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2.5 text-xs text-[var(--text-secondary)]">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <Wifi
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                    editWifiInfo?.isIot ? "text-emerald-400" : "text-[var(--accent)]"
+                                }`}
+                            />
+                            {editWifiInfo ? (
+                                <Badge tone={editWifiInfo.isIot ? "ok" : "neutral"}>
+                                    Wi-Fi: {editWifiInfo.displayLabel}
+                                    {editWifiInfo.vlan ? ` (VLAN ${editWifiInfo.vlan})` : ""}
+                                </Badge>
+                            ) : null}
+                            <span className="font-mono text-[11.5px]">{initialIp || "LAN"}</span>
+                            {initialSerial && (
+                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                    · {initialSerial.slice(-6)}
+                                </span>
+                            )}
+                            <Badge tone="ok">Apple Home Bridged</Badge>
+                        </div>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={blinkingEdit}
+                            onClick={() => void handleBlinkExisting()}
+                        >
+                            <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            {blinkingEdit ? "Blinking…" : "Blink Bulb"}
+                        </Button>
                     </div>
 
                     <div className="space-y-3">
@@ -1053,10 +1217,22 @@ export function LifxSetupModal({
                             <input
                                 value={editRoom}
                                 onChange={(e) => setEditRoom(e.target.value)}
-                                placeholder="e.g. Master, Office"
+                                placeholder="Leave empty for No Room, or enter a room name"
                                 className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:h-10 sm:text-sm"
                             />
                             <div className="mt-2 flex flex-wrap gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setEditRoom("")}
+                                    className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-full border px-3 text-xs font-medium transition ${
+                                        editRoom.trim() === ""
+                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    <X className="h-3 w-3" />
+                                    No Room
+                                </button>
                                 {roomSuggestions.map((rm) => {
                                     const active = editRoom.trim().toLowerCase() === rm.toLowerCase();
                                     return (
@@ -1100,6 +1276,7 @@ export function LifxSetupModal({
                                         targetBulb={initialBulb}
                                         allLifxResources={existingLifxResources}
                                         unifiSsids={unifiSsids}
+                                        wifiMap={wifiMap}
                                         onMigrated={invalidateLighting}
                                     />
                                 </div>
@@ -1337,6 +1514,10 @@ export function LifxSetupModal({
                                             bulb.kelvin,
                                             bulb.on,
                                         );
+                                        const discWifi = resolveBulbWifiInfo(
+                                            { serial: bulb.serial, ip: bulb.ip },
+                                            wifiMap,
+                                        );
                                         return (
                                             <div
                                                 key={bulb.serial}
@@ -1349,8 +1530,22 @@ export function LifxSetupModal({
                                                             style={{ backgroundColor: swatch }}
                                                         />
                                                         <div className="min-w-0">
-                                                            <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                                                {bulb.model}
+                                                            <div className="flex items-center gap-1.5">
+                                                                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                                    {bulb.model}
+                                                                </span>
+                                                                {discWifi && (
+                                                                    <span
+                                                                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                                            discWifi.isIot
+                                                                                ? "bg-emerald-500/15 text-emerald-400"
+                                                                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                                        }`}
+                                                                    >
+                                                                        <Wifi className="h-2.5 w-2.5" />
+                                                                        {discWifi.displayLabel}
+                                                                    </span>
+                                                                )}
                                                             </div>
                                                             <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
                                                                 {bulb.ip} · {bulb.serial.slice(-6)}
@@ -1477,32 +1672,64 @@ export function LifxSetupModal({
                                     </button>
                                     {showAlreadyAdded && (
                                         <div className="mt-2.5 space-y-1.5 border-t border-[var(--border-subtle)]/60 pt-2">
-                                            {existingLifxResources.map((res) => (
-                                                <div
-                                                    key={res.id}
-                                                    className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-canvas)]/70 px-2.5 py-2"
-                                                >
-                                                    <div className="min-w-0">
-                                                        <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                                            {res.name}
-                                                        </div>
-                                                        <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                            {getLifxIp(res) || "Connected"} · HomeKit
-                                                        </div>
-                                                    </div>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="secondary"
-                                                        onClick={() => {
-                                                            setSelectedWifiBulbId(res.id);
-                                                            setActiveTab("wifi");
-                                                        }}
+                                            {existingLifxResources.map((res) => {
+                                                const resWifi = resolveBulbWifiInfo(
+                                                    {
+                                                        serial: getLifxSerial(res),
+                                                        ip: getLifxIp(res),
+                                                        metadata: (res.metadata ?? {}) as Record<
+                                                            string,
+                                                            unknown
+                                                        >,
+                                                        state:
+                                                            typeof res.state === "object" &&
+                                                            res.state !== null
+                                                                ? (res.state as Record<string, unknown>)
+                                                                : {},
+                                                    },
+                                                    wifiMap,
+                                                );
+                                                return (
+                                                    <div
+                                                        key={res.id}
+                                                        className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-canvas)]/70 px-2.5 py-2"
                                                     >
-                                                        <ArrowRightLeft className="h-3 w-3" />
-                                                        Move IoT
-                                                    </Button>
-                                                </div>
-                                            ))}
+                                                        <div className="min-w-0">
+                                                            <div className="flex items-center gap-1.5">
+                                                                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                                    {res.name}
+                                                                </span>
+                                                                {resWifi && (
+                                                                    <span
+                                                                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                                            resWifi.isIot
+                                                                                ? "bg-emerald-500/15 text-emerald-400"
+                                                                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                                        }`}
+                                                                    >
+                                                                        <Wifi className="h-2.5 w-2.5" />
+                                                                        {resWifi.displayLabel}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                                {getLifxIp(res) || "Connected"} · HomeKit
+                                                            </div>
+                                                        </div>
+                                                        <Button
+                                                            size="sm"
+                                                            variant="secondary"
+                                                            onClick={() => {
+                                                                setSelectedWifiBulbId(res.id);
+                                                                setActiveTab("wifi");
+                                                            }}
+                                                        >
+                                                            <ArrowRightLeft className="h-3 w-3" />
+                                                            {resWifi?.isIot ? "Wi-Fi" : "Move IoT"}
+                                                        </Button>
+                                                    </div>
+                                                );
+                                            })}
                                         </div>
                                     )}
                                 </div>
@@ -1516,6 +1743,7 @@ export function LifxSetupModal({
                             targetBulb={selectedWifiTarget}
                             allLifxResources={existingLifxResources}
                             unifiSsids={unifiSsids}
+                            wifiMap={wifiMap}
                             onSelectBulbId={setSelectedWifiBulbId}
                             onMigrated={() => {
                                 invalidateLighting();

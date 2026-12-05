@@ -2899,6 +2899,8 @@ struct ConfigureLifxBulbRequest {
     name: Option<String>,
     room_name: Option<String>,
     matter_code: Option<String>,
+    identify: bool,
+    clear_room: bool,
 }
 
 async fn configure_lifx_bulb_api(
@@ -2918,6 +2920,8 @@ async fn configure_lifx_bulb_api(
             req.name,
             req.room_name,
             req.matter_code,
+            req.identify,
+            req.clear_room,
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
@@ -2971,6 +2975,8 @@ struct ConfigureHueBulbRequest {
     room_name: Option<String>,
     #[serde(default)]
     identify: bool,
+    #[serde(default)]
+    clear_room: bool,
 }
 
 async fn configure_hue_bulb_api(
@@ -2988,6 +2994,7 @@ async fn configure_hue_bulb_api(
             req.name,
             req.room_name,
             req.identify,
+            req.clear_room,
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
