@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { api, sentinelQueries, SentinelApiError, type Resource, type TrustState } from "../api/client";
 import { ClimateOrbDial } from "../components/ClimateOrbDial";
+import { DeviceAssignmentSection } from "../components/DeviceAssignmentEditor";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import {
     DoorbellMessageSheet,
@@ -952,6 +953,9 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                     initialTab={doorbellSheet.tab}
                 />
             )}
+
+            {/* Household Member Ownership & AI Aliases */}
+            <DeviceAssignmentSection resource={resource} />
 
             {/* Recent Activity */}
             {events.length > 0 && (

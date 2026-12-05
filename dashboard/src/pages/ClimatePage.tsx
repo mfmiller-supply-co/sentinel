@@ -31,9 +31,21 @@ import {
     Trash2,
     TrendingDown,
     TrendingUp,
+    UserCheck,
     Wind,
 } from "lucide-react";
-import { api, sentinelQueries, type DomainEvent, type Resource } from "../api/client";
+import {
+    api,
+    sentinelQueries,
+    type DomainEvent,
+    type HouseholdMemberSummary,
+    type Resource,
+} from "../api/client";
+import {
+    AssignedMembersPills,
+    DeviceAssignmentModal,
+    readAssignedUserIds,
+} from "../components/DeviceAssignmentEditor";
 import {
     CLIMATE_MAX_TEMP_F,
     CLIMATE_MIN_TEMP_F,
@@ -750,6 +762,8 @@ function SortableRoomSensorCard({
     totalCount,
     avgIndoorF,
     reorderMode,
+    members = [],
+    onAssign,
     onMoveOrder,
 }: {
     sensor: Resource;
@@ -757,6 +771,8 @@ function SortableRoomSensorCard({
     totalCount: number;
     avgIndoorF: number | null;
     reorderMode: boolean;
+    members?: HouseholdMemberSummary[];
+    onAssign?: () => void;
     onMoveOrder: (delta: -1 | 1) => void;
 }) {
     const { ref, handleRef, isDragging } = useSortable({
@@ -805,6 +821,9 @@ function SortableRoomSensorCard({
                             ? ` · ${delta > 0 ? `+${delta}°` : `${delta}°`}`
                             : ""}
                     </div>
+                    <div className="mt-1 pl-4">
+                        <AssignedMembersPills resource={sensor} members={members} />
+                    </div>
                 </div>
             </div>
 
@@ -830,8 +849,29 @@ function SortableRoomSensorCard({
                     </button>
                 </div>
             ) : (
-                <div className="shrink-0 font-mono text-2xl font-medium tracking-tight tabular-nums text-[var(--text-primary)]">
-                    {tf !== null ? `${tf.toFixed(1)}°` : "—"}
+                <div className="flex shrink-0 items-center gap-2">
+                    {onAssign && (
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                onAssign();
+                            }}
+                            title={`Assign ${sensor.name} to a family member`}
+                            aria-label={`Assign ${sensor.name} to a family member`}
+                            className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border transition ${
+                                readAssignedUserIds(sensor).length > 0
+                                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <UserCheck className="h-3.5 w-3.5" />
+                        </button>
+                    )}
+                    <div className="font-mono text-2xl font-medium tracking-tight tabular-nums text-[var(--text-primary)]">
+                        {tf !== null ? `${tf.toFixed(1)}°` : "—"}
+                    </div>
                 </div>
             )}
         </div>
@@ -866,6 +906,12 @@ export function ClimatePage() {
     const qc = useQueryClient();
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
+    const { data: householdMembers = [] } = useQuery({
+        queryKey: ["household-members"],
+        queryFn: api.listHouseholdMembers,
+        staleTime: 30_000,
+    });
+    const [assigningSensor, setAssigningSensor] = useState<Resource | null>(null);
     const { data: events = [] } = useQuery({
         queryKey: ["events", "climate"],
         queryFn: () => api.listEvents({ limit: 150 }),
@@ -1510,6 +1556,8 @@ export function ClimatePage() {
                                             totalCount={roomSensors.length}
                                             avgIndoorF={avgIndoorF}
                                             reorderMode={reorderMode}
+                                            members={householdMembers}
+                                            onAssign={() => setAssigningSensor(s)}
                                             onMoveOrder={(delta) => {
                                                 const nextIds = moveIdByOffset(
                                                     roomSensors.map((x) => x.id),
@@ -1933,6 +1981,8 @@ export function ClimatePage() {
                     )}
                 </div>
             </ModalDialog>
+
+            <DeviceAssignmentModal resource={assigningSensor} onClose={() => setAssigningSensor(null)} />
         </div>
     );
 }

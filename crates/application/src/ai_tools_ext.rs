@@ -26,7 +26,7 @@ use sentinel_storage::{NewCameraBookmarkRecord, NewGuestPassRecord};
 use crate::devices_service::SendDeviceCommandRequest;
 use crate::house_api::{CompleteMaintenanceTaskInput, CreateMaintenanceEntryInput};
 use crate::pwa_service::PushNotificationPayload;
-use crate::service::AppService;
+use crate::service::{AppService, SaveHouseholdMemberRequest, UpdateResourceAssignmentRequest};
 
 impl AppService {
     /// Executes any of the extended household power tools (returns `None` if not handled here).
@@ -204,13 +204,101 @@ impl AppService {
             }
 
             "get_guest_wifi" => {
-                let wifi_pref = self
-                    .store()
-                    .get_preference("guest_wifi")
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| json!({}));
+                // 1. Try LIVE UniFi Network gateway first (`network.get_guest_wifi`) so SSID, password & enabled state are 100% live!
+                let resources = self.store().list_resources().await.unwrap_or_default();
+                let mut live_ssid: Option<String> = None;
+                let mut live_password: Option<String> = None;
+                let mut live_security: Option<String> = None;
+                let mut live_enabled: Option<bool> = None;
+                let mut live_clients: Option<u64> = None;
+                let mut source = "preferences";
+
+                let unifi_gw = resources.iter().find(|r| {
+                    r.kind == ResourceKind::NetworkDevice
+                        && r.capabilities.iter().any(|c| {
+                            c.supported_commands
+                                .iter()
+                                .any(|cmd| cmd == "network.get_guest_wifi")
+                        })
+                });
+                if let Some(gw) = unifi_gw {
+                    let req = CommandRequest {
+                        resource_id: Some(gw.id),
+                        command_name: "network.get_guest_wifi".into(),
+                        input: json!({}),
+                        idempotency_key: None,
+                        correlation_id: CorrelationId::new(),
+                        deadline_ms: Some(8000),
+                        confirmation_token: None,
+                    };
+                    if let Ok(exec) = self.execute_command(actor, req).await
+                        && let Some(out) = exec.output
+                        && let Some(wlans) = out.get("wlans").and_then(Value::as_array)
+                    {
+                        let guest_id = out.get("guest_wlan_id").and_then(Value::as_str);
+                        let chosen = guest_id
+                            .and_then(|gid| {
+                                wlans
+                                    .iter()
+                                    .find(|w| w.get("id").and_then(Value::as_str) == Some(gid))
+                            })
+                            .or_else(|| {
+                                wlans.iter().find(|w| {
+                                    w.get("is_guest").and_then(Value::as_bool) == Some(true)
+                                })
+                            })
+                            .or_else(|| wlans.first());
+                        if let Some(w) = chosen {
+                            live_ssid = w.get("name").and_then(Value::as_str).map(str::to_string);
+                            live_password = w
+                                .get("passphrase")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            live_security = w
+                                .get("security")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            live_enabled = w.get("enabled").and_then(Value::as_bool);
+                            live_clients = w.get("client_count").and_then(Value::as_u64);
+                            source = "unifi_live";
+                        }
+                    }
+                }
+
+                // 2. Fallback to Guest Portal / guest_wifi preferences if UniFi isn't available
+                if live_ssid.is_none() {
+                    let portal_pref = self
+                        .store()
+                        .get_preference("guest_portal_config")
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| json!({}));
+                    let wifi_pref = self
+                        .store()
+                        .get_preference("guest_wifi")
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| json!({}));
+                    live_ssid = portal_pref
+                        .get("wifi_ssid")
+                        .or_else(|| wifi_pref.get("ssid"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_string);
+                    live_password = portal_pref
+                        .get("wifi_password")
+                        .or_else(|| wifi_pref.get("password"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    live_security = portal_pref
+                        .get("wifi_security")
+                        .or_else(|| wifi_pref.get("security"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+
                 let passes = self.store().list_guest_passes().await.unwrap_or_default();
                 let now = Utc::now();
                 let active_passes: Vec<Value> = passes
@@ -228,10 +316,33 @@ impl AppService {
                         })
                     })
                     .collect();
+
+                let ssid_str = live_ssid.clone().unwrap_or_default();
+                let pass_str = live_password.clone().unwrap_or_default();
+                let sec_raw = live_security.unwrap_or_else(|| "WPA".to_string());
+                let is_open = pass_str.is_empty() || sec_raw.eq_ignore_ascii_case("open");
+                let qr_payload = if ssid_str.is_empty() {
+                    None
+                } else if is_open {
+                    Some(format!("WIFI:T:nopass;S:{};;", escape_wifi_qr(&ssid_str)))
+                } else {
+                    Some(format!(
+                        "WIFI:T:WPA;S:{};P:{};;",
+                        escape_wifi_qr(&ssid_str),
+                        escape_wifi_qr(&pass_str)
+                    ))
+                };
+
                 json!({
-                    "ssid": wifi_pref.get("ssid").and_then(Value::as_str).unwrap_or("Not configured"),
-                    "has_password": wifi_pref.get("password").and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
-                    "security": wifi_pref.get("security").and_then(Value::as_str).unwrap_or("WPA"),
+                    "configured": !ssid_str.is_empty(),
+                    "source": source,
+                    "ssid": if ssid_str.is_empty() { "Not configured" } else { &ssid_str },
+                    "password": pass_str,
+                    "has_password": !is_open,
+                    "security": if is_open { "Open" } else { "WPA/WPA2/WPA3" },
+                    "enabled": live_enabled.unwrap_or(!ssid_str.is_empty()),
+                    "connected_clients": live_clients.unwrap_or(0),
+                    "qr_payload": qr_payload,
                     "active_passes": active_passes,
                 })
             }
@@ -967,6 +1078,191 @@ impl AppService {
                 })
             }
 
+            "list_household_members" => {
+                let members = self.list_household_members_internal().await;
+                let resources = self.store().list_resources().await.unwrap_or_default();
+                let res_names: std::collections::HashMap<String, String> = resources
+                    .into_iter()
+                    .map(|r| (r.id.to_string(), r.name))
+                    .collect();
+                json!({
+                    "count": members.len(),
+                    "members": members.into_iter().map(|m| {
+                        let assigned_names: Vec<String> = m
+                            .assigned_resource_ids
+                            .iter()
+                            .filter_map(|id| res_names.get(id).cloned())
+                            .collect();
+                        json!({
+                            "id": m.id,
+                            "name": m.name,
+                            "username": m.username,
+                            "member_kind": m.member_kind,
+                            "has_account": m.has_account,
+                            "avatar_emoji": m.avatar_emoji,
+                            "nicknames": m.nicknames,
+                            "room_hint": m.room_hint,
+                            "assigned_devices": assigned_names,
+                        })
+                    }).collect::<Vec<_>>(),
+                })
+            }
+
+            "add_family_member" => {
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let member_kind = args
+                    .get("member_kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("child")
+                    .to_string();
+                let nicknames: Vec<String> = args
+                    .get("nicknames")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let room_hint = args
+                    .get("room_hint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let avatar_emoji = args
+                    .get("avatar_emoji")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                match self
+                    .create_household_member(
+                        actor,
+                        SaveHouseholdMemberRequest {
+                            name,
+                            member_kind,
+                            nicknames,
+                            avatar_emoji,
+                            room_hint,
+                        },
+                    )
+                    .await
+                {
+                    Ok(created) => json!({ "ok": true, "member": created }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+
+            "assign_device_to_member" => {
+                let device_q = args
+                    .get("device_name")
+                    .or_else(|| args.get("device"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let member_q = args
+                    .get("member_name")
+                    .or_else(|| args.get("member"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let unassign = args
+                    .get("unassign")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                if device_q.is_empty() || member_q.is_empty() {
+                    return Some(json!({
+                        "error": "Specify both device_name and member_name (e.g. device_name=\"Kels' Lamp\", member_name=\"Kelsie\")."
+                    }));
+                }
+
+                let members = self.list_household_members_internal().await;
+                let member_tokens = crate::ai_memory::split_normalized_words(&member_q);
+                let matched_member = members.into_iter().find(|m| {
+                    let mut names = vec![m.name.clone()];
+                    if let Some(ref u) = m.username {
+                        names.push(u.clone());
+                    }
+                    names.extend(m.nicknames.clone());
+                    names.iter().any(|n| {
+                        let words = crate::ai_memory::split_normalized_words(n);
+                        member_tokens.iter().any(|t| {
+                            words
+                                .iter()
+                                .any(|w| crate::ai_memory::word_matches_token(w, t))
+                        })
+                    })
+                });
+                let Some(member) = matched_member else {
+                    return Some(json!({
+                        "error": format!("No household member matched '{member_q}'. Call list_household_members or add_family_member first.")
+                    }));
+                };
+
+                let resources = self.store().list_resources().await.unwrap_or_default();
+                let dev_tokens = crate::ai_memory::split_normalized_words(&device_q);
+                let matched_dev = resources
+                    .iter()
+                    .find(|r| r.name.eq_ignore_ascii_case(&device_q))
+                    .or_else(|| {
+                        resources.iter().find(|r| {
+                            let words = crate::ai_memory::split_normalized_words(&r.name);
+                            !dev_tokens.is_empty()
+                                && dev_tokens.iter().all(|t| {
+                                    words
+                                        .iter()
+                                        .any(|w| crate::ai_memory::word_matches_token(w, t))
+                                })
+                        })
+                    })
+                    .or_else(|| {
+                        resources
+                            .iter()
+                            .find(|r| r.name.to_ascii_lowercase().contains(&device_q))
+                    });
+                let Some(dev) = matched_dev else {
+                    return Some(json!({
+                        "error": format!("No device matched '{device_q}'. Call list_devices to inspect exact device names.")
+                    }));
+                };
+
+                let mut assigned_ids = crate::ai_memory::resource_assigned_user_ids(dev);
+                let aliases = crate::ai_memory::resource_custom_aliases(dev);
+                if unassign {
+                    assigned_ids.retain(|id| id != &member.id);
+                } else if !assigned_ids.contains(&member.id) {
+                    assigned_ids.push(member.id.clone());
+                }
+
+                match self
+                    .update_resource_assignment(
+                        actor,
+                        dev.id,
+                        UpdateResourceAssignmentRequest {
+                            assigned_user_ids: assigned_ids,
+                            custom_aliases: aliases,
+                        },
+                    )
+                    .await
+                {
+                    Ok(updated) => json!({
+                        "ok": true,
+                        "action": if unassign { "unassigned" } else { "assigned" },
+                        "device_id": updated.id,
+                        "device_name": updated.name,
+                        "member_id": member.id,
+                        "member_name": member.name,
+                    }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+
             _ => return None,
         };
         Some(out)
@@ -1153,5 +1449,46 @@ pub fn extended_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "list_household_members",
+            "description": "List all household members (login accounts AND non-account child/family/pet profiles), their nicknames, room hints, and assigned devices.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "add_family_member",
+            "description": "Add a non-account family member profile (child, son, daughter, pet, or family member without a login) so devices, lights, and room sensors can be assigned to them.",
+            "parameters": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Member name, e.g. 'Freddy'" },
+                    "member_kind": { "type": "string", "enum": ["child", "family", "pet", "guest"] },
+                    "nicknames": { "type": "array", "items": { "type": "string" } },
+                    "room_hint": { "type": "string", "description": "Optional room name, e.g. 'Nursery'" },
+                    "avatar_emoji": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "assign_device_to_member",
+            "description": "Assign (or unassign) any light, room temperature sensor, thermostat, camera, or appliance to a Sentinel household member (account or child/family profile).",
+            "parameters": {
+                "type": "object",
+                "required": ["device_name", "member_name"],
+                "properties": {
+                    "device_name": { "type": "string", "description": "Exact or partial device name, e.g. \"Kels' Lamp\" or 'Nursery'" },
+                    "member_name": { "type": "string", "description": "Family member name, e.g. 'Kelsie' or 'Freddy'" },
+                    "unassign": { "type": "boolean" }
+                }
+            }
+        }),
     ]
+}
+
+fn escape_wifi_qr(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace(':', "\\:")
+        .replace('"', "\\\"")
 }

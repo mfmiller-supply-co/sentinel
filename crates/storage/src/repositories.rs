@@ -581,26 +581,44 @@ impl Store {
         let default_mode_str = serde_to_tag(&default_apple_home_mode)?;
         let caps_json = serde_json::to_string(&capabilities)?;
         let state_json = serde_json::to_string(&state)?;
-        let meta_json = serde_json::to_string(&metadata)?;
         let now_str = fmt_dt(now);
 
         self.db
             .run(move |conn| {
                 conn.transaction::<_, StorageError, _>(|tx| {
-                    let existing: Option<(String, String, String, String)> = resources::table
-                        .filter(resources::integration_instance_id.eq(&inst_str))
-                        .filter(resources::external_id.eq(&external_id))
-                        .select((
-                            resources::id,
-                            resources::trust_state,
-                            resources::apple_home_mode,
-                            resources::created_at,
-                        ))
-                        .first(tx)
-                        .optional()?;
+                    let existing: Option<(String, String, String, String, String)> =
+                        resources::table
+                            .filter(resources::integration_instance_id.eq(&inst_str))
+                            .filter(resources::external_id.eq(&external_id))
+                            .select((
+                                resources::id,
+                                resources::trust_state,
+                                resources::apple_home_mode,
+                                resources::created_at,
+                                resources::metadata_json,
+                            ))
+                            .first(tx)
+                            .optional()?;
 
+                    let mut final_metadata = metadata;
                     let (res_id, trust_state, apple_home_mode, created_at) =
-                        if let Some((eid, trust_s, mode_s, cat)) = existing {
+                        if let Some((eid, trust_s, mode_s, cat, existing_meta_s)) = existing {
+                            // Preserve Sentinel user-owned metadata keys (family member assignments,
+                            // custom aliases, owner notes) across integration re-syncs!
+                            if let Ok(existing_map) =
+                                serde_json::from_str::<BTreeMap<String, Value>>(&existing_meta_s)
+                            {
+                                for (k, v) in existing_map {
+                                    let preserve = matches!(
+                                        k.as_str(),
+                                        "assigned_user_ids" | "custom_aliases" | "owner_note"
+                                    ) || k.starts_with("sentinel_");
+                                    if preserve && !final_metadata.contains_key(&k) {
+                                        final_metadata.insert(k, v);
+                                    }
+                                }
+                            }
+                            let meta_json = serde_json::to_string(&final_metadata)?;
                             diesel::update(resources::table.filter(resources::id.eq(&eid)))
                                 .set((
                                     resources::name.eq(&name),
@@ -623,6 +641,7 @@ impl Store {
                             let mode: AppleHomeMode = serde_from_tag(&mode_s)?;
                             (parsed_id, trust, mode, parse_dt(&cat))
                         } else {
+                            let meta_json = serde_json::to_string(&final_metadata)?;
                             let new_id = ResourceId::new();
                             let new_id_str = new_id.to_string();
                             diesel::insert_into(resources::table)
@@ -663,7 +682,7 @@ impl Store {
                         apple_home_mode,
                         capabilities,
                         state,
-                        metadata,
+                        metadata: final_metadata,
                         last_seen_at: Some(now),
                         created_at,
                         updated_at: now,
@@ -693,6 +712,54 @@ impl Store {
                     return Err(StorageError::NotFound(format!("resource {id_str}")));
                 }
                 load_resource_by_id_sync(conn, &id_str)
+            })
+            .await
+    }
+
+    pub async fn update_resource_assignment(
+        &self,
+        id: ResourceId,
+        assigned_user_ids: Vec<String>,
+        custom_aliases: Vec<String>,
+    ) -> StorageResult<Resource> {
+        let id_str = id.to_string();
+        let now_str = fmt_dt(Utc::now());
+        self.db
+            .run(move |conn| {
+                conn.transaction::<_, StorageError, _>(|tx| {
+                    let existing_meta_s: String = resources::table
+                        .filter(resources::id.eq(&id_str))
+                        .select(resources::metadata_json)
+                        .first(tx)
+                        .optional()?
+                        .ok_or_else(|| StorageError::NotFound(format!("resource {id_str}")))?;
+                    let mut meta: BTreeMap<String, Value> =
+                        serde_json::from_str(&existing_meta_s).unwrap_or_default();
+                    if assigned_user_ids.is_empty() {
+                        meta.remove("assigned_user_ids");
+                    } else {
+                        meta.insert(
+                            "assigned_user_ids".to_string(),
+                            serde_json::to_value(&assigned_user_ids)?,
+                        );
+                    }
+                    if custom_aliases.is_empty() {
+                        meta.remove("custom_aliases");
+                    } else {
+                        meta.insert(
+                            "custom_aliases".to_string(),
+                            serde_json::to_value(&custom_aliases)?,
+                        );
+                    }
+                    let meta_json = serde_json::to_string(&meta)?;
+                    diesel::update(resources::table.filter(resources::id.eq(&id_str)))
+                        .set((
+                            resources::metadata_json.eq(&meta_json),
+                            resources::updated_at.eq(&now_str),
+                        ))
+                        .execute(tx)?;
+                    load_resource_by_id_sync(tx, &id_str)
+                })
             })
             .await
     }

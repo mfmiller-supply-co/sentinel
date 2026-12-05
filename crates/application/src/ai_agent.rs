@@ -19,7 +19,7 @@ use utoipa::ToSchema;
 
 use sentinel_core::{
     ActorContext, CommandRequest, CorrelationId, DomainError, DomainEvent, DomainResult,
-    PermissionScope, ResourceHealth, ResourceId, ResourceKind,
+    PermissionScope, Resource, ResourceHealth, ResourceId, ResourceKind,
 };
 use sentinel_storage::{
     AiChatMessageRecord, AiChatSessionRecord, AiMemoryRecord, CameraEventCaptionRecord,
@@ -277,6 +277,9 @@ fn human_tool_label(name: &str) -> &'static str {
         "list_linked_devices" => "Checking linked household displays",
         "control_device_display" => "Preparing remote display handoff",
         "get_recent_activity" => "Checking command & automation history",
+        "list_household_members" => "Checking household members & assignments",
+        "add_family_member" => "Adding household family profile",
+        "assign_device_to_member" => "Assigning device to family member",
         _ => "Running Sentinel tool",
     }
 }
@@ -1873,7 +1876,105 @@ impl AppService {
             }
         }
 
-        // 2. Natural Lighting Control ("turn off my bedroom lights", "turn off my lights", "dim office to 30%")
+        // 1.5 Add Child / Family Member ("add Freddy as a child", "add my son Freddy")
+        if (lower.starts_with("add ") || lower.contains("create "))
+            && (lower.contains(" as a child")
+                || lower.contains(" as child")
+                || lower.contains(" as a kid")
+                || lower.contains(" as family")
+                || lower.contains(" as a pet")
+                || lower.contains("my son ")
+                || lower.contains("my daughter "))
+        {
+            let kind = if lower.contains("pet") {
+                "pet"
+            } else if lower.contains("family") && !lower.contains("child") {
+                "family"
+            } else {
+                "child"
+            };
+            let candidate_name = extract_added_member_name(user_text);
+            if let Some(name) = candidate_name {
+                let (res, trace) = run_tool(
+                    "add_family_member",
+                    json!({ "name": name, "member_kind": kind }),
+                )
+                .await;
+                traces.push(trace);
+                if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                    sections.push(format!(
+                        "Added **{name}** ({kind}, no login account) to your Household Members! You can now assign lights, room sensors, or cameras to {name}."
+                    ));
+                    return (sections.join("\n\n"), traces);
+                } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                    sections.push(err.to_string());
+                    return (sections.join("\n\n"), traces);
+                }
+            }
+        }
+
+        // 1.6 Assign Device to Household Member ("assign Kels' Lamp to Kelsie", "assign Nursery to Freddy")
+        if let Some((dev_name, member_name)) = extract_assign_device_intent(user_text) {
+            let (res, trace) = run_tool(
+                "assign_device_to_member",
+                json!({ "device_name": dev_name, "member_name": member_name }),
+            )
+            .await;
+            traces.push(trace);
+            if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                let dn = res
+                    .get("device_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&dev_name);
+                let mn = res
+                    .get("member_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&member_name);
+                sections.push(format!(
+                    "Assigned **{dn}** to **{mn}**. Next time you ask about {mn}'s device or room, Sentinel will resolve it deterministically."
+                ));
+                return (sections.join("\n\n"), traces);
+            } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                sections.push(err.to_string());
+                return (sections.join("\n\n"), traces);
+            }
+        }
+
+        // 1.7 Guest Wi-Fi & Scannable QR Code (MUST check BEFORE generic UniFi Network stats!)
+        let is_guest_wifi = (lower.contains("guest")
+            && (lower.contains("wifi")
+                || lower.contains("wi-fi")
+                || lower.contains("qr")
+                || lower.contains("password")
+                || lower.contains("pass")))
+            || ((lower.contains("wifi") || lower.contains("wi-fi")) && lower.contains("qr"));
+        if is_guest_wifi {
+            let (res, trace) = run_tool("get_guest_wifi", json!({})).await;
+            traces.push(trace);
+            if res.get("configured").and_then(Value::as_bool) == Some(true) {
+                let ssid = res.get("ssid").and_then(Value::as_str).unwrap_or("Guest");
+                let enabled = res.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let clients = res
+                    .get("connected_clients")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let status = if enabled {
+                    "enabled"
+                } else {
+                    "currently paused"
+                };
+                sections.push(format!(
+                    "**Guest Wi-Fi (`{ssid}`)** is {status} ({clients} connected). Scan the QR code card below to connect."
+                ));
+            } else {
+                sections.push(
+                    "Guest Wi-Fi isn't configured on your UniFi gateway or Guest Portal yet — configure it under **Network** or **Guest Portal**.".into(),
+                );
+            }
+            return (sections.join("\n\n"), traces);
+        }
+
+        // 2. Natural Lighting Control ("turn off my bedroom lights", "turn off Kelsie's light", "dim office to 30%")
         let is_light_action =
             (lower.contains("light") || lower.contains("lamp") || lower.contains("bulb"))
                 && (lower.contains("turn ")
@@ -1985,15 +2086,22 @@ impl AppService {
             }
         }
 
-        // 4. Thermostat Control & Status
-        if lower.contains("temp")
+        // 4. Thermostat & Room Sensor Temperature Control & Status
+        let is_climate_query = lower.contains("temp")
             || lower.contains("thermostat")
             || lower.contains("hvac")
             || lower.contains("climate")
             || lower.contains("heat")
             || lower.contains("cool")
             || lower.contains("ecobee")
-        {
+            || lower.contains("how hot")
+            || lower.contains("how cold")
+            || lower.contains("how warm")
+            || lower.contains("chilly")
+            || lower.contains("freezing")
+            || lower.contains("degrees")
+            || lower.contains("humid");
+        if is_climate_query {
             if let Some(target_f) = extract_target_temp(&lower) {
                 let mut args = json!({ "target_temp_f": target_f });
                 if lower.contains("cool") {
@@ -2018,24 +2126,68 @@ impl AppService {
                     sections.push("Resumed thermostat schedule.".into());
                 }
             } else {
-                let (res, trace) = run_tool("get_climate_status", json!({})).await;
+                let (res, trace) =
+                    run_tool("get_climate_status", json!({ "query": user_text })).await;
                 traces.push(trace);
-                if let Some(arr) = res.get("thermostats").and_then(Value::as_array)
-                    && !arr.is_empty()
+                if let Some(unmatched) = res.get("unmatched_message").and_then(Value::as_str) {
+                    sections.push(unmatched.to_string());
+                } else if let Some(focused) = res
+                    .get("focused_sensors")
+                    .and_then(Value::as_array)
+                    .filter(|a| !a.is_empty())
                 {
+                    let member_prefix = res
+                        .get("matched_member")
+                        .and_then(Value::as_str)
+                        .map(|m| format!(" ({m})"))
+                        .unwrap_or_default();
+                    let mut lines = Vec::new();
+                    for s in focused {
+                        let name = s.get("name").and_then(Value::as_str).unwrap_or("Room");
+                        let temp = s
+                            .get("current_temp_f")
+                            .and_then(Value::as_f64)
+                            .map(|t| format!("{t:.1}°F"))
+                            .unwrap_or_else(|| "—".into());
+                        let occ = match s.get("occupied").and_then(Value::as_bool) {
+                            Some(true) => " · Occupied",
+                            Some(false) => " · Clear",
+                            None => "",
+                        };
+                        lines.push(format!("**{name}{member_prefix}:** **{temp}**{occ}"));
+                    }
+                    sections.push(lines.join("\n"));
+                } else {
                     let mut lines = vec!["**Climate Status:**".to_string()];
-                    for t in arr {
-                        lines.push(format!(
-                            "- **{}**: {:.1}°F (mode: {}, humidity: {:.0}%)",
-                            t.get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Thermostat"),
-                            t.get("current_temp_f")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(0.0),
-                            t.get("hvac_mode").and_then(Value::as_str).unwrap_or("off"),
-                            t.get("humidity").and_then(Value::as_f64).unwrap_or(0.0),
-                        ));
+                    if let Some(arr) = res.get("thermostats").and_then(Value::as_array) {
+                        for t in arr {
+                            lines.push(format!(
+                                "- **{}**: {:.1}°F (mode: {}, humidity: {:.0}%)",
+                                t.get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Thermostat"),
+                                t.get("current_temp_f")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.0),
+                                t.get("hvac_mode").and_then(Value::as_str).unwrap_or("off"),
+                                t.get("humidity").and_then(Value::as_f64).unwrap_or(0.0),
+                            ));
+                        }
+                    }
+                    if let Some(sensors) = res.get("sensors").and_then(Value::as_array) {
+                        for s in sensors {
+                            if let Some(tf) = s.get("current_temp_f").and_then(Value::as_f64) {
+                                lines.push(format!(
+                                    "- **{}**: {tf:.1}°F{}",
+                                    s.get("name").and_then(Value::as_str).unwrap_or("Sensor"),
+                                    if s.get("occupied").and_then(Value::as_bool) == Some(true) {
+                                        " · Occupied"
+                                    } else {
+                                        ""
+                                    }
+                                ));
+                            }
+                        }
                     }
                     sections.push(lines.join("\n"));
                 }
@@ -2303,16 +2455,16 @@ impl AppService {
             ));
         }
 
-        if lower.contains("network")
-            || lower.contains("wi-fi")
-            || lower.contains("wifi")
-            || lower.contains("unifi")
-            || lower.contains("clients")
-            || lower.contains("who is connected")
-            || lower.contains("on the network")
+        if !is_guest_wifi
+            && (lower.contains("network")
+                || lower.contains("wi-fi")
+                || lower.contains("wifi")
+                || lower.contains("unifi")
+                || lower.contains("clients")
+                || lower.contains("who is connected")
+                || lower.contains("on the network"))
         {
-            let (res, trace) =
-                run_tool("get_network_status", json!({ "client_query": user_text })).await;
+            let (res, trace) = run_tool("get_network_status", json!({})).await;
             traces.push(trace);
             let total_clients = res
                 .get("total_clients")
@@ -2404,18 +2556,32 @@ impl AppService {
         }
 
         if sections.is_empty() {
-            let (ov, trace) = run_tool("get_home_overview", json!({})).await;
-            traces.push(trace);
-            let total = ov
-                .get("total_resources")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let offline = ov.get("offline_count").and_then(Value::as_u64).unwrap_or(0);
-            let lights_on = ov.get("lights_on").and_then(Value::as_u64).unwrap_or(0);
-            let cams = ov.get("camera_count").and_then(Value::as_u64).unwrap_or(0);
-            sections.push(format!(
-                "**Household Overview:** {total} devices ({offline} offline) · {cams} cameras · {lights_on} lights on.\n\nTry commands like *“turn off my bedroom lights”*, *“turn off my lights”*, *“set thermostat to 70”*, or *“what happened at the front door today?”* — or swap to Ollama, OpenAI, Claude, or Gemini in the model picker above for full conversational reasoning!"
-            ));
+            let wants_overview = lower.contains("overview")
+                || lower.contains("status")
+                || lower.contains("how is the house")
+                || lower.contains("check the house")
+                || lower.contains("what's on")
+                || lower.contains("whats on")
+                || matches!(lower.trim(), "hi" | "hello" | "hey" | "help");
+            if wants_overview {
+                let (ov, trace) = run_tool("get_home_overview", json!({})).await;
+                traces.push(trace);
+                let total = ov
+                    .get("total_resources")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let offline = ov.get("offline_count").and_then(Value::as_u64).unwrap_or(0);
+                let lights_on = ov.get("lights_on").and_then(Value::as_u64).unwrap_or(0);
+                let cams = ov.get("camera_count").and_then(Value::as_u64).unwrap_or(0);
+                sections.push(format!(
+                    "**Household Overview:** {total} devices ({offline} offline) · {cams} cameras · {lights_on} lights on."
+                ));
+            } else {
+                // ZERO-GUESS POLICY: Never run unrelated tools or fabricate an answer in Local mode!
+                sections.push(
+                    "I didn't match a deterministic local command for that request, so I didn't guess or touch any devices.\n\nTry specific commands like:\n- *“Turn off Kelsie's light”* or *“How hot is Freddy's room?”*\n- *“Show me the guest Wi-Fi QR code”*\n- *“Add Freddy as a child”* or *“Assign Kels' Lamp to Kelsie”*\n- Or switch to **Ollama, OpenAI, Claude, or Gemini** in the model menu above for full conversational reasoning.".into()
+                );
+            }
         }
 
         (sections.join("\n\n"), traces)
@@ -2494,6 +2660,9 @@ impl AppService {
                     .and_then(Value::as_str)
                     .map(|s| s.to_ascii_lowercase());
                 let resources = self.store().list_resources().await.unwrap_or_default();
+                let members = self.list_household_members_internal().await;
+                let member_map: std::collections::HashMap<String, String> =
+                    members.into_iter().map(|m| (m.id, m.name)).collect();
                 let items: Vec<Value> = resources
                     .into_iter()
                     .filter(|r| {
@@ -2509,6 +2678,12 @@ impl AppService {
                     })
                     .take(50)
                     .map(|r| {
+                        let assigned_to: Vec<String> =
+                            crate::ai_memory::resource_assigned_user_ids(&r)
+                                .into_iter()
+                                .filter_map(|uid| member_map.get(&uid).cloned())
+                                .collect();
+                        let aliases = crate::ai_memory::resource_custom_aliases(&r);
                         json!({
                             "id": r.id,
                             "name": r.name,
@@ -2518,6 +2693,9 @@ impl AppService {
                             "brightness": r.state.get("brightness"),
                             "color_temp_k": r.state.get("color_temp_k"),
                             "current_temp_f": r.state.get("current_temp_f"),
+                            "occupied": r.state.get("occupied"),
+                            "assigned_to": assigned_to,
+                            "custom_aliases": aliases,
                             "scenes": r.metadata.get("scenes"),
                         })
                     })
@@ -2549,7 +2727,7 @@ impl AppService {
                 let mut selection = self.resolve_light_targets(actor, q, &explicit_ids).await;
                 if selection.targets.is_empty() {
                     return json!({
-                        "error": "No matching lights or rooms found. Call list_devices(kind='light') to see exact names."
+                        "error": selection.reason,
                     });
                 }
 
@@ -3309,10 +3487,58 @@ impl AppService {
             }
             "get_climate_status" => {
                 let resources = self.store().list_resources().await.unwrap_or_default();
-                let thermostats: Vec<Value> = resources
-                    .into_iter()
+                let members = self.list_household_members_internal().await;
+                let member_map: std::collections::HashMap<String, String> = members
+                    .iter()
+                    .map(|m| (m.id.clone(), m.name.clone()))
+                    .collect();
+
+                let raw_query = args
+                    .get("query")
+                    .or_else(|| args.get("room"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+
+                let thermostat_res: Vec<&Resource> = resources
+                    .iter()
                     .filter(|r| r.kind == ResourceKind::Thermostat)
+                    .collect();
+                let sensor_res: Vec<&Resource> = resources
+                    .iter()
+                    .filter(|r| {
+                        r.kind == ResourceKind::Sensor
+                            && (r.state.get("current_temp_f").is_some()
+                                || r.state.get("temperature").is_some()
+                                || r.state.get("humidity").is_some())
+                    })
+                    .collect();
+
+                let to_sensor_json = |r: &Resource| {
+                    let assigned_to: Vec<String> = crate::ai_memory::resource_assigned_user_ids(r)
+                        .into_iter()
+                        .filter_map(|uid| member_map.get(&uid).cloned())
+                        .collect();
+                    json!({
+                        "id": r.id,
+                        "name": r.name,
+                        "kind": r.kind,
+                        "current_temp_f": r.state.get("current_temp_f").or_else(|| r.state.get("temperature")),
+                        "humidity": r.state.get("humidity"),
+                        "occupied": r.state.get("occupied"),
+                        "assigned_to": assigned_to,
+                        "custom_aliases": crate::ai_memory::resource_custom_aliases(r),
+                    })
+                };
+
+                let thermostats: Vec<Value> = thermostat_res
+                    .iter()
                     .map(|r| {
+                        let assigned_to: Vec<String> =
+                            crate::ai_memory::resource_assigned_user_ids(r)
+                                .into_iter()
+                                .filter_map(|uid| member_map.get(&uid).cloned())
+                                .collect();
                         json!({
                             "id": r.id,
                             "name": r.name,
@@ -3322,10 +3548,177 @@ impl AppService {
                             "humidity": r.state.get("humidity"),
                             "hvac_mode": r.state.get("hvac_mode"),
                             "hold_active": r.state.get("hold_active"),
+                            "assigned_to": assigned_to,
                         })
                     })
                     .collect();
-                json!({ "thermostats": thermostats })
+                let sensors: Vec<Value> = sensor_res.iter().map(|r| to_sensor_json(r)).collect();
+
+                // Extract specific room/member query tokens (e.g. "How hot is Freddy's room?" -> ["freddy"])
+                const CLIMATE_STOP: &[&str] = &[
+                    "how",
+                    "hot",
+                    "cold",
+                    "warm",
+                    "cool",
+                    "chilly",
+                    "freezing",
+                    "what",
+                    "whats",
+                    "is",
+                    "it",
+                    "the",
+                    "in",
+                    "at",
+                    "my",
+                    "our",
+                    "of",
+                    "temp",
+                    "temperature",
+                    "degrees",
+                    "humidity",
+                    "humid",
+                    "climate",
+                    "thermostat",
+                    "ecobee",
+                    "hvac",
+                    "room",
+                    "bedroom",
+                    "sensor",
+                    "check",
+                    "tell",
+                    "me",
+                    "status",
+                    "house",
+                    "home",
+                    "right",
+                    "now",
+                    "currently",
+                    "inside",
+                    "indoor",
+                ];
+                let q_tokens: Vec<String> = crate::ai_memory::split_normalized_words(raw_query)
+                    .into_iter()
+                    .filter(|w| !CLIMATE_STOP.contains(&w.as_str()))
+                    .collect();
+
+                let mut focused_sensors: Vec<Value> = Vec::new();
+                let mut matched_member_name: Option<String> = None;
+                let mut unmatched_message: Option<String> = None;
+
+                if !q_tokens.is_empty() {
+                    let all_climate: Vec<&Resource> = sensor_res
+                        .iter()
+                        .chain(thermostat_res.iter())
+                        .copied()
+                        .collect();
+
+                    // 1. Check Household Members (accounts + child/family profiles + nicknames + room_hint!)
+                    let matched_member = members.iter().find(|m| {
+                        let mut m_words: Vec<String> =
+                            crate::ai_memory::split_normalized_words(&m.name);
+                        if let Some(ref un) = m.username {
+                            m_words.push(un.to_ascii_lowercase());
+                        }
+                        for n in &m.nicknames {
+                            m_words.extend(crate::ai_memory::split_normalized_words(n));
+                        }
+                        q_tokens.iter().any(|t| {
+                            m_words
+                                .iter()
+                                .any(|w| crate::ai_memory::word_matches_token(w, t))
+                        })
+                    });
+
+                    if let Some(m) = matched_member {
+                        matched_member_name = Some(m.name.clone());
+                        // 1a. Climate sensors explicitly assigned to this member
+                        for r in &all_climate {
+                            if crate::ai_memory::resource_assigned_user_ids(r)
+                                .iter()
+                                .any(|uid| uid == &m.id)
+                            {
+                                focused_sensors.push(to_sensor_json(r));
+                            }
+                        }
+                        // 1b. Room hint match if not explicitly assigned yet
+                        if focused_sensors.is_empty()
+                            && let Some(ref rh) = m.room_hint
+                        {
+                            let rh_words = crate::ai_memory::split_normalized_words(rh);
+                            for r in &all_climate {
+                                let r_words = crate::ai_memory::split_normalized_words(&r.name);
+                                if rh_words.iter().any(|rw| {
+                                    r_words
+                                        .iter()
+                                        .any(|w| crate::ai_memory::word_matches_token(w, rw))
+                                }) {
+                                    focused_sensors.push(to_sensor_json(r));
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Direct room sensor / alias match
+                    if focused_sensors.is_empty() {
+                        for r in &all_climate {
+                            let name_words = crate::ai_memory::split_normalized_words(&r.name);
+                            let alias_words: Vec<String> =
+                                crate::ai_memory::resource_custom_aliases(r)
+                                    .into_iter()
+                                    .flat_map(|a| crate::ai_memory::split_normalized_words(&a))
+                                    .collect();
+                            let hit = q_tokens.iter().any(|t| {
+                                name_words
+                                    .iter()
+                                    .chain(alias_words.iter())
+                                    .any(|w| crate::ai_memory::word_matches_token(w, t))
+                            });
+                            if hit {
+                                focused_sensors.push(to_sensor_json(r));
+                            }
+                        }
+                    }
+
+                    // 3. ZERO-GUESS GUARDRAIL: if they asked about a specific person/room (e.g. Freddy)
+                    // and ZERO sensors matched, be honest and list the available room sensors!
+                    if focused_sensors.is_empty() {
+                        let avail: Vec<String> = all_climate
+                            .iter()
+                            .map(|r| {
+                                if let Some(tf) = r
+                                    .state
+                                    .get("current_temp_f")
+                                    .or_else(|| r.state.get("temperature"))
+                                    .and_then(Value::as_f64)
+                                {
+                                    format!("{} ({tf:.1}°F)", r.name)
+                                } else {
+                                    r.name.clone()
+                                }
+                            })
+                            .collect();
+                        let subject = matched_member_name
+                            .clone()
+                            .unwrap_or_else(|| q_tokens.join(" "));
+                        unmatched_message = Some(format!(
+                            "No temperature sensor is assigned to **{subject}** yet, so I didn't guess. Available sensors: {}. You can add a child/family profile in **Settings → Users** and assign their room sensor right from **Climate** or **Devices**.",
+                            if avail.is_empty() {
+                                "none".to_string()
+                            } else {
+                                avail.join(", ")
+                            }
+                        ));
+                    }
+                }
+
+                json!({
+                    "thermostats": thermostats,
+                    "sensors": sensors,
+                    "focused_sensors": focused_sensors,
+                    "matched_member": matched_member_name,
+                    "unmatched_message": unmatched_message,
+                })
             }
             "set_thermostat" => {
                 let Some(rid) = self
@@ -4116,8 +4509,13 @@ fn build_agent_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "get_climate_status",
-            "description": "Inspect all thermostats: indoor temp, humidity, HVAC mode, heat/cool setpoints, and active holds.",
-            "parameters": { "type": "object", "properties": {} }
+            "description": "Inspect all thermostats AND room temperature/occupancy sensors. Pass optional 'query' (e.g. \"Freddy's room\", 'nursery', 'master') to deterministically resolve a specific family member's or room's temperature sensor.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional person or room name to focus on" }
+                }
+            }
         }),
         json!({
             "name": "set_thermostat",
@@ -4295,4 +4693,64 @@ fn build_agent_tool_definitions() -> Vec<Value> {
     ];
     defs.extend(crate::ai_tools_ext::extended_tool_definitions());
     defs
+}
+
+fn extract_added_member_name(text: &str) -> Option<String> {
+    let trimmed = text.trim().trim_end_matches(['.', '!', '?']);
+    let lower = trimmed.to_ascii_lowercase();
+    // Patterns: "add Freddy as a child", "add my son Freddy", "add my daughter Mia as a child"
+    let after_prefix = if let Some(idx) = lower.find("my son ") {
+        &trimmed[idx + 7..]
+    } else if let Some(idx) = lower.find("my daughter ") {
+        &trimmed[idx + 12..]
+    } else if let Some(idx) = lower.find("add ") {
+        &trimmed[idx + 4..]
+    } else {
+        let idx = lower.find("create ")?;
+        &trimmed[idx + 7..]
+    };
+    let cut = after_prefix
+        .to_ascii_lowercase()
+        .find(" as ")
+        .map_or(after_prefix, |i| &after_prefix[..i]);
+    let clean = cut
+        .trim()
+        .trim_matches(['"', '\'', '“', '”'])
+        .trim()
+        .to_string();
+    if clean.len() >= 2 && clean.len() <= 40 {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+fn extract_assign_device_intent(text: &str) -> Option<(String, String)> {
+    let trimmed = text.trim().trim_end_matches(['.', '!', '?']);
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("assign ") && !lower.contains(" assign ") {
+        return None;
+    }
+    let start = if lower.starts_with("assign ") {
+        7
+    } else {
+        lower.find(" assign ")? + 8
+    };
+    let rest = &trimmed[start..];
+    let rest_lower = rest.to_ascii_lowercase();
+    let to_idx = rest_lower.rfind(" to ")?;
+    let dev = rest[..to_idx]
+        .trim()
+        .trim_start_matches("the ")
+        .trim_matches(['"', '\'', '“', '”'])
+        .trim();
+    let member = rest[to_idx + 4..]
+        .trim()
+        .trim_matches(['"', '\'', '“', '”'])
+        .trim();
+    if dev.len() >= 2 && member.len() >= 2 {
+        Some((dev.to_string(), member.to_string()))
+    } else {
+        None
+    }
 }

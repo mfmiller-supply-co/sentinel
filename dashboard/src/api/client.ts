@@ -221,6 +221,33 @@ export interface UserAccountSummary {
     is_current_user: boolean;
 }
 
+export interface HouseholdMemberSummary {
+    id: string;
+    name: string;
+    username?: string | null;
+    member_kind: "account" | "child" | "family" | "pet" | "guest" | string;
+    has_account: boolean;
+    role_name?: string | null;
+    avatar_data_url?: string | null;
+    avatar_emoji?: string | null;
+    nicknames: string[];
+    room_hint?: string | null;
+    assigned_resource_ids: string[];
+}
+
+export interface SaveHouseholdMemberRequest {
+    name: string;
+    member_kind?: "child" | "family" | "pet" | "guest";
+    nicknames?: string[];
+    avatar_emoji?: string | null;
+    room_hint?: string | null;
+}
+
+export interface UpdateResourceAssignmentRequest {
+    assigned_user_ids: string[];
+    custom_aliases?: string[];
+}
+
 export interface RoleSummary {
     id: string;
     name: string;
@@ -1451,6 +1478,27 @@ export const api = {
     deleteUser: (id: string) =>
         apiFetch<{ deleted: boolean }>(`/api/v1/users/${encodeURIComponent(id)}`, {
             method: "DELETE",
+        }),
+
+    listHouseholdMembers: () => apiFetch<HouseholdMemberSummary[]>("/api/v1/household/members"),
+    createHouseholdMember: (payload: SaveHouseholdMemberRequest) =>
+        apiFetch<HouseholdMemberSummary>("/api/v1/household/members", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+    updateHouseholdMember: (id: string, payload: SaveHouseholdMemberRequest) =>
+        apiFetch<HouseholdMemberSummary>(`/api/v1/household/members/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
+        }),
+    deleteHouseholdMember: (id: string) =>
+        apiFetch<{ deleted: boolean }>(`/api/v1/household/members/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    updateResourceAssignment: (id: string, payload: UpdateResourceAssignmentRequest) =>
+        apiFetch<Resource>(`/api/v1/resources/${encodeURIComponent(id)}/assignment`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
         }),
 
     systemDiagnostics: () => apiFetch<SystemDiagnostics>("/api/v1/system/diagnostics"),

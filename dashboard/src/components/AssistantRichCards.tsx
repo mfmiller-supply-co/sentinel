@@ -1,12 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import QRCode from "qrcode";
 import {
     Activity,
     BookOpen,
     Brain,
     Camera,
+    Check,
+    Copy,
     ExternalLink,
+    Eye,
+    EyeOff,
     Flame,
     Lightbulb,
     Loader2,
@@ -16,6 +21,7 @@ import {
     Plug,
     Plus,
     Power,
+    QrCode,
     Snowflake,
     Sparkles,
     Sun,
@@ -325,6 +331,205 @@ interface ThermostatData {
     target_cool_f?: number | null;
     humidity?: number | null;
     hvac_mode?: string | null;
+}
+
+interface RoomSensorData {
+    id: string;
+    name: string;
+    current_temp_f?: number | null;
+    humidity?: number | null;
+    occupied?: boolean | null;
+    assigned_to?: string[];
+}
+
+function RoomSensorsStrip({
+    sensors,
+    matchedMember,
+}: {
+    sensors: RoomSensorData[];
+    matchedMember?: string | null;
+}) {
+    if (sensors.length === 0) return null;
+    return (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {sensors.map((s) => {
+                const temp = typeof s.current_temp_f === "number" ? s.current_temp_f.toFixed(1) : "—";
+                const owners = Array.isArray(s.assigned_to) ? s.assigned_to : [];
+                return (
+                    <Link
+                        key={s.id}
+                        to="/resources/$resourceId"
+                        params={{ resourceId: s.id }}
+                        className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-3 shadow-sm transition hover:border-[var(--accent)]/55"
+                    >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                <Thermometer className="h-4.5 w-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        {s.name}
+                                    </span>
+                                    {(matchedMember || owners.length > 0) && (
+                                        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                                            {matchedMember || owners.join(", ")}
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                    {s.occupied === true
+                                        ? "Occupied"
+                                        : s.occupied === false
+                                          ? "Clear"
+                                          : "Room Sensor"}
+                                    {typeof s.humidity === "number" ? ` · ${Math.round(s.humidity)}% RH` : ""}
+                                </div>
+                            </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[20px] font-bold tabular-nums text-[var(--text-primary)]">
+                            {temp}°
+                        </span>
+                    </Link>
+                );
+            })}
+        </div>
+    );
+}
+
+function GuestWifiQrCard({ data }: { data: Record<string, unknown> }) {
+    const ssid = typeof data.ssid === "string" ? data.ssid : "Not configured";
+    const password = typeof data.password === "string" ? data.password : "";
+    const qrPayload = typeof data.qr_payload === "string" ? data.qr_payload : "";
+    const enabled = data.enabled !== false;
+    const clients = typeof data.connected_clients === "number" ? data.connected_clients : 0;
+    const configured = data.configured === true && Boolean(qrPayload);
+
+    const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+    const [showPass, setShowPass] = useState(false);
+    const [copied, setCopied] = useState(false);
+
+    useEffect(() => {
+        if (!qrPayload) return;
+        let alive = true;
+        void QRCode.toDataURL(qrPayload, {
+            width: 220,
+            margin: 2,
+            color: { dark: "#111318", light: "#ffffff" },
+        })
+            .then((url) => {
+                if (alive) setQrDataUrl(url);
+            })
+            .catch(() => {});
+        return () => {
+            alive = false;
+        };
+    }, [qrPayload]);
+
+    if (!configured) return null;
+
+    const copyPassword = async () => {
+        if (!password) return;
+        try {
+            await navigator.clipboard.writeText(password);
+            setCopied(true);
+            toast.ok("Copied Guest Wi-Fi password");
+            window.setTimeout(() => setCopied(false), 1800);
+        } catch {
+            toast.err("Could not copy password");
+        }
+    };
+
+    return (
+        <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-4 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <QrCode className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Guest Wi-Fi QR Code</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                    <span
+                        className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                            enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-300"
+                        }`}
+                    >
+                        {enabled ? "Live" : "Paused"}
+                    </span>
+                    <Link
+                        to="/network"
+                        className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                    >
+                        Manage →
+                    </Link>
+                </div>
+            </div>
+
+            <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-center">
+                {qrDataUrl && (
+                    <div className="shrink-0 rounded-2xl bg-white p-2.5 shadow-sm">
+                        <img
+                            src={qrDataUrl}
+                            alt={`QR code for ${ssid} Wi-Fi`}
+                            className="h-36 w-36 rounded-lg sm:h-32 sm:w-32"
+                        />
+                    </div>
+                )}
+
+                <div className="w-full min-w-0 flex-1 space-y-2 text-center sm:text-left">
+                    <div>
+                        <div className="text-[10.5px] font-medium tracking-wide text-[var(--text-muted)] uppercase">
+                            Network (SSID)
+                        </div>
+                        <div className="truncate font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                            {ssid}
+                        </div>
+                    </div>
+
+                    {password && (
+                        <div>
+                            <div className="text-[10.5px] font-medium tracking-wide text-[var(--text-muted)] uppercase">
+                                Password
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-center gap-1.5 sm:justify-start">
+                                <span className="truncate rounded-lg bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-[13px] font-semibold text-[var(--text-primary)]">
+                                    {showPass ? password : "•".repeat(Math.min(12, password.length))}
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowPass((v) => !v)}
+                                    aria-label={showPass ? "Hide password" : "Show password"}
+                                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                >
+                                    {showPass ? (
+                                        <EyeOff className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <Eye className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => void copyPassword()}
+                                    aria-label="Copy password"
+                                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                                >
+                                    {copied ? (
+                                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                    ) : (
+                                        <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                        Point any phone camera at the QR code to join
+                        {clients > 0 ? ` · ${clients} guest${clients === 1 ? "" : "s"} online` : ""}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
 }
 
 function ClimateCard({ thermostats }: { thermostats: ThermostatData[] }) {
@@ -855,10 +1060,29 @@ export function AssistantRichCards({
         } else if (tr.tool === "control_lights" && r.ok) {
             cards.push(<LightActionCard key={`lights-${idx}`} data={r} />);
         } else if (tr.tool === "get_climate_status") {
+            const focused = Array.isArray(r.focused_sensors) ? (r.focused_sensors as RoomSensorData[]) : [];
+            const sensors = Array.isArray(r.sensors) ? (r.sensors as RoomSensorData[]) : [];
             const thermos = Array.isArray(r.thermostats) ? (r.thermostats as ThermostatData[]) : [];
-            if (thermos.length > 0) {
-                cards.push(<ClimateCard key={`climate-${idx}`} thermostats={thermos} />);
+            const matchedMember = typeof r.matched_member === "string" ? r.matched_member : null;
+            const unmatched = typeof r.unmatched_message === "string" && r.unmatched_message.length > 0;
+            if (focused.length > 0) {
+                cards.push(
+                    <RoomSensorsStrip
+                        key={`climate-focused-${idx}`}
+                        sensors={focused}
+                        matchedMember={matchedMember}
+                    />,
+                );
+            } else if (!unmatched) {
+                if (thermos.length > 0) {
+                    cards.push(<ClimateCard key={`climate-${idx}`} thermostats={thermos} />);
+                }
+                if (sensors.length > 0) {
+                    cards.push(<RoomSensorsStrip key={`climate-sensors-${idx}`} sensors={sensors} />);
+                }
             }
+        } else if (tr.tool === "get_guest_wifi") {
+            cards.push(<GuestWifiQrCard key={`guest-wifi-${idx}`} data={r} />);
         } else if (tr.tool === "get_energy_and_cost" && typeof r.live_watts === "number") {
             cards.push(<EnergyCard key={`energy-${idx}`} data={r} />);
         } else if (tr.tool === "search_rss_articles") {

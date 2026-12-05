@@ -53,7 +53,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "dry_run_automation"
         | "list_memory_modules"
         | "list_linked_devices"
-        | "get_recent_activity" => Some(ToolRiskClass::ReadOnly),
+        | "get_recent_activity"
+        | "list_household_members" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
         "control_lights"
@@ -68,7 +69,9 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "control_appliance"
         | "create_camera_bookmark"
         | "log_house_maintenance"
-        | "toggle_or_sync_memory_module" => Some(ToolRiskClass::SafeReversibleMutation),
+        | "toggle_or_sync_memory_module"
+        | "add_family_member"
+        | "assign_device_to_member" => Some(ToolRiskClass::SafeReversibleMutation),
 
         // ── High-Impact / Always-Confirmed Mutations ──
         "create_unified_scene"

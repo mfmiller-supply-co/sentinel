@@ -585,11 +585,15 @@ impl AppService {
         Ok(learned)
     }
 
-    /// Smart fuzzy room + bulb resolver that handles:
-    /// - Explicit room/bulb names ("bedroom lights", "living room", "office lamp")
-    /// - Explicit whole-house requests ("all lights", "every light")
-    /// - Ambiguous shorthand ("my lights", "the lights") using explicit `ai_memories` FIRST,
-    ///   then real behavioral command history (automatically avoiding untouched exterior/porch lights!).
+    /// Deterministic room, household-member, alias & bulb resolver:
+    /// 1. Direct UUIDs
+    /// 2. Explicit whole-house intent ("all lights", "every light")
+    /// 3. Named Sentinel household member ownership (`assigned_user_ids`) & nicknames ("Kelsie's light" -> `Kels' Lamp`)
+    /// 4. Explicit bulb/alias/room name match (individual bulb matches never broaden to the whole room!)
+    /// 5. HARD ZERO-GUESS GUARDRAIL: if the user named a specific person, room, or device that matched nothing,
+    ///    FAIL CLOSED with empty targets — NEVER fall through to the "my lights" habit!
+    /// 6. Personal shorthand ("my light" / "my lights" / "the lights") -> actor's assigned lights first,
+    ///    then explicit `ai_memories`, then learned behavioral habit (always skipping exterior/porch).
     pub async fn resolve_light_targets(
         &self,
         actor: &ActorContext,
@@ -645,7 +649,6 @@ impl AppService {
                 .into_iter()
                 .filter(|r| include_exterior || !is_exterior_light_name(&r.name))
                 .collect();
-            // Also include standalone LIFX bulbs not inside any Hue group
             let grouped_exts: HashSet<String> = light_groups
                 .iter()
                 .flat_map(|g| {
@@ -676,23 +679,112 @@ impl AppService {
             };
         }
 
-        // Extract meaningful room/device tokens (stripping generic words like "my", "the", "lights")
-        const STOP_WORDS: &[&str] = &[
-            "turn", "switch", "set", "dim", "brighten", "make", "toggle", "put", "shut", "kill",
-            "on", "off", "my", "the", "a", "an", "to", "at", "in", "of", "for", "please", "now",
-            "light", "lights", "lamp", "lamps", "bulb", "bulbs", "room", "warm", "cool", "white",
-            "cozy", "bright", "dark", "percent",
-        ];
-        let tokens: Vec<String> = raw_q
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| {
-                w.len() >= 2 && !STOP_WORDS.contains(w) && !w.chars().all(|c| c.is_ascii_digit())
-            })
-            .map(str::to_string)
-            .collect();
+        let tokens = extract_light_query_tokens(&raw_q);
+        let members = self.list_household_members_internal().await;
 
-        // 1. Try matching explicit room/bulb tokens
+        // 1. Named target given (e.g. "Kelsie's light", "Freddy's lamp", "bedroom", "Matt's lamp", "desk")
         if !tokens.is_empty() {
+            // 1a. Check ALL Sentinel Household Members (login accounts + child/family/pet profiles + nicknames!)
+            let member_candidates: Vec<(String, String, Vec<String>, Option<String>)> = members
+                .iter()
+                .map(|m| {
+                    let mut aliases: Vec<String> = Vec::new();
+                    if let Some(ref un) = m.username {
+                        let u = un.to_ascii_lowercase();
+                        if !u.is_empty() {
+                            aliases.push(u);
+                        }
+                    }
+                    for w in split_normalized_words(&m.name) {
+                        if !aliases.contains(&w) {
+                            aliases.push(w);
+                        }
+                    }
+                    for nick in &m.nicknames {
+                        for w in split_normalized_words(nick) {
+                            if !aliases.contains(&w) {
+                                aliases.push(w);
+                            }
+                        }
+                    }
+                    (m.id.clone(), m.name.clone(), aliases, m.room_hint.clone())
+                })
+                .collect();
+
+            let matched_members: Vec<&(String, String, Vec<String>, Option<String>)> =
+                member_candidates
+                    .iter()
+                    .filter(|(_, _, aliases, _)| {
+                        tokens
+                            .iter()
+                            .any(|tok| aliases.iter().any(|al| word_matches_token(al, tok)))
+                    })
+                    .collect();
+
+            if matched_members.len() == 1 {
+                let (member_id, member_label, member_aliases, room_hint) = matched_members[0];
+                let remaining_tokens: Vec<String> = tokens
+                    .iter()
+                    .filter(|tok| !member_aliases.iter().any(|al| word_matches_token(al, tok)))
+                    .cloned()
+                    .collect();
+
+                // First: lights explicitly assigned to this Sentinel household member (account or child!)
+                let assigned_lights: Vec<Resource> = lights
+                    .iter()
+                    .chain(light_groups.iter())
+                    .filter(|r| {
+                        resource_assigned_user_ids(r)
+                            .iter()
+                            .any(|uid| uid == member_id)
+                    })
+                    .cloned()
+                    .collect();
+
+                if !assigned_lights.is_empty() {
+                    let narrowed = if !remaining_tokens.is_empty() {
+                        let sub = match_lights_by_tokens(&remaining_tokens, &[], &assigned_lights);
+                        if !sub.is_empty() {
+                            sub
+                        } else {
+                            assigned_lights
+                        }
+                    } else {
+                        assigned_lights
+                    };
+                    return ResolvedLightSelection {
+                        targets: narrowed,
+                        reason: format!("Assigned to {member_label}"),
+                        used_learned_habit: false,
+                    };
+                }
+
+                // Second: if no explicit assignment yet, match individual bulbs/aliases bearing
+                // this member's name, nicknames, or unambiguous >=4-char prefix (e.g. Kels' <-> Kelsie)
+                let by_member_name = match_lights_by_tokens(member_aliases, &[], &lights);
+                if !by_member_name.is_empty() {
+                    return ResolvedLightSelection {
+                        targets: by_member_name,
+                        reason: format!("Matched {member_label}'s light"),
+                        used_learned_habit: false,
+                    };
+                }
+
+                // Third: if the member has a room_hint (e.g. Freddy -> "Nursery"), check lights in that room
+                if let Some(rh) = room_hint {
+                    let rh_tokens = split_normalized_words(rh);
+                    let by_room_hint = match_lights_by_tokens(&rh_tokens, &light_groups, &lights);
+                    if !by_room_hint.is_empty() {
+                        return ResolvedLightSelection {
+                            targets: by_room_hint,
+                            reason: format!("Matched {member_label}'s room ({rh})"),
+                            used_learned_habit: false,
+                        };
+                    }
+                }
+            }
+
+            // 1b. Direct bulb, custom alias, or room match (individual bulbs take priority over whole rooms!)
             let matched = match_lights_by_tokens(&tokens, &light_groups, &lights);
             if !matched.is_empty() {
                 return ResolvedLightSelection {
@@ -701,16 +793,63 @@ impl AppService {
                     used_learned_habit: false,
                 };
             }
+
+            // 1c. HARD DETERMINISTIC ZERO-GUESS GUARDRAIL:
+            // The user explicitly named a specific person, room, or device that didn't match anything.
+            // NEVER silently fall through to "my lights" / whole-room habit!
+            let available: Vec<String> = lights
+                .iter()
+                .map(|r| r.name.clone())
+                .chain(light_groups.iter().map(|r| format!("{} (room)", r.name)))
+                .take(12)
+                .collect();
+            let avail_note = if available.is_empty() {
+                "No lights are currently configured.".to_string()
+            } else {
+                format!(
+                    "Available lights: {}. You can also assign lights to family members on any device page or in Lights.",
+                    available.join(", ")
+                )
+            };
+            return ResolvedLightSelection {
+                targets: Vec::new(),
+                reason: format!(
+                    "No light matched '{}', so I didn't guess or change anything. {avail_note}",
+                    tokens.join(" ")
+                ),
+                used_learned_habit: false,
+            };
         }
 
-        // 2. Ambiguous shorthand ("turn off my lights" / "the lights") -> check learned/explicit memories!
+        // 2. Ambiguous personal shorthand ("turn off my lamp" / "my lights" / "the lights"):
+        // 2a. If the current actor has lights explicitly assigned to them, prefer deterministic ownership!
+        let actor_id_str = actor.actor_id.to_string();
+        let actor_assigned: Vec<Resource> = lights
+            .iter()
+            .chain(light_groups.iter())
+            .filter(|r| {
+                resource_assigned_user_ids(r)
+                    .iter()
+                    .any(|uid| uid == &actor_id_str)
+            })
+            .cloned()
+            .collect();
+        let wants_personal = raw_q.contains("my ") || raw_q.is_empty();
+        if wants_personal && !actor_assigned.is_empty() {
+            return ResolvedLightSelection {
+                targets: actor_assigned,
+                reason: format!("Assigned to {}", actor.label),
+                used_learned_habit: false,
+            };
+        }
+
+        // 2b. Check explicit saved memories ("when I say my lights I mean ...")
         let memories = self
             .store()
             .list_ai_memories(Some(actor.actor_id), 60)
             .await
             .unwrap_or_default();
 
-        // Check explicit aliases first (e.g. alias:my_lights or content mentioning "my lights")
         for mem in memories
             .iter()
             .filter(|m| m.source == "explicit" || m.category == "alias")
@@ -729,7 +868,7 @@ impl AppService {
             }
         }
 
-        // Check learned behavioral habit (or compute live from command_executions!)
+        // 2c. Learned behavioral habit from manual command history (ONLY for generic "my lights" / "the lights")
         let execs = self
             .store()
             .list_command_executions(300)
@@ -772,7 +911,6 @@ impl AppService {
                     }
                 }
             }
-            // If top target is a group, also include any standalone LIFX bulb sharing that room name
             let top_lower = top_res.name.to_ascii_lowercase();
             for l in &lights {
                 if l.id == top_res.id || covered_ext_ids.contains(&l.external_id) {
@@ -802,25 +940,94 @@ impl AppService {
             };
         }
 
-        // Final graceful fallback: interior lights currently ON (when turning off) or first interior room
-        let interior_rooms: Vec<Resource> = light_groups
-            .into_iter()
-            .filter(|r| !is_exterior_light_name(&r.name))
-            .collect();
-        let fallback = if !interior_rooms.is_empty() {
-            interior_rooms
-        } else {
-            lights
-                .into_iter()
-                .filter(|r| !is_exterior_light_name(&r.name))
-                .collect()
-        };
+        // If nothing is assigned, no alias is saved, and no history exists, fail cleanly instead of guessing!
         ResolvedLightSelection {
-            targets: fallback,
-            reason: "Interior lights (excluding exterior/porch)".into(),
+            targets: Vec::new(),
+            reason: "Please specify which light or room you want to control, or assign your personal lights to your profile.".into(),
             used_learned_habit: false,
         }
     }
+}
+
+pub fn resource_assigned_user_ids(res: &Resource) -> Vec<String> {
+    res.metadata
+        .get("assigned_user_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn resource_custom_aliases(res: &Resource) -> Vec<String> {
+    res.metadata
+        .get("custom_aliases")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Normalize possessives (`kelsie's` -> `kelsie`, `kels'` -> `kels`, `matt’s` -> `matt`)
+/// and split into lowercase alphanumeric words.
+pub fn split_normalized_words(raw: &str) -> Vec<String> {
+    let cleaned = raw
+        .to_ascii_lowercase()
+        .replace('’', "'")
+        .replace("'s", " ")
+        .replace('\'', " ");
+    cleaned
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn extract_light_query_tokens(raw_q: &str) -> Vec<String> {
+    const STOP_WORDS: &[&str] = &[
+        "turn", "switch", "set", "dim", "brighten", "make", "toggle", "put", "shut", "kill", "on",
+        "off", "my", "the", "a", "an", "to", "at", "in", "of", "for", "please", "now", "light",
+        "lights", "lamp", "lamps", "bulb", "bulbs", "room", "warm", "cool", "white", "cozy",
+        "bright", "dark", "percent", "please", "can", "you", "could", "would", "just",
+    ];
+    split_normalized_words(raw_q)
+        .into_iter()
+        .filter(|w| !STOP_WORDS.contains(&w.as_str()) && !w.chars().all(|c| c.is_ascii_digit()))
+        .collect()
+}
+
+/// Deterministic word matching that handles exact matches, substrings of >=3 chars,
+/// and unambiguous nickname/stem prefixes of >=4 chars (e.g. `kels` <-> `kelsie`, `matt` <-> `matthew`).
+pub fn word_matches_token(candidate_word: &str, query_token: &str) -> bool {
+    if candidate_word == query_token {
+        return true;
+    }
+    if query_token.len() >= 3 && candidate_word.contains(query_token) {
+        return true;
+    }
+    if candidate_word.len() >= 4 && query_token.starts_with(candidate_word) {
+        return true;
+    }
+    if query_token.len() >= 4 && candidate_word.starts_with(query_token) {
+        return true;
+    }
+    false
+}
+
+fn text_matches_tokens(text: &str, tokens: &[String]) -> bool {
+    let words = split_normalized_words(text);
+    tokens
+        .iter()
+        .any(|tok| words.iter().any(|w| word_matches_token(w, tok)))
 }
 
 fn match_lights_by_tokens(
@@ -828,13 +1035,15 @@ fn match_lights_by_tokens(
     light_groups: &[Resource],
     lights: &[Resource],
 ) -> Vec<Resource> {
-    let mut matched: Vec<Resource> = Vec::new();
+    let mut matched_groups: Vec<Resource> = Vec::new();
     let mut covered_ext_ids: HashSet<String> = HashSet::new();
 
     for g in light_groups {
-        let name_l = g.name.to_ascii_lowercase();
-        if tokens.iter().any(|t| name_l.contains(t.as_str())) {
-            matched.push(g.clone());
+        let alias_hit = resource_custom_aliases(g)
+            .iter()
+            .any(|a| text_matches_tokens(a, tokens));
+        if text_matches_tokens(&g.name, tokens) || alias_hit {
+            matched_groups.push(g.clone());
             if let Some(arr) = g
                 .metadata
                 .get("member_light_external_ids")
@@ -849,28 +1058,44 @@ fn match_lights_by_tokens(
         }
     }
 
-    // Match individual bulbs (including LIFX bulbs in the same named room!) not already covered by a matched Hue group
+    // Match individual bulbs by name, custom aliases, or room metadata.
+    // Note: if a specific individual bulb matched by its OWN name/alias (e.g. "Kels' Lamp"),
+    // and NO group matched, we ONLY return the individual bulb — never the whole room!
+    let mut matched_direct_bulbs: Vec<Resource> = Vec::new();
+    let mut matched_room_bulbs: Vec<Resource> = Vec::new();
+
     for l in lights {
+        let name_hit = text_matches_tokens(&l.name, tokens);
+        let alias_hit = resource_custom_aliases(l)
+            .iter()
+            .any(|a| text_matches_tokens(a, tokens));
+        if name_hit || alias_hit {
+            if !covered_ext_ids.contains(&l.external_id) || matched_groups.is_empty() {
+                matched_direct_bulbs.push(l.clone());
+            }
+            continue;
+        }
         if covered_ext_ids.contains(&l.external_id) {
             continue;
         }
-        let name_l = l.name.to_ascii_lowercase();
         let room_meta = l
             .metadata
             .get("room")
             .or_else(|| l.metadata.get("group_label"))
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if tokens
-            .iter()
-            .any(|t| name_l.contains(t.as_str()) || room_meta.contains(t.as_str()))
-        {
-            matched.push(l.clone());
+            .unwrap_or("");
+        if !room_meta.is_empty() && text_matches_tokens(room_meta, tokens) {
+            matched_room_bulbs.push(l.clone());
         }
     }
 
-    matched
+    let mut out = matched_groups;
+    for l in matched_direct_bulbs.into_iter().chain(matched_room_bulbs) {
+        if !out.iter().any(|existing| existing.id == l.id) {
+            out.push(l);
+        }
+    }
+    out
 }
 
 fn match_lights_mentioned_in_text(
@@ -1005,5 +1230,70 @@ mod tests {
         let matched = match_lights_by_tokens(&["bedroom".to_string()], &groups, &lights);
         let names: Vec<&str> = matched.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["Bedroom", "Nightstand Strip"]);
+    }
+
+    #[test]
+    fn kelsie_query_matches_kels_lamp_without_touching_master_room() {
+        let mut group_meta = BTreeMap::new();
+        group_meta.insert(
+            "member_light_external_ids".into(),
+            json!(["hue-kels", "hue-matt"]),
+        );
+        let groups = vec![mock_res(
+            ResourceKind::LightGroup,
+            "Master",
+            "hue-master",
+            group_meta,
+        )];
+        let lights = vec![
+            mock_res(
+                ResourceKind::Light,
+                "Kels' Lamp",
+                "hue-kels",
+                BTreeMap::new(),
+            ),
+            mock_res(
+                ResourceKind::Light,
+                "Matt's lamp",
+                "hue-matt",
+                BTreeMap::new(),
+            ),
+        ];
+
+        let tokens = extract_light_query_tokens("Turn off Kelsie's light");
+        assert_eq!(tokens, vec!["kelsie"]);
+        let matched = match_lights_by_tokens(&tokens, &groups, &lights);
+        let names: Vec<&str> = matched.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["Kels' Lamp"]);
+    }
+
+    #[test]
+    fn custom_alias_matches_individual_bulb_and_unknown_name_returns_empty() {
+        let mut meta = BTreeMap::new();
+        meta.insert("custom_aliases".into(), json!(["Freddy's Nightlight"]));
+        let groups = vec![mock_res(
+            ResourceKind::LightGroup,
+            "Master",
+            "hue-master",
+            BTreeMap::new(),
+        )];
+        let lights = vec![
+            mock_res(ResourceKind::Light, "Nursery Bulb", "lifx-1", meta),
+            mock_res(
+                ResourceKind::Light,
+                "Matt's lamp",
+                "hue-matt",
+                BTreeMap::new(),
+            ),
+        ];
+
+        let hit_tokens = extract_light_query_tokens("turn off Freddy's light");
+        let hit = match_lights_by_tokens(&hit_tokens, &groups, &lights);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].name, "Nursery Bulb");
+
+        let miss_tokens = extract_light_query_tokens("turn off Grandpa's light");
+        let miss = match_lights_by_tokens(&miss_tokens, &groups, &lights);
+        assert!(miss.is_empty());
     }
 }

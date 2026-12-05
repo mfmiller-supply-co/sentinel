@@ -20,10 +20,16 @@ import {
     QrCode,
     Sparkles,
     Sun,
+    UserCheck,
     WifiOff,
 } from "lucide-react";
-import { api, sentinelQueries, type Resource } from "../api/client";
+import { api, sentinelQueries, type HouseholdMemberSummary, type Resource } from "../api/client";
 import { AdaptiveAndScenesPanel, UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
+import {
+    AssignedMembersPills,
+    DeviceAssignmentModal,
+    readAssignedUserIds,
+} from "../components/DeviceAssignmentEditor";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import {
     COLOR_SWATCHES,
@@ -83,13 +89,17 @@ const LIGHT_DROP_ANIMATION = {
 
 function LampTile({
     light,
+    members = [],
     onCommand,
     onConfigure,
+    onAssign,
     nested = false,
 }: {
     light: Resource;
+    members?: HouseholdMemberSummary[];
     onCommand: (cmd: string, input: Record<string, unknown>) => void;
     onConfigure?: () => void;
+    onAssign?: () => void;
     nested?: boolean;
 }) {
     const st = asState(light);
@@ -171,10 +181,28 @@ function LampTile({
                                 ? "Switched off or unreachable"
                                 : `${light.model ?? "Smart Light"}${colorTempK !== null && effectiveOn ? ` · ${Math.round(colorTempK)}K` : ""}`}
                         </div>
+                        <div className="mt-1">
+                            <AssignedMembersPills resource={light} members={members} />
+                        </div>
                     </div>
                 </Link>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                    {onAssign && (
+                        <button
+                            type="button"
+                            onClick={onAssign}
+                            title="Assign light to a family member"
+                            aria-label={`Assign ${light.name} to a family member`}
+                            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition ${
+                                readAssignedUserIds(light).length > 0
+                                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <UserCheck className="h-3.5 w-3.5" />
+                        </button>
+                    )}
                     {onConfigure && (
                         <button
                             type="button"
@@ -285,15 +313,19 @@ function RoomContainerCard({
     index,
     reorderMode,
     memberLights,
+    householdMembers,
     onCommand,
     onConfigureLight,
+    onAssignLight,
 }: {
     room: Resource;
     index: number;
     reorderMode: boolean;
     memberLights: Resource[];
+    householdMembers: HouseholdMemberSummary[];
     onCommand: (resourceId: string, cmd: string, input: Record<string, unknown>) => void;
     onConfigureLight: (light: Resource) => void;
+    onAssignLight: (light: Resource) => void;
 }) {
     const { ref, handleRef, isDragging } = useSortable({
         id: room.id,
@@ -590,7 +622,9 @@ function RoomContainerCard({
                                         <LampTile
                                             key={light.id}
                                             light={light}
+                                            members={householdMembers}
                                             nested
+                                            onAssign={() => onAssignLight(light)}
                                             onConfigure={
                                                 isLifxLight(light) ? () => onConfigureLight(light) : undefined
                                             }
@@ -611,6 +645,12 @@ export function LightsPage() {
     const qc = useQueryClient();
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
+    const { data: householdMembers = [] } = useQuery({
+        queryKey: ["household-members"],
+        queryFn: api.listHouseholdMembers,
+        staleTime: 30_000,
+    });
+    const [assigningLight, setAssigningLight] = useState<Resource | null>(null);
     const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "adaptive" | "schedules">("rooms");
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
@@ -914,8 +954,10 @@ export function LightsPage() {
                                     index={index}
                                     reorderMode={reorderMode}
                                     memberLights={membersByRoomId.get(room.id) ?? []}
+                                    householdMembers={householdMembers}
                                     onCommand={dispatch}
                                     onConfigureLight={openEditLifx}
+                                    onAssignLight={setAssigningLight}
                                 />
                             ))}
                         </div>
@@ -946,6 +988,8 @@ export function LightsPage() {
                                     <LampTile
                                         key={light.id}
                                         light={light}
+                                        members={householdMembers}
+                                        onAssign={() => setAssigningLight(light)}
                                         onConfigure={
                                             isLifxLight(light) ? () => openEditLifx(light) : undefined
                                         }
@@ -968,6 +1012,8 @@ export function LightsPage() {
                             <LampTile
                                 key={light.id}
                                 light={light}
+                                members={householdMembers}
+                                onAssign={() => setAssigningLight(light)}
                                 onConfigure={isLifxLight(light) ? () => openEditLifx(light) : undefined}
                                 onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                             />
@@ -980,6 +1026,8 @@ export function LightsPage() {
                         <LampTile
                             key={light.id}
                             light={light}
+                            members={householdMembers}
+                            onAssign={() => setAssigningLight(light)}
                             onConfigure={isLifxLight(light) ? () => openEditLifx(light) : undefined}
                             onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                         />
@@ -1000,6 +1048,8 @@ export function LightsPage() {
                     initialTab={lifxModalTab}
                 />
             )}
+
+            <DeviceAssignmentModal resource={assigningLight} onClose={() => setAssigningLight(null)} />
         </div>
     );
 }

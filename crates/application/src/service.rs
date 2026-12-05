@@ -120,6 +120,67 @@ pub struct UserAccountSummary {
     pub is_current_user: bool,
 }
 
+pub const HOUSEHOLD_MEMBER_PROFILES_PREF_KEY: &str = "household_member_profiles";
+pub const HOUSEHOLD_ACCOUNT_NICKNAMES_PREF_KEY: &str = "household_account_nicknames";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredHouseholdProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_member_kind_child")]
+    pub member_kind: String,
+    #[serde(default)]
+    pub nicknames: Vec<String>,
+    #[serde(default)]
+    pub avatar_emoji: Option<String>,
+    #[serde(default)]
+    pub room_hint: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+fn default_member_kind_child() -> String {
+    "child".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct HouseholdMemberSummary {
+    pub id: String,
+    pub name: String,
+    pub username: Option<String>,
+    /// `"account"` | `"child"` | `"family"` | `"pet"` | `"guest"`
+    pub member_kind: String,
+    pub has_account: bool,
+    pub role_name: Option<String>,
+    pub avatar_data_url: Option<String>,
+    pub avatar_emoji: Option<String>,
+    #[serde(default)]
+    pub nicknames: Vec<String>,
+    pub room_hint: Option<String>,
+    #[serde(default)]
+    pub assigned_resource_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SaveHouseholdMemberRequest {
+    pub name: String,
+    #[serde(default = "default_member_kind_child")]
+    pub member_kind: String,
+    #[serde(default)]
+    pub nicknames: Vec<String>,
+    #[serde(default)]
+    pub avatar_emoji: Option<String>,
+    #[serde(default)]
+    pub room_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateResourceAssignmentRequest {
+    #[serde(default)]
+    pub assigned_user_ids: Vec<String>,
+    #[serde(default)]
+    pub custom_aliases: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateUserProfileRequest {
     pub username: Option<String>,
@@ -4397,6 +4458,376 @@ impl AppService {
         Ok(updated)
     }
 
+    pub async fn update_resource_assignment(
+        &self,
+        actor: &ActorContext,
+        id: ResourceId,
+        req: UpdateResourceAssignmentRequest,
+    ) -> DomainResult<Resource> {
+        if !actor.has_scope(PermissionScope::Control) && !actor.has_scope(PermissionScope::Admin) {
+            return Err(DomainError::Forbidden(
+                "Control or Admin scope required to assign household devices".into(),
+            ));
+        }
+
+        // Validate IDs against BOTH real Sentinel user accounts AND non-account family/child profiles!
+        let members = self.list_household_members_internal().await;
+        let valid_ids: std::collections::HashSet<String> =
+            members.into_iter().map(|m| m.id).collect();
+
+        let mut clean_user_ids: Vec<String> = Vec::new();
+        for raw_uid in req.assigned_user_ids {
+            let trimmed = raw_uid.trim().to_string();
+            if valid_ids.contains(&trimmed) && !clean_user_ids.contains(&trimmed) {
+                clean_user_ids.push(trimmed);
+            }
+        }
+
+        let mut clean_aliases: Vec<String> = Vec::new();
+        let mut seen_lower: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for raw_alias in req.custom_aliases {
+            let trimmed: String = raw_alias.trim().chars().take(48).collect();
+            let lower = trimmed.to_ascii_lowercase();
+            if trimmed.len() >= 2 && seen_lower.insert(lower) && clean_aliases.len() < 12 {
+                clean_aliases.push(trimmed);
+            }
+        }
+
+        let updated = self
+            .store
+            .update_resource_assignment(id, clean_user_ids.clone(), clean_aliases.clone())
+            .await
+            .map_err(map_storage)?;
+
+        let corr = CorrelationId::new();
+        self.record_audit(
+            actor,
+            "resource.assignment_update",
+            "resource",
+            Some(id.to_string()),
+            "succeeded",
+            corr,
+            json!({
+                "name": updated.name,
+                "assigned_user_ids": clean_user_ids,
+                "custom_aliases": clean_aliases,
+            }),
+        )
+        .await;
+        Ok(updated)
+    }
+
+    async fn load_stored_household_profiles(&self) -> Vec<StoredHouseholdProfile> {
+        self.store
+            .get_preference(HOUSEHOLD_MEMBER_PROFILES_PREF_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<Vec<StoredHouseholdProfile>>(v).ok())
+            .unwrap_or_default()
+    }
+
+    async fn load_account_nicknames_map(&self) -> HashMap<String, Vec<String>> {
+        self.store
+            .get_preference(HOUSEHOLD_ACCOUNT_NICKNAMES_PREF_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<HashMap<String, Vec<String>>>(v).ok())
+            .unwrap_or_default()
+    }
+
+    /// Unified list of ALL household members (Sentinel login accounts + non-account children, family & pets)
+    /// along with their nicknames and currently assigned device IDs.
+    pub async fn list_household_members_internal(&self) -> Vec<HouseholdMemberSummary> {
+        let users = self.store.list_admin_users().await.unwrap_or_default();
+        let roles: HashMap<String, RoleDefinition> = self
+            .store
+            .list_roles()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        let profiles = self.load_stored_household_profiles().await;
+        let acct_nicks = self.load_account_nicknames_map().await;
+        let resources = self.store.list_resources().await.unwrap_or_default();
+
+        let mut assigned_by_member: HashMap<String, Vec<String>> = HashMap::new();
+        for res in &resources {
+            for uid in crate::ai_memory::resource_assigned_user_ids(res) {
+                assigned_by_member
+                    .entry(uid)
+                    .or_default()
+                    .push(res.id.to_string());
+            }
+        }
+
+        let mut out: Vec<HouseholdMemberSummary> = Vec::new();
+        for u in users {
+            let uid = u.id.to_string();
+            let role_name = roles
+                .get(&u.role_id)
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| u.role_id.clone());
+            let name = u
+                .display_name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| u.username.clone());
+            out.push(HouseholdMemberSummary {
+                assigned_resource_ids: assigned_by_member.remove(&uid).unwrap_or_default(),
+                nicknames: acct_nicks.get(&uid).cloned().unwrap_or_default(),
+                id: uid,
+                name,
+                username: Some(u.username),
+                member_kind: "account".to_string(),
+                has_account: true,
+                role_name: Some(role_name),
+                avatar_data_url: u.avatar_data_url,
+                avatar_emoji: None,
+                room_hint: None,
+            });
+        }
+
+        for p in profiles {
+            out.push(HouseholdMemberSummary {
+                assigned_resource_ids: assigned_by_member.remove(&p.id).unwrap_or_default(),
+                id: p.id,
+                name: p.name,
+                username: None,
+                member_kind: p.member_kind,
+                has_account: false,
+                role_name: None,
+                avatar_data_url: None,
+                avatar_emoji: p.avatar_emoji,
+                nicknames: p.nicknames,
+                room_hint: p.room_hint,
+            });
+        }
+
+        out
+    }
+
+    pub async fn list_household_members(
+        &self,
+        actor: &ActorContext,
+    ) -> DomainResult<Vec<HouseholdMemberSummary>> {
+        require_scope(actor, PermissionScope::Observe)?;
+        Ok(self.list_household_members_internal().await)
+    }
+
+    pub async fn create_household_member(
+        &self,
+        actor: &ActorContext,
+        req: SaveHouseholdMemberRequest,
+    ) -> DomainResult<HouseholdMemberSummary> {
+        if !actor.has_scope(PermissionScope::Control) && !actor.has_scope(PermissionScope::Admin) {
+            return Err(DomainError::Forbidden(
+                "Control or Admin scope required to add household members".into(),
+            ));
+        }
+        let name: String = req.name.trim().chars().take(48).collect();
+        if name.len() < 2 {
+            return Err(DomainError::Validation(
+                "Member name must be at least 2 characters".into(),
+            ));
+        }
+        let kind = match req.member_kind.trim().to_ascii_lowercase().as_str() {
+            "child" | "kid" | "son" | "daughter" | "baby" => "child".to_string(),
+            "pet" | "dog" | "cat" => "pet".to_string(),
+            "guest" => "guest".to_string(),
+            _ => "family".to_string(),
+        };
+        let nicknames = sanitize_member_nicknames(req.nicknames);
+        let avatar_emoji = req
+            .avatar_emoji
+            .map(|s| s.trim().chars().take(8).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                Some(match kind.as_str() {
+                    "child" => "🧸".to_string(),
+                    "pet" => "🐾".to_string(),
+                    "guest" => "🏡".to_string(),
+                    _ => "🙂".to_string(),
+                })
+            });
+        let room_hint = req
+            .room_hint
+            .map(|s| s.trim().chars().take(48).collect::<String>())
+            .filter(|s| !s.is_empty());
+
+        let mut profiles = self.load_stored_household_profiles().await;
+        if profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+            return Err(DomainError::Conflict(format!(
+                "A household profile named '{name}' already exists"
+            )));
+        }
+        let profile = StoredHouseholdProfile {
+            id: format!("member:{}", uuid::Uuid::new_v4()),
+            name: name.clone(),
+            member_kind: kind.clone(),
+            nicknames: nicknames.clone(),
+            avatar_emoji: avatar_emoji.clone(),
+            room_hint: room_hint.clone(),
+            created_at: Utc::now(),
+        };
+        profiles.push(profile.clone());
+        let val = serde_json::to_value(&profiles)
+            .map_err(|e| DomainError::Internal(format!("serialize profiles: {e}")))?;
+        self.store
+            .set_preference(HOUSEHOLD_MEMBER_PROFILES_PREF_KEY.to_string(), val)
+            .await
+            .map_err(map_storage)?;
+
+        self.record_audit(
+            actor,
+            "household.member_created",
+            "household_member",
+            Some(profile.id.clone()),
+            "succeeded",
+            CorrelationId::new(),
+            json!({ "name": name, "member_kind": kind }),
+        )
+        .await;
+
+        Ok(HouseholdMemberSummary {
+            id: profile.id,
+            name: profile.name,
+            username: None,
+            member_kind: profile.member_kind,
+            has_account: false,
+            role_name: None,
+            avatar_data_url: None,
+            avatar_emoji: profile.avatar_emoji,
+            nicknames: profile.nicknames,
+            room_hint: profile.room_hint,
+            assigned_resource_ids: Vec::new(),
+        })
+    }
+
+    pub async fn update_household_member(
+        &self,
+        actor: &ActorContext,
+        id: &str,
+        req: SaveHouseholdMemberRequest,
+    ) -> DomainResult<HouseholdMemberSummary> {
+        if !actor.has_scope(PermissionScope::Control) && !actor.has_scope(PermissionScope::Admin) {
+            return Err(DomainError::Forbidden(
+                "Control or Admin scope required to update household members".into(),
+            ));
+        }
+        let nicknames = sanitize_member_nicknames(req.nicknames);
+        if id.starts_with("member:") {
+            let mut profiles = self.load_stored_household_profiles().await;
+            let Some(pos) = profiles.iter().position(|p| p.id == id) else {
+                return Err(DomainError::NotFound("household member not found".into()));
+            };
+            let clean_name: String = req.name.trim().chars().take(48).collect();
+            if clean_name.len() >= 2 {
+                profiles[pos].name = clean_name;
+            }
+            let kind = match req.member_kind.trim().to_ascii_lowercase().as_str() {
+                "child" | "kid" | "son" | "daughter" | "baby" => "child".to_string(),
+                "pet" | "dog" | "cat" => "pet".to_string(),
+                "guest" => "guest".to_string(),
+                _ => "family".to_string(),
+            };
+            profiles[pos].member_kind = kind;
+            profiles[pos].nicknames = nicknames;
+            if let Some(em) = req.avatar_emoji {
+                let t: String = em.trim().chars().take(8).collect();
+                profiles[pos].avatar_emoji = if t.is_empty() { None } else { Some(t) };
+            }
+            if let Some(rh) = req.room_hint {
+                let t: String = rh.trim().chars().take(48).collect();
+                profiles[pos].room_hint = if t.is_empty() { None } else { Some(t) };
+            }
+            let val = serde_json::to_value(&profiles)
+                .map_err(|e| DomainError::Internal(format!("serialize profiles: {e}")))?;
+            self.store
+                .set_preference(HOUSEHOLD_MEMBER_PROFILES_PREF_KEY.to_string(), val)
+                .await
+                .map_err(map_storage)?;
+        } else {
+            // Account member: persist nicknames map cleanly
+            let mut map = self.load_account_nicknames_map().await;
+            if nicknames.is_empty() {
+                map.remove(id);
+            } else {
+                map.insert(id.to_string(), nicknames);
+            }
+            let val = serde_json::to_value(&map)
+                .map_err(|e| DomainError::Internal(format!("serialize nicknames: {e}")))?;
+            self.store
+                .set_preference(HOUSEHOLD_ACCOUNT_NICKNAMES_PREF_KEY.to_string(), val)
+                .await
+                .map_err(map_storage)?;
+        }
+
+        self.list_household_members_internal()
+            .await
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| DomainError::NotFound("household member not found".into()))
+    }
+
+    pub async fn delete_household_member(
+        &self,
+        actor: &ActorContext,
+        id: &str,
+    ) -> DomainResult<bool> {
+        if !actor.has_scope(PermissionScope::Control) && !actor.has_scope(PermissionScope::Admin) {
+            return Err(DomainError::Forbidden(
+                "Control or Admin scope required to remove household profiles".into(),
+            ));
+        }
+        if !id.starts_with("member:") {
+            return Err(DomainError::Validation(
+                "Login accounts must be removed via the user account delete action".into(),
+            ));
+        }
+        let mut profiles = self.load_stored_household_profiles().await;
+        let before = profiles.len();
+        profiles.retain(|p| p.id != id);
+        if profiles.len() == before {
+            return Ok(false);
+        }
+        let val = serde_json::to_value(&profiles)
+            .map_err(|e| DomainError::Internal(format!("serialize profiles: {e}")))?;
+        self.store
+            .set_preference(HOUSEHOLD_MEMBER_PROFILES_PREF_KEY.to_string(), val)
+            .await
+            .map_err(map_storage)?;
+
+        // Scrub deleted member ID from any assigned resources
+        let resources = self.store.list_resources().await.unwrap_or_default();
+        for res in resources {
+            let mut uids = crate::ai_memory::resource_assigned_user_ids(&res);
+            let old_len = uids.len();
+            uids.retain(|u| u != id);
+            if uids.len() != old_len {
+                let aliases = crate::ai_memory::resource_custom_aliases(&res);
+                let _ = self
+                    .store
+                    .update_resource_assignment(res.id, uids, aliases)
+                    .await;
+            }
+        }
+
+        self.record_audit(
+            actor,
+            "household.member_deleted",
+            "household_member",
+            Some(id.to_string()),
+            "succeeded",
+            CorrelationId::new(),
+            json!({}),
+        )
+        .await;
+        Ok(true)
+    }
+
     pub async fn security_posture(&self, actor: &ActorContext) -> DomainResult<SecurityPosture> {
         require_scope(actor, PermissionScope::Observe)?;
         let resources = self.store.list_resources().await.map_err(map_storage)?;
@@ -5303,4 +5734,17 @@ fn verify_password(password: &str, hash: &str) -> DomainResult<()> {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .map_err(|_| DomainError::Unauthorized("invalid credentials".into()))
+}
+
+fn sanitize_member_nicknames(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in raw {
+        let trimmed: String = item.trim().chars().take(48).collect();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.len() >= 2 && seen.insert(lower) && out.len() < 12 {
+            out.push(trimmed);
+        }
+    }
+    out
 }

@@ -41,12 +41,14 @@ use crate::camera_hub::CameraStreamHub;
 
 use sentinel_application::{
     AppService, AuthSessionInfo, CameraTimelineEvent, CreatedToken, DatabaseHealthSummary,
-    FinishPasskeyLoginRequest, FinishPasskeyRegisterRequest, NasBackupConfigView,
-    NasBackupRunResult, NasBackupTestResult, PasskeyChallengeResponse, PasskeySummary,
-    PushDispatchReport, PushSubscriptionSummary, RoleSummary, SaveNasBackupRequest,
-    SaveRoleRequest, SecurityPosture, SendDeviceCommandRequest, SendDeviceCommandResponse,
-    StartPasskeyLoginRequest, SubscribePushRequest, SystemDiagnostics, UpdateLinkedDeviceRequest,
-    UpdateUserProfileRequest, UserAccountSummary, VapidPublicKeyResponse, hash_session_token,
+    FinishPasskeyLoginRequest, FinishPasskeyRegisterRequest, HouseholdMemberSummary,
+    NasBackupConfigView, NasBackupRunResult, NasBackupTestResult, PasskeyChallengeResponse,
+    PasskeySummary, PushDispatchReport, PushSubscriptionSummary, RoleSummary,
+    SaveHouseholdMemberRequest, SaveNasBackupRequest, SaveRoleRequest, SecurityPosture,
+    SendDeviceCommandRequest, SendDeviceCommandResponse, StartPasskeyLoginRequest,
+    SubscribePushRequest, SystemDiagnostics, UpdateLinkedDeviceRequest,
+    UpdateResourceAssignmentRequest, UpdateUserProfileRequest, UserAccountSummary,
+    VapidPublicKeyResponse, hash_session_token,
 };
 use sentinel_core::{
     AccessTokenSummary, ActorContext, ActorId, AppleHomeMode, AutomationAction,
@@ -734,6 +736,11 @@ pub struct SetPreferenceRequest {
         get_system_diagnostics,
         get_security_posture,
         update_resource_trust_state,
+        update_resource_assignment,
+        list_household_members,
+        create_household_member,
+        update_household_member,
+        delete_household_member,
         get_runtime_introspection,
         list_live_state,
         restart_integration_runtime,
@@ -750,6 +757,9 @@ pub struct SetPreferenceRequest {
         CreateUserRequest,
         UpdateUserRoleRequest,
         UpdateUserProfileRequest,
+        UpdateResourceAssignmentRequest,
+        HouseholdMemberSummary,
+        SaveHouseholdMemberRequest,
         ImpersonateRoleRequest,
         UpdateUserPasswordRequest,
         UserAccountSummary,
@@ -901,6 +911,10 @@ pub fn build_router_with_guest_info(
             get(get_resource_event_thumbnail),
         )
         .route("/resources/{id}/trust", post(update_resource_trust_state))
+        .route(
+            "/resources/{id}/assignment",
+            put(update_resource_assignment),
+        )
         .route("/security/posture", get(get_security_posture))
         .route("/spaces", get(list_spaces).post(create_space))
         .route(
@@ -965,6 +979,14 @@ pub fn build_router_with_guest_info(
         .route("/users/{id}/role", put(update_user_role))
         .route("/users/{id}/profile", put(update_user_profile))
         .route("/users/{id}/revoke-sessions", post(revoke_user_sessions))
+        .route(
+            "/household/members",
+            get(list_household_members).post(create_household_member),
+        )
+        .route(
+            "/household/members/{id}",
+            put(update_household_member).delete(delete_household_member),
+        )
         .route("/roles", get(list_roles).post(create_role))
         .route("/roles/{id}", put(update_role).delete(delete_role))
         .route("/system/diagnostics", get(get_system_diagnostics))
@@ -3211,6 +3233,87 @@ async fn update_resource_trust_state(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(updated))
+}
+
+#[utoipa::path(put, path = "/api/v1/resources/{id}/assignment", params(("id" = ResourceId, Path)), request_body = UpdateResourceAssignmentRequest, responses((status = 200, body = Resource)))]
+async fn update_resource_assignment(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<ResourceId>,
+    Json(req): Json<UpdateResourceAssignmentRequest>,
+) -> Result<Json<Resource>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .update_resource_assignment(&actor, id, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(get, path = "/api/v1/household/members", responses((status = 200, body = [HouseholdMemberSummary])))]
+async fn list_household_members(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<HouseholdMemberSummary>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let members = state
+        .app
+        .list_household_members(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(members))
+}
+
+#[utoipa::path(post, path = "/api/v1/household/members", request_body = SaveHouseholdMemberRequest, responses((status = 200, body = HouseholdMemberSummary)))]
+async fn create_household_member(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<SaveHouseholdMemberRequest>,
+) -> Result<Json<HouseholdMemberSummary>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let created = state
+        .app
+        .create_household_member(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(created))
+}
+
+#[utoipa::path(put, path = "/api/v1/household/members/{id}", params(("id" = String, Path)), request_body = SaveHouseholdMemberRequest, responses((status = 200, body = HouseholdMemberSummary)))]
+async fn update_household_member(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(req): Json<SaveHouseholdMemberRequest>,
+) -> Result<Json<HouseholdMemberSummary>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .update_household_member(&actor, &id, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(delete, path = "/api/v1/household/members/{id}", params(("id" = String, Path)), responses((status = 200, body = Value)))]
+async fn delete_household_member(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let deleted = state
+        .app
+        .delete_household_member(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 #[utoipa::path(get, path = "/api/v1/security/posture", responses((status = 200, body = SecurityPosture)))]

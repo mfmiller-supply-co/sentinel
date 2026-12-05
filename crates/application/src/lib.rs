@@ -68,7 +68,8 @@ pub use sentinel_integrations::{
     CameraTimelineEvent, DiscoveredLifxBulb, ParsedMatterQr, parse_matter_qr_payload,
 };
 pub use service::{
-    AppService, AuthSessionInfo, CreatedToken, DatabaseHealthSummary, EventBus, RoleSummary,
-    SaveRoleRequest, SecurityPosture, SystemDiagnostics, UpdateUserProfileRequest,
+    AppService, AuthSessionInfo, CreatedToken, DatabaseHealthSummary, EventBus,
+    HouseholdMemberSummary, RoleSummary, SaveHouseholdMemberRequest, SaveRoleRequest,
+    SecurityPosture, SystemDiagnostics, UpdateResourceAssignmentRequest, UpdateUserProfileRequest,
     UserAccountSummary,
 };
