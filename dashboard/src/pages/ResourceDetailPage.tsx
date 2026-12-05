@@ -47,6 +47,7 @@ import {
     hasCap,
     isLightReachable,
     resolveLightRgb,
+    rgbToHsv,
     type HueScene,
 } from "../components/LightControls";
 import { HueLightEditModal } from "../components/HueLightEditModal";
@@ -181,12 +182,12 @@ function LightHeroControl({
         ? studioTab
         : (studioTabs[0]?.value ?? "white");
 
-    const currentHue = asNum(stateObj.hue);
-    const currentSat = asNum(stateObj.saturation);
-    const effectiveOn = reachable && isOn;
-
     const rgb = resolveLightRgb({ ...resource, state: stateObj });
     const [r, g, b] = rgb;
+    const [derivedHue, derivedSat] = rgbToHsv(r, g, b);
+    const currentHue = asNum(stateObj.hue) ?? derivedHue;
+    const currentSat = asNum(stateObj.saturation) ?? derivedSat;
+    const effectiveOn = reachable && isOn;
     const glowOpacity = effectiveOn ? Math.max(0.14, (brightness / 100) * 0.34) : 0;
 
     const handlePowerToggle = (next: boolean) => {
@@ -932,26 +933,60 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                 input: payload.input,
                 confirmation_token: payload.confirmation_token,
             }),
-        onMutate: (payload) => {
+        onMutate: async (payload) => {
             const targetId = payload.resource_id ?? resourceId;
-            qc.setQueryData<Resource[]>(["resources"], (old) =>
-                applyOptimisticLightCommand(old, {
-                    command_name: payload.command_name,
-                    resource_id: targetId,
-                    input: payload.input,
-                }),
-            );
-            if (targetId === resourceId) {
-                qc.setQueryData<Resource>(["resource", resourceId], (old) => {
-                    if (!old) return old;
-                    const updated = applyOptimisticLightCommand([old], {
-                        command_name: payload.command_name,
-                        resource_id: targetId,
-                        input: payload.input,
-                    });
-                    return updated?.[0] ?? old;
-                });
+            await qc.cancelQueries({ queryKey: ["resources"] });
+            await qc.cancelQueries({ queryKey: ["resource", resourceId] });
+            await qc.cancelQueries({ queryKey: ["live-state"] });
+
+            const prevResources = qc.getQueryData<Resource[]>(["resources"]);
+            const prevResource = qc.getQueryData<Resource>(["resource", resourceId]);
+            const prevLive = qc.getQueryData<
+                Array<{ resource_id: string; observed_state: Record<string, unknown> }>
+            >(["live-state"]);
+
+            const nextResources = applyOptimisticLightCommand(prevResources, {
+                command_name: payload.command_name,
+                resource_id: targetId,
+                input: payload.input,
+            });
+            if (nextResources) {
+                qc.setQueryData<Resource[]>(["resources"], nextResources);
             }
+            const updatedTarget =
+                nextResources?.find((r) => r.id === targetId) ??
+                (targetId === resourceId && prevResource
+                    ? applyOptimisticLightCommand([prevResource], {
+                          command_name: payload.command_name,
+                          resource_id: targetId,
+                          input: payload.input,
+                      })?.[0]
+                    : undefined);
+
+            if (targetId === resourceId && updatedTarget) {
+                qc.setQueryData<Resource>(["resource", resourceId], updatedTarget);
+            }
+            if (updatedTarget && prevLive) {
+                qc.setQueryData(
+                    ["live-state"],
+                    prevLive.map((ls) =>
+                        ls.resource_id === targetId
+                            ? {
+                                  ...ls,
+                                  observed_state: {
+                                      ...(typeof ls.observed_state === "object" && ls.observed_state
+                                          ? ls.observed_state
+                                          : {}),
+                                      ...(typeof updatedTarget.state === "object" && updatedTarget.state
+                                          ? (updatedTarget.state as Record<string, unknown>)
+                                          : {}),
+                                  },
+                              }
+                            : ls,
+                    ),
+                );
+            }
+            return { prevResources, prevResource, prevLive };
         },
         onSuccess: () => {
             setConfirmPending(null);
@@ -959,7 +994,10 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             void qc.invalidateQueries({ queryKey: ["resources"] });
             void qc.invalidateQueries({ queryKey: ["live-state"] });
         },
-        onError: (err, vars) => {
+        onError: (err, vars, ctx) => {
+            if (ctx?.prevResources) qc.setQueryData(["resources"], ctx.prevResources);
+            if (ctx?.prevResource) qc.setQueryData(["resource", resourceId], ctx.prevResource);
+            if (ctx?.prevLive) qc.setQueryData(["live-state"], ctx.prevLive);
             if (
                 err instanceof SentinelApiError &&
                 err.code === "confirmation_required" &&
@@ -1101,6 +1139,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             {/* First-Class Tactile Controls for Lights, Plugs & Thermostats */}
             {isLightKind && (
                 <LightHeroControl
+                    key={resource.id}
                     resource={resource}
                     stateObj={stateObj}
                     currentRoom={currentBulbRoom}
@@ -1111,20 +1150,53 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                     onEdit={() => openBulbEditor(resource, false)}
                     onOpenWifi={() => openBulbEditor(resource, true)}
                     onBlink={() => void handleBlinkCurrentBulb()}
-                    onCommand={dispatch}
+                    onCommand={(cmd, input) => {
+                        if (kind === "light_group") {
+                            const nameKey = resource.name.trim().toLowerCase();
+                            const siblings = allResources.filter(
+                                (r) =>
+                                    (r.kind as string) === "light_group" &&
+                                    r.name.trim().toLowerCase() === nameKey,
+                            );
+                            const targets = siblings.length > 0 ? siblings : [resource];
+                            for (const t of targets) {
+                                execMutation.mutate({
+                                    resource_id: t.id,
+                                    command_name: cmd,
+                                    input,
+                                });
+                            }
+                        } else {
+                            dispatch(cmd, input);
+                        }
+                    }}
                 />
             )}
             {kind === "light_group" &&
                 (() => {
-                    const meta = (resource.metadata ?? {}) as Record<string, unknown>;
-                    const extIds = Array.isArray(meta.member_light_external_ids)
-                        ? (meta.member_light_external_ids as string[])
-                        : [];
-                    const members = allResources.filter(
+                    const nameKey = resource.name.trim().toLowerCase();
+                    const siblingGroups = allResources.filter(
                         (r) =>
-                            ((r.kind as string) === "light" || (r.kind as string) === "floodlight") &&
-                            extIds.includes(r.external_id),
+                            (r.kind as string) === "light_group" && r.name.trim().toLowerCase() === nameKey,
                     );
+                    const groupsToCheck = siblingGroups.length > 0 ? siblingGroups : [resource];
+                    const seenMemberIds = new Set<string>();
+                    const members: Resource[] = [];
+                    for (const grp of groupsToCheck) {
+                        const meta = (grp.metadata ?? {}) as Record<string, unknown>;
+                        const extIds = Array.isArray(meta.member_light_external_ids)
+                            ? (meta.member_light_external_ids as string[])
+                            : [];
+                        for (const r of allResources) {
+                            if (seenMemberIds.has(r.id)) continue;
+                            if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight")
+                                continue;
+                            if (r.integration_instance_id !== grp.integration_instance_id) continue;
+                            if (!extIds.includes(r.external_id)) continue;
+                            seenMemberIds.add(r.id);
+                            members.push(r);
+                        }
+                    }
                     if (members.length === 0) return null;
                     return (
                         <Section title={`Lights in ${resource.name} (${members.length})`}>

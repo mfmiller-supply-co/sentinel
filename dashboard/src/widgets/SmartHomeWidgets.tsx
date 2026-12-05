@@ -1,16 +1,17 @@
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Lightbulb, Minus, Network, PlugZap, Plus, SunDim, Thermometer, Timer } from "lucide-react";
+import { Lightbulb, Minus, Network, PlugZap, Plus, Thermometer, Timer } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
 import {
+    LuminousBrightnessBar,
     applyOptimisticLightCommand,
     isLightGroupReachable,
     isLightReachable,
+    resolveLightRgb,
 } from "../components/LightControls";
 import { Badge, Button, IosSwitch, StatusDot } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
-import { useOptimisticValue } from "../hooks/useOptimisticValue";
 
 function asState(r: Resource): Record<string, unknown> {
     return typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
@@ -34,168 +35,6 @@ function formatDuration(secs: number): string {
     if (h > 0) return `${h}h ${m}m`;
     if (m > 0) return `${m}m`;
     return `${secs}s`;
-}
-
-function cieXyToRgb(x: number, y: number): [number, number, number] {
-    const ySafe = Math.max(0.001, y);
-    const bigY = 1.0;
-    const bigX = (bigY / ySafe) * x;
-    const bigZ = (bigY / ySafe) * Math.max(0, 1 - x - ySafe);
-    const rLin = bigX * 1.656492 - bigY * 0.354851 - bigZ * 0.255038;
-    const gLin = -bigX * 0.707196 + bigY * 1.655397 + bigZ * 0.036152;
-    const bLin = bigX * 0.051713 - bigY * 0.121364 + bigZ * 1.01153;
-    const maxC = Math.max(1, rLin, gLin, bLin);
-    const gamma = (c: number) => {
-        const v = Math.max(0, Math.min(1, c / maxC));
-        const g = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
-        return Math.round(Math.max(0, Math.min(1, g)) * 255);
-    };
-    return [gamma(rLin), gamma(gLin), gamma(bLin)];
-}
-
-function kelvinToRgb(k: number): [number, number, number] {
-    if (k <= 2300) return [255, 148, 66];
-    if (k <= 2900) return [255, 186, 108];
-    if (k <= 3800) return [255, 218, 168];
-    if (k <= 4800) return [255, 240, 218];
-    return [210, 234, 255];
-}
-
-function resolveLightRgb(resource: Resource, allLights: Resource[]): [number, number, number] {
-    const fromSingle = (r: Resource): [number, number, number] | null => {
-        const st = asState(r);
-        const mode = asStr(st.color_mode);
-        const k = asNum(st.color_temp_k);
-        if (mode === "ct" && k !== null) return kelvinToRgb(k);
-        const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
-        if (xy && typeof xy.x === "number" && typeof xy.y === "number") {
-            return cieXyToRgb(xy.x, xy.y);
-        }
-        if (k !== null) return kelvinToRgb(k);
-        return null;
-    };
-
-    const direct = fromSingle(resource);
-    if (direct) return direct;
-
-    // For Hue Rooms / LightGroups, resolve live color from its lit color member light
-    const meta = (resource.metadata ?? {}) as Record<string, unknown>;
-    const extIds = Array.isArray(meta.member_light_external_ids)
-        ? (meta.member_light_external_ids as string[])
-        : [];
-    if (extIds.length > 0) {
-        const members = allLights.filter((l) => extIds.includes(l.external_id));
-        const litColor =
-            members.find(
-                (m) =>
-                    asBool(asState(m).on) === true &&
-                    asBool(asState(m).reachable) !== false &&
-                    fromSingle(m) !== null,
-            ) ?? members.find((m) => fromSingle(m) !== null);
-        if (litColor) {
-            const c = fromSingle(litColor);
-            if (c) return c;
-        }
-    }
-    return [250, 189, 47];
-}
-
-/** Fully WebSocket-reactive tactile brightness bar dynamically tinted to live RGB color. */
-function CompactBrightnessBar({
-    value,
-    isOn,
-    label,
-    rgb,
-    onCommit,
-}: {
-    value: number;
-    isOn: boolean;
-    label: string;
-    rgb: [number, number, number];
-    onCommit: (next: number) => void;
-}) {
-    const ref = useRef<HTMLDivElement | null>(null);
-    const rectRef = useRef<{ left: number; width: number } | null>(null);
-    const [dragPct, setDragPct] = useState<number | null>(null);
-
-    const effective = isOn ? (value > 0 ? Math.min(100, Math.round(value)) : 100) : 0;
-    const [optShown, setOptShown] = useOptimisticValue<number>(effective, 2200);
-    const shown = dragPct ?? optShown;
-    const [r, g, b] = rgb;
-    const fillBg = `linear-gradient(90deg, rgba(${r},${g},${b},0.30) 0%, rgba(${r},${g},${b},0.75) 100%)`;
-
-    const calc = (clientX: number) => {
-        const rect = rectRef.current;
-        if (!rect || rect.width <= 0) return shown;
-        return Math.max(0, Math.min(100, Math.round(((clientX - rect.left) / rect.width) * 100)));
-    };
-
-    const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-        e.stopPropagation();
-        const el = ref.current;
-        if (el) {
-            const rect = el.getBoundingClientRect();
-            rectRef.current = { left: rect.left, width: rect.width };
-        }
-        e.currentTarget.setPointerCapture(e.pointerId);
-        setDragPct(calc(e.clientX));
-    };
-
-    const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-        if (dragPct === null) return;
-        const pct = calc(e.clientX);
-        if (pct !== dragPct) {
-            setDragPct(pct);
-        }
-    };
-
-    const onUp = () => {
-        if (dragPct === null) return;
-        const v = dragPct;
-        setDragPct(null);
-        rectRef.current = null;
-        setOptShown(v);
-        onCommit(v);
-    };
-
-    return (
-        <div
-            ref={ref}
-            onPointerDown={onDown}
-            onPointerMove={onMove}
-            onPointerUp={onUp}
-            onPointerCancel={onUp}
-            role="slider"
-            aria-label={`${label} brightness`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={shown}
-            style={{ touchAction: "none" }}
-            className="relative h-9 w-full cursor-pointer select-none overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90"
-        >
-            <div
-                className={`h-full w-full origin-left will-change-transform ${
-                    dragPct !== null ? "" : "transition-transform duration-150 ease-out"
-                }`}
-                style={{
-                    transform: `scaleX(${shown / 100})`,
-                    background: shown > 0 ? fillBg : "transparent",
-                }}
-            />
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-2.5 text-[11px] font-semibold">
-                <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                    <SunDim
-                        className="h-3.5 w-3.5"
-                        style={{ color: shown > 0 ? `rgb(${r},${g},${b})` : "var(--text-muted)" }}
-                    />
-                    Dimmer
-                </span>
-                <span className="font-mono tabular-nums text-[var(--text-primary)]">
-                    {shown > 0 ? `${shown}%` : "Off"}
-                </span>
-            </div>
-        </div>
-    );
 }
 
 // ── 1. Tactile Climate & Ecobee Thermostat Widget ─────────────────────────────
@@ -571,11 +410,12 @@ export function LightsControlWidget() {
 
                             {reachable && (
                                 <div className="mt-2.5">
-                                    <CompactBrightnessBar
+                                    <LuminousBrightnessBar
                                         value={brightness}
                                         isOn={effectiveOn}
                                         label={item.name}
                                         rgb={rgb}
+                                        compact
                                         onCommit={(next) =>
                                             cmdMut.mutate({
                                                 command_name: "light.set_brightness",

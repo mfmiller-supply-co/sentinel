@@ -929,6 +929,7 @@ export function LightsPage() {
     const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "adaptive" | "schedules">("rooms");
     const [selectedRoomKey, setSelectedRoomKey] = useState<string>("__all__");
     const [expandAllRooms, setExpandAllRooms] = useState(false);
+    const [expandEpoch, setExpandEpoch] = useState(0);
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
     const [lifxModalOpen, setLifxModalOpen] = useState(
@@ -1139,6 +1140,18 @@ export function LightsPage() {
             setMasterBusy(false);
             return;
         }
+        // Apply immediate optimistic state across all reachable targets
+        qc.setQueryData<Resource[]>(["resources"], (old) => {
+            let next = old;
+            for (const t of targets) {
+                next = applyOptimisticLightCommand(next, {
+                    command_name: "switch.set_state",
+                    resource_id: t.id,
+                    input: { on },
+                });
+            }
+            return next;
+        });
         await Promise.allSettled(
             targets.map((r) =>
                 api.executeCommand({
@@ -1160,6 +1173,21 @@ export function LightsPage() {
             setMasterBusy(false);
             return;
         }
+        qc.setQueryData<Resource[]>(["resources"], (old) => {
+            let next = old;
+            for (const l of reachableLights) {
+                next = applyOptimisticLightCommand(next, {
+                    command_name: hasCap(l, "color_temp_control")
+                        ? "light.set_color_temp"
+                        : "light.set_brightness",
+                    resource_id: l.id,
+                    input: hasCap(l, "color_temp_control")
+                        ? { color_temp_k: 2400, brightness: 45 }
+                        : { brightness: 40 },
+                });
+            }
+            return next;
+        });
         await Promise.allSettled(
             reachableLights.map((l) => {
                 if (hasCap(l, "color_temp_control")) {
@@ -1358,6 +1386,7 @@ export function LightsPage() {
                                     onClick={() => {
                                         hapticTap("light");
                                         setExpandAllRooms((v) => !v);
+                                        setExpandEpoch((n) => n + 1);
                                     }}
                                 >
                                     <span>{expandAllRooms ? "Collapse" : "Show Lights"}</span>
@@ -1530,7 +1559,7 @@ export function LightsPage() {
                         >
                             {visibleRooms.map((unified, index) => (
                                 <RoomContainerCard
-                                    key={`${unified.key}-${activeRoomFilter === "__all__" ? "all" : "solo"}`}
+                                    key={`${unified.key}-${activeRoomFilter === "__all__" ? "all" : "solo"}-${expandEpoch}`}
                                     unified={unified}
                                     index={index}
                                     reorderMode={reorderMode}

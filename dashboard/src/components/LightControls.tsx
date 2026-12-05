@@ -230,42 +230,89 @@ export function hsvToRgb(hueDeg: number, satPct: number): [number, number, numbe
     return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
 }
 
-export function resolveLightRgb(resource: Resource): [number, number, number] {
-    const st = asState(resource);
-    const colorMode = typeof st.color_mode === "string" ? st.color_mode : null;
-    const k = asNum(st.color_temp_k);
-    const hue = asNum(st.hue);
-    const sat = asNum(st.saturation);
+export function rgbToHsv(r: number, g: number, b: number): [number, number] {
+    const rn = Math.max(0, Math.min(255, r)) / 255;
+    const gn = Math.max(0, Math.min(255, g)) / 255;
+    const bn = Math.max(0, Math.min(255, b)) / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const delta = max - min;
+    let h = 0;
+    if (delta > 0.0001) {
+        if (max === rn) {
+            h = 60 * (((gn - bn) / delta) % 6);
+        } else if (max === gn) {
+            h = 60 * ((bn - rn) / delta + 2);
+        } else {
+            h = 60 * ((rn - gn) / delta + 4);
+        }
+    }
+    if (h < 0) h += 360;
+    const s = max <= 0.0001 ? 0 : (delta / max) * 100;
+    return [Math.round(h) % 360, Math.round(Math.max(0, Math.min(100, s)))];
+}
 
-    if (colorMode === "hs" && hue !== null && sat !== null && sat > 8) {
-        return hsvToRgb(hue, sat);
-    }
-    if (colorMode === "ct" && k !== null) {
-        return kelvinToRgb(k);
-    }
-    const rgb = st.rgb;
-    if (
-        Array.isArray(rgb) &&
-        rgb.length >= 3 &&
-        typeof rgb[0] === "number" &&
-        typeof rgb[1] === "number" &&
-        typeof rgb[2] === "number"
-    ) {
-        return [
-            Math.max(0, Math.min(255, Math.round(rgb[0]))),
-            Math.max(0, Math.min(255, Math.round(rgb[1]))),
-            Math.max(0, Math.min(255, Math.round(rgb[2]))),
-        ];
-    }
-    const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
-    if (xy && typeof xy.x === "number" && typeof xy.y === "number") {
-        return cieXyToRgb(xy.x, xy.y);
-    }
-    if (hue !== null && sat !== null && sat > 8) {
-        return hsvToRgb(hue, sat);
-    }
-    if (k !== null) {
-        return kelvinToRgb(k);
+export function resolveLightRgb(resource: Resource, allLights?: Resource[]): [number, number, number] {
+    const fromSingle = (item: Resource): [number, number, number] | null => {
+        const st = asState(item);
+        const colorMode = typeof st.color_mode === "string" ? st.color_mode : null;
+        const k = asNum(st.color_temp_k);
+        const hue = asNum(st.hue);
+        const sat = asNum(st.saturation);
+
+        if (colorMode === "ct" && k !== null) {
+            return kelvinToRgb(k);
+        }
+        if (hue !== null && sat !== null && sat > 8) {
+            return hsvToRgb(hue, sat);
+        }
+        const rgb = st.rgb;
+        if (
+            Array.isArray(rgb) &&
+            rgb.length >= 3 &&
+            typeof rgb[0] === "number" &&
+            typeof rgb[1] === "number" &&
+            typeof rgb[2] === "number"
+        ) {
+            return [
+                Math.max(0, Math.min(255, Math.round(rgb[0]))),
+                Math.max(0, Math.min(255, Math.round(rgb[1]))),
+                Math.max(0, Math.min(255, Math.round(rgb[2]))),
+            ];
+        }
+        const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
+        if (xy && typeof xy.x === "number" && typeof xy.y === "number") {
+            return cieXyToRgb(xy.x, xy.y);
+        }
+        if (k !== null) {
+            return kelvinToRgb(k);
+        }
+        return null;
+    };
+
+    const direct = fromSingle(resource);
+    if (direct) return direct;
+
+    if (allLights && (resource.kind as string) === "light_group") {
+        const meta = (resource.metadata ?? {}) as Record<string, unknown>;
+        const extIds = Array.isArray(meta.member_light_external_ids)
+            ? (meta.member_light_external_ids as string[])
+            : [];
+        if (extIds.length > 0) {
+            const members = allLights.filter(
+                (l) =>
+                    l.integration_instance_id === resource.integration_instance_id &&
+                    extIds.includes(l.external_id),
+            );
+            const lit =
+                members.find(
+                    (m) => isLightReachable(m) && asBool(asState(m).on) === true && fromSingle(m) !== null,
+                ) ?? members.find((m) => fromSingle(m) !== null);
+            if (lit) {
+                const c = fromSingle(lit);
+                if (c) return c;
+            }
+        }
     }
     return [250, 189, 47];
 }
@@ -489,8 +536,12 @@ export function ColorWheelPad({
     const dragRef = useRef<{ hue: number; sat: number } | null>(null);
     const [drag, setDrag] = useState<{ hue: number; sat: number } | null>(null);
 
-    const shownHue = drag?.hue ?? (currentHue != null ? Math.round(currentHue) : 34);
-    const shownSat = drag?.sat ?? (currentSat != null ? Math.round(currentSat) : 85);
+    const serverHue = currentHue != null ? Math.round(currentHue) : 34;
+    const serverSat = currentSat != null ? Math.round(currentSat) : 85;
+    const [optHue, setOptHue] = useOptimisticValue<number>(serverHue, 2500);
+    const [optSat, setOptSat] = useOptimisticValue<number>(serverSat, 2500);
+    const shownHue = drag?.hue ?? optHue;
+    const shownSat = drag?.sat ?? optSat;
 
     const calc = (clientX: number, clientY: number) => {
         const rect = rectRef.current;
@@ -533,6 +584,8 @@ export function ColorWheelPad({
         dragRef.current = null;
         rectRef.current = null;
         setDrag(null);
+        setOptHue(pt.hue);
+        setOptSat(pt.sat);
         hapticTap("light");
         onCommit(pt.hue, pt.sat);
     };

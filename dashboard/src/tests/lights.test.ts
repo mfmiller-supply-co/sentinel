@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import type { Resource } from "../api/client";
+import {
+    applyOptimisticLightCommand,
+    hsvToRgb,
+    resolveLightRgb,
+    rgbToHsv,
+} from "../components/LightControls";
+
+function makeResource(overrides: Partial<Resource>): Resource {
+    return {
+        id: "res-1",
+        integration_instance_id: "int-1",
+        external_id: "light:abc",
+        name: "Test Light",
+        kind: "light",
+        manufacturer: "LIFX",
+        model: "A19",
+        firmware_version: "4.5",
+        health: "healthy",
+        trust_state: "authorized",
+        apple_home_mode: "native_direct",
+        capabilities: [],
+        state: { on: false, brightness: 50, reachable: true },
+        metadata: {},
+        last_seen_at: "2026-12-05T00:00:00Z",
+        created_at: "2026-12-05T00:00:00Z",
+        updated_at: "2026-12-05T00:00:00Z",
+        ...overrides,
+    };
+}
+
+describe("LightControls color & optimistic state robustness", () => {
+    it("resolves live HSV color on LIFX bulbs and falls back cleanly on Hue CT/XY", () => {
+        const lifxGreen = makeResource({
+            state: { on: true, brightness: 80, color_mode: "hs", hue: 162, saturation: 94 },
+        });
+        const [r, g, b] = resolveLightRgb(lifxGreen);
+        expect(g).toBeGreaterThan(r);
+        expect(g).toBeGreaterThan(b);
+
+        const [h, s] = rgbToHsv(r, g, b);
+        expect(Math.abs(h - 162)).toBeLessThanOrEqual(3);
+        expect(Math.abs(s - 94)).toBeLessThanOrEqual(3);
+
+        const warmCt = makeResource({
+            state: {
+                on: true,
+                brightness: 60,
+                color_mode: "ct",
+                color_temp_k: 2200,
+                hue: 200,
+                saturation: 90,
+            },
+        });
+        const [wr, , wb] = resolveLightRgb(warmCt);
+        expect(wr).toBeGreaterThan(wb);
+    });
+
+    it("round-trips hsvToRgb and rgbToHsv for vivid primary hues", () => {
+        for (const hue of [0, 34, 120, 205, 270, 330]) {
+            const [r, g, b] = hsvToRgb(hue, 90);
+            const [h2, s2] = rgbToHsv(r, g, b);
+            const diff = Math.min(Math.abs(h2 - hue), 360 - Math.abs(h2 - hue));
+            expect(diff).toBeLessThanOrEqual(2);
+            expect(Math.abs(s2 - 90)).toBeLessThanOrEqual(2);
+        }
+    });
+
+    it("applies optimistic room and bulb commands coherently across light_group and member lights", () => {
+        const bulbA = makeResource({
+            id: "bulb-a",
+            external_id: "light:aaa",
+            state: { on: false, brightness: 40, reachable: true },
+        });
+        const bulbB = makeResource({
+            id: "bulb-b",
+            external_id: "light:bbb",
+            health: "unreachable",
+            state: { on: false, brightness: 40, reachable: false },
+        });
+        const room = makeResource({
+            id: "room-1",
+            kind: "light_group",
+            external_id: "group:master",
+            name: "Master",
+            state: { on: false, brightness: 40 },
+            metadata: { member_light_external_ids: ["light:aaa", "light:bbb"] },
+        });
+
+        // Setting room brightness cascades to reachable bulbA only (not offline bulbB)
+        const afterRoomBri = applyOptimisticLightCommand([room, bulbA, bulbB], {
+            command_name: "light.set_brightness",
+            resource_id: "room-1",
+            input: { brightness: 75 },
+        });
+        expect(afterRoomBri?.[0]?.state).toMatchObject({ on: true, brightness: 75 });
+        expect(afterRoomBri?.[1]?.state).toMatchObject({ on: true, brightness: 75 });
+        expect(afterRoomBri?.[2]?.state).toMatchObject({ on: false, brightness: 40 });
+
+        // Setting bulbA color updates hue/saturation and keeps owning room on
+        const afterColor = applyOptimisticLightCommand(afterRoomBri, {
+            command_name: "light.set_color",
+            resource_id: "bulb-a",
+            input: { hue: 205, saturation: 90 },
+        });
+        expect(afterColor?.[1]?.state).toMatchObject({
+            on: true,
+            color_mode: "hs",
+            hue: 205,
+            saturation: 90,
+        });
+        expect(afterColor?.[0]?.state).toMatchObject({ on: true });
+
+        // Turning off bulbA turns owning room off cleanly
+        const afterOff = applyOptimisticLightCommand(afterColor, {
+            command_name: "switch.set_state",
+            resource_id: "bulb-a",
+            input: { on: false },
+        });
+        expect(afterOff?.[1]?.state).toMatchObject({ on: false });
+        expect(afterOff?.[0]?.state).toMatchObject({ on: false });
+    });
+});

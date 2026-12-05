@@ -1579,7 +1579,12 @@ impl IntegrationProvider for LifxProvider {
                         c_payload.extend_from_slice(&ep.hue.to_le_bytes());
                         c_payload.extend_from_slice(&ep.sat.to_le_bytes());
                         c_payload.extend_from_slice(&bri_u16.to_le_bytes());
-                        c_payload.extend_from_slice(&ep.kelvin.to_le_bytes());
+                        let safe_kelvin = if ep.kelvin >= 1500 {
+                            ep.kelvin.clamp(1500, 9000)
+                        } else {
+                            3500
+                        };
+                        c_payload.extend_from_slice(&safe_kelvin.to_le_bytes());
                         c_payload.extend_from_slice(&duration_ms.to_le_bytes());
                         let cpkt = build_lifx_packet(
                             MSG_SET_COLOR,

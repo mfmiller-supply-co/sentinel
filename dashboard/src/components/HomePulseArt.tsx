@@ -9,6 +9,58 @@ interface Palette2D {
     surface: string;
 }
 
+interface SlideAuroraTheme {
+    primary: string;
+    secondary: string;
+    tertiary: string;
+    meshBg: string;
+}
+
+const WRAPPED_THEMES: SlideAuroraTheme[] = [
+    // Slide 0: Cover — Obsidian + Molten Amber & Rose Gold
+    {
+        primary: "#f97316",
+        secondary: "#ec4899",
+        tertiary: "#fbbf24",
+        meshBg: "radial-gradient(ellipse 85% 65% at 18% 12%, rgba(249,115,22,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(236,72,153,0.26), transparent 62%), radial-gradient(ellipse 70% 60% at 50% 92%, rgba(251,191,36,0.20), transparent 64%)",
+    },
+    // Slide 1: Home Rhythm — Midnight Indigo + Electric Violet & Cyan
+    {
+        primary: "#8b5cf6",
+        secondary: "#06b6d4",
+        tertiary: "#6366f1",
+        meshBg: "radial-gradient(ellipse 85% 65% at 80% 14%, rgba(139,92,246,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 15% 78%, rgba(6,182,212,0.28), transparent 62%), radial-gradient(ellipse 70% 60% at 52% 45%, rgba(99,102,241,0.18), transparent 66%)",
+    },
+    // Slide 2: Perimeter & Cameras — Deep Emerald + Teal & Amber
+    {
+        primary: "#10b981",
+        secondary: "#14b8a6",
+        tertiary: "#f59e0b",
+        meshBg: "radial-gradient(ellipse 85% 65% at 20% 18%, rgba(16,185,129,0.32), transparent 60%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(20,184,166,0.24), transparent 62%), radial-gradient(ellipse 65% 55% at 74% 18%, rgba(245,158,11,0.18), transparent 60%)",
+    },
+    // Slide 3: Comfort & Lighting — Terracotta + Sunset Gold & Coral
+    {
+        primary: "#fb923c",
+        secondary: "#f43f5e",
+        tertiary: "#facc15",
+        meshBg: "radial-gradient(ellipse 85% 65% at 22% 20%, rgba(251,146,60,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 84% 72%, rgba(244,63,94,0.26), transparent 62%), radial-gradient(ellipse 70% 60% at 55% 8%, rgba(250,204,21,0.20), transparent 60%)",
+    },
+    // Slide 4: Engine Room — Cobalt Blue + Cyan & Mint
+    {
+        primary: "#3b82f6",
+        secondary: "#06b6d4",
+        tertiary: "#34d399",
+        meshBg: "radial-gradient(ellipse 85% 65% at 78% 16%, rgba(59,130,246,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 16% 78%, rgba(6,182,212,0.26), transparent 62%), radial-gradient(ellipse 65% 55% at 50% 90%, rgba(52,211,153,0.18), transparent 60%)",
+    },
+    // Slide 5: Persona Finale — Royal Plum + Champagne Gold & Aurora Pink
+    {
+        primary: "#eab308",
+        secondary: "#a855f7",
+        tertiary: "#f472b6",
+        meshBg: "radial-gradient(ellipse 85% 65% at 50% 12%, rgba(234,179,8,0.30), transparent 58%), radial-gradient(ellipse 80% 65% at 14% 76%, rgba(168,85,247,0.32), transparent 62%), radial-gradient(ellipse 75% 65% at 88% 72%, rgba(244,114,182,0.26), transparent 62%)",
+    },
+];
+
 function readVar(prop: string, fallback: string): string {
     if (typeof window === "undefined") return fallback;
     return getComputedStyle(document.documentElement).getPropertyValue(prop).trim() || fallback;
@@ -25,7 +77,7 @@ function readPalette(): Palette2D {
     };
 }
 
-interface Particle {
+interface BokehParticle {
     x: number;
     y: number;
     vx: number;
@@ -37,12 +89,12 @@ interface Particle {
 }
 
 /**
- * Retina-sharp SVG Vector Art + 60fps HTML5 2D Canvas Particle & Geometric Pattern Engine.
+ * Precision Telemetry Dial (hero mode) & Cinematic Aurora Bokeh Backdrop (wrapped mode).
  *
- * - Hero mode: Minimalist architectural house crest centered inside a real 24-hour
- *   radial data-driven vector pulse mandala, backed by live interactive particles & constellations.
- * - Wrapped mode: Full-bleed kinetic geometric patterns, glowing theme-synced aurora orbs,
- *   and reactive particle choreography tailored to each of the 6 Annual Wrapped slides.
+ * - Hero mode: Precision 24-hour polar activity dial with smooth polar area ribbon,
+ *   luminous capsule rays, glowing peak beacon, and a refined geometric Sentinel pulse core.
+ * - Wrapped mode: Full-bleed per-slide atmospheric aurora mesh with soft volumetric
+ *   floating bokeh particles — zero clutter or noisy vector overlays.
  */
 export function HomePulseArt({
     mode = "hero",
@@ -72,8 +124,7 @@ export function HomePulseArt({
         energyRef.current = energyLevel;
     }, [energyLevel]);
 
-    // Precompute crisp 24-hour radial vector rays around the house emblem
-    const radialRays = useMemo(() => {
+    const { radialRays, ribbonPath, ticks } = useMemo(() => {
         const vals =
             hourlyActivity && hourlyActivity.length === 24
                 ? hourlyActivity
@@ -81,37 +132,66 @@ export function HomePulseArt({
         const maxVal = Math.max(1, ...vals);
         const cx = 200;
         const cy = 200;
-        const innerR = 76;
-        const maxBarLen = 58;
+        const innerR = 78;
+        const maxBarLen = 62;
 
-        return vals.map((val, i) => {
+        const rays = vals.map((val, i) => {
             const angle = (i / 24) * Math.PI * 2 - Math.PI / 2;
             const norm = val / maxVal;
             const len = 10 + norm * maxBarLen;
-            const x1 = cx + Math.cos(angle) * innerR;
-            const y1 = cy + Math.sin(angle) * innerR;
-            const x2 = cx + Math.cos(angle) * (innerR + len);
-            const y2 = cy + Math.sin(angle) * (innerR + len);
-            const dotX = cx + Math.cos(angle) * (innerR + len + 7);
-            const dotY = cy + Math.sin(angle) * (innerR + len + 7);
-            const isNight = i >= 22 || i <= 4;
-            const isPeak = i === peakHour;
+            const outerR = innerR + len;
             return {
                 hour: i,
-                x1,
-                y1,
-                x2,
-                y2,
-                dotX,
-                dotY,
                 norm,
-                isNight,
-                isPeak,
+                x1: cx + Math.cos(angle) * innerR,
+                y1: cy + Math.sin(angle) * innerR,
+                x2: cx + Math.cos(angle) * outerR,
+                y2: cy + Math.sin(angle) * outerR,
+                tipX: cx + Math.cos(angle) * (outerR + 8),
+                tipY: cy + Math.sin(angle) * (outerR + 8),
+                isNight: i >= 22 || i <= 4,
+                isPeak: i === peakHour,
             };
         });
+
+        // Smooth closed polar wave ribbon passing through ray tips
+        const pts = rays.map((r) => ({ x: r.x2, y: r.y2 }));
+        let d = "";
+        if (pts.length >= 3) {
+            const n = pts.length;
+            const mid = (a: { x: number; y: number }, b: { x: number; y: number }) => ({
+                x: (a.x + b.x) / 2,
+                y: (a.y + b.y) / 2,
+            });
+            const start = mid(pts[n - 1]!, pts[0]!);
+            d = `M ${start.x.toFixed(1)} ${start.y.toFixed(1)}`;
+            for (let i = 0; i < n; i++) {
+                const cur = pts[i]!;
+                const nxt = pts[(i + 1) % n]!;
+                const m = mid(cur, nxt);
+                d += ` Q ${cur.x.toFixed(1)} ${cur.y.toFixed(1)} ${m.x.toFixed(1)} ${m.y.toFixed(1)}`;
+            }
+            d += " Z";
+        }
+
+        const dialTicks = Array.from({ length: 48 }, (_, i) => {
+            const angle = (i / 48) * Math.PI * 2 - Math.PI / 2;
+            const major = i % 12 === 0;
+            const rIn = major ? 153 : 158;
+            const rOut = 164;
+            return {
+                i,
+                major,
+                x1: cx + Math.cos(angle) * rIn,
+                y1: cy + Math.sin(angle) * rIn,
+                x2: cx + Math.cos(angle) * rOut,
+                y2: cy + Math.sin(angle) * rOut,
+            };
+        });
+
+        return { radialRays: rays, ribbonPath: d, ticks: dialTicks };
     }, [hourlyActivity, peakHour]);
 
-    // 60fps Lightweight 2D Canvas Particle + Constellation + Aurora Engine
     useEffect(() => {
         const container = containerRef.current;
         const canvas = canvasRef.current;
@@ -119,187 +199,98 @@ export function HomePulseArt({
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
 
-        const reducedMotion =
-            typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const isDecember = new Date().getMonth() === 11;
-
+        let disposed = false;
+        let rafId = 0;
+        let width = Math.max(1, container.clientWidth);
+        let height = Math.max(1, container.clientHeight);
         let palette = readPalette();
+        const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+
+        const particles: BokehParticle[] = [];
+        const count = mode === "wrapped" ? 44 : 26;
+        for (let i = 0; i < count; i++) {
+            const s1 = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+            const s2 = (Math.sin(i * 78.233) * 43758.5453) % 1;
+            const s3 = (Math.sin(i * 39.425) * 43758.5453) % 1;
+            particles.push({
+                x: Math.abs(s1) * width,
+                y: Math.abs(s2) * height,
+                vx: (Math.abs(s3) - 0.5) * (mode === "wrapped" ? 0.28 : 0.2),
+                vy: -(0.08 + Math.abs(s1) * (mode === "wrapped" ? 0.26 : 0.16)),
+                r: mode === "wrapped" ? 2.2 + Math.abs(s3) * 4.4 : 1.2 + Math.abs(s3) * 2.0,
+                alpha: 0.2 + Math.abs(s2) * 0.45,
+                phase: Math.abs(s1) * Math.PI * 2,
+                tone: (i % 3) as 0 | 1 | 2,
+            });
+        }
+
+        const resize = () => {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const nextW = Math.max(1, container.clientWidth);
+            const nextH = Math.max(1, container.clientHeight);
+            for (const p of particles) {
+                p.x = (p.x / width) * nextW;
+                p.y = (p.y / height) * nextH;
+            }
+            width = nextW;
+            height = nextH;
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(height * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        };
+        resize();
+
+        const ro = new ResizeObserver(resize);
+        ro.observe(container);
+
         const themeObserver = new MutationObserver(() => {
             palette = readPalette();
         });
         themeObserver.observe(document.documentElement, {
             attributes: true,
-            attributeFilter: ["class", "style", "data-theme", "data-skin"],
+            attributeFilter: ["class", "style", "data-theme"],
         });
 
-        let width = container.clientWidth || 320;
-        let height = container.clientHeight || 260;
-
-        const resize = () => {
-            width = container.clientWidth || 320;
-            height = container.clientHeight || 260;
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            canvas.width = Math.max(1, Math.floor(width * dpr));
-            canvas.height = Math.max(1, Math.floor(height * dpr));
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        };
-        resize();
-        const ro = new ResizeObserver(resize);
-        ro.observe(container);
-
-        const count = mode === "wrapped" ? 72 : 42;
-        const particles: Particle[] = Array.from({ length: count }, (_, i) => {
-            const seedA = ((i * 7919) % 1000) / 1000;
-            const seedB = ((i * 3571) % 1000) / 1000;
-            const seedC = ((i * 104729) % 1000) / 1000;
-            const speed = 0.18 + seedC * 0.36;
-            const angle = seedA * Math.PI * 2;
-            return {
-                x: seedA * width,
-                y: seedB * height,
-                vx: isDecember ? (seedC - 0.5) * 0.25 : Math.cos(angle) * speed,
-                vy: isDecember ? 0.22 + seedC * 0.38 : Math.sin(angle) * speed - 0.08,
-                r: mode === "wrapped" ? 1.6 + seedC * 2.6 : 1.3 + seedC * 2.1,
-                alpha: 0.25 + seedB * 0.55,
-                phase: seedA * Math.PI * 2,
-                tone: (i % 3) as 0 | 1 | 2,
-            };
-        });
-
-        const pointer = { x: -9999, y: -9999, active: false };
-        const onPointerMove = (e: PointerEvent) => {
-            const rect = container.getBoundingClientRect();
-            pointer.x = e.clientX - rect.left;
-            pointer.y = e.clientY - rect.top;
-            pointer.active = true;
-        };
-        const onPointerLeave = () => {
-            pointer.active = false;
-        };
-        container.addEventListener("pointermove", onPointerMove);
-        container.addEventListener("pointerleave", onPointerLeave);
-
-        let rafId = 0;
-        let disposed = false;
-        const start = performance.now();
-
-        const pickColor = (tone: 0 | 1 | 2, slide: number): string => {
-            if (mode === "wrapped") {
-                if (slide === 2) return tone === 0 ? palette.warn : tone === 1 ? palette.ok : palette.accent;
-                if (slide === 3) return tone === 0 ? palette.ok : tone === 1 ? palette.warn : palette.accent;
-                if (slide === 4) return tone === 0 ? palette.accent : tone === 1 ? palette.ok : palette.text;
-            }
-            if (isDecember && tone === 2) return palette.text;
-            return tone === 0 ? palette.accent : tone === 1 ? palette.ok : palette.warn;
-        };
-
-        const drawFrame = (now: number) => {
+        const drawFrame = (nowMs: number) => {
             if (disposed) return;
-            const t = reducedMotion ? 0 : (now - start) * 0.001;
-            const slide = slideRef.current;
-            const speedMul = 0.7 + Math.min(1.2, energyRef.current) * 0.5;
-
+            const t = nowMs * 0.001;
+            const speed = reducedMotion ? 0 : 0.55 + energyRef.current * 0.55;
             ctx.clearRect(0, 0, width, height);
 
-            // 1. Soft drifting theme-reactive aurora blobs
-            const orb1X = width * (0.28 + Math.sin(t * 0.32 + slide) * 0.14);
-            const orb1Y = height * (0.35 + Math.cos(t * 0.27) * 0.14);
-            const orb1R = Math.min(width, height) * (mode === "wrapped" ? 0.58 : 0.62);
-            const g1 = ctx.createRadialGradient(orb1X, orb1Y, 0, orb1X, orb1Y, orb1R);
-            g1.addColorStop(0, palette.accent);
-            g1.addColorStop(1, "transparent");
-            ctx.save();
-            ctx.globalAlpha = mode === "wrapped" ? 0.16 : 0.13;
-            ctx.fillStyle = g1;
-            ctx.fillRect(0, 0, width, height);
+            const slideTheme = WRAPPED_THEMES[slideRef.current % WRAPPED_THEMES.length] ?? WRAPPED_THEMES[0]!;
+            const colors: [string, string, string] =
+                mode === "wrapped"
+                    ? [slideTheme.primary, slideTheme.secondary, slideTheme.tertiary]
+                    : [palette.accent, palette.ok, palette.warn];
 
-            const orb2X = width * (0.74 + Math.cos(t * 0.25 + slide * 0.7) * 0.14);
-            const orb2Y = height * (0.68 + Math.sin(t * 0.3) * 0.12);
-            const orb2R = Math.min(width, height) * (mode === "wrapped" ? 0.52 : 0.54);
-            const g2 = ctx.createRadialGradient(orb2X, orb2Y, 0, orb2X, orb2Y, orb2R);
-            g2.addColorStop(0, slide === 2 ? palette.warn : palette.ok);
-            g2.addColorStop(1, "transparent");
-            ctx.globalAlpha = mode === "wrapped" ? 0.13 : 0.1;
-            ctx.fillStyle = g2;
-            ctx.fillRect(0, 0, width, height);
-            ctx.restore();
-
-            // 2. Update & render luminous bokeh particles + subtle constellation filaments
-            const linkDist = mode === "wrapped" ? 96 : 74;
-            for (let i = 0; i < particles.length; i++) {
-                const p = particles[i];
-                if (!p) continue;
+            // Soft slowly drifting volumetric bokeh orbs
+            for (const p of particles) {
                 if (!reducedMotion) {
-                    const drift = Math.sin(t * 0.8 + p.phase) * 0.14;
-                    p.x += (p.vx + drift) * speedMul;
-                    p.y += p.vy * speedMul;
-
-                    // Gentle pointer interaction ripple
-                    if (pointer.active) {
-                        const dx = p.x - pointer.x;
-                        const dy = p.y - pointer.y;
-                        const d2 = dx * dx + dy * dy;
-                        if (d2 > 1 && d2 < 9000) {
-                            const f = (1 - Math.sqrt(d2) / 95) * 0.65;
-                            p.x += (dx / Math.sqrt(d2)) * f;
-                            p.y += (dy / Math.sqrt(d2)) * f;
-                        }
-                    }
-
-                    if (p.x < -12) p.x = width + 12;
-                    if (p.x > width + 12) p.x = -12;
-                    if (p.y < -12) p.y = height + 12;
-                    if (p.y > height + 12) p.y = -12;
+                    p.x += p.vx * speed + Math.sin(t * 0.4 + p.phase) * 0.14;
+                    p.y += p.vy * speed;
+                    if (p.x < -30) p.x = width + 30;
+                    if (p.x > width + 30) p.x = -30;
+                    if (p.y < -30) p.y = height + 30;
+                    if (p.y > height + 30) p.y = -30;
                 }
-            }
+                const pulse = 0.72 + 0.28 * Math.sin(t * 1.4 + p.phase);
+                const col = colors[p.tone];
+                const outerR = p.r * (mode === "wrapped" ? 4.8 : 3.2);
+                const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, outerR);
+                grad.addColorStop(0, col);
+                grad.addColorStop(1, "transparent");
 
-            // Constellation connector lines (clean geometric network vibe on hero & Engine Room slide)
-            const showLinks = mode === "hero" || slide === 4 || slide === 0;
-            if (showLinks) {
                 ctx.save();
-                ctx.lineWidth = 0.8;
-                ctx.strokeStyle = palette.accent;
-                for (let i = 0; i < particles.length; i++) {
-                    const a = particles[i];
-                    if (!a) continue;
-                    for (let j = i + 1; j < particles.length; j++) {
-                        const b = particles[j];
-                        if (!b) continue;
-                        const dx = a.x - b.x;
-                        const dy = a.y - b.y;
-                        const d2 = dx * dx + dy * dy;
-                        if (d2 < linkDist * linkDist) {
-                            const strength = 1 - Math.sqrt(d2) / linkDist;
-                            ctx.globalAlpha = strength * (mode === "wrapped" ? 0.16 : 0.18);
-                            ctx.beginPath();
-                            ctx.moveTo(a.x, a.y);
-                            ctx.lineTo(b.x, b.y);
-                            ctx.stroke();
-                        }
-                    }
-                }
-                ctx.restore();
-            }
-
-            // Draw soft glowing circular particles
-            for (let i = 0; i < particles.length; i++) {
-                const p = particles[i];
-                if (!p) continue;
-                const twinkle = 0.65 + 0.35 * Math.sin(t * 2.1 + p.phase);
-                const col = pickColor(p.tone, slide);
-
-                // Soft outer halo
-                ctx.save();
-                ctx.globalAlpha = p.alpha * twinkle * 0.28;
-                ctx.fillStyle = col;
+                ctx.globalAlpha = p.alpha * pulse * (mode === "wrapped" ? 0.34 : 0.22);
+                ctx.fillStyle = grad;
                 ctx.beginPath();
-                ctx.arc(p.x, p.y, p.r * 3.1, 0, Math.PI * 2);
+                ctx.arc(p.x, p.y, outerR, 0, Math.PI * 2);
                 ctx.fill();
 
-                // Crisp bright core
-                ctx.globalAlpha = p.alpha * twinkle * 0.9;
+                ctx.globalAlpha = p.alpha * pulse * 0.75;
+                ctx.fillStyle = col;
                 ctx.beginPath();
-                ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+                ctx.arc(p.x, p.y, p.r * 0.6, 0, Math.PI * 2);
                 ctx.fill();
                 ctx.restore();
             }
@@ -316,10 +307,10 @@ export function HomePulseArt({
             window.cancelAnimationFrame(rafId);
             themeObserver.disconnect();
             ro.disconnect();
-            container.removeEventListener("pointermove", onPointerMove);
-            container.removeEventListener("pointerleave", onPointerLeave);
         };
     }, [mode]);
+
+    const activeWrappedTheme = WRAPPED_THEMES[slideIndex % WRAPPED_THEMES.length] ?? WRAPPED_THEMES[0]!;
 
     return (
         <div
@@ -327,26 +318,19 @@ export function HomePulseArt({
             className={`relative h-full w-full overflow-hidden select-none ${className}`}
             aria-hidden="true"
         >
-            {/* Subtle Architectural Dot-Grid / Geometric Background Pattern */}
-            <div
-                className="pointer-events-none absolute inset-0 opacity-45"
-                style={{
-                    backgroundImage:
-                        mode === "wrapped" && slideIndex === 4
-                            ? "linear-gradient(to right, color-mix(in srgb, var(--accent) 14%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--accent) 14%, transparent) 1px, transparent 1px)"
-                            : "radial-gradient(color-mix(in srgb, var(--text-muted) 26%, transparent) 1px, transparent 1px)",
-                    backgroundSize: mode === "wrapped" && slideIndex === 4 ? "32px 32px" : "20px 20px",
-                    maskImage: "radial-gradient(ellipse 80% 75% at 50% 50%, black 35%, transparent 100%)",
-                    WebkitMaskImage:
-                        "radial-gradient(ellipse 80% 75% at 50% 50%, black 35%, transparent 100%)",
-                }}
-            />
+            {/* Cinematic Per-Slide Mesh Aurora (Wrapped) or Subtle Radial Wash (Hero) */}
+            {mode === "wrapped" && (
+                <div
+                    className="pointer-events-none absolute inset-0 transition-all duration-700 ease-out"
+                    style={{ backgroundImage: activeWrappedTheme.meshBg }}
+                />
+            )}
 
-            {/* 60fps Canvas Particles, Constellations & Aurora */}
+            {/* 60fps Volumetric Bokeh Canvas */}
             <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
-            {/* Crisp Retina SVG Vector Art Layer */}
-            {mode === "hero" ? (
+            {/* Precision 24-Hour Telemetry Dial for Stats Hero Mode */}
+            {mode === "hero" && (
                 <svg
                     viewBox="0 0 400 400"
                     className="relative z-10 h-full w-full p-2"
@@ -354,68 +338,81 @@ export function HomePulseArt({
                     xmlns="http://www.w3.org/2000/svg"
                 >
                     <defs>
-                        <radialGradient id="sentinelPulseHalo" cx="50%" cy="50%" r="50%">
-                            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-                            <stop offset="55%" stopColor="var(--accent)" stopOpacity="0.06" />
+                        <radialGradient id="sentinelDialAura" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+                            <stop offset="52%" stopColor="var(--accent)" stopOpacity="0.06" />
                             <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
                         </radialGradient>
-                        <linearGradient id="sentinelRoofGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <radialGradient id="sentinelRibbonFill" cx="50%" cy="50%" r="50%">
+                            <stop offset="38%" stopColor="var(--accent)" stopOpacity="0.03" />
+                            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.22" />
+                        </radialGradient>
+                        <linearGradient id="sentinelCoreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
                             <stop offset="0%" stopColor="var(--accent)" />
                             <stop offset="100%" stopColor="var(--status-warn)" />
                         </linearGradient>
+                        <linearGradient id="sentinelWaveGrad" x1="0%" y1="50%" x2="100%" y2="50%">
+                            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.2" />
+                            <stop offset="50%" stopColor="var(--accent)" stopOpacity="1" />
+                            <stop offset="100%" stopColor="var(--status-ok)" stopOpacity="0.35" />
+                        </linearGradient>
                     </defs>
 
-                    {/* Soft central aura */}
-                    <circle cx="200" cy="200" r="142" fill="url(#sentinelPulseHalo)" />
+                    {/* Ambient Dial Glow */}
+                    <circle cx="200" cy="200" r="154" fill="url(#sentinelDialAura)" />
 
-                    {/* Concentric precision guide rings */}
+                    {/* Outer Precision Bezel & 48-Tick Chronometer Scale */}
                     <circle
                         cx="200"
                         cy="200"
-                        r="156"
-                        stroke="var(--border-strong)"
-                        strokeOpacity="0.32"
-                        strokeDasharray="3 6"
+                        r="164"
+                        stroke="var(--border-subtle)"
+                        strokeOpacity="0.5"
                         strokeWidth="1"
                     />
+                    {ticks.map((tk) => (
+                        <line
+                            key={tk.i}
+                            x1={tk.x1}
+                            y1={tk.y1}
+                            x2={tk.x2}
+                            y2={tk.y2}
+                            stroke={tk.major ? "var(--accent)" : "var(--text-muted)"}
+                            strokeOpacity={tk.major ? 0.7 : 0.25}
+                            strokeWidth={tk.major ? 1.8 : 1}
+                            strokeLinecap="round"
+                        />
+                    ))}
+
+                    {/* Smooth Polar Activity Area Ribbon */}
+                    {ribbonPath && (
+                        <path
+                            d={ribbonPath}
+                            fill="url(#sentinelRibbonFill)"
+                            stroke="var(--accent)"
+                            strokeOpacity="0.35"
+                            strokeWidth="1.25"
+                        />
+                    )}
+
+                    {/* Inner Base Ring */}
                     <circle
                         cx="200"
                         cy="200"
-                        r="122"
-                        stroke="var(--border-subtle)"
+                        r="76"
+                        stroke="var(--border-strong)"
                         strokeOpacity="0.45"
                         strokeWidth="1"
                     />
-                    <circle
-                        cx="200"
-                        cy="200"
-                        r="72"
-                        stroke="var(--accent)"
-                        strokeOpacity="0.4"
-                        strokeWidth="1.25"
-                    />
 
-                    {/* Subtle rotating dashed radar ring */}
-                    <g className="origin-center animate-[spin_42s_linear_infinite]">
-                        <circle
-                            cx="200"
-                            cy="200"
-                            r="168"
-                            stroke="var(--accent)"
-                            strokeOpacity="0.26"
-                            strokeDasharray="18 14 4 14"
-                            strokeWidth="1.25"
-                        />
-                    </g>
-
-                    {/* 24-Hour Data-Driven Vector Pulse Rays */}
+                    {/* 24-Hour Capsule Rays */}
                     {radialRays.map((ray) => {
                         const strokeColor = ray.isPeak
                             ? "var(--accent)"
                             : ray.isNight
                               ? "var(--status-warn)"
                               : "var(--accent)";
-                        const opacity = ray.isPeak ? 1 : 0.35 + ray.norm * 0.58;
+                        const opacity = ray.isPeak ? 1 : 0.34 + ray.norm * 0.56;
                         return (
                             <g key={ray.hour}>
                                 <line
@@ -425,23 +422,26 @@ export function HomePulseArt({
                                     y2={ray.y2}
                                     stroke={strokeColor}
                                     strokeOpacity={opacity}
-                                    strokeWidth={ray.isPeak ? 5 : 3.2}
+                                    strokeWidth={ray.isPeak ? 5.5 : 3.4}
                                     strokeLinecap="round"
                                 />
                                 {ray.isPeak && (
-                                    <circle
-                                        cx={ray.dotX}
-                                        cy={ray.dotY}
-                                        r="3.8"
-                                        fill="var(--accent)"
-                                        className="animate-pulse"
-                                    />
+                                    <>
+                                        <circle
+                                            cx={ray.tipX}
+                                            cy={ray.tipY}
+                                            r="7.5"
+                                            fill="var(--accent)"
+                                            fillOpacity="0.22"
+                                        />
+                                        <circle cx={ray.tipX} cy={ray.tipY} r="3.6" fill="var(--accent)" />
+                                    </>
                                 )}
                             </g>
                         );
                     })}
 
-                    {/* Cardinal Clock Markers (12A · 6A · 12P · 6P) */}
+                    {/* Minimal Clock Labels */}
                     <g
                         fill="var(--text-muted)"
                         fontSize="9.5"
@@ -452,189 +452,59 @@ export function HomePulseArt({
                         <text x="200" y="24">
                             12A
                         </text>
-                        <text x="380" y="203">
+                        <text x="382" y="203">
                             6A
                         </text>
                         <text x="200" y="384">
                             12P
                         </text>
-                        <text x="20" y="203">
+                        <text x="18" y="203">
                             6P
                         </text>
                     </g>
 
-                    {/* Center Architectural Smart-Home Vector Emblem */}
+                    {/* Center Glass Core with Precision Sentinel Pulse Waveform */}
                     <g transform="translate(200 200)">
-                        {/* Frosted circular badge */}
                         <circle
                             cx="0"
                             cy="0"
-                            r="56"
+                            r="62"
                             fill="var(--bg-surface-solid)"
-                            fillOpacity="0.88"
+                            fillOpacity="0.92"
                             stroke="var(--border-strong)"
-                            strokeOpacity="0.65"
+                            strokeOpacity="0.6"
                             strokeWidth="1.25"
                         />
-                        {/* Clean architectural roofline */}
+                        <circle
+                            cx="0"
+                            cy="0"
+                            r="54"
+                            stroke="url(#sentinelCoreGrad)"
+                            strokeOpacity="0.35"
+                            strokeWidth="1.2"
+                        />
+                        {/* Clean Precision Pulse Line */}
                         <path
-                            d="M-30 -2 L0 -27 L30 -2"
-                            stroke="url(#sentinelRoofGrad)"
-                            strokeWidth="3.5"
+                            d="M -38 2 H -20 L -13 -14 L -4 18 L 6 -22 L 15 10 L 21 2 H 38"
+                            stroke="url(#sentinelWaveGrad)"
+                            strokeWidth="2.8"
                             strokeLinecap="round"
                             strokeLinejoin="round"
                         />
-                        {/* House walls */}
-                        <path
-                            d="M-22 -7 V22 H22 V-7"
-                            stroke="var(--text-primary)"
-                            strokeOpacity="0.9"
-                            strokeWidth="2.4"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                        />
-                        {/* Warm glowing hearth window */}
-                        <rect
-                            x="-9"
-                            y="0"
-                            width="18"
-                            height="14"
-                            rx="3"
-                            fill="var(--accent)"
-                            fillOpacity="0.22"
-                            stroke="var(--accent)"
-                            strokeWidth="1.8"
-                        />
-                        <line
-                            x1="0"
-                            y1="0"
-                            x2="0"
-                            y2="14"
-                            stroke="var(--accent)"
-                            strokeOpacity="0.7"
-                            strokeWidth="1.2"
-                        />
-                        <line
-                            x1="-9"
-                            y1="7"
-                            x2="9"
-                            y2="7"
-                            stroke="var(--accent)"
-                            strokeOpacity="0.7"
-                            strokeWidth="1.2"
-                        />
-                        {/* Subtle signal arcs above roof peak */}
-                        <path
-                            d="M-9 -34 Q0 -41 9 -34"
-                            stroke="var(--status-ok)"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeOpacity="0.85"
-                        />
-                        <path
-                            d="M-15 -40 Q0 -50 15 -40"
-                            stroke="var(--status-ok)"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeOpacity="0.45"
-                        />
+                        {/* Subtle Peak Hour Tag */}
+                        <text
+                            x="0"
+                            y="34"
+                            fill="var(--text-muted)"
+                            fontSize="8.5"
+                            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                            fontWeight="600"
+                            letterSpacing="1.6"
+                            textAnchor="middle"
+                        >
+                            PULSE · 24H
+                        </text>
                     </g>
-                </svg>
-            ) : (
-                /* Full-Bleed Kinetic Geometric Vector Backdrop for Wrapped Slides */
-                <svg
-                    viewBox="0 0 1000 1000"
-                    preserveAspectRatio="xMidYMid slice"
-                    className="pointer-events-none relative z-10 h-full w-full opacity-55"
-                    fill="none"
-                    xmlns="http://www.w3.org/2000/svg"
-                >
-                    <g
-                        className="origin-center animate-[spin_90s_linear_infinite]"
-                        style={{ transformOrigin: "500px 500px" }}
-                    >
-                        <circle
-                            cx="500"
-                            cy="500"
-                            r="240"
-                            stroke="var(--accent)"
-                            strokeOpacity="0.24"
-                            strokeDasharray="10 14"
-                            strokeWidth="1.5"
-                        />
-                        <circle
-                            cx="500"
-                            cy="500"
-                            r="360"
-                            stroke="var(--status-ok)"
-                            strokeOpacity="0.18"
-                            strokeDasharray="24 18 4 18"
-                            strokeWidth="1.5"
-                        />
-                        <circle
-                            cx="500"
-                            cy="500"
-                            r="470"
-                            stroke="var(--status-warn)"
-                            strokeOpacity="0.14"
-                            strokeDasharray="4 16"
-                            strokeWidth="2"
-                        />
-                    </g>
-
-                    {/* Slide-specific subtle geometric accent lines */}
-                    {slideIndex === 0 && (
-                        <g stroke="var(--accent)" strokeOpacity="0.16" strokeWidth="1.2">
-                            {Array.from({ length: 12 }).map((_, idx) => {
-                                const a = (idx / 12) * Math.PI * 2;
-                                return (
-                                    <line
-                                        key={idx}
-                                        x1={500 + Math.cos(a) * 180}
-                                        y1={500 + Math.sin(a) * 180}
-                                        x2={500 + Math.cos(a) * 490}
-                                        y2={500 + Math.sin(a) * 490}
-                                    />
-                                );
-                            })}
-                        </g>
-                    )}
-
-                    {slideIndex === 2 && (
-                        <g stroke="var(--status-warn)" strokeOpacity="0.22" strokeWidth="1.5">
-                            <line x1="500" y1="60" x2="500" y2="940" strokeDasharray="6 10" />
-                            <line x1="60" y1="500" x2="940" y2="500" strokeDasharray="6 10" />
-                            <circle cx="500" cy="500" r="140" />
-                            <circle cx="500" cy="500" r="300" />
-                        </g>
-                    )}
-
-                    {slideIndex === 3 && (
-                        <g stroke="var(--status-ok)" strokeOpacity="0.2" strokeWidth="1.8">
-                            <path d="M0 360 Q 250 280 500 360 T 1000 360" />
-                            <path d="M0 500 Q 250 420 500 500 T 1000 500" />
-                            <path d="M0 640 Q 250 560 500 640 T 1000 640" />
-                        </g>
-                    )}
-
-                    {slideIndex === 5 && (
-                        <g stroke="var(--accent)" strokeOpacity="0.26" strokeWidth="1.5">
-                            {Array.from({ length: 24 }).map((_, idx) => {
-                                const a = (idx / 24) * Math.PI * 2;
-                                const r1 = idx % 2 === 0 ? 210 : 270;
-                                return (
-                                    <line
-                                        key={idx}
-                                        x1={500 + Math.cos(a) * r1}
-                                        y1={500 + Math.sin(a) * r1}
-                                        x2={500 + Math.cos(a) * 495}
-                                        y2={500 + Math.sin(a) * 495}
-                                        strokeLinecap="round"
-                                    />
-                                );
-                            })}
-                        </g>
-                    )}
                 </svg>
             )}
         </div>

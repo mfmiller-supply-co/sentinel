@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -17,7 +17,6 @@ import {
     Search,
     SlidersHorizontal,
     Sparkles,
-    SunDim,
     Thermometer,
     Volume2,
     WashingMachine,
@@ -25,12 +24,13 @@ import {
 } from "lucide-react";
 import { api, sentinelQueries, type Resource, type WidgetInstance } from "../api/client";
 import {
+    LuminousBrightnessBar,
     applyOptimisticLightCommand,
     isLightGroupReachable,
     isLightReachable,
+    resolveLightRgb,
 } from "../components/LightControls";
 import { Badge, Button, IosSwitch, ModalDialog } from "../components/ui";
-import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { toast } from "../store/toastStore";
 
 type DeviceCategoryFilter = "all" | "lights" | "sound" | "climate" | "outlets" | "security";
@@ -137,176 +137,6 @@ function deviceIcon(r: Resource) {
         default:
             return Radio;
     }
-}
-
-function cieXyToRgb(x: number, y: number): [number, number, number] {
-    const ySafe = Math.max(0.001, y);
-    const bigY = 1.0;
-    const bigX = (bigY / ySafe) * x;
-    const bigZ = (bigY / ySafe) * Math.max(0, 1 - x - ySafe);
-    const rLin = bigX * 1.656492 - bigY * 0.354851 - bigZ * 0.255038;
-    const gLin = -bigX * 0.707196 + bigY * 1.655397 + bigZ * 0.036152;
-    const bLin = bigX * 0.051713 - bigY * 0.121364 + bigZ * 1.01153;
-    const maxC = Math.max(1, rLin, gLin, bLin);
-    const gamma = (c: number) => {
-        const v = Math.max(0, Math.min(1, c / maxC));
-        const g = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
-        return Math.round(Math.max(0, Math.min(1, g)) * 255);
-    };
-    return [gamma(rLin), gamma(gLin), gamma(bLin)];
-}
-
-function kelvinToRgb(k: number): [number, number, number] {
-    if (k <= 2300) return [255, 148, 66];
-    if (k <= 2900) return [255, 186, 108];
-    if (k <= 3800) return [255, 218, 168];
-    if (k <= 4800) return [255, 240, 218];
-    return [210, 234, 255];
-}
-
-function resolveTileRgb(r: Resource, allLights: Resource[]): [number, number, number] {
-    const fromSingle = (item: Resource): [number, number, number] | null => {
-        const st = asState(item);
-        const rgb = st.rgb;
-        if (
-            Array.isArray(rgb) &&
-            rgb.length >= 3 &&
-            typeof rgb[0] === "number" &&
-            typeof rgb[1] === "number" &&
-            typeof rgb[2] === "number"
-        ) {
-            return [
-                Math.max(0, Math.min(255, Math.round(rgb[0]))),
-                Math.max(0, Math.min(255, Math.round(rgb[1]))),
-                Math.max(0, Math.min(255, Math.round(rgb[2]))),
-            ];
-        }
-        const mode = asStr(st.color_mode);
-        const k = asNum(st.color_temp_k);
-        if (mode === "ct" && k !== null) return kelvinToRgb(k);
-        const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
-        if (xy && typeof xy.x === "number" && typeof xy.y === "number") {
-            return cieXyToRgb(xy.x, xy.y);
-        }
-        if (k !== null) return kelvinToRgb(k);
-        return null;
-    };
-
-    const direct = fromSingle(r);
-    if (direct) return direct;
-
-    if (r.kind === "light_group") {
-        const meta = (r.metadata ?? {}) as Record<string, unknown>;
-        const extIds = Array.isArray(meta.member_light_external_ids)
-            ? (meta.member_light_external_ids as string[])
-            : [];
-        if (extIds.length > 0) {
-            const members = allLights.filter((l) => extIds.includes(l.external_id));
-            const lit =
-                members.find((m) => asBool(asState(m).on) === true && fromSingle(m) !== null) ??
-                members.find((m) => fromSingle(m) !== null);
-            if (lit) {
-                const c = fromSingle(lit);
-                if (c) return c;
-            }
-        }
-    }
-    return [250, 189, 47];
-}
-
-function InlineDimmerBar({
-    value,
-    isOn,
-    label,
-    rgb,
-    onCommit,
-}: {
-    value: number;
-    isOn: boolean;
-    label: string;
-    rgb: [number, number, number];
-    onCommit: (next: number) => void;
-}) {
-    const ref = useRef<HTMLDivElement | null>(null);
-    const rectRef = useRef<{ left: number; width: number } | null>(null);
-    const [dragPct, setDragPct] = useState<number | null>(null);
-
-    const effective = isOn ? (value > 0 ? Math.min(100, Math.round(value)) : 100) : 0;
-    const [optShown, setOptShown] = useOptimisticValue<number>(effective, 2200);
-    const shown = dragPct ?? optShown;
-    const [r, g, b] = rgb;
-    const fillBg = `linear-gradient(90deg, rgba(${r},${g},${b},0.28) 0%, rgba(${r},${g},${b},0.72) 100%)`;
-
-    const calc = (clientX: number) => {
-        const rect = rectRef.current;
-        if (!rect || rect.width <= 0) return shown;
-        return Math.max(0, Math.min(100, Math.round(((clientX - rect.left) / rect.width) * 100)));
-    };
-
-    const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-        e.stopPropagation();
-        const el = ref.current;
-        if (el) {
-            const rect = el.getBoundingClientRect();
-            rectRef.current = { left: rect.left, width: rect.width };
-        }
-        e.currentTarget.setPointerCapture(e.pointerId);
-        setDragPct(calc(e.clientX));
-    };
-
-    const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-        if (dragPct === null) return;
-        const pct = calc(e.clientX);
-        if (pct !== dragPct) setDragPct(pct);
-    };
-
-    const onUp = () => {
-        if (dragPct === null) return;
-        const v = dragPct;
-        setDragPct(null);
-        rectRef.current = null;
-        setOptShown(v);
-        onCommit(v);
-    };
-
-    return (
-        <div
-            ref={ref}
-            onPointerDown={onDown}
-            onPointerMove={onMove}
-            onPointerUp={onUp}
-            onPointerCancel={onUp}
-            role="slider"
-            aria-label={`${label} brightness`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={shown}
-            style={{ touchAction: "none" }}
-            className="relative h-8 w-full cursor-pointer select-none overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90"
-        >
-            <div
-                className={`h-full w-full origin-left will-change-transform ${
-                    dragPct !== null ? "" : "transition-transform duration-150 ease-out"
-                }`}
-                style={{
-                    transform: `scaleX(${shown / 100})`,
-                    background: shown > 0 ? fillBg : "transparent",
-                }}
-            />
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-2.5 text-[11px] font-semibold">
-                <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                    <SunDim
-                        className="h-3.5 w-3.5"
-                        style={{ color: shown > 0 ? `rgb(${r},${g},${b})` : "var(--text-muted)" }}
-                    />
-                    Brightness
-                </span>
-                <span className="font-mono tabular-nums text-[var(--text-primary)]">
-                    {shown > 0 ? `${shown}%` : "Off"}
-                </span>
-            </div>
-        </div>
-    );
 }
 
 export function readQuickControlIds(config: Record<string, unknown>): string[] {
@@ -443,24 +273,22 @@ export function QuickControlsWidget({
     });
 
     const sendSwitch = (r: Resource, nextOn: boolean) => {
-        const isGroup = r.kind === "light_group";
         cmdMut.mutate({
-            command_name: isGroup ? "light.set_state" : "switch.set_state",
+            command_name: "switch.set_state",
             resource_id: r.id,
             input: { on: nextOn },
         });
     };
 
     const sendBrightness = (r: Resource, pct: number) => {
-        const isGroup = r.kind === "light_group";
         if (pct <= 0) {
             sendSwitch(r, false);
             return;
         }
         cmdMut.mutate({
-            command_name: isGroup ? "light.set_state" : "light.set_brightness",
+            command_name: "light.set_brightness",
             resource_id: r.id,
-            input: isGroup ? { on: true, brightness: pct } : { brightness: pct },
+            input: { brightness: pct },
         });
     };
 
@@ -490,11 +318,38 @@ export function QuickControlsWidget({
                   ? isLightReachable(r)
                   : r.health !== "unreachable";
 
-        const isOn = Boolean(
-            asBool(st.on) ?? (soundMachine ? asBool(st.is_playing) || asBool(st.is_light_on) : false),
+        const groupMembers =
+            r.kind === "light_group"
+                ? (() => {
+                      const meta = (r.metadata ?? {}) as Record<string, unknown>;
+                      const extIds = Array.isArray(meta.member_light_external_ids)
+                          ? (meta.member_light_external_ids as string[])
+                          : [];
+                      return allLights.filter(
+                          (l) =>
+                              l.integration_instance_id === r.integration_instance_id &&
+                              extIds.includes(l.external_id),
+                      );
+                  })()
+                : [];
+        const litGroupMembers = groupMembers.filter(
+            (m) => isLightReachable(m) && asBool(asState(m).on) === true,
         );
-        const brightness = asNum(st.brightness) ?? (isOn ? 100 : 0);
-        const rgb = resolveTileRgb(r, allLights);
+        const isOn =
+            groupMembers.length > 0
+                ? litGroupMembers.length > 0
+                : Boolean(
+                      asBool(st.on) ??
+                      (soundMachine ? asBool(st.is_playing) || asBool(st.is_light_on) : false),
+                  );
+        const brightness =
+            litGroupMembers.length > 0
+                ? Math.round(
+                      litGroupMembers.reduce((sum, m) => sum + (asNum(asState(m).brightness) ?? 100), 0) /
+                          litGroupMembers.length,
+                  )
+                : (asNum(st.brightness) ?? (isOn ? 100 : 0));
+        const rgb = resolveLightRgb(r, allLights);
         const [cr, cg, cb] = rgb;
 
         // Build clean live status subtitle per device type
@@ -691,11 +546,12 @@ export function QuickControlsWidget({
                 </div>
 
                 {showSliders && dimmable && reachable && !soundMachine && (
-                    <InlineDimmerBar
+                    <LuminousBrightnessBar
                         value={brightness}
                         isOn={isOn}
                         label={r.name}
                         rgb={rgb}
+                        compact
                         onCommit={(pct) => sendBrightness(r, pct)}
                     />
                 )}
