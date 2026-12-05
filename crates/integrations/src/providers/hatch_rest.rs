@@ -353,13 +353,41 @@ fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
+fn friendly_rgb_color_name([r, g, b]: [u8; 3]) -> String {
+    if r >= 235 && g >= 210 && b >= 160 {
+        return "Warm White".to_string();
+    }
+    if r >= 220 && g <= 95 && b <= 95 {
+        return "Soft Red".to_string();
+    }
+    if r >= 220 && (100..=190).contains(&g) && b <= 90 {
+        return "Warm Amber".to_string();
+    }
+    if r >= 220 && g >= 190 && b <= 120 {
+        return "Soft Yellow".to_string();
+    }
+    if g >= 180 && r <= 120 && b <= 120 {
+        return "Green".to_string();
+    }
+    if b >= 180 && r <= 130 {
+        return "Blue".to_string();
+    }
+    if r >= 140 && b >= 160 && g <= 150 {
+        return "Lavender".to_string();
+    }
+    if r >= 200 && b >= 130 && g <= 160 {
+        return "Pink".to_string();
+    }
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
 fn format_hatch_time(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Accept ISO timestamps ("2026-12-05T19:30:00"), "19:30:00", or "19:30"
-    let time_part = trimmed.rsplit('T').next().unwrap_or(trimmed);
+    // Accept ISO ("2026-12-05T19:30:00"), space-separated ("2025-07-20 18:45:00"), "19:30:00", or "19:30"
+    let time_part = trimmed.rsplit(['T', ' ']).next().unwrap_or(trimmed);
     let time_part = time_part.split(['Z', '+', '.']).next().unwrap_or(time_part);
     let mut parts = time_part.split(':');
     let hour24: u32 = parts.next()?.parse().ok()?;
@@ -445,7 +473,19 @@ fn extract_step_from_json(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .or_else(|| sound_id.map(|id| riot_sound_label_with_catalog(id, sound_catalog)))
+            .or_else(|| {
+                sound_id.map(|id| {
+                    let resolved = riot_sound_label_with_catalog(id, sound_catalog);
+                    if resolved.starts_with("Track #")
+                        && let Some(sn) = step_name.as_deref()
+                        && !sn.eq_ignore_ascii_case("custom")
+                    {
+                        sn.to_string()
+                    } else {
+                        resolved
+                    }
+                })
+            })
     };
 
     let volume = if sound_muted {
@@ -501,13 +541,20 @@ fn extract_step_from_json(
                 }
             })
             .or_else(|| cat.and_then(|c| c.rgb));
-        let cname = color_obj
+        let raw_cname = color_obj
             .and_then(|c| c.get("title").or_else(|| c.get("name")))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| cat.map(|c| c.name.clone()));
+        let cname = match raw_cname {
+            Some(ref s) if s.eq_ignore_ascii_case("custom rgb value") => {
+                rgb.map(friendly_rgb_color_name)
+            }
+            Some(s) => Some(s),
+            None => rgb.map(friendly_rgb_color_name),
+        };
         let bri = color_obj
             .and_then(|c| {
                 c.get("i")
@@ -599,7 +646,6 @@ fn parse_hatch_routine_item(
         .get("daysOfWeek")
         .or_else(|| sched_obj.and_then(|s| s.get("daysOfWeek")))
         .and_then(Value::as_i64);
-    let days_label = days_of_week.map(format_hatch_days);
 
     let mut steps = Vec::new();
     if let Some(arr) = item.get("steps").and_then(Value::as_array) {
@@ -628,7 +674,15 @@ fn parse_hatch_routine_item(
 
     let has_schedule = start_time.is_some()
         || days_of_week.is_some_and(|d| d > 0)
-        || matches!(routine_type.as_str(), "alarm" | "schedule" | "cue");
+        || matches!(
+            routine_type.as_str(),
+            "alarm" | "schedule" | "cue" | "sleep" | "wake"
+        );
+    let days_label = if has_schedule {
+        days_of_week.map(format_hatch_days)
+    } else {
+        None
+    };
 
     // If Hatch gave it a generic name like "Custom", synthesize a readable detail label!
     let display_name = if raw_name.eq_ignore_ascii_case("custom") {
@@ -2459,8 +2513,8 @@ mod tests {
             "type": "routine",
             "active": true,
             "enabled": true,
-            "startTime": "2026-12-05T19:30:00",
-            "endTime": "2026-12-06T07:00:00",
+            "startTime": "2025-07-20 19:30:00",
+            "endTime": "2025-07-21 07:00:00",
             "daysOfWeek": 127,
             "steps": [
                 {

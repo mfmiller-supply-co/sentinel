@@ -859,10 +859,11 @@ export function HatchControlPanel({
                             const scRgb = parseRgb(sc.rgb);
                             const schedWindow = formatScheduleWindow(sc) ?? "Scheduled";
                             const metaLine = formatRoutineMetaLine(sc);
+                            const steps = Array.isArray(sc.steps) ? sc.steps : [];
                             return (
                                 <div
                                     key={sc.id}
-                                    className={`flex items-start justify-between gap-3 rounded-2xl border p-3 transition ${
+                                    className={`space-y-2 rounded-2xl border p-3 transition ${
                                         isCurrent
                                             ? "border-[var(--accent)]/60 bg-[var(--accent-soft)]/35"
                                             : isEnabled
@@ -870,73 +871,135 @@ export function HatchControlPanel({
                                               : "border-[var(--border-subtle)]/50 bg-[var(--bg-canvas)]/40 opacity-70"
                                     }`}
                                 >
-                                    <div className="flex min-w-0 items-start gap-2.5">
-                                        <span
-                                            className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-white/15"
-                                            style={
-                                                scRgb
-                                                    ? {
-                                                          backgroundColor: `rgba(${scRgb[0]}, ${scRgb[1]}, ${scRgb[2]}, 0.25)`,
-                                                      }
-                                                    : undefined
-                                            }
-                                        >
-                                            <CalendarClock
-                                                className="h-3.5 w-3.5"
-                                                style={{
-                                                    color: scRgb ? rgbToHex(scRgb) : "var(--accent)",
-                                                }}
-                                            />
-                                        </span>
-                                        <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                                <span className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
-                                                    {schedWindow}
-                                                </span>
-                                                {sc.days_label && (
-                                                    <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
-                                                        {sc.days_label}
+                                    <div className="flex items-start justify-between gap-3">
+                                        <div className="flex min-w-0 items-start gap-2.5">
+                                            <span
+                                                className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-white/15"
+                                                style={
+                                                    scRgb
+                                                        ? {
+                                                              backgroundColor: `rgba(${scRgb[0]}, ${scRgb[1]}, ${scRgb[2]}, 0.25)`,
+                                                          }
+                                                        : undefined
+                                                }
+                                            >
+                                                <CalendarClock
+                                                    className="h-3.5 w-3.5"
+                                                    style={{
+                                                        color: scRgb ? rgbToHex(scRgb) : "var(--accent)",
+                                                    }}
+                                                />
+                                            </span>
+                                            <div className="min-w-0">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <span className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
+                                                        {schedWindow}
                                                     </span>
-                                                )}
+                                                    {sc.days_label && (
+                                                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                                                            {sc.days_label}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="mt-0.5 truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                                    {sc.display_name || sc.name}
+                                                </div>
+                                                <div className="text-[11px] text-[var(--text-muted)]">
+                                                    {metaLine}
+                                                </div>
                                             </div>
-                                            <div className="mt-0.5 truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                                                {sc.display_name || sc.name}
-                                            </div>
-                                            <div className="text-[11px] text-[var(--text-muted)]">
-                                                {metaLine}
-                                            </div>
+                                        </div>
+
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            <button
+                                                type="button"
+                                                disabled={busy}
+                                                title={`Play ${sc.name} now`}
+                                                aria-label={`Play ${sc.name} now`}
+                                                onClick={() =>
+                                                    onCommand("appliance.control", {
+                                                        action: "play_routine",
+                                                        routine_id: sc.id,
+                                                    })
+                                                }
+                                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent)] hover:border-[var(--accent)]"
+                                            >
+                                                <Play className="h-3.5 w-3.5 fill-current" />
+                                            </button>
+                                            <IosSwitch
+                                                checked={isEnabled}
+                                                disabled={busy}
+                                                ariaLabel={`Toggle schedule ${sc.name}`}
+                                                onChange={(next) =>
+                                                    onCommand("appliance.control", {
+                                                        action: "set_routine_enabled",
+                                                        routine_id: sc.id,
+                                                        enabled: next,
+                                                    })
+                                                }
+                                            />
                                         </div>
                                     </div>
 
-                                    <div className="flex shrink-0 items-center gap-2">
-                                        <button
-                                            type="button"
-                                            disabled={busy}
-                                            title={`Play ${sc.name} now`}
-                                            aria-label={`Play ${sc.name} now`}
-                                            onClick={() =>
-                                                onCommand("appliance.control", {
-                                                    action: "play_routine",
-                                                    routine_id: sc.id,
-                                                })
-                                            }
-                                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent)] hover:border-[var(--accent)]"
-                                        >
-                                            <Play className="h-3.5 w-3.5 fill-current" />
-                                        </button>
-                                        <IosSwitch
-                                            checked={isEnabled}
-                                            disabled={busy}
-                                            ariaLabel={`Toggle schedule ${sc.name}`}
-                                            onChange={(next) =>
-                                                onCommand("appliance.control", {
-                                                    action: "set_routine_enabled",
-                                                    routine_id: sc.id,
-                                                    enabled: next,
-                                                })
-                                            }
-                                        />
-                                    </div>
+                                    {steps.length > 0 && (
+                                        <div className="space-y-1 border-t border-[var(--border-subtle)]/55 pt-2">
+                                            {steps.map((step) => {
+                                                const stepRgb = parseRgb(step.rgb);
+                                                const stepParts: string[] = [];
+                                                if (step.sound_name) {
+                                                    stepParts.push(
+                                                        typeof step.volume === "number"
+                                                            ? `${step.sound_name} ${step.volume}%`
+                                                            : step.sound_name,
+                                                    );
+                                                }
+                                                if (step.color_name) {
+                                                    stepParts.push(
+                                                        typeof step.brightness === "number"
+                                                            ? `${step.color_name} ${step.brightness}%`
+                                                            : step.color_name,
+                                                    );
+                                                } else if (
+                                                    typeof step.brightness === "number" &&
+                                                    step.brightness > 0
+                                                ) {
+                                                    stepParts.push(`Light ${step.brightness}%`);
+                                                }
+                                                if (
+                                                    typeof step.duration_minutes === "number" &&
+                                                    step.duration_minutes > 0
+                                                ) {
+                                                    stepParts.push(formatDuration(step.duration_minutes));
+                                                }
+                                                return (
+                                                    <div
+                                                        key={step.index}
+                                                        className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)]/75 px-2.5 py-1 text-[10.5px]"
+                                                    >
+                                                        <span className="flex min-w-0 items-center gap-1.5">
+                                                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                                                {step.index}.
+                                                            </span>
+                                                            {stepRgb && (
+                                                                <span
+                                                                    className="h-2 w-2 shrink-0 rounded-full border border-white/25"
+                                                                    style={{
+                                                                        backgroundColor: rgbToHex(stepRgb),
+                                                                    }}
+                                                                />
+                                                            )}
+                                                            <span className="truncate font-medium text-[var(--text-primary)]">
+                                                                {step.name || `Step ${step.index}`}
+                                                            </span>
+                                                        </span>
+                                                        <span className="shrink-0 truncate text-[var(--text-muted)]">
+                                                            {stepParts.join(" · ") || "Active"}
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
                                 </div>
                             );
                         })
