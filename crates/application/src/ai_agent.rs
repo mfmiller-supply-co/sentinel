@@ -260,6 +260,23 @@ fn human_tool_label(name: &str) -> &'static str {
         "remember_fact" => "Saving to Sentinel Memory",
         "forget_memory" => "Updating Sentinel Memory",
         "list_memories" => "Reviewing learned memories",
+        "control_appliance" => "Controlling appliance / smart plug",
+        "get_network_status" => "Inspecting UniFi network & clients",
+        "get_guest_wifi" => "Checking Guest Wi-Fi & passes",
+        "create_guest_wifi_pass" => "Preparing Guest Wi-Fi pass",
+        "get_daily_briefing" => "Compiling live Daily Home Briefing",
+        "get_security_posture" => "Auditing household security posture",
+        "list_camera_bookmarks" => "Listing camera bookmarks",
+        "create_camera_bookmark" => "Bookmarking camera clip",
+        "log_house_maintenance" => "Logging house maintenance",
+        "create_automation_recipe" => "Drafting automation recipe",
+        "dry_run_automation" => "Simulating automation dry-run",
+        "list_memory_modules" => "Scanning Neural Core memory modules",
+        "toggle_or_sync_memory_module" => "Updating Neural Core memory module",
+        "send_household_push" => "Preparing household push alert",
+        "list_linked_devices" => "Checking linked household displays",
+        "control_device_display" => "Preparing remote display handoff",
+        "get_recent_activity" => "Checking command & automation history",
         _ => "Running Sentinel tool",
     }
 }
@@ -1087,6 +1104,7 @@ impl AppService {
         let resolved_modules = self
             .resolve_active_memory_modules(actor, trimmed, pinned_modules)
             .await;
+
         if !resolved_modules.loaded.is_empty() {
             emit_stream(
                 &stream_tx,
@@ -1143,6 +1161,23 @@ impl AppService {
                 }
             }
         };
+
+        // Deterministic post-turn anti-hallucination grounding audit
+        let audit = crate::ai_guardrails::audit_reply_against_traces(&reply_text, &tool_traces);
+        let reply_text = audit.final_reply;
+        tool_traces.push(json!({
+            "tool": "guardrail_audit",
+            "status": if audit.verdict == "unverified_claim_caught" { "warn" } else { "ok" },
+            "summary": format!("Grounding: {}", audit.verdict),
+            "result": {
+                "verdict": audit.verdict,
+                "verified_tool_count": audit.verified_tool_count,
+                "mutating_succeeded": audit.mutating_succeeded,
+                "pending_approvals": audit.pending_approvals,
+                "tool_errors": audit.tool_errors,
+                "warnings": audit.warnings,
+            }
+        }));
 
         if !resolved_modules.loaded.is_empty() {
             tool_traces.insert(
@@ -1204,8 +1239,21 @@ impl AppService {
         actor: &ActorContext,
         req: ExecuteAgentActionRequest,
     ) -> DomainResult<Value> {
+        if let Err(msg) =
+            crate::ai_guardrails::validate_tool_arguments(&req.tool_name, &req.arguments)
+        {
+            return Ok(json!({ "error": msg, "guardrail_blocked": true }));
+        }
         let out = self
-            .execute_agent_tool(actor, &req.tool_name, &req.arguments, true, &None)
+            .execute_agent_tool(
+                actor,
+                &req.tool_name,
+                &req.arguments,
+                true,
+                true,
+                None,
+                &None,
+            )
             .await;
         Ok(out)
     }
@@ -1228,6 +1276,7 @@ impl AppService {
         let max_rounds = rt.max_tool_rounds.clamp(1, 12);
 
         let mut traces: Vec<Value> = Vec::new();
+        let mut guard = crate::ai_guardrails::TurnExecutionGuard::new(user_text);
 
         match rt.provider.as_str() {
             "openai" | "ollama" => {
@@ -1367,15 +1416,20 @@ impl AppService {
                             },
                         );
                         let t0 = Instant::now();
-                        let result = self
-                            .execute_agent_tool(
+                        let result = if let Some(blocked) = guard.pre_check(fn_name, &args_val) {
+                            blocked
+                        } else {
+                            self.execute_agent_tool(
                                 actor,
                                 fn_name,
                                 &args_val,
                                 rt.allow_safe_auto_actions,
+                                false,
+                                Some(&guard.original_user_text),
                                 stream_tx,
                             )
-                            .await;
+                            .await
+                        };
                         let dur = t0.elapsed().as_millis() as u64;
                         let trace = build_trace_entry(fn_name, &args_val, &result, dur);
                         let status = trace
@@ -1515,15 +1569,20 @@ impl AppService {
                             },
                         );
                         let t0 = Instant::now();
-                        let result = self
-                            .execute_agent_tool(
+                        let result = if let Some(blocked) = guard.pre_check(name, &input) {
+                            blocked
+                        } else {
+                            self.execute_agent_tool(
                                 actor,
                                 name,
                                 &input,
                                 rt.allow_safe_auto_actions,
+                                false,
+                                Some(&guard.original_user_text),
                                 stream_tx,
                             )
-                            .await;
+                            .await
+                        };
                         let dur = t0.elapsed().as_millis() as u64;
                         let trace = build_trace_entry(name, &input, &result, dur);
                         let status = trace
@@ -1667,15 +1726,20 @@ impl AppService {
                             },
                         );
                         let t0 = Instant::now();
-                        let result = self
-                            .execute_agent_tool(
+                        let result = if let Some(blocked) = guard.pre_check(name, &args) {
+                            blocked
+                        } else {
+                            self.execute_agent_tool(
                                 actor,
                                 name,
                                 &args,
                                 rt.allow_safe_auto_actions,
+                                false,
+                                Some(&guard.original_user_text),
                                 stream_tx,
                             )
-                            .await;
+                            .await
+                        };
                         let dur = t0.elapsed().as_millis() as u64;
                         let trace = build_trace_entry(name, &args, &result, dur);
                         let status = trace
@@ -1733,7 +1797,15 @@ impl AppService {
             );
             let t0 = Instant::now();
             let res = self
-                .execute_agent_tool(actor, name, &args, rt.allow_safe_auto_actions, stream_tx)
+                .execute_agent_tool(
+                    actor,
+                    name,
+                    &args,
+                    rt.allow_safe_auto_actions,
+                    false,
+                    Some(user_text),
+                    stream_tx,
+                )
                 .await;
             let dur = t0.elapsed().as_millis() as u64;
             let trace = build_trace_entry(name, &args, &res, dur);
@@ -2200,6 +2272,137 @@ impl AppService {
             }
         }
 
+        // 9.5 Daily Briefing, Network/Wi-Fi, Appliances, Security Posture & Activity Audit
+        if lower.contains("briefing")
+            || lower.contains("morning report")
+            || lower.contains("home summary")
+        {
+            let (res, trace) = run_tool("get_daily_briefing", json!({})).await;
+            traces.push(trace);
+            let lights_on = res
+                .get("lights_on_rooms")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let offline = res
+                .get("offline_devices")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let clients = res
+                .get("network_clients")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let unread = res
+                .get("unread_rss_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            sections.push(format!(
+                "**Daily Home Briefing:** {lights_on} rooms lit · {clients} network clients · {unread} unread RSS stories · {offline} offline device{}.",
+                if offline == 1 { "" } else { "s" }
+            ));
+        }
+
+        if lower.contains("network")
+            || lower.contains("wi-fi")
+            || lower.contains("wifi")
+            || lower.contains("unifi")
+            || lower.contains("clients")
+            || lower.contains("who is connected")
+            || lower.contains("on the network")
+        {
+            let (res, trace) =
+                run_tool("get_network_status", json!({ "client_query": user_text })).await;
+            traces.push(trace);
+            let total_clients = res
+                .get("total_clients")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let infra = res
+                .get("infrastructure_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let poe = res
+                .get("total_poe_watts")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let offline = res
+                .get("offline_devices")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let off_note = if offline.is_empty() {
+                "All switches & APs online".to_string()
+            } else {
+                format!("Offline: {offline}")
+            };
+            sections.push(format!(
+                "**UniFi Network:** {total_clients} active clients across {infra} devices · **{poe:.1}W PoE** ({off_note})."
+            ));
+        }
+
+        if lower.contains("purifier")
+            || lower.contains("dehumidifier")
+            || lower.contains("smart plug")
+            || lower.contains("outlet")
+            || lower.contains("fan")
+        {
+            let on = !lower.contains("off");
+            let (res, trace) =
+                run_tool("control_appliance", json!({ "query": user_text, "on": on })).await;
+            traces.push(trace);
+            if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                let name = res.get("name").and_then(Value::as_str).unwrap_or("Device");
+                sections.push(format!(
+                    "Turned **{}** **{name}**.",
+                    if on { "on" } else { "off" }
+                ));
+            } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                sections.push(err.to_string());
+            }
+        }
+
+        if lower.contains("who turned")
+            || lower.contains("recent activity")
+            || lower.contains("command history")
+            || lower.contains("audit")
+        {
+            let (res, trace) = run_tool("get_recent_activity", json!({ "limit": 12 })).await;
+            traces.push(trace);
+            let cnt = res
+                .get("recent_commands")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            sections.push(format!(
+                "**Recent Household Activity:** Pulled the latest {cnt} verified command executions & automation runs below."
+            ));
+        }
+
+        if lower.contains("security posture") || lower.contains("security check") {
+            let (_res, trace) = run_tool("get_security_posture", json!({})).await;
+            traces.push(trace);
+            sections.push(
+                "**Security Posture Audit** complete — review device trust, camera health, and pending approvals in the trace below."
+                    .into(),
+            );
+        }
+
+        if lower.contains("bookmark") {
+            let (res, trace) = run_tool("list_camera_bookmarks", json!({})).await;
+            traces.push(trace);
+            let cnt = res.get("count").and_then(Value::as_u64).unwrap_or(0);
+            sections.push(format!(
+                "Found **{cnt}** saved camera bookmark{}.",
+                if cnt == 1 { "" } else { "s" }
+            ));
+        }
+
         if sections.is_empty() {
             let (ov, trace) = run_tool("get_home_overview", json!({})).await;
             traces.push(trace);
@@ -2218,14 +2421,17 @@ impl AppService {
         (sections.join("\n\n"), traces)
     }
 
-    // ── 22-Tool Execution Engine ─────────────────────────────────────────────
+    // ── Deterministic 42-Tool Execution Engine ───────────────────────────────
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_agent_tool(
         &self,
         actor: &ActorContext,
         name: &str,
         args: &Value,
         allow_auto_mutate: bool,
+        explicit_approval: bool,
+        original_user_text: Option<&str>,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Value {
         match name {
@@ -2340,11 +2546,45 @@ impl AppService {
                     .or_else(|| args.get("resource_name"))
                     .and_then(Value::as_str);
 
-                let selection = self.resolve_light_targets(actor, q, &explicit_ids).await;
+                let mut selection = self.resolve_light_targets(actor, q, &explicit_ids).await;
                 if selection.targets.is_empty() {
                     return json!({
                         "error": "No matching lights or rooms found. Call list_devices(kind='light') to see exact names."
                     });
+                }
+
+                // Deterministic Exterior-Light Guardrail: never toggle porch/driveway/exterior lights
+                // unless the homeowner's ORIGINAL message explicitly named them or they tapped Approve & Run.
+                let user_named_exterior = explicit_approval
+                    || original_user_text
+                        .is_some_and(crate::ai_guardrails::user_explicitly_named_exterior);
+                if !user_named_exterior {
+                    let interior_only: Vec<_> = selection
+                        .targets
+                        .iter()
+                        .filter(|t| !crate::ai_memory::is_exterior_light_name(&t.name))
+                        .cloned()
+                        .collect();
+                    if !interior_only.is_empty() {
+                        selection.targets = interior_only;
+                    } else {
+                        let ext_names: Vec<String> =
+                            selection.targets.iter().map(|t| t.name.clone()).collect();
+                        return json!({
+                            "pending_approval": true,
+                            "tool_name": "control_lights",
+                            "arguments": {
+                                "resource_ids": selection.targets.iter().map(|t| t.id).collect::<Vec<_>>(),
+                                "on": args.get("on"),
+                                "brightness": args.get("brightness"),
+                                "kelvin": args.get("kelvin"),
+                            },
+                            "summary": format!(
+                                "Exterior-light guardrail: confirm changing {}",
+                                ext_names.join(", ")
+                            ),
+                        });
+                    }
                 }
 
                 let target_names: Vec<String> =
@@ -2389,7 +2629,13 @@ impl AppService {
                     )
                 };
 
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                let mass_blast_radius = !explicit_approval
+                    && selection.targets.len()
+                        > crate::ai_guardrails::MASS_LIGHT_APPROVAL_THRESHOLD;
+                if mass_blast_radius
+                    || (!allow_auto_mutate && !explicit_approval)
+                    || !actor.has_scope(PermissionScope::Control)
+                {
                     return json!({
                         "pending_approval": true,
                         "tool_name": "control_lights",
@@ -2401,7 +2647,15 @@ impl AppService {
                             "hue": args.get("hue"),
                             "saturation": args.get("saturation"),
                         },
-                        "summary": format!("{action_label} {}", target_names.join(", ")),
+                        "summary": if mass_blast_radius {
+                            format!(
+                                "Mass lighting guardrail ({} targets): {action_label} {}",
+                                selection.targets.len(),
+                                target_names.join(", ")
+                            )
+                        } else {
+                            format!("{action_label} {}", target_names.join(", "))
+                        },
                         "resolution_reason": selection.reason,
                     });
                 }
@@ -2609,7 +2863,7 @@ impl AppService {
                 if name.is_empty() || actions.is_empty() {
                     return json!({ "error": "name and at least one valid action {resource_id, command_name, input} are required." });
                 }
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                if !explicit_approval || !actor.has_scope(PermissionScope::Control) {
                     return json!({
                         "pending_approval": true,
                         "tool_name": "create_unified_scene",
@@ -3027,7 +3281,7 @@ impl AppService {
                     .get("duration_minutes")
                     .and_then(Value::as_u64)
                     .unwrap_or(60);
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                if !explicit_approval || !actor.has_scope(PermissionScope::Control) {
                     return json!({
                         "pending_approval": true,
                         "tool_name": "send_doorbell_message",
@@ -3390,7 +3644,7 @@ impl AppService {
                 }) else {
                     return json!({ "error": "Automation not found." });
                 };
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Admin) {
+                if !explicit_approval || !actor.has_scope(PermissionScope::Admin) {
                     return json!({
                         "pending_approval": true,
                         "tool_name": "toggle_automation",
@@ -3534,11 +3788,26 @@ impl AppService {
                     .unwrap_or_default();
                 json!({ "count": list.len(), "memories": list })
             }
-            _ => json!({ "error": format!("unknown tool '{name}'") }),
+            other => {
+                if let Some(ext_res) = self
+                    .execute_extended_agent_tool(
+                        actor,
+                        other,
+                        args,
+                        allow_auto_mutate,
+                        explicit_approval,
+                    )
+                    .await
+                {
+                    ext_res
+                } else {
+                    json!({ "error": format!("Guardrail rejected unknown tool '{other}'") })
+                }
+            }
         }
     }
 
-    async fn resolve_resource_arg(
+    pub(crate) async fn resolve_resource_arg(
         &self,
         args: &Value,
         preferred_kind: Option<ResourceKind>,
@@ -3700,7 +3969,7 @@ fn build_agent_system_prompt(
         1. Act directly and decisively when the user asks you to control something (e.g., 'turn off my bedroom lights' -> call `control_lights(query='bedroom', on=false)` immediately, without asking unnecessary clarifying questions).\n\
         2. Use learned household habits & memories automatically: e.g., if the user says 'turn off my lights' without a room name, `control_lights(query='my lights', on=false)` uses their saved alias or most-frequently toggled interior room and avoids untouched porch/exterior lights.\n\
         3. Learn continuously: whenever the user corrects you, states a preference, defines a shorthand (e.g. 'when I say my lights I mean bedroom', 'keep bedroom at 68 at night', 'our car is a silver SUV'), or teaches you a household fact, IMMEDIATELY call `remember_fact` so you remember it forever across every future chat.\n\
-        4. Be crisp, natural, and grounded strictly in live tool results. Never fabricate device states, manual specs, or camera sightings. When a tool returns `pending_approval: true`, tell the user to tap **Approve & Run**."
+        4. DETERMINISTIC GROUNDING RULE: NEVER claim you turned off a device, adjusted a thermostat, logged maintenance, sent a push, or saved memory unless you ACTUALLY called the tool in this turn and received `ok: true`. Never invent device names, temperatures, camera sightings, client IPs, or manual specs—always call a tool to read live state first. When a high-impact tool returns `pending_approval: true`, explicitly tell the homeowner to tap **Approve & Run**."
     );
 
     if !memories.is_empty() {
@@ -3747,7 +4016,7 @@ fn build_trace_entry(tool: &str, args: &Value, result: &Value, duration_ms: u64)
 }
 
 fn build_agent_tool_definitions() -> Vec<Value> {
-    vec![
+    let mut defs = vec![
         json!({
             "name": "get_home_overview",
             "description": "Get live household summary: device counts, offline devices, cameras, currently lit lights, room list, and thermostat temps.",
@@ -4023,5 +4292,7 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             "description": "List all saved user preferences, aliases, and learned behavioral habits.",
             "parameters": { "type": "object", "properties": {} }
         }),
-    ]
+    ];
+    defs.extend(crate::ai_tools_ext::extended_tool_definitions());
+    defs
 }

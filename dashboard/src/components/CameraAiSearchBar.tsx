@@ -8,15 +8,19 @@ import { Badge, Button } from "./ui";
 export function CameraAiSearchBar({
     cameras,
     onOpenClip,
+    onClose,
+    defaultExpanded = false,
 }: {
     cameras: Resource[];
     onOpenClip: (cam: Resource, tsMs: number, eventId?: string | null) => void;
+    onClose?: () => void;
+    defaultExpanded?: boolean;
 }) {
     const qc = useQueryClient();
     const [query, setQuery] = useState("");
     const [hours, setHours] = useState<number>(72);
     const [selectedCamId, setSelectedCamId] = useState<string>("");
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded] = useState(defaultExpanded);
 
     const { data: captions = [], isFetching } = useQuery({
         queryKey: ["ai-camera-captions", query.trim(), selectedCamId, hours],
@@ -56,10 +60,11 @@ export function CameraAiSearchBar({
     if (cameras.length === 0) return null;
 
     return (
-        <section className="sentinel-surface-card rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-3.5">
-            <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[220px] flex-1">
-                    <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[var(--accent)]" />
+        <section className="sentinel-surface-card space-y-2.5 rounded-2xl border border-[var(--border-subtle)] p-3">
+            {/* Row 1: Full-width mobile-safe search input + Close */}
+            <div className="flex items-center gap-2">
+                <div className="relative min-w-0 flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--accent)]" />
                     <input
                         type="text"
                         value={query}
@@ -68,50 +73,35 @@ export function CameraAiSearchBar({
                             setQuery(e.target.value);
                             if (!expanded) setExpanded(true);
                         }}
-                        placeholder="AI Timeline Search: 'package', 'white van', 'person at front door'…"
-                        className="h-9 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-8 pl-9 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        placeholder="Search 'package', 'white van', 'person'…"
+                        className="h-10 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-8 pl-9 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-[13px]"
                     />
                     {query && (
                         <button
                             type="button"
                             onClick={() => setQuery("")}
                             aria-label="Clear AI search"
-                            className="absolute top-2 right-2.5 cursor-pointer rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>
                     )}
                 </div>
 
-                <select
-                    value={selectedCamId}
-                    onChange={(e) => {
-                        setSelectedCamId(e.target.value);
-                        setExpanded(true);
-                    }}
-                    aria-label="Filter AI captions by camera"
-                    className="h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)]"
-                >
-                    <option value="">All Cameras</option>
-                    {cameras.map((c) => (
-                        <option key={c.id} value={c.id}>
-                            {c.name}
-                        </option>
-                    ))}
-                </select>
+                {onClose && (
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close AI search"
+                        className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] transition hover:text-[var(--text-primary)] sm:h-9 sm:w-9"
+                    >
+                        <X className="h-4 w-4" />
+                    </button>
+                )}
+            </div>
 
-                <select
-                    value={hours}
-                    onChange={(e) => setHours(Number(e.target.value))}
-                    aria-label="AI caption search time window"
-                    className="h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--text-primary)]"
-                >
-                    <option value={24}>24h</option>
-                    <option value={72}>3d</option>
-                    <option value={168}>7d</option>
-                    <option value={720}>30d</option>
-                </select>
-
+            {/* Row 2: Single-row horizontally scrollable filter & Analyze Live bar */}
+            <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto">
                 <Button
                     size="sm"
                     variant="secondary"
@@ -121,6 +111,7 @@ export function CameraAiSearchBar({
                         if (targetId) analyzeMut.mutate(targetId);
                     }}
                     title="Run AI Vision description on the selected camera's live view right now"
+                    className="!h-8 shrink-0 !rounded-full !px-3"
                 >
                     {analyzeMut.isPending ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -130,20 +121,56 @@ export function CameraAiSearchBar({
                     <span>Analyze Live</span>
                 </Button>
 
-                {expanded && (
-                    <button
-                        type="button"
-                        onClick={() => setExpanded(false)}
-                        className="cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                <div className="inline-flex h-8 shrink-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 font-mono text-[11px]">
+                    {(
+                        [
+                            { hrs: 24, label: "24h" },
+                            { hrs: 72, label: "3d" },
+                            { hrs: 168, label: "7d" },
+                            { hrs: 720, label: "30d" },
+                        ] as const
+                    ).map((opt) => (
+                        <button
+                            key={opt.hrs}
+                            type="button"
+                            onClick={() => {
+                                setHours(opt.hrs);
+                                setExpanded(true);
+                            }}
+                            className={`h-full cursor-pointer rounded-full px-2 font-semibold transition ${
+                                hours === opt.hrs
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {opt.label}
+                        </button>
+                    ))}
+                </div>
+
+                {cameras.length > 1 && (
+                    <select
+                        value={selectedCamId}
+                        onChange={(e) => {
+                            setSelectedCamId(e.target.value);
+                            setExpanded(true);
+                        }}
+                        aria-label="Filter AI captions by camera"
+                        className="h-8 shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)]"
                     >
-                        Hide
-                    </button>
+                        <option value="">All Cameras</option>
+                        {cameras.map((c) => (
+                            <option key={c.id} value={c.id}>
+                                {c.name}
+                            </option>
+                        ))}
+                    </select>
                 )}
             </div>
 
             {expanded && (
-                <div className="mt-3 space-y-2 border-t border-[var(--border-subtle)]/70 pt-3">
-                    <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
+                <div className="space-y-2 border-t border-[var(--border-subtle)]/70 pt-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-[var(--text-muted)]">
                         <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-secondary)]">
                             <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                             <span>
@@ -152,15 +179,15 @@ export function CameraAiSearchBar({
                                     : `${captions.length} captioned event${captions.length === 1 ? "" : "s"}`}
                             </span>
                         </span>
-                        <span className="text-[11px]">
+                        <span className="hidden text-[11px] sm:inline">
                             Smart detections &amp; rings auto-caption in the background
                         </span>
                     </div>
 
                     {captions.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-4 text-center text-[12px] text-[var(--text-muted)]">
-                            No AI captions matched yet. Tap <strong>Analyze Live</strong> above to inspect a
-                            camera immediately, or configure a Vision model in <strong>Assistant</strong>.
+                        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3.5 py-3.5 text-center text-[12px] text-[var(--text-muted)]">
+                            No AI captions matched yet. Tap <strong>Analyze Live</strong> to inspect a camera
+                            now, or configure a Vision model in <strong>Assistant</strong>.
                         </div>
                     ) : (
                         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">

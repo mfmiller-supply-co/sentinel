@@ -39,9 +39,11 @@ import {
     Radio,
     RefreshCw,
     RotateCcw,
+    Search,
     Send,
     Share2,
     SlidersHorizontal,
+    Sparkles,
     Square,
     Trash2,
     User,
@@ -2297,7 +2299,8 @@ export function SecurityPage() {
     const [lensByCam, setLensByCam] = useState<Record<string, CameraLens>>({});
     const [reorderMode, setReorderMode] = useState(false);
     const [isDraggingCam, setIsDraggingCam] = useState(false);
-    const [feedTab, setFeedTab] = useState<"clips" | "bookmarks" | "log">("clips");
+    const [activeView, setActiveView] = useState<"live" | "clips" | "bookmarks" | "log">("live");
+    const [aiSearchOpen, setAiSearchOpen] = useState(false);
     const { data: savedBookmarks = [] } = useQuery({
         queryKey: ["camera-bookmarks"],
         queryFn: () => api.listCameraBookmarks({ limit: 50 }),
@@ -2566,22 +2569,217 @@ export function SecurityPage() {
     }, [events, camById, logCategory, logCamId]);
 
     return (
-        <div className="w-full space-y-4 sm:space-y-5">
-            {/* Clean Title Row */}
-            <div className="flex items-baseline justify-between gap-3">
-                <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
-                    Cameras
-                </h1>
-                <p className="text-[13px] font-medium text-[var(--text-muted)]">
-                    {cameras.length} {cameras.length === 1 ? "camera" : "cameras"}
-                    {liveGrid ? " · Live 30fps" : ""}
-                </p>
+        <div className="w-full space-y-3 sm:space-y-4">
+            {/* Compact Top View Switcher: Instant 1-Tap Access to Live Feeds, Clips, Saved & Log */}
+            <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+                <div className="hidden items-baseline gap-2.5 md:flex">
+                    <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-[28px]">
+                        Cameras
+                    </h1>
+                    <p className="text-[13px] font-medium text-[var(--text-muted)]">
+                        {cameras.length} {cameras.length === 1 ? "camera" : "cameras"}
+                        {liveGrid ? " · Live 30fps" : ""}
+                    </p>
+                </div>
+
+                <SegmentedControl
+                    ariaLabel="Camera section"
+                    value={activeView}
+                    onChange={(next) => {
+                        setActiveView(next);
+                        if (next !== "live" && reorderMode) setReorderMode(false);
+                    }}
+                    tone="accent"
+                    size="sm"
+                    pill
+                    scrollable={false}
+                    className="w-full md:w-[370px]"
+                    options={[
+                        {
+                            value: "live",
+                            label: (
+                                <>
+                                    <Camera className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Feeds</span>
+                                </>
+                            ),
+                        },
+                        {
+                            value: "clips",
+                            label: (
+                                <>
+                                    <Film className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Clips</span>
+                                </>
+                            ),
+                        },
+                        {
+                            value: "bookmarks",
+                            label: (
+                                <>
+                                    <Bookmark className="h-3.5 w-3.5 shrink-0" />
+                                    <span>
+                                        Saved
+                                        {savedBookmarks.length > 0 ? ` ${savedBookmarks.length}` : ""}
+                                    </span>
+                                </>
+                            ),
+                        },
+                        {
+                            value: "log",
+                            label: (
+                                <>
+                                    <Bell className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Log</span>
+                                </>
+                            ),
+                        },
+                    ]}
+                />
             </div>
 
-            {/* AI Camera Semantic Timeline Search & Live Vision Analysis */}
+            {/* Single-Row Horizontally Scrollable Action Pill Strip (No Wrapping, No Stacked Buttons) */}
             {cameras.length > 0 && (
+                <div className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+                    {activeView === "live" && (
+                        <button
+                            type="button"
+                            onClick={toggleLiveGrid}
+                            title={liveGrid ? "Switch to low-power Snapshots" : "Switch wall to Live 30fps"}
+                            className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                                liveGrid
+                                    ? "border-[var(--status-ok)]/50 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {liveGrid ? (
+                                <>
+                                    <Radio className="h-3.5 w-3.5 shrink-0 animate-pulse" />
+                                    <span>Live 30fps</span>
+                                </>
+                            ) : (
+                                <>
+                                    <Camera className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                    <span>Snapshots</span>
+                                </>
+                            )}
+                        </button>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={() => setAiSearchOpen((v) => !v)}
+                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                            aiSearchOpen
+                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        {aiSearchOpen ? (
+                            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                        )}
+                        <span>AI Search</span>
+                    </button>
+
+                    {doorbells.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setMessageSheet({
+                                    open: true,
+                                    targetId: doorbells[0]?.id,
+                                    tab: "screen",
+                                })
+                            }
+                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition hover:bg-[var(--accent-hover)] active:scale-95"
+                        >
+                            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+                            <span>Messages</span>
+                        </button>
+                    )}
+
+                    {timelineCameras.length > 1 && (
+                        <button
+                            type="button"
+                            onClick={() => setSyncOpen(true)}
+                            title="Scrub all cameras together at the exact same timestamp"
+                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                        >
+                            <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                            <span>Sync</span>
+                        </button>
+                    )}
+
+                    {floodlights.map((fl) => {
+                        const flState = (
+                            typeof fl.state === "object" && fl.state !== null ? fl.state : {}
+                        ) as Record<string, unknown>;
+                        const isOn = Boolean(flState.on);
+                        return (
+                            <button
+                                key={fl.id}
+                                type="button"
+                                disabled={floodlightMut.isPending}
+                                onClick={() => floodlightMut.mutate({ id: fl.id, on: !isOn, name: fl.name })}
+                                title={`Toggle ${fl.name}`}
+                                className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                                    isOn
+                                        ? "border-[var(--status-warn)]/60 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Lightbulb className="h-3.5 w-3.5 shrink-0" />
+                                <span className="max-w-[120px] truncate">{fl.name}</span>
+                            </button>
+                        );
+                    })}
+
+                    {activeView === "live" && cameras.length > 1 && (
+                        <button
+                            type="button"
+                            onClick={() => setReorderMode((v) => !v)}
+                            className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                                reorderMode
+                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {reorderMode ? (
+                                <>
+                                    <Check className="h-3.5 w-3.5 shrink-0" />
+                                    <span>{isSaving ? "Saving…" : "Done"}</span>
+                                </>
+                            ) : (
+                                <>
+                                    <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Reorder</span>
+                                </>
+                            )}
+                        </button>
+                    )}
+
+                    {activeView === "live" && (
+                        <button
+                            type="button"
+                            onClick={() => setManualTick((k) => k + 1)}
+                            aria-label="Refresh cameras"
+                            title="Refresh snapshots"
+                            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                        >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {/* Collapsible AI Camera Semantic Timeline Search & Live Vision Analysis */}
+            {aiSearchOpen && cameras.length > 0 && (
                 <CameraAiSearchBar
                     cameras={cameras}
+                    defaultExpanded
+                    onClose={() => setAiSearchOpen(false)}
                     onOpenClip={(cam, tsMs, eventId) => {
                         setSyncOpen(false);
                         setExpandedCam({
@@ -2598,519 +2796,369 @@ export function SecurityPage() {
                 />
             )}
 
-            {/* Full-Width Unified Camera Control Bar */}
-            {cameras.length > 0 && (
-                <div className="sentinel-surface-card flex w-full flex-col gap-2 rounded-2xl p-2 sm:p-2.5 lg:flex-row lg:items-center lg:justify-between">
-                    {/* Animated Sliding Segmented Switch: Snapshots vs Live 30fps */}
-                    <SegmentedControl
-                        ariaLabel="Camera wall feed mode"
-                        value={liveGrid ? "live" : "snapshots"}
-                        onChange={(next) => {
-                            if ((next === "live") !== liveGrid) {
-                                toggleLiveGrid();
-                            }
-                        }}
-                        className="w-full lg:w-auto lg:min-w-[235px]"
-                        options={[
-                            {
-                                value: "snapshots",
-                                activeTone: "surface",
-                                label: (
-                                    <>
-                                        <Camera className="h-3.5 w-3.5 shrink-0" />
-                                        <span>Snapshots</span>
-                                    </>
-                                ),
-                            },
-                            {
-                                value: "live",
-                                activeTone: "ok",
-                                label: (
-                                    <>
-                                        <Radio
-                                            className={`h-3.5 w-3.5 shrink-0 ${liveGrid ? "animate-pulse" : ""}`}
-                                        />
-                                        <span>Live 30fps</span>
-                                    </>
-                                ),
-                            },
-                        ]}
+            {/* Active View Content: Immediately Visible Above the Fold */}
+            {activeView === "live" ? (
+                resourcesLoading ? (
+                    <CameraWallSkeleton count={4} />
+                ) : cameras.length === 0 ? (
+                    <EmptyState
+                        title="No cameras discovered"
+                        description="Connect UniFi Protect, Wyze Bridge, go2rtc, Frigate, or RTSP IP cameras in Integrations to view live feeds and recordings."
                     />
-
-                    {/* Uniform Action Controls Row */}
-                    <div className="flex w-full flex-wrap items-center gap-1.5 lg:w-auto lg:justify-end">
-                        {doorbells.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={() =>
-                                    setMessageSheet({
-                                        open: true,
-                                        targetId: doorbells[0]?.id,
-                                        tab: "screen",
-                                    })
+                ) : (
+                    <>
+                        <DragDropProvider
+                            sensors={CAMERA_DND_SENSORS}
+                            onDragStart={() => {
+                                setIsDraggingCam(true);
+                            }}
+                            onDragEnd={(event) => {
+                                setIsDraggingCam(false);
+                                if (event.canceled || !isSortableOperation(event.operation)) {
+                                    return;
                                 }
-                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95"
-                            >
-                                <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-                                <span>Messages</span>
-                            </button>
-                        )}
-                        {timelineCameras.length > 1 && (
-                            <button
-                                type="button"
-                                onClick={() => setSyncOpen(true)}
-                                title="Scrub all cameras together at the exact same timestamp"
-                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
-                            >
-                                <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                                <span>Sync Timeline</span>
-                            </button>
-                        )}
-                        {floodlights.map((fl) => {
-                            const flState = (
-                                typeof fl.state === "object" && fl.state !== null ? fl.state : {}
-                            ) as Record<string, unknown>;
-                            const isOn = Boolean(flState.on);
-                            return (
-                                <button
-                                    key={fl.id}
-                                    type="button"
-                                    disabled={floodlightMut.isPending}
-                                    onClick={() =>
-                                        floodlightMut.mutate({ id: fl.id, on: !isOn, name: fl.name })
-                                    }
-                                    title={`Toggle ${fl.name}`}
-                                    className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 ${
-                                        isOn
-                                            ? "border-[var(--status-warn)]/60 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
-                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    <Lightbulb className="h-3.5 w-3.5 shrink-0" />
-                                    <span className="max-w-[120px] truncate">{fl.name}</span>
-                                </button>
-                            );
-                        })}
-                        {cameras.length > 1 && (
-                            <button
-                                type="button"
-                                onClick={() => setReorderMode((v) => !v)}
-                                className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 ${
-                                    reorderMode
-                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                {reorderMode ? (
-                                    <>
-                                        <Check className="h-3.5 w-3.5 shrink-0" />
-                                        <span>{isSaving ? "Saving…" : "Done"}</span>
-                                    </>
-                                ) : (
-                                    <>
-                                        <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
-                                        <span>Reorder</span>
-                                    </>
-                                )}
-                            </button>
-                        )}
-                        <button
-                            type="button"
-                            onClick={() => setManualTick((k) => k + 1)}
-                            aria-label="Refresh cameras"
-                            title="Refresh snapshots"
-                            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                                const currentIds = cameras.map((c) => c.id);
+                                const nextIds = move(currentIds, event);
+                                const changed =
+                                    nextIds.length === currentIds.length &&
+                                    nextIds.some((id, idx) => id !== currentIds[idx]);
+                                if (changed) {
+                                    saveOrder(nextIds);
+                                    toast.ok("Camera order saved");
+                                }
+                            }}
                         >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                        </button>
-                    </div>
-                </div>
-            )}
-
-            {resourcesLoading ? (
-                <CameraWallSkeleton count={4} />
-            ) : cameras.length === 0 ? (
-                <EmptyState
-                    title="No cameras discovered"
-                    description="Connect UniFi Protect, Wyze Bridge, go2rtc, Frigate, or RTSP IP cameras in Integrations to view live feeds and recordings."
-                />
-            ) : (
-                <DragDropProvider
-                    sensors={CAMERA_DND_SENSORS}
-                    onDragStart={() => {
-                        setIsDraggingCam(true);
-                    }}
-                    onDragEnd={(event) => {
-                        setIsDraggingCam(false);
-                        if (event.canceled || !isSortableOperation(event.operation)) {
-                            return;
-                        }
-                        const currentIds = cameras.map((c) => c.id);
-                        const nextIds = move(currentIds, event);
-                        const changed =
-                            nextIds.length === currentIds.length &&
-                            nextIds.some((id, idx) => id !== currentIds[idx]);
-                        if (changed) {
-                            saveOrder(nextIds);
-                            toast.ok("Camera order saved");
-                        }
-                    }}
-                >
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:gap-4">
-                        {cameras.map((cam, index) => {
-                            const hasPkg = resourceHasPackageCamera(cam);
-                            const canMsg = canUseDoorbellMessages && resourceSupportsMessages(cam);
-                            const activeLens: CameraLens = hasPkg ? (lensByCam[cam.id] ?? "main") : "main";
-                            return (
-                                <SortableCameraTile
-                                    key={cam.id}
-                                    cam={cam}
-                                    index={index}
-                                    reorderMode={reorderMode}
-                                    liveGrid={liveGrid}
-                                    activeLens={activeLens}
-                                    paused={Boolean(expandedCam) || syncOpen || isDraggingCam}
-                                    manualTick={manualTick}
-                                    packageDetectedAt={latestPackageByCam.get(cam.id) ?? null}
-                                    snoozeRemainingMin={getSnoozeRemainingMin(cam.id)}
-                                    onOpen={(mode) =>
-                                        setExpandedCam({
-                                            id: cam.id,
-                                            name: cam.name,
-                                            mode,
-                                            lens: activeLens,
-                                            initialTimestampMs: null,
-                                            hasPackageCamera: hasPkg,
-                                            supportsMessages: canMsg,
-                                        })
-                                    }
-                                    onOpenAtTimestamp={(tsMs) =>
-                                        setExpandedCam({
-                                            id: cam.id,
-                                            name: cam.name,
-                                            mode: "timeline",
-                                            lens: activeLens,
-                                            initialTimestampMs: tsMs,
-                                            hasPackageCamera: hasPkg,
-                                            supportsMessages: canMsg,
-                                        })
-                                    }
-                                    onOpenMessages={() =>
-                                        setMessageSheet({
-                                            open: true,
-                                            targetId: cam.id,
-                                            tab: "screen",
-                                        })
-                                    }
-                                    onToggleLens={() =>
-                                        setLensByCam((prev) => ({
-                                            ...prev,
-                                            [cam.id]: prev[cam.id] === "package" ? "main" : "package",
-                                        }))
-                                    }
-                                />
-                            );
-                        })}
-                    </div>
-
-                    <DragOverlay dropAnimation={CAMERA_DROP_ANIMATION}>
-                        {(source) => {
-                            const dragged = cameras.find((c) => c.id === String(source.id));
-                            if (!dragged) return null;
-                            const draggedLens: CameraLens = resourceHasPackageCamera(dragged)
-                                ? (lensByCam[dragged.id] ?? "main")
-                                : "main";
-                            return (
-                                <div className="sentinel-surface-card pointer-events-none w-[min(86vw,360px)] overflow-hidden rounded-2xl shadow-[var(--shadow-md)] ring-2 ring-[var(--accent)]">
-                                    <img
-                                        src={cameraSnapshotUrl(dragged.id, draggedLens)}
-                                        alt={dragged.name}
-                                        draggable={false}
-                                        className="aspect-video w-full select-none bg-[var(--bg-terminal)] object-cover"
-                                    />
-                                    <div className="flex items-center gap-2 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-surface-solid)] px-3.5 py-2.5 text-[13px] font-semibold text-[var(--text-primary)]">
-                                        <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                        <span className="truncate">{dragged.name}</span>
-                                    </div>
-                                </div>
-                            );
-                        }}
-                    </DragOverlay>
-                </DragDropProvider>
-            )}
-
-            {/* Unified Recent Clips Gallery & Activity Log */}
-            <section className="space-y-3 pt-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <SegmentedControl
-                        ariaLabel="Camera activity feed view"
-                        value={feedTab}
-                        onChange={setFeedTab}
-                        tone="accent"
-                        size="sm"
-                        pill
-                        className="w-[340px]"
-                        options={[
-                            {
-                                value: "clips",
-                                label: (
-                                    <>
-                                        <Film className="h-3.5 w-3.5" />
-                                        <span>Recent Clips</span>
-                                    </>
-                                ),
-                            },
-                            {
-                                value: "bookmarks",
-                                label: (
-                                    <>
-                                        <Bookmark className="h-3.5 w-3.5" />
-                                        <span>
-                                            Bookmarks
-                                            {savedBookmarks.length > 0 ? ` (${savedBookmarks.length})` : ""}
-                                        </span>
-                                    </>
-                                ),
-                            },
-                            {
-                                value: "log",
-                                label: (
-                                    <>
-                                        <Bell className="h-3.5 w-3.5" />
-                                        <span>Activity Log</span>
-                                    </>
-                                ),
-                            },
-                        ]}
-                    />
-
-                    {feedTab === "log" && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                            <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 text-[11.5px]">
-                                {(
-                                    [
-                                        { id: "all", label: "All" },
-                                        { id: "messages", label: "Messages" },
-                                        { id: "detections", label: "Rings & Motion" },
-                                    ] as const
-                                ).map((opt) => (
-                                    <button
-                                        key={opt.id}
-                                        type="button"
-                                        onClick={() => setLogCategory(opt.id)}
-                                        className={`cursor-pointer rounded-full px-2.5 py-1 font-semibold transition ${
-                                            logCategory === opt.id
-                                                ? "sentinel-nav-pill-active"
-                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        {opt.label}
-                                    </button>
-                                ))}
-                            </div>
-                            {cameras.length > 1 && (
-                                <select
-                                    value={logCamId}
-                                    onChange={(e) => setLogCamId(e.target.value)}
-                                    aria-label="Filter events by camera"
-                                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]"
-                                >
-                                    <option value="all">All Cameras</option>
-                                    {cameras.map((c) => (
-                                        <option key={c.id} value={c.id}>
-                                            {c.name}
-                                        </option>
-                                    ))}
-                                </select>
-                            )}
-                        </div>
-                    )}
-                </div>
-
-                {feedTab === "clips" ? (
-                    cameras.length > 0 ? (
-                        <CameraDetectionsGallery
-                            cameras={cameras}
-                            onSelectClip={(cam, tsMs, eventId) =>
-                                setExpandedCam({
-                                    id: cam.id,
-                                    name: cam.name,
-                                    mode: "timeline",
-                                    lens: "main",
-                                    initialTimestampMs: tsMs,
-                                    initialEventId: eventId,
-                                    hasPackageCamera: resourceHasPackageCamera(cam),
-                                    supportsMessages: canUseDoorbellMessages && resourceSupportsMessages(cam),
-                                })
-                            }
-                        />
-                    ) : null
-                ) : feedTab === "bookmarks" ? (
-                    savedBookmarks.length === 0 ? (
-                        <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
-                            No saved timeline bookmarks yet. Open any camera timeline or Sync Timeline and tap{" "}
-                            <span className="font-semibold text-[var(--text-primary)]">Bookmark</span> to pin
-                            deliveries, contractors, or notable moments.
-                        </div>
-                    ) : (
-                        <div className="sentinel-surface-card divide-y divide-[var(--border-subtle)]/65 overflow-hidden rounded-2xl">
-                            {savedBookmarks.map((bm) => {
-                                const targetCam = camById.get(bm.resource_id);
-                                return (
-                                    <div
-                                        key={bm.id}
-                                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px]"
-                                    >
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                if (!targetCam) return;
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:gap-4">
+                                {cameras.map((cam, index) => {
+                                    const hasPkg = resourceHasPackageCamera(cam);
+                                    const canMsg = canUseDoorbellMessages && resourceSupportsMessages(cam);
+                                    const activeLens: CameraLens = hasPkg
+                                        ? (lensByCam[cam.id] ?? "main")
+                                        : "main";
+                                    return (
+                                        <SortableCameraTile
+                                            key={cam.id}
+                                            cam={cam}
+                                            index={index}
+                                            reorderMode={reorderMode}
+                                            liveGrid={liveGrid}
+                                            activeLens={activeLens}
+                                            paused={Boolean(expandedCam) || syncOpen || isDraggingCam}
+                                            manualTick={manualTick}
+                                            packageDetectedAt={latestPackageByCam.get(cam.id) ?? null}
+                                            snoozeRemainingMin={getSnoozeRemainingMin(cam.id)}
+                                            onOpen={(mode) =>
                                                 setExpandedCam({
-                                                    id: targetCam.id,
-                                                    name: targetCam.name,
-                                                    mode: resourceSupportsTimeline(targetCam)
-                                                        ? "timeline"
-                                                        : "live",
-                                                    lens: "main",
-                                                    initialTimestampMs: bm.timestamp_ms,
-                                                    initialEventId: bm.event_id ?? null,
-                                                    hasPackageCamera: resourceHasPackageCamera(targetCam),
-                                                    supportsMessages:
-                                                        canUseDoorbellMessages &&
-                                                        resourceSupportsMessages(targetCam),
-                                                });
-                                            }}
-                                            className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left transition hover:text-[var(--accent)]"
-                                        >
-                                            <Bookmark className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                                            <div className="min-w-0">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <span className="truncate font-semibold text-[var(--text-primary)]">
-                                                        {bm.title}
-                                                    </span>
-                                                    <Badge tone="accent">{bm.tag}</Badge>
-                                                    <span className="text-[11.5px] text-[var(--text-muted)]">
-                                                        {bm.camera_name}
-                                                    </span>
-                                                </div>
-                                                {bm.note && (
-                                                    <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                                                        {bm.note}
-                                                    </p>
-                                                )}
-                                                <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                                                    {new Date(bm.timestamp_ms).toLocaleString()} · saved by{" "}
-                                                    {bm.created_by}
-                                                </div>
+                                                    id: cam.id,
+                                                    name: cam.name,
+                                                    mode,
+                                                    lens: activeLens,
+                                                    initialTimestampMs: null,
+                                                    hasPackageCamera: hasPkg,
+                                                    supportsMessages: canMsg,
+                                                })
+                                            }
+                                            onOpenAtTimestamp={(tsMs) =>
+                                                setExpandedCam({
+                                                    id: cam.id,
+                                                    name: cam.name,
+                                                    mode: "timeline",
+                                                    lens: activeLens,
+                                                    initialTimestampMs: tsMs,
+                                                    hasPackageCamera: hasPkg,
+                                                    supportsMessages: canMsg,
+                                                })
+                                            }
+                                            onOpenMessages={() =>
+                                                setMessageSheet({
+                                                    open: true,
+                                                    targetId: cam.id,
+                                                    tab: "screen",
+                                                })
+                                            }
+                                            onToggleLens={() =>
+                                                setLensByCam((prev) => ({
+                                                    ...prev,
+                                                    [cam.id]: prev[cam.id] === "package" ? "main" : "package",
+                                                }))
+                                            }
+                                        />
+                                    );
+                                })}
+                            </div>
+
+                            <DragOverlay dropAnimation={CAMERA_DROP_ANIMATION}>
+                                {(source) => {
+                                    const dragged = cameras.find((c) => c.id === String(source.id));
+                                    if (!dragged) return null;
+                                    const draggedLens: CameraLens = resourceHasPackageCamera(dragged)
+                                        ? (lensByCam[dragged.id] ?? "main")
+                                        : "main";
+                                    return (
+                                        <div className="sentinel-surface-card pointer-events-none w-[min(86vw,360px)] overflow-hidden rounded-2xl shadow-[var(--shadow-md)] ring-2 ring-[var(--accent)]">
+                                            <img
+                                                src={cameraSnapshotUrl(dragged.id, draggedLens)}
+                                                alt={dragged.name}
+                                                draggable={false}
+                                                className="aspect-video w-full select-none bg-[var(--bg-terminal)] object-cover"
+                                            />
+                                            <div className="flex items-center gap-2 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-surface-solid)] px-3.5 py-2.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                                                <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                <span className="truncate">{dragged.name}</span>
                                             </div>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => deleteBookmarkMut.mutate(bm.id)}
-                                            aria-label={`Delete bookmark ${bm.title}`}
-                                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--status-err)]"
-                                        >
-                                            <Trash2 className="h-3.5 w-3.5" />
-                                        </button>
-                                    </div>
-                                );
-                            })}
+                                        </div>
+                                    );
+                                }}
+                            </DragOverlay>
+                        </DragDropProvider>
+
+                        {/* Quick jump to Clips at bottom of feeds for muscle memory */}
+                        <div className="flex justify-center pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setActiveView("clips")}
+                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--accent)] active:scale-95"
+                            >
+                                <Film className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span>Browse Recent Detection Clips</span>
+                            </button>
                         </div>
-                    )
-                ) : cameraLog.length === 0 ? (
+                    </>
+                )
+            ) : activeView === "clips" ? (
+                cameras.length > 0 ? (
+                    <CameraDetectionsGallery
+                        cameras={cameras}
+                        onSelectClip={(cam, tsMs, eventId) =>
+                            setExpandedCam({
+                                id: cam.id,
+                                name: cam.name,
+                                mode: "timeline",
+                                lens: "main",
+                                initialTimestampMs: tsMs,
+                                initialEventId: eventId,
+                                hasPackageCamera: resourceHasPackageCamera(cam),
+                                supportsMessages: canUseDoorbellMessages && resourceSupportsMessages(cam),
+                            })
+                        }
+                    />
+                ) : (
+                    <EmptyState
+                        title="No cameras discovered"
+                        description="Connect a camera integration to browse smart detection clips."
+                    />
+                )
+            ) : activeView === "bookmarks" ? (
+                savedBookmarks.length === 0 ? (
                     <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
-                        No logged camera events yet. Doorbell rings, motion, screen messages, and voice
-                        announcements appear here.
+                        No saved timeline bookmarks yet. Open any camera timeline or Sync Timeline and tap{" "}
+                        <span className="font-semibold text-[var(--text-primary)]">Bookmark</span> to pin
+                        deliveries, contractors, or notable moments.
                     </div>
                 ) : (
                     <div className="sentinel-surface-card divide-y divide-[var(--border-subtle)]/65 overflow-hidden rounded-2xl">
-                        {cameraLog.slice(0, 25).map((ev) => {
-                            const targetCam = ev.resourceId ? camById.get(ev.resourceId) : undefined;
-                            const evTs = Date.parse(ev.timestamp);
-                            const canOpenClip =
-                                ev.category === "detections" && Boolean(targetCam) && Number.isFinite(evTs);
-
-                            const rowContent = (
-                                <>
-                                    <div className="flex min-w-0 items-center gap-2.5">
-                                        <span
-                                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
-                                                ev.category === "messages"
-                                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                    : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-                                            }`}
-                                        >
-                                            {ev.category === "messages" ? (
-                                                <MessageSquare className="h-3.5 w-3.5" />
-                                            ) : (
-                                                <Bell className="h-3.5 w-3.5" />
-                                            )}
-                                        </span>
-                                        <div className="min-w-0 text-left">
-                                            <div className="truncate font-medium text-[var(--text-primary)]">
-                                                {ev.title}
-                                            </div>
-                                            <div className="truncate text-[11.5px] text-[var(--text-muted)]">
-                                                {ev.detail}
-                                                {ev.actor ? ` · ${ev.actor}` : ""}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div className="flex shrink-0 items-center gap-2">
-                                        {canOpenClip && (
-                                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
-                                                <Play className="h-2.5 w-2.5 fill-current" />
-                                                Clip
-                                            </span>
-                                        )}
-                                        <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
-                                            {new Date(ev.timestamp).toLocaleTimeString([], {
-                                                hour: "numeric",
-                                                minute: "2-digit",
-                                            })}
-                                        </span>
-                                    </div>
-                                </>
-                            );
-
-                            if (canOpenClip && targetCam) {
-                                return (
+                        {savedBookmarks.map((bm) => {
+                            const targetCam = camById.get(bm.resource_id);
+                            return (
+                                <div
+                                    key={bm.id}
+                                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px]"
+                                >
                                     <button
-                                        key={ev.id}
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                            if (!targetCam) return;
                                             setExpandedCam({
                                                 id: targetCam.id,
                                                 name: targetCam.name,
-                                                mode: "timeline",
+                                                mode: resourceSupportsTimeline(targetCam)
+                                                    ? "timeline"
+                                                    : "live",
                                                 lens: "main",
-                                                initialTimestampMs: evTs,
-                                                initialEventId: null,
+                                                initialTimestampMs: bm.timestamp_ms,
+                                                initialEventId: bm.event_id ?? null,
                                                 hasPackageCamera: resourceHasPackageCamera(targetCam),
                                                 supportsMessages:
                                                     canUseDoorbellMessages &&
                                                     resourceSupportsMessages(targetCam),
-                                            })
-                                        }
-                                        className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-[13.5px] transition hover:bg-[var(--bg-subtle)]/55 sm:py-2.5 sm:text-[13px]"
+                                            });
+                                        }}
+                                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left transition hover:text-[var(--accent)]"
                                     >
-                                        {rowContent}
+                                        <Bookmark className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="truncate font-semibold text-[var(--text-primary)]">
+                                                    {bm.title}
+                                                </span>
+                                                <Badge tone="accent">{bm.tag}</Badge>
+                                                <span className="text-[11.5px] text-[var(--text-muted)]">
+                                                    {bm.camera_name}
+                                                </span>
+                                            </div>
+                                            {bm.note && (
+                                                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                                                    {bm.note}
+                                                </p>
+                                            )}
+                                            <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                                                {new Date(bm.timestamp_ms).toLocaleString()} · saved by{" "}
+                                                {bm.created_by}
+                                            </div>
+                                        </div>
                                     </button>
-                                );
-                            }
-
-                            return (
-                                <div
-                                    key={ev.id}
-                                    className="flex items-center justify-between gap-3 px-4 py-3 text-[13.5px] sm:py-2.5 sm:text-[13px]"
-                                >
-                                    {rowContent}
+                                    <button
+                                        type="button"
+                                        onClick={() => deleteBookmarkMut.mutate(bm.id)}
+                                        aria-label={`Delete bookmark ${bm.title}`}
+                                        className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--status-err)]"
+                                    >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
                                 </div>
                             );
                         })}
                     </div>
-                )}
-            </section>
+                )
+            ) : (
+                <section className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex h-8 items-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 text-[11.5px]">
+                            {(
+                                [
+                                    { id: "all", label: "All" },
+                                    { id: "messages", label: "Messages" },
+                                    { id: "detections", label: "Rings & Motion" },
+                                ] as const
+                            ).map((opt) => (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setLogCategory(opt.id)}
+                                    className={`h-full cursor-pointer rounded-full px-2.5 font-semibold transition ${
+                                        logCategory === opt.id
+                                            ? "sentinel-nav-pill-active"
+                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                        </div>
+                        {cameras.length > 1 && (
+                            <select
+                                value={logCamId}
+                                onChange={(e) => setLogCamId(e.target.value)}
+                                aria-label="Filter events by camera"
+                                className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)]"
+                            >
+                                <option value="all">All Cameras</option>
+                                {cameras.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                        {c.name}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                    </div>
+
+                    {cameraLog.length === 0 ? (
+                        <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
+                            No logged camera events yet. Doorbell rings, motion, screen messages, and voice
+                            announcements appear here.
+                        </div>
+                    ) : (
+                        <div className="sentinel-surface-card divide-y divide-[var(--border-subtle)]/65 overflow-hidden rounded-2xl">
+                            {cameraLog.slice(0, 25).map((ev) => {
+                                const targetCam = ev.resourceId ? camById.get(ev.resourceId) : undefined;
+                                const evTs = Date.parse(ev.timestamp);
+                                const canOpenClip =
+                                    ev.category === "detections" &&
+                                    Boolean(targetCam) &&
+                                    Number.isFinite(evTs);
+
+                                const rowContent = (
+                                    <>
+                                        <div className="flex min-w-0 items-center gap-2.5">
+                                            <span
+                                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                                                    ev.category === "messages"
+                                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                        : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                                                }`}
+                                            >
+                                                {ev.category === "messages" ? (
+                                                    <MessageSquare className="h-3.5 w-3.5" />
+                                                ) : (
+                                                    <Bell className="h-3.5 w-3.5" />
+                                                )}
+                                            </span>
+                                            <div className="min-w-0 text-left">
+                                                <div className="truncate font-medium text-[var(--text-primary)]">
+                                                    {ev.title}
+                                                </div>
+                                                <div className="truncate text-[11.5px] text-[var(--text-muted)]">
+                                                    {ev.detail}
+                                                    {ev.actor ? ` · ${ev.actor}` : ""}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            {canOpenClip && (
+                                                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                                                    <Play className="h-2.5 w-2.5 fill-current" />
+                                                    Clip
+                                                </span>
+                                            )}
+                                            <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
+                                                {new Date(ev.timestamp).toLocaleTimeString([], {
+                                                    hour: "numeric",
+                                                    minute: "2-digit",
+                                                })}
+                                            </span>
+                                        </div>
+                                    </>
+                                );
+
+                                if (canOpenClip && targetCam) {
+                                    return (
+                                        <button
+                                            key={ev.id}
+                                            type="button"
+                                            onClick={() =>
+                                                setExpandedCam({
+                                                    id: targetCam.id,
+                                                    name: targetCam.name,
+                                                    mode: "timeline",
+                                                    lens: "main",
+                                                    initialTimestampMs: evTs,
+                                                    initialEventId: null,
+                                                    hasPackageCamera: resourceHasPackageCamera(targetCam),
+                                                    supportsMessages:
+                                                        canUseDoorbellMessages &&
+                                                        resourceSupportsMessages(targetCam),
+                                                })
+                                            }
+                                            className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-[13.5px] transition hover:bg-[var(--bg-subtle)]/55 sm:py-2.5 sm:text-[13px]"
+                                        >
+                                            {rowContent}
+                                        </button>
+                                    );
+                                }
+
+                                return (
+                                    <div
+                                        key={ev.id}
+                                        className="flex items-center justify-between gap-3 px-4 py-3 text-[13.5px] sm:py-2.5 sm:text-[13px]"
+                                    >
+                                        {rowContent}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </section>
+            )}
 
             {expandedCam && (
                 <CameraFullscreenPlayer

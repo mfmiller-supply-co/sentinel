@@ -1,6 +1,8 @@
 pub mod ai_agent;
+pub mod ai_guardrails;
 pub mod ai_memory;
 pub mod ai_memory_modules;
+pub mod ai_tools_ext;
 pub mod devices_service;
 pub mod house_api;
 pub mod house_files;
@@ -17,6 +19,7 @@ pub use ai_agent::{
     AI_CONFIG_PREF_KEY, AgentChatTurnResponse, AiConfigView, AiProviderTestResult,
     ExecuteAgentActionRequest, UpdateAiConfigRequest,
 };
+pub use ai_guardrails::{GroundingAuditReport, ToolRiskClass, TurnExecutionGuard};
 pub use ai_memory::{
     AgentStreamEvent, AiModelProfileView, SaveAiMemoryRequest, SaveAiModelProfileRequest,
 };

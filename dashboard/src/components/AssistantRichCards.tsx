@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+    Activity,
     BookOpen,
     Brain,
     Camera,
@@ -12,12 +13,15 @@ import {
     Minus,
     Newspaper,
     Play,
+    Plug,
     Plus,
     Power,
     Snowflake,
     Sparkles,
+    Sun,
     Thermometer,
     Video,
+    Wifi,
     X,
     Zap,
 } from "lucide-react";
@@ -564,6 +568,260 @@ function HouseManualsCard({ hits }: { hits: Array<Record<string, unknown>> }) {
     );
 }
 
+function ApplianceActionCard({ data }: { data: Record<string, unknown> }) {
+    const qc = useQueryClient();
+    const id = typeof data.resource_id === "string" ? data.resource_id : null;
+    const name = typeof data.name === "string" ? data.name : "Device";
+    const [isOn, setIsOn] = useState(Boolean(data.on));
+
+    const toggleMut = useMutation({
+        mutationFn: async (nextOn: boolean) => {
+            if (!id) return nextOn;
+            await api.executeCommand({
+                resource_id: id,
+                command_name: "switch.set_state",
+                input: { on: nextOn },
+            });
+            return nextOn;
+        },
+        onSuccess: (nextOn) => {
+            setIsOn(nextOn);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`Turned ${nextOn ? "on" : "off"} ${name}`);
+        },
+        onError: () => toast.err("Could not toggle device"),
+    });
+
+    return (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex min-w-0 items-center gap-2.5">
+                <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        isOn
+                            ? "bg-emerald-500/15 text-emerald-400"
+                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                    }`}
+                >
+                    <Plug className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                    <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                        {name}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                        {isOn ? "Running / On" : "Off"}
+                    </div>
+                </div>
+            </div>
+            {id && (
+                <button
+                    type="button"
+                    disabled={toggleMut.isPending}
+                    onClick={() => toggleMut.mutate(!isOn)}
+                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
+                        isOn
+                            ? "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                            : "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    }`}
+                >
+                    {toggleMut.isPending ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                        <Power className="h-3 w-3" />
+                    )}
+                    <span>{isOn ? "Turn off" : "Turn on"}</span>
+                </button>
+            )}
+        </div>
+    );
+}
+
+function NetworkStatusCard({ data }: { data: Record<string, unknown> }) {
+    const totalClients = typeof data.total_clients === "number" ? data.total_clients : 0;
+    const wifiClients = typeof data.wifi_clients === "number" ? data.wifi_clients : 0;
+    const wiredClients = typeof data.wired_clients === "number" ? data.wired_clients : 0;
+    const poe = typeof data.total_poe_watts === "number" ? data.total_poe_watts : 0;
+    const offline = Array.isArray(data.offline_devices) ? (data.offline_devices as string[]) : [];
+    const clients = Array.isArray(data.clients) ? (data.clients as Array<Record<string, unknown>>) : [];
+
+    return (
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Wifi className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    UniFi Network
+                </span>
+                <Link
+                    to="/network"
+                    className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    Topology →
+                </Link>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] font-medium text-[var(--text-muted)] uppercase">Clients</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--text-primary)] tabular-nums">
+                        {totalClients}
+                    </div>
+                    <div className="font-mono text-[9.5px] text-[var(--text-muted)]">
+                        {wifiClients}W · {wiredClients}E
+                    </div>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] font-medium text-[var(--text-muted)] uppercase">Rack PoE</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--text-primary)] tabular-nums">
+                        {poe.toFixed(1)}W
+                    </div>
+                </div>
+                <div
+                    className={`rounded-xl px-2.5 py-2 ${
+                        offline.length > 0 ? "bg-amber-500/12" : "bg-emerald-500/12"
+                    }`}
+                >
+                    <div className="text-[10px] font-medium text-[var(--text-muted)] uppercase">Health</div>
+                    <div
+                        className={`mt-0.5 font-mono text-[13px] font-bold ${
+                            offline.length > 0 ? "text-amber-400" : "text-emerald-400"
+                        }`}
+                    >
+                        {offline.length > 0 ? `${offline.length} Offline` : "All Online"}
+                    </div>
+                </div>
+            </div>
+            {offline.length > 0 && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-300">
+                    Offline gear: {offline.join(", ")}
+                </div>
+            )}
+            {clients.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                    {clients.slice(0, 6).map((c, i) => (
+                        <span
+                            key={i}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/75 px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+                        >
+                            <span className="max-w-[130px] truncate font-medium text-[var(--text-primary)]">
+                                {typeof c.name === "string" ? c.name : "Client"}
+                            </span>
+                            {typeof c.ip === "string" && (
+                                <span className="font-mono text-[10px] text-[var(--text-muted)]">{c.ip}</span>
+                            )}
+                        </span>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function DailyBriefingCard({ data }: { data: Record<string, unknown> }) {
+    const roomsLit = Array.isArray(data.lights_on_rooms) ? (data.lights_on_rooms as string[]) : [];
+    const offline = Array.isArray(data.offline_devices) ? (data.offline_devices as string[]) : [];
+    const clients = typeof data.network_clients === "number" ? data.network_clients : 0;
+    const unread = typeof data.unread_rss_count === "number" ? data.unread_rss_count : 0;
+    const poe = typeof data.rack_poe_watts === "number" ? data.rack_poe_watts : 0;
+    const pendingMaint = Array.isArray(data.pending_maintenance)
+        ? (data.pending_maintenance as string[])
+        : [];
+
+    return (
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Sun className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    Home Briefing
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {typeof data.generated_at === "string" ? data.generated_at : "Live"}
+                </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Rooms Lit</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                        {roomsLit.length}
+                    </div>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Network</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                        {clients}
+                    </div>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Rack PoE</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                        {poe.toFixed(0)}W
+                    </div>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Unread RSS</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--accent)]">
+                        {unread}
+                    </div>
+                </div>
+            </div>
+            {offline.length > 0 && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-300">
+                    Offline ({offline.length}): {offline.slice(0, 4).join(", ")}
+                </div>
+            )}
+            {pendingMaint.length > 0 && (
+                <div className="text-[11.5px] text-[var(--text-secondary)]">
+                    Maintenance due: <strong>{pendingMaint.slice(0, 2).join(" · ")}</strong>
+                </div>
+            )}
+        </div>
+    );
+}
+
+function RecentActivityCard({ data }: { data: Record<string, unknown> }) {
+    const cmds = Array.isArray(data.recent_commands)
+        ? (data.recent_commands as Array<Record<string, unknown>>)
+        : [];
+    if (cmds.length === 0) return null;
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3 shadow-sm">
+            <div className="flex items-center justify-between px-0.5">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    Verified Command Audit
+                </span>
+                <Link
+                    to="/activity"
+                    className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    Full Log →
+                </Link>
+            </div>
+            <div className="space-y-1">
+                {cmds.slice(0, 6).map((c, i) => (
+                    <div
+                        key={i}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-canvas)]/70 px-2.5 py-1.5 text-[11.5px]"
+                    >
+                        <div className="min-w-0 truncate">
+                            <span className="font-semibold text-[var(--text-primary)]">
+                                {typeof c.device === "string" ? c.device : "Device"}
+                            </span>{" "}
+                            <span className="font-mono text-[10.5px] text-[var(--accent)]">
+                                {typeof c.command === "string" ? c.command : ""}
+                            </span>{" "}
+                            <span className="text-[var(--text-muted)]">
+                                · {typeof c.actor === "string" ? c.actor : ""}
+                            </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                            {typeof c.time_local === "string" ? c.time_local : ""}
+                        </span>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
+
 export function AssistantRichCards({
     traces,
     onOpenMemory,
@@ -613,6 +871,14 @@ export function AssistantRichCards({
             if (hits.length > 0) {
                 cards.push(<HouseManualsCard key={`manuals-${idx}`} hits={hits} />);
             }
+        } else if (tr.tool === "control_appliance" && r.ok) {
+            cards.push(<ApplianceActionCard key={`app-${idx}`} data={r} />);
+        } else if (tr.tool === "get_network_status") {
+            cards.push(<NetworkStatusCard key={`net-${idx}`} data={r} />);
+        } else if (tr.tool === "get_daily_briefing") {
+            cards.push(<DailyBriefingCard key={`brief-${idx}`} data={r} />);
+        } else if (tr.tool === "get_recent_activity") {
+            cards.push(<RecentActivityCard key={`act-${idx}`} data={r} />);
         } else if (tr.tool === "remember_fact" && r.saved) {
             const mem = r.memory as Record<string, unknown> | undefined;
             cards.push(

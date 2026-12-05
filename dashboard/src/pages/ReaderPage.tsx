@@ -976,13 +976,13 @@ export function ReaderPage() {
                     </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="no-scrollbar -mx-4 flex w-[calc(100%+2rem)] flex-nowrap items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:w-auto sm:shrink-0 sm:overflow-visible sm:px-0">
                     {/* Mobile Feeds Sheet Trigger */}
                     <Button
                         size="sm"
                         variant="secondary"
                         onClick={() => setMobileFeedsOpen(true)}
-                        className="lg:hidden"
+                        className="shrink-0 lg:hidden"
                     >
                         <Filter className="h-3.5 w-3.5" />
                         <span>Feeds</span>
@@ -993,6 +993,7 @@ export function ReaderPage() {
                         disabled={refreshAllMut.isPending}
                         onClick={() => refreshAllMut.mutate()}
                         title="Refresh all feeds (R)"
+                        className="shrink-0"
                     >
                         <RefreshCw
                             className={`h-3.5 w-3.5 ${refreshAllMut.isPending ? "animate-spin" : ""}`}
@@ -1005,15 +1006,23 @@ export function ReaderPage() {
                         disabled={markAllReadMut.isPending || articles.length === 0}
                         onClick={() => markAllReadMut.mutate()}
                         title="Mark current view all read"
+                        className="shrink-0"
                     >
                         <CheckCheck className="h-3.5 w-3.5" />
                         <span className="hidden md:inline">Mark Read</span>
                     </Button>
-                    <Button size="sm" variant="secondary" onClick={() => setClipOpen(true)}>
+                    <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setClipOpen(true)}
+                        title="Save web article URL"
+                        className="shrink-0"
+                    >
                         <BookmarkPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Save URL</span>
+                        <span className="sm:hidden">Clip</span>
+                        <span className="hidden sm:inline">Save URL</span>
                     </Button>
-                    <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
+                    <Button size="sm" variant="primary" onClick={() => setAddOpen(true)} className="shrink-0">
                         <Plus className="h-3.5 w-3.5" />
                         <span>Subscribe</span>
                     </Button>

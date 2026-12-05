@@ -20,6 +20,8 @@ import {
     Play,
     Rss,
     Settings2,
+    ShieldAlert,
+    ShieldCheck,
     Sparkles,
     Square,
     SquarePen,
@@ -339,27 +341,85 @@ function LoadedModulesStrip({
 }
 
 function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApproved: () => void }) {
-    const actionTraces = traces.filter((t) => t.tool !== "memory_modules");
+    const guardrailAudit = traces.find((t) => t.tool === "guardrail_audit");
+    const actionTraces = traces.filter((t) => t.tool !== "memory_modules" && t.tool !== "guardrail_audit");
     const needsAttention = actionTraces.some((t) => t.status === "pending_approval" || t.status === "error");
     const [expanded, setExpanded] = useState(needsAttention);
-    if (actionTraces.length === 0) return null;
+
+    const verdict =
+        typeof guardrailAudit?.result?.verdict === "string" ? guardrailAudit.result.verdict : null;
+    const mutatingCount =
+        typeof guardrailAudit?.result?.mutating_succeeded === "number"
+            ? guardrailAudit.result.mutating_succeeded
+            : 0;
+    const showGuardrailBadge =
+        verdict === "verified_action" ||
+        verdict === "verified_read" ||
+        verdict === "approval_required" ||
+        verdict === "unverified_claim_caught";
+
+    if (actionTraces.length === 0 && !showGuardrailBadge) return null;
     const totalMs = actionTraces.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0);
 
     return (
         <div className="space-y-1.5 pt-0.5">
-            <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/70 px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            >
-                <Wrench className="h-3 w-3 text-[var(--accent)]" />
-                <span>
-                    {actionTraces.length} {actionTraces.length === 1 ? "action" : "actions"}
-                    {totalMs > 0 ? ` · ${totalMs}ms` : ""}
-                </span>
-                {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-            </button>
-            {expanded && (
+            <div className="flex flex-wrap items-center gap-1.5">
+                {actionTraces.length > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => setExpanded((v) => !v)}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/70 px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                        <Wrench className="h-3 w-3 text-[var(--accent)]" />
+                        <span>
+                            {actionTraces.length} {actionTraces.length === 1 ? "action" : "actions"}
+                            {totalMs > 0 ? ` · ${totalMs}ms` : ""}
+                        </span>
+                        {expanded ? (
+                            <ChevronDown className="h-3 w-3" />
+                        ) : (
+                            <ChevronRight className="h-3 w-3" />
+                        )}
+                    </button>
+                )}
+                {verdict === "verified_action" && (
+                    <span
+                        title="Sentinel verified that every device or state change completed deterministically."
+                        className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-400"
+                    >
+                        <ShieldCheck className="h-3 w-3" />
+                        <span>{mutatingCount > 1 ? `Verified · ${mutatingCount} changes` : "Verified"}</span>
+                    </span>
+                )}
+                {verdict === "verified_read" && (
+                    <span
+                        title="Grounded in live Sentinel telemetry."
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/65 px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]"
+                    >
+                        <ShieldCheck className="h-3 w-3 text-emerald-400/90" />
+                        <span>Grounded</span>
+                    </span>
+                )}
+                {verdict === "approval_required" && (
+                    <span
+                        title="Guarded action paused until you tap Approve & Run."
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300"
+                    >
+                        <ShieldAlert className="h-3 w-3" />
+                        <span>Approval Required</span>
+                    </span>
+                )}
+                {verdict === "unverified_claim_caught" && (
+                    <span
+                        title="Sentinel guardrail caught a claimed action with zero executed commands."
+                        className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-rose-300"
+                    >
+                        <ShieldAlert className="h-3 w-3" />
+                        <span>Guardrail Notice</span>
+                    </span>
+                )}
+            </div>
+            {expanded && actionTraces.length > 0 && (
                 <div className="space-y-1.5">
                     {actionTraces.map((tr, idx) => (
                         <ToolTraceChip key={`tr-${idx}`} trace={tr} onApproved={onApproved} />

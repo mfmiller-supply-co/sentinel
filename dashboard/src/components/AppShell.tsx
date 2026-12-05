@@ -1149,10 +1149,10 @@ export function AppShell({
                     </header>
                 )}
 
-                {/* Mobile Top Bar (<md only): clean brand/title + quick Search, QR & Weather */}
+                {/* Mobile Top Bar (<md only): solid opaque plate prevents iOS 26 top progressive fade/blur */}
                 <header
                     data-skin-slot="header"
-                    className="safe-pt-header shrink-0 border-b border-[var(--border-subtle)]/45 bg-[var(--bg-canvas)]/88 backdrop-blur-xl md:hidden"
+                    className="safe-pt-header relative z-[61] shrink-0 border-b border-[var(--border-subtle)]/55 bg-[var(--bg-canvas)] md:hidden"
                 >
                     <div className="flex h-13 items-center justify-between gap-2 px-4">
                         <Link

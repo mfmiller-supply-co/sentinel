@@ -408,10 +408,27 @@ select:focus-visible {
     padding-top: max(12px, env(safe-area-inset-top, 12px));
 }
 
-/* iOS 26 Liquid Glass fix: a solid opaque position:fixed element (>=10px tall, full-width, at top:0)
-   signals WebKit to use a solid status bar tint instead of the progressive blur feather over the header. */
+/* iOS 26 Liquid Glass fix (iPhone 17e / 16e / 16 Pro / SE):
+   A solid opaque position:fixed plate at top:0 (without pointer-events:none) paired with an
+   opaque mobile <header> signals WebKit to disable its progressive top-edge blur/fade mask
+   in both Mobile Safari and standalone Home Screen PWAs. */
 .ios-pwa-top-plate {
     display: none;
+}
+
+@media (max-width: 767px) {
+    .ios-pwa-top-plate {
+        display: block;
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        width: 100%;
+        height: env(safe-area-inset-top, 0px);
+        background-color: var(--bg-canvas);
+        z-index: 60;
+        transform: translateZ(0);
+    }
 }
 
 @media (display-mode: standalone) {
@@ -422,10 +439,10 @@ select:focus-visible {
         left: 0;
         right: 0;
         width: 100%;
-        height: max(12px, env(safe-area-inset-top, 12px));
+        height: max(14px, env(safe-area-inset-top, 14px));
         background-color: var(--bg-canvas);
         z-index: 60;
-        pointer-events: none;
+        transform: translateZ(0);
     }
 }
 
@@ -436,10 +453,10 @@ select:focus-visible {
     left: 0;
     right: 0;
     width: 100%;
-    height: max(12px, env(safe-area-inset-top, 12px));
+    height: max(14px, env(safe-area-inset-top, 14px));
     background-color: var(--bg-canvas);
     z-index: 60;
-    pointer-events: none;
+    transform: translateZ(0);
 }
 
 .safe-pb {

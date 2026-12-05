@@ -151,9 +151,9 @@ export function CameraDetectionsGallery({
 
     return (
         <div className="space-y-3">
-            {/* Compact Filter Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 text-[11.5px]">
+            {/* Compact Mobile-First Filter Toolbar */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-1 overflow-x-auto px-4 sm:mx-0 sm:px-0">
                     {(
                         [
                             { id: "smart", label: "Smart" },
@@ -172,10 +172,10 @@ export function CameraDetectionsGallery({
                                 setFilter(opt.id);
                                 setShowCount(12);
                             }}
-                            className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1 font-semibold transition ${
+                            className={`h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[11.5px] font-semibold transition ${
                                 filter === opt.id
-                                    ? "sentinel-nav-pill-active"
-                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                             }`}
                         >
                             {opt.label}
@@ -183,8 +183,8 @@ export function CameraDetectionsGallery({
                     ))}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="inline-flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 font-mono text-[11px]">
+                <div className="flex shrink-0 items-center justify-between gap-1.5 sm:justify-end">
+                    <div className="inline-flex h-8 items-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-0.5 font-mono text-[11px]">
                         {(
                             [
                                 { hrs: 6, label: "6h" },
@@ -199,7 +199,7 @@ export function CameraDetectionsGallery({
                                     setWindowHours(opt.hrs);
                                     setAnchorNow(Date.now());
                                 }}
-                                className={`cursor-pointer rounded-full px-2 py-1 font-semibold transition ${
+                                className={`h-full cursor-pointer rounded-full px-2.5 font-semibold transition ${
                                     windowHours === opt.hrs
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -210,31 +210,33 @@ export function CameraDetectionsGallery({
                         ))}
                     </div>
 
-                    {cameras.length > 1 && (
-                        <select
-                            value={cameraId}
-                            onChange={(e) => setCameraId(e.target.value)}
-                            aria-label="Filter clips by camera"
-                            className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]"
-                        >
-                            <option value="all">All Cameras</option>
-                            {cameras.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                    {c.name}
-                                </option>
-                            ))}
-                        </select>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                        {cameras.length > 1 && (
+                            <select
+                                value={cameraId}
+                                onChange={(e) => setCameraId(e.target.value)}
+                                aria-label="Filter clips by camera"
+                                className="h-8 max-w-[155px] truncate rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)]"
+                            >
+                                <option value="all">All Cameras</option>
+                                {cameras.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                        {c.name}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
 
-                    <button
-                        type="button"
-                        onClick={handleRefresh}
-                        aria-label="Refresh detection clips"
-                        title="Refresh clips"
-                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95"
-                    >
-                        <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-                    </button>
+                        <button
+                            type="button"
+                            onClick={handleRefresh}
+                            aria-label="Refresh detection clips"
+                            title="Refresh clips"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95"
+                        >
+                            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+                        </button>
+                    </div>
                 </div>
             </div>
 
