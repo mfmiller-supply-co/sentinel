@@ -193,6 +193,7 @@ export function SegmentedControl<T extends string>({
     tone = "surface",
     size = "md",
     pill = false,
+    scrollable,
     className = "",
 }: {
     options: ReadonlyArray<{
@@ -206,6 +207,7 @@ export function SegmentedControl<T extends string>({
     tone?: "surface" | "accent" | "ok";
     size?: "xs" | "sm" | "md";
     pill?: boolean;
+    scrollable?: boolean;
     className?: string;
 }) {
     const [hopPhase, setHopPhase] = useState<"idle" | "a" | "b">("idle");
@@ -216,6 +218,59 @@ export function SegmentedControl<T extends string>({
     const activeOpt = options[activeIndex];
     const resolvedTone = activeOpt?.activeTone ?? tone;
     const count = Math.max(1, options.length);
+    const useScrollable = scrollable ?? count >= 4;
+
+    if (useScrollable) {
+        return (
+            <div
+                role="tablist"
+                aria-label={ariaLabel}
+                className={`no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 ${
+                    size === "xs" ? "p-0.5" : "p-1"
+                } ${pill ? "rounded-full" : "rounded-xl"} ${className}`}
+            >
+                {options.map((opt) => {
+                    const isActive = opt.value === value;
+                    const optTone = opt.activeTone ?? tone;
+                    const activeSurface =
+                        optTone === "accent"
+                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                            : optTone === "ok"
+                              ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                              : "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs";
+                    const btnSize =
+                        size === "xs"
+                            ? "min-h-[24px] px-2.5 text-[11px]"
+                            : size === "sm"
+                              ? "min-h-[30px] px-3 text-[11.5px]"
+                              : "min-h-[36px] px-3.5 text-xs";
+                    return (
+                        <button
+                            key={opt.value}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => {
+                                if (!isActive) {
+                                    hapticTap();
+                                    onChange(opt.value);
+                                }
+                            }}
+                            className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap font-semibold transition-all duration-150 ${
+                                pill ? "rounded-full" : "rounded-lg"
+                            } ${btnSize} ${
+                                isActive
+                                    ? activeSurface
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {opt.label}
+                        </button>
+                    );
+                })}
+            </div>
+        );
+    }
 
     return (
         <div

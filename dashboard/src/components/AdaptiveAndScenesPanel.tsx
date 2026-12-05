@@ -80,7 +80,11 @@ export function UnifiedScenesStrip({ compact = false }: { compact?: boolean }) {
     if (scenes.length === 0) return null;
 
     return (
-        <div className={`flex flex-wrap items-center gap-2 ${compact ? "" : "py-1"}`}>
+        <div
+            className={`no-scrollbar flex flex-nowrap items-center gap-2 overflow-x-auto ${
+                compact ? "" : "-mx-4 px-4 py-1 sm:mx-0 sm:px-0"
+            }`}
+        >
             {scenes.map((scene) => {
                 const Icon = SCENE_ICONS[scene.icon] ?? Sparkles;
                 return (
@@ -89,7 +93,7 @@ export function UnifiedScenesStrip({ compact = false }: { compact?: boolean }) {
                         type="button"
                         disabled={activate.isPending}
                         onClick={() => activate.mutate(scene.id)}
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--text-primary)] shadow-xs transition hover:border-[var(--accent)]/60 hover:brightness-105 active:scale-95 disabled:opacity-60"
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3.5 py-1.5 text-[12.5px] font-semibold whitespace-nowrap text-[var(--text-primary)] shadow-xs transition hover:border-[var(--accent)]/60 hover:brightness-105 active:scale-95 disabled:opacity-60"
                     >
                         <span
                             className="flex h-5 w-5 items-center justify-center rounded-full"

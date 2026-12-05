@@ -781,12 +781,12 @@ export function LightsPage() {
                     )}
                 </div>
 
-                {/* Quick Whole-Home Light Actions + LIFX QR Setup */}
-                <div className="flex flex-wrap items-center gap-1.5">
+                {/* Quick Whole-Home Light Actions + LIFX QR Setup (single-row horizontal scroll on mobile) */}
+                <div className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0">
                     <button
                         type="button"
                         onClick={() => openAddLifx("scan")}
-                        className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-3.5 text-xs font-semibold text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/55"
+                        className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/55"
                     >
                         <QrCode className="h-3.5 w-3.5" /> Add LIFX
                     </button>
@@ -796,7 +796,7 @@ export function LightsPage() {
                                 type="button"
                                 disabled={masterBusy}
                                 onClick={() => void setAllLights(true)}
-                                className="sentinel-btn sentinel-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                                className="sentinel-btn sentinel-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--accent-fg)] disabled:opacity-50"
                             >
                                 <Sun className="h-3.5 w-3.5" /> All On
                             </button>
@@ -804,7 +804,7 @@ export function LightsPage() {
                                 type="button"
                                 disabled={masterBusy}
                                 onClick={() => void setAllLights(false)}
-                                className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
                             >
                                 <MoonStar className="h-3.5 w-3.5" /> All Off
                             </button>
@@ -812,7 +812,7 @@ export function LightsPage() {
                                 type="button"
                                 disabled={masterBusy}
                                 onClick={() => void setCozyEvening()}
-                                className="sentinel-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
                             >
                                 <Flame className="h-3.5 w-3.5 text-[var(--accent)]" /> Cozy
                             </button>
@@ -824,7 +824,7 @@ export function LightsPage() {
             {/* 1-Tap Unified Cross-Brand Scenes Bar */}
             <UnifiedScenesStrip />
 
-            {/* Animated Sliding Segmented Control */}
+            {/* Scrollable Segmented View Control (zero overlap on mobile) */}
             {(rooms.length > 0 || lights.length > 0) && (
                 <div className="flex items-center justify-between gap-2">
                     <SegmentedControl
@@ -832,7 +832,8 @@ export function LightsPage() {
                         value={viewMode}
                         onChange={setViewMode}
                         tone="accent"
-                        className="w-full sm:w-auto sm:min-w-[440px]"
+                        scrollable
+                        className="min-w-0 flex-1 sm:flex-none"
                         options={[
                             { value: "rooms", label: "Rooms" },
                             { value: "grid", label: "Lamps" },
