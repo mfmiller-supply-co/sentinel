@@ -27,6 +27,32 @@ const PONG_TIMEOUT_MS = 7_000;
 const RESUME_PROBE_TIMEOUT_MS = 4_000;
 
 /**
+ * Merges a live runtime snapshot/update into a cached `Resource`, keeping
+ * `state`, `health`, `last_seen_at`, and `metadata.lifx_ip` synchronized in-place.
+ */
+export function mergeLiveStateIntoResource(r: Resource, live: LiveResourceState): Resource {
+    let nextMetadata = r.metadata;
+    const obs =
+        typeof live.observed_state === "object" && live.observed_state !== null
+            ? (live.observed_state as Record<string, unknown>)
+            : null;
+    const nextIp = typeof obs?.ip === "string" ? obs.ip.trim() : "";
+    if (nextIp && r.metadata && typeof r.metadata === "object") {
+        const meta = r.metadata as Record<string, unknown>;
+        if (("lifx_ip" in meta || "lifx_serial" in meta) && meta.lifx_ip !== nextIp) {
+            nextMetadata = { ...meta, lifx_ip: nextIp };
+        }
+    }
+    return {
+        ...r,
+        state: live.observed_state,
+        health: live.availability,
+        last_seen_at: live.last_observed_at ?? r.last_seen_at,
+        metadata: nextMetadata,
+    };
+}
+
+/**
  * Shared typed bidirectional WebSocket client synchronizing Sentinel runtime state
  * directly into TanStack Query caches with sequence tracking, gap reconciliation,
  * selective subscription restoration, iOS Safari visibility/resume recovery,
@@ -92,6 +118,7 @@ export class SentinelWsClient {
         ws.onopen = () => {
             if (this.ws !== ws) return;
             didOpen = true;
+            const wasReconnect = this.status.reconnectAttempts > 0 || this.status.sequence > 0;
             this.updateStatus({ state: "connected", reconnectAttempts: 0 });
             for (const [subId, filter] of this.subscriptions.entries()) {
                 this.send({
@@ -100,6 +127,15 @@ export class SentinelWsClient {
                     filter,
                     last_sequence: this.status.sequence > 0 ? this.status.sequence : null,
                 });
+            }
+            if (wasReconnect) {
+                this.send({
+                    type: "request_snapshot",
+                    request_id: `reconnect-${Date.now()}`,
+                    resource_ids: [],
+                });
+                void this.queryClient.invalidateQueries({ queryKey: ["resources"] });
+                void this.queryClient.invalidateQueries({ queryKey: ["live-state"] });
             }
             this.startHeartbeat();
             // Announce this device's identity & active route immediately on connect
@@ -309,7 +345,7 @@ export class SentinelWsClient {
                 break;
             case "snapshot":
                 this.updateStatus({ sequence: Math.max(this.status.sequence, msg.current_sequence) });
-                this.queryClient.setQueryData<LiveResourceState[]>(["live-state"], msg.live_states);
+                this.applySnapshot(msg.live_states);
                 break;
             case "state_update":
                 this.trackSequence(msg.sequence);
@@ -333,6 +369,8 @@ export class SentinelWsClient {
                 }
                 if (msg.event.event_type === "integration.synced") {
                     void this.queryClient.invalidateQueries({ queryKey: ["resources"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["resource"] });
+                    void this.queryClient.invalidateQueries({ queryKey: ["live-state"] });
                     void this.queryClient.invalidateQueries({ queryKey: ["integrations"] });
                     void this.queryClient.invalidateQueries({ queryKey: ["launcher-suggestions"] });
                     void this.queryClient.invalidateQueries({ queryKey: ["discovered-devices"] });
@@ -425,6 +463,28 @@ export class SentinelWsClient {
         }
     }
 
+    private applySnapshot(liveStates: LiveResourceState[]): void {
+        this.queryClient.setQueryData<LiveResourceState[]>(["live-state"], liveStates);
+        if (liveStates.length === 0) return;
+        const byId = new Map(liveStates.map((s) => [s.resource_id, s]));
+        this.queryClient.setQueryData<Resource[]>(["resources"], (prev) => {
+            if (!prev) return prev;
+            let changed = false;
+            const next = prev.map((r) => {
+                const live = byId.get(r.id);
+                if (!live) return r;
+                changed = true;
+                return mergeLiveStateIntoResource(r, live);
+            });
+            return changed ? next : prev;
+        });
+        for (const live of liveStates) {
+            this.queryClient.setQueryData<Resource>(["resource", live.resource_id], (prev) =>
+                prev ? mergeLiveStateIntoResource(prev, live) : prev,
+            );
+        }
+    }
+
     private applyLiveState(live: LiveResourceState): void {
         this.queryClient.setQueryData<LiveResourceState[]>(["live-state"], (prev) => {
             const list = prev ?? [];
@@ -437,30 +497,25 @@ export class SentinelWsClient {
             return [...list, live];
         });
 
-        // Update matching resource's observed state in-place without redundant refetch
+        let ipChanged = false;
+        // Update matching resource's observed state, health, and LIFX IP in-place without redundant refetch
         this.queryClient.setQueryData<Resource[]>(["resources"], (prev) => {
             if (!prev) return prev;
-            return prev.map((r) =>
-                r.id === live.resource_id
-                    ? {
-                          ...r,
-                          state: live.observed_state,
-                          health: live.availability,
-                          last_seen_at: live.last_observed_at ?? r.last_seen_at,
-                      }
-                    : r,
-            );
+            return prev.map((r) => {
+                if (r.id !== live.resource_id) return r;
+                const merged = mergeLiveStateIntoResource(r, live);
+                if (merged.metadata !== r.metadata) {
+                    ipChanged = true;
+                }
+                return merged;
+            });
         });
         this.queryClient.setQueryData<Resource>(["resource", live.resource_id], (prev) =>
-            prev
-                ? {
-                      ...prev,
-                      state: live.observed_state,
-                      health: live.availability,
-                      last_seen_at: live.last_observed_at ?? prev.last_seen_at,
-                  }
-                : prev,
+            prev ? mergeLiveStateIntoResource(prev, live) : prev,
         );
+        if (ipChanged) {
+            void this.queryClient.invalidateQueries({ queryKey: ["resources"] });
+        }
     }
 
     private trackSequence(seq: number): void {

@@ -748,6 +748,28 @@ async fn send_lifx_udp(
     Ok(None)
 }
 
+type LifxStateSig = (bool, u16, u16, u16, u16, bool, String);
+
+fn lifx_state_sig(
+    on: bool,
+    hue: u16,
+    sat: u16,
+    bri: u16,
+    kelvin: u16,
+    reachable: bool,
+    ip: &str,
+) -> LifxStateSig {
+    (
+        on,
+        hue / 64,
+        sat / 64,
+        bri / 64,
+        kelvin,
+        reachable,
+        ip.trim().to_string(),
+    )
+}
+
 // ── Matter QR (Base38 `MT:...`) & Manual Pairing Code Parser ────────────────
 
 const MATTER_BASE38: &[u8; 38] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-.";
@@ -835,7 +857,7 @@ pub fn parse_matter_qr_payload(raw: &str) -> ParsedMatterQr {
                 discriminator: Some(discriminator),
                 passcode: Some(passcode),
                 formatted_manual_code: Some(format!("{passcode:08}")),
-                notes: "Matter QR decoded! Add the bulb to Wi-Fi once via Apple Home or the LIFX app, then Sentinel discovers and controls it 100% locally over UDP.".into(),
+                notes: "Matter QR decoded! Sentinel is listening on LAN & IoT for this bulb — join it to Wi-Fi directly (no Apple Home required) or wait a few seconds if it is already powered on.".into(),
             };
         }
         return ParsedMatterQr {
@@ -877,7 +899,7 @@ pub fn parse_matter_qr_payload(raw: &str) -> ParsedMatterQr {
             discriminator: None,
             passcode: None,
             formatted_manual_code: Some(formatted),
-            notes: "Manual Matter pairing code saved! Once the bulb is on Wi-Fi, tap Scan for LIFX Bulbs.".into(),
+            notes: "Manual Matter pairing code decoded! Sentinel is listening on LAN & IoT for this bulb — no Apple Home setup required.".into(),
         };
     }
 
@@ -893,7 +915,9 @@ pub fn parse_matter_qr_payload(raw: &str) -> ParsedMatterQr {
             discriminator: None,
             passcode: digits.parse::<u32>().ok(),
             formatted_manual_code: Some(formatted),
-            notes: "8-digit LIFX/HomeKit setup code saved! Once joined to Wi-Fi, tap Scan for LIFX Bulbs.".into(),
+            notes:
+                "8-digit LIFX setup code decoded! Sentinel is listening on LAN & IoT for this bulb."
+                    .into(),
         };
     }
 
@@ -1199,7 +1223,8 @@ impl IntegrationProvider for LifxProvider {
         poll_tick.tick().await;
 
         let mut missed_counts: HashMap<String, u8> = HashMap::new();
-        let mut last_state: HashMap<String, (bool, u16, u16, u16, u16, bool)> = HashMap::new();
+        // Signature: (on, hue/64, sat/64, bri/64, kelvin, reachable, ip)
+        let mut last_state: HashMap<String, LifxStateSig> = HashMap::new();
         let mut rediscover_counter: u32 = 0;
 
         loop {
@@ -1213,9 +1238,17 @@ impl IntegrationProvider for LifxProvider {
                         .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                         .unwrap_or_default();
 
-                    // If cache is empty or every 2 minutes, re-discover in case a bulb got a new DHCP IP
-                    if cached_list.is_empty() || rediscover_counter.is_multiple_of(40) {
-                        if let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 800).await {
+                    let has_offline_or_missing = cached_list.is_empty()
+                        || last_state.values().any(|sig| !sig.5)
+                        || (!cfg.target_ips.is_empty() && cached_list.len() < cfg.target_ips.len());
+                    let should_rediscover = cached_list.is_empty()
+                        || (has_offline_or_missing && rediscover_counter.is_multiple_of(4))
+                        || rediscover_counter.is_multiple_of(10);
+
+                    // Fast 12s rediscovery while any bulb is offline/moving VLANs (30s when all healthy)
+                    // so manual wall-switch power cycles and DHCP/VLAN IP changes recover automatically!
+                    if should_rediscover {
+                        if let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 900).await {
                             for mut b in fresh {
                                 let ext = format!("light:{}", b.serial);
                                 if let Ok(map) = self.bulbs.lock()
@@ -1240,24 +1273,69 @@ impl IntegrationProvider for LifxProvider {
                                 if let Ok(ip) = b.ip.parse::<Ipv4Addr>()
                                     && let Some(target) = serial_to_target(&b.serial)
                                 {
+                                    let hue = ((b.hue_deg / 360.0) * 65535.0).round() as u16;
+                                    let sat = ((b.saturation_pct / 100.0) * 65535.0).round() as u16;
+                                    let bri = ((b.brightness as f64 / 100.0) * 65535.0).round() as u16;
+                                    let kelvin = b.kelvin.clamp(1500, 9000) as u16;
                                     self.cache_bulb(LifxBulbEndpoint {
                                         serial: b.serial.clone(),
                                         target,
                                         addr: SocketAddr::V4(SocketAddrV4::new(ip, b.port)),
-                                        hue: ((b.hue_deg / 360.0) * 65535.0).round() as u16,
-                                        sat: ((b.saturation_pct / 100.0) * 65535.0).round() as u16,
-                                        bri: ((b.brightness as f64 / 100.0) * 65535.0).round() as u16,
-                                        kelvin: b.kelvin.clamp(1500, 9000) as u16,
+                                        hue,
+                                        sat,
+                                        bri,
+                                        kelvin,
                                         power: if b.on { 65535 } else { 0 },
-                                        label: b.label,
-                                        group_id: b.group_id,
-                                        group_label: b.group_label,
+                                        label: b.label.clone(),
+                                        group_id: b.group_id.clone(),
+                                        group_label: b.group_label.clone(),
                                     });
+                                    missed_counts.insert(ext.clone(), 0);
+                                    if !self.was_recently_commanded(&ext, Duration::from_secs(3)) {
+                                        let sig = lifx_state_sig(
+                                            b.on, hue, sat, bri, kelvin, true, &b.ip,
+                                        );
+                                        if last_state.get(&ext) != Some(&sig) {
+                                            last_state.insert(ext.clone(), sig);
+                                            let patch = build_light_state_json(
+                                                b.on,
+                                                hue,
+                                                sat,
+                                                bri,
+                                                kelvin,
+                                                true,
+                                                &b.group_label,
+                                                &b.ip,
+                                            );
+                                            let _ = tx
+                                                .send(ProviderEvent {
+                                                    external_resource_id: Some(ext),
+                                                    event_type: "light.updated".into(),
+                                                    state_patch: Some(patch),
+                                                    health: Some(ResourceHealth::Healthy),
+                                                    payload: json!({
+                                                        "serial": b.serial,
+                                                        "ip": b.ip,
+                                                        "on": b.on,
+                                                    }),
+                                                })
+                                                .await;
+                                        }
+                                    }
                                 }
                             }
                         }
-                        continue;
+                        if cached_list.is_empty() {
+                            continue;
+                        }
                     }
+
+                    // Re-read cached_list so any newly discovered IPs are polled cleanly
+                    let cached_list: Vec<(String, LifxBulbEndpoint)> = self
+                        .bulbs
+                        .lock()
+                        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                        .unwrap_or_default();
 
                     for (ext_id, ep) in cached_list {
                         if self.was_recently_commanded(&ext_id, Duration::from_secs(3)) {
@@ -1321,8 +1399,8 @@ impl IntegrationProvider for LifxProvider {
                                     })
                                     .unwrap_or_default();
 
-                                let sig = (on, hue / 64, sat / 64, bri / 64, kelvin, true);
-                                if last_state.get(&ext_id).copied() != Some(sig) {
+                                let sig = lifx_state_sig(on, hue, sat, bri, kelvin, true, &ip_str);
+                                if last_state.get(&ext_id) != Some(&sig) {
                                     last_state.insert(ext_id.clone(), sig);
                                     let patch = build_light_state_json(
                                         on, hue, sat, bri, kelvin, true, &room_name, &ip_str,
@@ -1333,7 +1411,11 @@ impl IntegrationProvider for LifxProvider {
                                             event_type: "light.updated".into(),
                                             state_patch: Some(patch),
                                             health: Some(ResourceHealth::Healthy),
-                                            payload: json!({ "serial": serial, "on": on }),
+                                            payload: json!({
+                                                "serial": serial,
+                                                "ip": ip_str,
+                                                "on": on,
+                                            }),
                                         })
                                         .await;
                                 }
@@ -1401,25 +1483,33 @@ impl IntegrationProvider for LifxProvider {
                                 });
                                 responded.insert(ext.clone());
                                 missed_counts.insert(ext.clone(), 0);
-                                let patch = build_light_state_json(
-                                    b.on,
-                                    hue,
-                                    sat,
-                                    bri,
-                                    kelvin,
-                                    true,
-                                    &b.group_label,
-                                    &b.ip,
-                                );
-                                let _ = tx
-                                    .send(ProviderEvent {
-                                        external_resource_id: Some(ext),
-                                        event_type: "light.updated".into(),
-                                        state_patch: Some(patch),
-                                        health: Some(ResourceHealth::Healthy),
-                                        payload: json!({ "serial": b.serial, "ip": b.ip, "on": b.on }),
-                                    })
-                                    .await;
+                                let sig = lifx_state_sig(b.on, hue, sat, bri, kelvin, true, &b.ip);
+                                if last_state.get(&ext) != Some(&sig) {
+                                    last_state.insert(ext.clone(), sig);
+                                    let patch = build_light_state_json(
+                                        b.on,
+                                        hue,
+                                        sat,
+                                        bri,
+                                        kelvin,
+                                        true,
+                                        &b.group_label,
+                                        &b.ip,
+                                    );
+                                    let _ = tx
+                                        .send(ProviderEvent {
+                                            external_resource_id: Some(ext),
+                                            event_type: "light.updated".into(),
+                                            state_patch: Some(patch),
+                                            health: Some(ResourceHealth::Healthy),
+                                            payload: json!({
+                                                "serial": b.serial,
+                                                "ip": b.ip,
+                                                "on": b.on,
+                                            }),
+                                        })
+                                        .await;
+                                }
                             }
                         }
                     }
@@ -1428,9 +1518,10 @@ impl IntegrationProvider for LifxProvider {
                         if responded.contains(&ext_id) {
                             continue;
                         }
-                        if let Some(prev) = last_state.get_mut(&ext_id) {
-                            prev.5 = false;
-                        }
+                        last_state
+                            .entry(ext_id.clone())
+                            .and_modify(|prev| prev.5 = false)
+                            .or_insert_with(|| lifx_state_sig(false, 0, 0, 0, 0, false, ""));
                         let _ = tx
                             .send(ProviderEvent {
                                 external_resource_id: Some(ext_id),
@@ -2247,6 +2338,10 @@ mod tests {
         assert_eq!(qr.product_id, Some(0x8000));
         assert_eq!(qr.discriminator, Some(3840));
         assert_eq!(qr.passcode, Some(20202021));
+        assert!(
+            !qr.notes
+                .contains("Add the bulb to Wi-Fi once via Apple Home")
+        );
 
         let manual = parse_matter_qr_payload("3497-011-2332");
         assert!(manual.valid);
@@ -2255,6 +2350,16 @@ mod tests {
             manual.formatted_manual_code.as_deref(),
             Some("3497-011-2332")
         );
+    }
+
+    #[test]
+    fn lifx_state_sig_detects_ip_and_reachability_transitions() {
+        let offline = lifx_state_sig(true, 1000, 2000, 65535, 3000, false, "192.168.1.227");
+        let back_online_same_ip =
+            lifx_state_sig(true, 1000, 2000, 65535, 3000, true, "192.168.1.227");
+        let moved_vlan_ip = lifx_state_sig(true, 1000, 2000, 65535, 3000, true, "192.168.20.227");
+        assert_ne!(offline, back_online_same_ip);
+        assert_ne!(back_online_same_ip, moved_vlan_ip);
     }
 
     #[test]

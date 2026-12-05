@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Resource } from "../api/client";
+import type { LiveResourceState, Resource } from "../api/client";
+import { mergeLiveStateIntoResource } from "../api/wsClient";
 import {
     applyOptimisticLightCommand,
     hsvToRgb,
@@ -120,5 +121,35 @@ describe("LightControls color & optimistic state robustness", () => {
         });
         expect(afterOff?.[1]?.state).toMatchObject({ on: false });
         expect(afterOff?.[0]?.state).toMatchObject({ on: false });
+    });
+
+    it("merges WebSocket live state recovery (offline -> online) and syncs LIFX VLAN IP metadata", () => {
+        const offlineLifx = makeResource({
+            id: "lifx-1",
+            external_id: "light:d073d58b1dbc",
+            health: "unreachable",
+            state: { on: true, reachable: false, ip: "192.168.1.227" },
+            metadata: { lifx_serial: "d073d58b1dbc", lifx_ip: "192.168.1.227" },
+        });
+        const liveUpdate: LiveResourceState = {
+            resource_id: "lifx-1",
+            integration_instance_id: "int-1",
+            observed_state: { on: true, reachable: true, brightness: 100, ip: "192.168.20.227" },
+            desired_state: null,
+            pending_commands: [],
+            availability: "healthy",
+            freshness: "fresh",
+            state_version: 2,
+            last_observed_at: "2026-12-05T23:30:00Z",
+            last_confirmed_at: "2026-12-05T23:30:00Z",
+        };
+        const merged = mergeLiveStateIntoResource(offlineLifx, liveUpdate);
+        expect(merged.health).toBe("healthy");
+        expect(merged.state).toMatchObject({ on: true, reachable: true, ip: "192.168.20.227" });
+        expect(merged.metadata).toMatchObject({
+            lifx_serial: "d073d58b1dbc",
+            lifx_ip: "192.168.20.227",
+        });
+        expect(merged.last_seen_at).toBe("2026-12-05T23:30:00Z");
     });
 });

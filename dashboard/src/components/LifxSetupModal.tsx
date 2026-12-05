@@ -629,10 +629,13 @@ function LifxWifiTransferPanel({
                       : `Assigned "${targetBulb.name}" to ${res.network_name} — applies when powered on`,
             );
             onMigrated();
-            window.setTimeout(() => {
-                void qc.invalidateQueries({ queryKey: ["resources"] });
-                void qc.invalidateQueries({ queryKey: ["resource", targetBulb.id] });
-            }, 4000);
+            for (const delayMs of [4000, 10000, 18000]) {
+                window.setTimeout(() => {
+                    void qc.invalidateQueries({ queryKey: ["resources"] });
+                    void qc.invalidateQueries({ queryKey: ["resource", targetBulb.id] });
+                    void qc.invalidateQueries({ queryKey: ["live-state"] });
+                }, delayMs);
+            }
         } catch (err) {
             setOptimisticVlan(prevOptimistic);
             void qc.invalidateQueries({ queryKey: ["resources"] });
@@ -1192,7 +1195,7 @@ export function LifxSetupModal({
     existingRooms = [],
     initialBulb = null,
     currentRoom = "",
-    initialTab = "discover",
+    initialTab = "qr",
     initialExpandWifi = false,
     onConfigured,
 }: {
@@ -1201,7 +1204,7 @@ export function LifxSetupModal({
     existingRooms?: string[];
     initialBulb?: Resource | null;
     currentRoom?: string;
-    initialTab?: "scan" | "discover";
+    initialTab?: "qr" | "scan" | "discover" | "wifi";
     initialExpandWifi?: boolean;
     onConfigured?: () => void;
 }) {
@@ -1232,8 +1235,10 @@ export function LifxSetupModal({
     const unifiNetworks = useMemo(() => extractUniFiNetworks(allResources), [allResources]);
     const wifiMap = useMemo(() => extractUniFiClientWifiMap(allResources), [allResources]);
 
-    type ModalTab = "discover" | "wifi" | "qr";
-    const [activeTab, setActiveTab] = useState<ModalTab>(initialTab === "scan" ? "wifi" : "discover");
+    type ModalTab = "qr" | "discover" | "wifi";
+    const resolvedInitialTab: ModalTab =
+        initialTab === "discover" ? "discover" : initialTab === "wifi" ? "wifi" : "qr";
+    const [activeTab, setActiveTab] = useState<ModalTab>(resolvedInitialTab);
     const [scannedQrRaw, setScannedQrRaw] = useState<string>("");
     const [scannedQrParsed, setScannedQrParsed] = useState<ParsedMatterQr | null>(null);
 
@@ -1391,56 +1396,93 @@ export function LifxSetupModal({
         onConfigured?.();
     }, [initialBulb, onConfigured, qc]);
 
-    const runDiscovery = useCallback(async () => {
-        setScanning(true);
-        setDiscoverError(null);
-        try {
-            const found = await api.discoverLifxBulbs({
-                target_ips: parseCsvList(extraIps),
-                scan_subnets: parseCsvList(extraSubnets),
-            });
-            setBulbs(found);
-            setHasScanned(true);
-            setDrafts((prev) => {
-                const next: Record<string, BulbDraft> = {};
-                found.forEach((b, idx) => {
-                    const existing = prev[b.serial];
-                    next[b.serial] = existing ?? {
-                        name: b.label || `LIFX ${b.serial.slice(-4).toUpperCase()}`,
-                        room: b.group_label && b.group_label !== "Unassigned" ? b.group_label : "",
-                        attachScannedQr: idx === 0 && Boolean(scannedQrRaw),
-                        saving: false,
-                        saved: false,
-                    };
-                });
-                return next;
-            });
-            const unseenCount = found.filter((b) => !addedSerials.has(b.serial.toLowerCase())).length;
-            if (unseenCount > 0) {
-                toast.ok(`Found ${unseenCount} new LIFX ${unseenCount === 1 ? "bulb" : "bulbs"}`);
-            } else if (found.length > 0) {
-                toast.info(`All ${found.length} LIFX bulbs on network are already added`);
-            } else {
-                toast.info("No new LIFX bulbs answered yet");
+    const runDiscovery = useCallback(
+        async (silent = false) => {
+            if (!silent) {
+                setScanning(true);
+                setDiscoverError(null);
             }
-        } catch (err) {
-            setDiscoverError(err instanceof Error ? err.message : "LIFX discovery failed");
-        } finally {
-            setScanning(false);
-        }
-    }, [addedSerials, extraIps, extraSubnets, scannedQrRaw]);
+            try {
+                const found = await api.discoverLifxBulbs({
+                    target_ips: parseCsvList(extraIps),
+                    scan_subnets: parseCsvList(extraSubnets),
+                });
+                setBulbs(found);
+                setHasScanned(true);
+                setDrafts((prev) => {
+                    const next: Record<string, BulbDraft> = {};
+                    found.forEach((b, idx) => {
+                        const existing = prev[b.serial];
+                        next[b.serial] = existing
+                            ? {
+                                  ...existing,
+                                  attachScannedQr:
+                                      existing.attachScannedQr || (idx === 0 && Boolean(scannedQrRaw)),
+                              }
+                            : {
+                                  name: b.label || `LIFX ${b.serial.slice(-4).toUpperCase()}`,
+                                  room: b.group_label && b.group_label !== "Unassigned" ? b.group_label : "",
+                                  attachScannedQr: idx === 0 && Boolean(scannedQrRaw),
+                                  saving: false,
+                                  saved: false,
+                              };
+                    });
+                    return next;
+                });
+                const unseenCount = found.filter((b) => !addedSerials.has(b.serial.toLowerCase())).length;
+                if (!silent) {
+                    if (unseenCount > 0) {
+                        toast.ok(`Found ${unseenCount} new LIFX ${unseenCount === 1 ? "bulb" : "bulbs"}`);
+                    } else if (found.length > 0) {
+                        toast.info(`All ${found.length} LIFX bulbs on network are already added`);
+                    } else {
+                        toast.info("No new LIFX bulbs answered yet");
+                    }
+                } else if (unseenCount > 0) {
+                    hapticTap("success");
+                    toast.ok(`Detected ${unseenCount} new bulb on your network!`);
+                }
+            } catch (err) {
+                if (!silent) {
+                    setDiscoverError(err instanceof Error ? err.message : "LIFX discovery failed");
+                }
+            } finally {
+                if (!silent) {
+                    setScanning(false);
+                }
+            }
+        },
+        [addedSerials, extraIps, extraSubnets, scannedQrRaw],
+    );
 
     const autoScanTriggeredRef = useRef(false);
     useEffect(() => {
-        if (!open || isEditMode || activeTab !== "discover" || autoScanTriggeredRef.current) {
+        if (!open || isEditMode || autoScanTriggeredRef.current) {
             return;
         }
         autoScanTriggeredRef.current = true;
         const timer = window.setTimeout(() => {
-            void runDiscovery();
+            void runDiscovery(activeTab === "qr");
         }, 0);
         return () => window.clearTimeout(timer);
     }, [activeTab, isEditMode, open, runDiscovery]);
+
+    const liveListening =
+        open && !isEditMode && activeTab === "qr" && Boolean(scannedQrRaw) && newBulbs.length === 0;
+
+    // While a Matter QR code has been scanned on the Scan QR tab and no new bulb has
+    // appeared yet, quietly listen on LAN & IoT every 4s so the bulb pops up automatically!
+    useEffect(() => {
+        if (!liveListening) {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            void runDiscovery(true);
+        }, 4000);
+        return () => {
+            window.clearInterval(timer);
+        };
+    }, [liveListening, runDiscovery]);
 
     const handleSaveBulb = async (bulb: DiscoveredLifxBulb) => {
         const draft = drafts[bulb.serial];
@@ -1587,15 +1629,14 @@ export function LifxSetupModal({
                     network_name: selectedEditNet.name,
                     clear: selectedEditNet.isDefault,
                 });
-                // Follow-up refresh after background DHCP reconciliation completes
-                window.setTimeout(() => {
-                    void qc.invalidateQueries({ queryKey: ["resources"] });
-                    void qc.invalidateQueries({ queryKey: ["resource", initialBulb.id] });
-                }, 5000);
-                window.setTimeout(() => {
-                    void qc.invalidateQueries({ queryKey: ["resources"] });
-                    void qc.invalidateQueries({ queryKey: ["resource", initialBulb.id] });
-                }, 10000);
+                // Follow-up refreshes as background DHCP reconciliation completes
+                for (const delayMs of [5000, 12000, 22000]) {
+                    window.setTimeout(() => {
+                        void qc.invalidateQueries({ queryKey: ["resources"] });
+                        void qc.invalidateQueries({ queryKey: ["resource", initialBulb.id] });
+                        void qc.invalidateQueries({ queryKey: ["live-state"] });
+                    }, delayMs);
+                }
             }
             hapticTap("success");
             const summaryParts: string[] = [];
@@ -1630,11 +1671,11 @@ export function LifxSetupModal({
             open={open}
             size="md"
             onOpenChange={onOpenChange}
-            title={isEditMode ? (initialBulb?.name ?? "Configure LIFX") : "LIFX Wi-Fi Lights"}
+            title={isEditMode ? (initialBulb?.name ?? "Configure LIFX") : "Add Light · Matter QR"}
             description={
                 isEditMode
                     ? "Rename, change room, or move this lamp to your IoT Wi-Fi."
-                    : "Sentinel auto-publishes bulbs to Apple Home & merges matching rooms."
+                    : "Scan a Matter or LIFX QR code directly in Sentinel, or discover bulbs on LAN & IoT."
             }
         >
             {isEditMode && initialBulb ? (
@@ -1883,8 +1924,21 @@ export function LifxSetupModal({
                 </div>
             ) : (
                 <div className="space-y-3.5">
-                    {/* Clean Mobile 3-Segment Navigation */}
+                    {/* Clean Mobile 3-Segment Navigation (Scan Matter QR First!) */}
                     <div className="grid grid-cols-3 gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-1">
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab("qr")}
+                            className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition ${
+                                activeTab === "qr"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <QrCode className="h-3.5 w-3.5 shrink-0" />
+                            <span>Scan QR</span>
+                            {scannedQrParsed?.valid && <Check className="h-3 w-3 shrink-0" />}
+                        </button>
                         <button
                             type="button"
                             onClick={() => {
@@ -1900,7 +1954,7 @@ export function LifxSetupModal({
                             }`}
                         >
                             <Radar className="h-3.5 w-3.5 shrink-0" />
-                            <span>Scan</span>
+                            <span>LAN Scan</span>
                             {newBulbs.length > 0 && (
                                 <span className="rounded-full bg-black/20 px-1.5 py-0.5 text-[10px]">
                                     {newBulbs.length}
@@ -1918,19 +1972,6 @@ export function LifxSetupModal({
                         >
                             <Wifi className="h-3.5 w-3.5 shrink-0" />
                             <span>Wi-Fi / IoT</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setActiveTab("qr")}
-                            className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition ${
-                                activeTab === "qr"
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <QrCode className="h-3.5 w-3.5 shrink-0" />
-                            <span>QR Vault</span>
-                            {scannedQrParsed?.valid && <Check className="h-3 w-3 shrink-0" />}
                         </button>
                     </div>
 
@@ -2305,20 +2346,148 @@ export function LifxSetupModal({
                         />
                     )}
 
-                    {/* ── TAB 3: MATTER QR VAULT ── */}
+                    {/* ── TAB 1: DIRECT MATTER / LIFX QR SCANNER ── */}
                     {activeTab === "qr" && (
                         <div className="space-y-3">
-                            <p className="text-xs text-[var(--text-muted)]">
-                                Optional backup vault for LIFX Matter QR stickers. Sentinel bridges bulbs to
-                                Apple Home automatically even without scanning here.
-                            </p>
                             <QrCameraScanner
                                 initialCode={scannedQrRaw}
                                 onDecoded={(raw, parsed) => {
                                     setScannedQrRaw(raw);
                                     setScannedQrParsed(parsed);
+                                    void runDiscovery(true);
                                 }}
                             />
+
+                            {/* Immediately surface any newly detected bulb right below the scanner */}
+                            {newBulbs.length > 0 ? (
+                                <div className="space-y-2.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/8 p-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                                            <CheckCircle2 className="h-4 w-4 shrink-0" />
+                                            <span>
+                                                Found {newBulbs.length} new{" "}
+                                                {newBulbs.length === 1 ? "bulb" : "bulbs"} on your network
+                                            </span>
+                                        </div>
+                                        {scannedQrRaw && <Badge tone="ok">QR Attached</Badge>}
+                                    </div>
+                                    {newBulbs.map((bulb) => {
+                                        const draft = drafts[bulb.serial] ?? {
+                                            name: bulb.label,
+                                            room: bulb.group_label === "Unassigned" ? "" : bulb.group_label,
+                                            attachScannedQr: Boolean(scannedQrRaw),
+                                            saving: false,
+                                            saved: false,
+                                        };
+                                        return (
+                                            <div
+                                                key={bulb.serial}
+                                                className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-2.5"
+                                            >
+                                                <div className="flex items-center justify-between gap-2 text-xs">
+                                                    <span className="font-semibold text-[var(--text-primary)]">
+                                                        {bulb.model}
+                                                    </span>
+                                                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                                        {bulb.ip} · {bulb.serial.slice(-6)}
+                                                    </span>
+                                                </div>
+                                                <div className="grid gap-2 sm:grid-cols-2">
+                                                    <input
+                                                        value={draft.name}
+                                                        onChange={(e) =>
+                                                            setDrafts((prev) => ({
+                                                                ...prev,
+                                                                [bulb.serial]: {
+                                                                    ...draft,
+                                                                    name: e.target.value,
+                                                                    saved: false,
+                                                                },
+                                                            }))
+                                                        }
+                                                        placeholder="Bulb Name"
+                                                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
+                                                    />
+                                                    <input
+                                                        value={draft.room}
+                                                        onChange={(e) =>
+                                                            setDrafts((prev) => ({
+                                                                ...prev,
+                                                                [bulb.serial]: {
+                                                                    ...draft,
+                                                                    room: e.target.value,
+                                                                    saved: false,
+                                                                },
+                                                            }))
+                                                        }
+                                                        placeholder="Room (e.g. Master)"
+                                                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
+                                                    />
+                                                </div>
+                                                <Button
+                                                    variant="primary"
+                                                    disabled={draft.saving}
+                                                    onClick={() => void handleSaveBulb(bulb)}
+                                                    className="min-h-[40px] w-full"
+                                                >
+                                                    <Save className="h-4 w-4" />
+                                                    {draft.saving ? "Adding…" : "Add Light to Sentinel"}
+                                                </Button>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            ) : (
+                                <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 p-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                                            <Radar
+                                                className={`h-4 w-4 text-[var(--accent)] ${
+                                                    liveListening || scanning ? "animate-spin" : ""
+                                                }`}
+                                            />
+                                            <span>
+                                                {liveListening
+                                                    ? "Listening on LAN & IoT for this light…"
+                                                    : "Direct Setup (No Apple Home Required)"}
+                                            </span>
+                                        </div>
+                                        <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            disabled={scanning}
+                                            onClick={() => void runDiscovery()}
+                                        >
+                                            <RefreshCw
+                                                className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`}
+                                            />
+                                            Scan Now
+                                        </Button>
+                                    </div>
+                                    <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                                        If this is a brand-new LIFX bulb not on Wi-Fi yet, join it directly
+                                        onto your IoT Wi-Fi using SoftAP — no Apple Home or cloud account
+                                        needed. The moment it connects, it appears here automatically.
+                                    </p>
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        onClick={() => {
+                                            setSelectedWifiBulbId("__new__");
+                                            setActiveTab("wifi");
+                                        }}
+                                        className="min-h-[38px] w-full"
+                                    >
+                                        <Wifi className="h-3.5 w-3.5" />
+                                        Join Brand-New Bulb to IoT Wi-Fi (Direct SoftAP)
+                                    </Button>
+                                    <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                                        Note: Web browsers on iPhone cannot access Bluetooth directly for
+                                        Matter-over-BLE commissioning; LIFX bulbs join Wi-Fi locally via
+                                        SoftAP without Apple Home.
+                                    </p>
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>

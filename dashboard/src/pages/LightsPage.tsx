@@ -935,11 +935,11 @@ export function LightsPage() {
     const [lifxModalOpen, setLifxModalOpen] = useState(
         () => new URLSearchParams(window.location.search).get("setup") === "lifx",
     );
-    const [lifxModalTab, setLifxModalTab] = useState<"scan" | "discover">("discover");
+    const [lifxModalTab, setLifxModalTab] = useState<"qr" | "discover" | "wifi">("qr");
     const [editingLifxBulb, setEditingLifxBulb] = useState<Resource | null>(null);
     const [editingHueBulb, setEditingHueBulb] = useState<Resource | null>(null);
 
-    const openAddLifx = (tab: "scan" | "discover" = "discover") => {
+    const openAddLifx = (tab: "qr" | "discover" | "wifi" = "qr") => {
         setEditingLifxBulb(null);
         setLifxModalTab(tab);
         setLifxModalOpen(true);
@@ -1343,10 +1343,10 @@ export function LightsPage() {
                         )}
                         <button
                             type="button"
-                            onClick={() => openAddLifx("discover")}
+                            onClick={() => openAddLifx("qr")}
                             className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 px-3 text-xs font-semibold whitespace-nowrap text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/50"
                         >
-                            <QrCode className="h-3.5 w-3.5" /> Add LIFX
+                            <QrCode className="h-3.5 w-3.5" /> Scan Matter QR
                         </button>
                     </div>
                 </div>
@@ -1520,8 +1520,8 @@ export function LightsPage() {
                     description="Scan a LIFX Matter QR code to add local Wi-Fi bulbs, or pair a Philips Hue Bridge in Integrations."
                     action={
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                            <Button variant="primary" onClick={() => openAddLifx("scan")}>
-                                <QrCode className="h-4 w-4" /> Scan LIFX QR &amp; Discover
+                            <Button variant="primary" onClick={() => openAddLifx("qr")}>
+                                <QrCode className="h-4 w-4" /> Scan Matter QR
                             </Button>
                             <Link to="/integrations">
                                 <Button variant="secondary">Open Integrations →</Button>

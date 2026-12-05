@@ -533,6 +533,7 @@ async fn supervise_integration(
                     .update_resource_state(res.id, patch.clone(), ev.health)
                     .await
                 {
+                    let ip_changed = res.metadata.get("lifx_ip") != updated.metadata.get("lifx_ip");
                     app.runtime()
                         .record_observed_resource(&updated, None, true)
                         .await;
@@ -542,6 +543,20 @@ async fn supervise_integration(
                     app.homekit()
                         .notify_resource_event(res.id, &ev.event_type, &updated.state)
                         .await;
+                    // If a LIFX bulb appeared on a new DHCP/VLAN IP, refresh UniFi in the
+                    // background so VLAN/Wi-Fi badges update automatically with zero refresh!
+                    if ip_changed {
+                        let app_bg = app.clone();
+                        tokio::spawn(async move {
+                            if let Ok(instances) = app_bg.store().list_integrations().await {
+                                for other in instances {
+                                    if other.enabled && other.provider_key == "unifi" {
+                                        let _ = app_bg.sync_integration_instance(other.id).await;
+                                    }
+                                }
+                            }
+                        });
+                    }
                 }
                 if !is_ephemeral_telemetry {
                     payload = json!({

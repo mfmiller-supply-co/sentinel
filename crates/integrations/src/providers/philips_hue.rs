@@ -1097,7 +1097,7 @@ impl IntegrationProvider for PhilipsHueProvider {
 
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
-        let mut reconcile_tick = tokio::time::interval(Duration::from_secs(15));
+        let mut reconcile_tick = tokio::time::interval(Duration::from_secs(8));
         reconcile_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         reconcile_tick.tick().await; // skip immediate tick at t=0
         let mut last_sse_bytes = Instant::now();
@@ -1183,7 +1183,37 @@ impl IntegrationProvider for PhilipsHueProvider {
                                     if last_zigbee_status.get(&ext_id).map(String::as_str) == Some(status) {
                                         continue;
                                     }
-                                    last_zigbee_status.insert(ext_id.clone(), status.to_string());
+                                    let prev_status =
+                                        last_zigbee_status.insert(ext_id.clone(), status.to_string());
+                                    let mut patch = serde_json::Map::new();
+                                    patch.insert("reachable".into(), json!(reachable));
+                                    patch.insert("zigbee_status".into(), json!(status));
+                                    if reachable
+                                        && !is_zigbee_status_reachable(prev_status.as_deref())
+                                        && let Some(light_rid) = ext_id.strip_prefix("light:")
+                                        && let Ok(items) = Self::get_v2(
+                                            &rest_client,
+                                            &host,
+                                            &cfg.api_key,
+                                            &format!("light/{light_rid}"),
+                                        )
+                                        .await
+                                        && let Some(l) = items.first()
+                                    {
+                                        let on = l
+                                            .pointer("/on/on")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(true);
+                                        let bri = l
+                                            .pointer("/dimming/brightness")
+                                            .and_then(Value::as_f64)
+                                            .map(|b| b.round() as i64);
+                                        self.set_last_known(&ext_id, on, bri);
+                                        patch.insert("on".into(), json!(on));
+                                        if let Some(b) = bri {
+                                            patch.insert("brightness".into(), json!(b));
+                                        }
+                                    }
                                     let _ = tx
                                         .send(ProviderEvent {
                                             external_resource_id: Some(ext_id),
@@ -1192,10 +1222,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                                             } else {
                                                 "light.unreachable".into()
                                             },
-                                            state_patch: Some(json!({
-                                                "reachable": reachable,
-                                                "zigbee_status": status,
-                                            })),
+                                            state_patch: Some(Value::Object(patch)),
                                             health: Some(health),
                                             payload: zc.clone(),
                                         })
@@ -1285,11 +1312,16 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                     patch.insert("color_mode".into(), json!("xy"));
                                                 }
                                                 if !patch.is_empty() {
+                                                    let ext_full = format!("{rtype}:{rid}");
                                                     if rtype == "light" {
                                                         patch.insert("reachable".into(), json!(true));
+                                                        last_zigbee_status.insert(
+                                                            ext_full.clone(),
+                                                            "connected".into(),
+                                                        );
                                                     }
                                                     let _ = tx.send(ProviderEvent {
-                                                        external_resource_id: Some(format!("{rtype}:{rid}")),
+                                                        external_resource_id: Some(ext_full),
                                                         event_type: "light.updated".into(),
                                                         state_patch: Some(Value::Object(patch)),
                                                         health: if rtype == "light" {
@@ -1366,8 +1398,44 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                     ResourceHealth::Unreachable
                                                 };
                                                 for ext_id in targets {
-                                                    last_zigbee_status
+                                                    let prev_status = last_zigbee_status
                                                         .insert(ext_id.clone(), status.to_string());
+                                                    let mut patch = serde_json::Map::new();
+                                                    patch.insert("reachable".into(), json!(reachable));
+                                                    patch.insert("zigbee_status".into(), json!(status));
+                                                    // When a bulb powers back on after a manual wall-switch flip,
+                                                    // immediately fetch its live on/brightness state from the Bridge
+                                                    // so the UI updates reachability + power atomically.
+                                                    if reachable
+                                                        && !is_zigbee_status_reachable(
+                                                            prev_status.as_deref(),
+                                                        )
+                                                        && let Some(light_rid) =
+                                                            ext_id.strip_prefix("light:")
+                                                        && let Ok(rest_client) = build_hue_client()
+                                                        && let Ok(items) = Self::get_v2(
+                                                            &rest_client,
+                                                            &host,
+                                                            &cfg.api_key,
+                                                            &format!("light/{light_rid}"),
+                                                        )
+                                                        .await
+                                                        && let Some(l) = items.first()
+                                                    {
+                                                        let on = l
+                                                            .pointer("/on/on")
+                                                            .and_then(Value::as_bool)
+                                                            .unwrap_or(true);
+                                                        let bri = l
+                                                            .pointer("/dimming/brightness")
+                                                            .and_then(Value::as_f64)
+                                                            .map(|b| b.round() as i64);
+                                                        self.set_last_known(&ext_id, on, bri);
+                                                        patch.insert("on".into(), json!(on));
+                                                        if let Some(b) = bri {
+                                                            patch.insert("brightness".into(), json!(b));
+                                                        }
+                                                    }
                                                     let _ = tx.send(ProviderEvent {
                                                         external_resource_id: Some(ext_id),
                                                         event_type: if reachable {
@@ -1375,10 +1443,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                         } else {
                                                             "light.unreachable".into()
                                                         },
-                                                        state_patch: Some(json!({
-                                                            "reachable": reachable,
-                                                            "zigbee_status": status,
-                                                        })),
+                                                        state_patch: Some(Value::Object(patch)),
                                                         health: Some(health),
                                                         payload: item.clone(),
                                                     }).await;

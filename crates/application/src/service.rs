@@ -3446,8 +3446,9 @@ impl AppService {
     }
 
     /// Background reconciliation helper called asynchronously after `move_bulb_to_unifi_vlan`
-    /// returns to the client: waits for the bulb to renew DHCP on the new VLAN, discovers its
-    /// new IP, updates `lifx.target_ips`, and resyncs UniFi + LIFX without blocking the UI.
+    /// returns to the client: waits for the bulb to renew DHCP on the new VLAN (up to ~34s),
+    /// discovers its new IP, updates `lifx.target_ips`, and resyncs UniFi + LIFX so every
+    /// connected client receives the live `Healthy` + new VLAN IP update automatically.
     pub async fn reconcile_lifx_vlan_move(
         &self,
         unifi_instance_id: IntegrationInstanceId,
@@ -3456,8 +3457,8 @@ impl AppService {
         previous_ip: Option<String>,
     ) {
         let mut discovered_ip: Option<String> = None;
-        for attempt in 0..3 {
-            let wait_ms = if attempt == 0 { 3500 } else { 3000 };
+        let wait_schedule_ms = [3000u64, 3000, 4000, 4000, 5000, 5000, 5000, 5000];
+        for wait_ms in wait_schedule_ms {
             tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             let _ = self.sync_integration_instance(unifi_instance_id).await;
             if let Some(lifx_id) = lifx_instance_id
@@ -3468,6 +3469,7 @@ impl AppService {
                     .metadata
                     .get("lifx_ip")
                     .and_then(Value::as_str)
+                    .or_else(|| found.state.get("ip").and_then(Value::as_str))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
@@ -3496,6 +3498,8 @@ impl AppService {
                 let _ = self.store.update_integration_config(lifx_id, cfg_val).await;
                 self.runtime.request_integration_restart(lifx_id);
             }
+            let _ = self.sync_integration_instance(unifi_instance_id).await;
+            let _ = self.sync_integration_instance(lifx_id).await;
         }
     }
 

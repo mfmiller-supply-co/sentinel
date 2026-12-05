@@ -779,13 +779,20 @@ impl Store {
         self.db
             .run(move |conn| {
                 conn.transaction::<_, StorageError, _>(|tx| {
-                    let existing_state_str: String = resources::table
-                        .filter(resources::id.eq(&id_str))
-                        .select(resources::state_json)
-                        .first(tx)
-                        .optional()?
-                        .ok_or_else(|| StorageError::NotFound(format!("resource {id_str}")))?;
+                    let (existing_state_str, existing_meta_str): (String, String) =
+                        resources::table
+                            .filter(resources::id.eq(&id_str))
+                            .select((resources::state_json, resources::metadata_json))
+                            .first(tx)
+                            .optional()?
+                            .ok_or_else(|| StorageError::NotFound(format!("resource {id_str}")))?;
                     let mut merged: Value = serde_json::from_str(&existing_state_str)?;
+                    let patched_ip = state_patch
+                        .get("ip")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                     if let (Some(base), Some(patch)) =
                         (merged.as_object_mut(), state_patch.as_object())
                     {
@@ -795,12 +802,46 @@ impl Store {
                     } else {
                         merged = state_patch;
                     }
+                    // Keep `metadata.lifx_ip` synchronized with `state.ip` whenever a bulb
+                    // changes DHCP/VLAN IP so metadata and state never split-brain.
+                    let mut next_meta_str: Option<String> = None;
+                    if let Some(ref ip) = patched_ip
+                        && let Ok(mut meta_val) = serde_json::from_str::<Value>(&existing_meta_str)
+                        && let Some(meta_obj) = meta_val.as_object_mut()
+                        && (meta_obj.contains_key("lifx_ip")
+                            || meta_obj.contains_key("lifx_serial"))
+                        && meta_obj.get("lifx_ip").and_then(Value::as_str) != Some(ip.as_str())
+                    {
+                        meta_obj.insert("lifx_ip".into(), Value::String(ip.clone()));
+                        next_meta_str = Some(serde_json::to_string(&meta_val)?);
+                    }
                     let merged_str = serde_json::to_string(&merged)?;
                     if let Some(h) = &health_str {
+                        if let Some(meta_str) = &next_meta_str {
+                            diesel::update(resources::table.filter(resources::id.eq(&id_str)))
+                                .set((
+                                    resources::state_json.eq(&merged_str),
+                                    resources::metadata_json.eq(meta_str),
+                                    resources::health.eq(h),
+                                    resources::last_seen_at.eq(Some(&now_str)),
+                                    resources::updated_at.eq(&now_str),
+                                ))
+                                .execute(tx)?;
+                        } else {
+                            diesel::update(resources::table.filter(resources::id.eq(&id_str)))
+                                .set((
+                                    resources::state_json.eq(&merged_str),
+                                    resources::health.eq(h),
+                                    resources::last_seen_at.eq(Some(&now_str)),
+                                    resources::updated_at.eq(&now_str),
+                                ))
+                                .execute(tx)?;
+                        }
+                    } else if let Some(meta_str) = &next_meta_str {
                         diesel::update(resources::table.filter(resources::id.eq(&id_str)))
                             .set((
                                 resources::state_json.eq(&merged_str),
-                                resources::health.eq(h),
+                                resources::metadata_json.eq(meta_str),
                                 resources::last_seen_at.eq(Some(&now_str)),
                                 resources::updated_at.eq(&now_str),
                             ))
