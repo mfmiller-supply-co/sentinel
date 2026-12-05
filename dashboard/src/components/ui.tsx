@@ -491,6 +491,7 @@ export function ModalDialog({
     title,
     description,
     size = "md",
+    mobileFullscreen = false,
     footer,
     children,
 }: {
@@ -499,6 +500,7 @@ export function ModalDialog({
     title: string;
     description?: string;
     size?: ModalSize;
+    mobileFullscreen?: boolean;
     footer?: ReactNode;
     children: ReactNode;
 }) {
@@ -517,7 +519,11 @@ export function ModalDialog({
                 />
                 <Dialog.Popup
                     ref={swipe.sheetRef}
-                    className={`sentinel-responsive-sheet-in sentinel-glass-sheet fixed right-0 bottom-0 left-0 z-[90] flex max-h-[min(90dvh,calc(100dvh-env(safe-area-inset-top,0px)-16px))] w-full max-w-[100vw] flex-col overflow-hidden rounded-t-[24px] sm:top-1/2 sm:right-auto sm:bottom-auto sm:left-1/2 sm:max-h-[88dvh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/55 ${MODAL_SIZE_STYLES[size]}`}
+                    className={`sentinel-responsive-sheet-in sentinel-glass-sheet fixed right-0 bottom-0 left-0 z-[90] flex w-full max-w-[100vw] flex-col overflow-hidden rounded-t-[24px] sm:top-1/2 sm:right-auto sm:bottom-auto sm:left-1/2 sm:h-auto sm:max-h-[88dvh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/55 ${
+                        mobileFullscreen
+                            ? "h-[min(94dvh,calc(100dvh-env(safe-area-inset-top,0px)-8px))]"
+                            : "max-h-[min(90dvh,calc(100dvh-env(safe-area-inset-top,0px)-16px))]"
+                    } ${MODAL_SIZE_STYLES[size]}`}
                 >
                     {/* Swipe Handle + Pinned Header */}
                     <div
@@ -554,9 +560,9 @@ export function ModalDialog({
                     {/* Scrollable Body */}
                     <div
                         ref={swipe.bodyRef}
-                        className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:py-5 ${
-                            footer ? "" : "pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:pb-5"
-                        }`}
+                        className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain ${
+                            mobileFullscreen ? "px-4 py-3.5 sm:px-6 sm:py-5" : "px-5 py-4 sm:px-6 sm:py-5"
+                        } ${footer ? "" : "pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] sm:pb-5"}`}
                     >
                         {children}
                     </div>

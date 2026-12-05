@@ -218,25 +218,9 @@ export function MemoryManagerModal({
         <ModalDialog
             open={open}
             size="lg"
+            mobileFullscreen
             onOpenChange={onOpenChange}
-            title="Sentinel Memory"
-            description="Your saved rules, shorthands, and habits Sentinel has learned from your home."
-            footer={
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={learnMut.isPending}
-                        onClick={() => learnMut.mutate()}
-                    >
-                        <RefreshCw className={`h-3.5 w-3.5 ${learnMut.isPending ? "animate-spin" : ""}`} />
-                        <span>Analyze Habits</span>
-                    </Button>
-                    <Button variant="primary" onClick={() => onOpenChange(false)}>
-                        Done
-                    </Button>
-                </div>
-            }
+            title="Neural Core & Memory"
         >
             <div className="space-y-4">
                 {/* Clean 3-Tab Segmented Switcher: Brain Modules, Individual Memories, Teach */}
@@ -401,6 +385,28 @@ export function MemoryManagerModal({
                     </div>
                 ) : (
                     <div className="space-y-4">
+                        <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3.5 py-2.5">
+                            <div className="min-w-0">
+                                <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                    Behavioral Habit Scanner
+                                </div>
+                                <div className="text-[11.5px] text-[var(--text-muted)]">
+                                    Learn room shorthands from your manual toggles
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={learnMut.isPending}
+                                onClick={() => learnMut.mutate()}
+                                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 active:scale-95"
+                            >
+                                <RefreshCw
+                                    className={`h-3.5 w-3.5 text-[var(--accent)] ${learnMut.isPending ? "animate-spin" : ""}`}
+                                />
+                                <span>Scan</span>
+                            </button>
+                        </div>
+
                         {memories.length === 0 ? (
                             <div className="space-y-3 rounded-2xl border border-dashed border-[var(--border-subtle)] px-5 py-8 text-center">
                                 <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -408,11 +414,11 @@ export function MemoryManagerModal({
                                 </div>
                                 <div className="space-y-1">
                                     <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                                        No memories saved yet
+                                        No facts or habits yet
                                     </div>
                                     <p className="mx-auto max-w-sm text-[12.5px] leading-relaxed text-[var(--text-muted)]">
-                                        Tap <strong>Analyze Habits</strong> to learn from your recent toggles,
-                                        or teach Sentinel a shorthand like <em>“my lights means bedroom”</em>.
+                                        Tap <strong>Scan</strong> above or switch to <strong>Teach</strong> to
+                                        add a shorthand like <em>“my lights means bedroom”</em>.
                                     </p>
                                 </div>
                                 <div className="pt-1">
@@ -423,7 +429,7 @@ export function MemoryManagerModal({
                                 </div>
                             </div>
                         ) : (
-                            <div className="max-h-[52dvh] space-y-4 overflow-y-auto pr-0.5">
+                            <div className="space-y-4">
                                 {explicitMemories.length > 0 && (
                                     <div className="space-y-2">
                                         <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
@@ -632,41 +638,39 @@ export function ModelSettingsAndProfilesModal({
         <ModalDialog
             open={open}
             size="lg"
+            mobileFullscreen
             onOpenChange={onOpenChange}
-            title="AI Engine, Swappable Models & System Instructions"
-            description="Upgrade models anytime, keep multiple saved provider profiles (Ollama, Claude, OpenAI, Gemini), and customize Sentinel's system prompt."
+            title="Models & Instructions"
             footer={
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-between">
                     <Button
                         size="sm"
                         variant="secondary"
                         disabled={testMut.isPending || saveConfigMut.isPending}
                         onClick={() => testMut.mutate()}
+                        className="justify-center"
                     >
                         {testMut.isPending ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                             <Cpu className="h-3.5 w-3.5" />
                         )}
-                        <span>Test &amp; Detect Models</span>
+                        <span>Test Models</span>
                     </Button>
-                    <div className="flex gap-2">
-                        <Button variant="ghost" onClick={() => onOpenChange(false)}>
-                            Close
-                        </Button>
-                        <Button
-                            variant="primary"
-                            disabled={saveConfigMut.isPending}
-                            onClick={() =>
-                                saveConfigMut.mutate(undefined, {
-                                    onSuccess: () => onOpenChange(false),
-                                })
-                            }
-                        >
-                            <Check className="h-3.5 w-3.5" />
-                            <span>Save Active Engine</span>
-                        </Button>
-                    </div>
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={saveConfigMut.isPending}
+                        onClick={() =>
+                            saveConfigMut.mutate(undefined, {
+                                onSuccess: () => onOpenChange(false),
+                            })
+                        }
+                        className="justify-center"
+                    >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Save Engine</span>
+                    </Button>
                 </div>
             }
         >
