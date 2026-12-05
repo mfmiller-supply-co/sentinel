@@ -1,30 +1,37 @@
-//! HTTP routes for Sentinel Pluggable AI, Camera Event Captioning, Semantic Timeline Search
-//! and Full Agentic Home Chat:
+//! HTTP & SSE routes for Sentinel Pluggable AI, Adaptive Memory, Swappable Model Profiles,
+//! Camera Event Captioning, Semantic Timeline Search & Full Agentic Home Chat:
 //! - `GET/PUT /api/v1/ai/config`
 //! - `POST /api/v1/ai/test`
-//! - `GET /api/v1/ai/captions`
-//! - `POST /api/v1/ai/captions/analyze`
-//! - `GET/POST /api/v1/ai/chat/sessions`
-//! - `DELETE /api/v1/ai/chat/sessions/{id}`
+//! - `GET/POST /api/v1/ai/profiles`, `DELETE /api/v1/ai/profiles/{id}`, `POST /api/v1/ai/profiles/{id}/default`
+//! - `GET/POST /api/v1/ai/memories`, `DELETE /api/v1/ai/memories/{id}`, `POST /api/v1/ai/memories/learn`
+//! - `GET /api/v1/ai/captions`, `POST /api/v1/ai/captions/analyze`
+//! - `GET/POST /api/v1/ai/chat/sessions`, `DELETE /api/v1/ai/chat/sessions/{id}`
 //! - `GET/POST /api/v1/ai/chat/sessions/{id}/messages`
+//! - `POST /api/v1/ai/chat/sessions/{id}/stream` (live SSE streaming!)
 //! - `POST /api/v1/ai/chat/execute-action`
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use sentinel_application::{
-    AgentChatTurnResponse, AiConfigView, AiProviderTestResult, ExecuteAgentActionRequest,
+    AgentChatTurnResponse, AiConfigView, AiModelProfileView, AiProviderTestResult,
+    ExecuteAgentActionRequest, SaveAiMemoryRequest, SaveAiModelProfileRequest,
     UpdateAiConfigRequest,
 };
 use sentinel_core::ResourceId;
-use sentinel_storage::{AiChatMessageRecord, AiChatSessionRecord};
+use sentinel_storage::{AiChatMessageRecord, AiChatSessionRecord, AiMemoryRecord};
 
 use crate::{ApiError, ApiState, authenticate};
 
@@ -32,6 +39,12 @@ pub fn ai_router() -> Router<ApiState> {
     Router::new()
         .route("/ai/config", get(get_ai_config).put(put_ai_config))
         .route("/ai/test", post(post_test_ai_provider))
+        .route("/ai/profiles", get(list_ai_profiles).post(save_ai_profile))
+        .route("/ai/profiles/{id}", delete(delete_ai_profile))
+        .route("/ai/profiles/{id}/default", post(set_default_ai_profile))
+        .route("/ai/memories", get(list_ai_memories).post(save_ai_memory))
+        .route("/ai/memories/learn", post(learn_ai_habits_now))
+        .route("/ai/memories/{id}", delete(delete_ai_memory))
         .route("/ai/captions", get(list_camera_captions))
         .route("/ai/captions/analyze", post(post_analyze_camera_caption))
         .route(
@@ -42,6 +55,10 @@ pub fn ai_router() -> Router<ApiState> {
         .route(
             "/ai/chat/sessions/{id}/messages",
             get(list_chat_messages).post(post_chat_message),
+        )
+        .route(
+            "/ai/chat/sessions/{id}/stream",
+            post(post_chat_message_stream),
         )
         .route("/ai/chat/execute-action", post(post_execute_agent_action))
 }
@@ -78,6 +95,140 @@ async fn post_test_ai_provider(
     let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
     Ok(Json(state.app.test_ai_provider().await))
 }
+
+// ── Swappable Model Profiles ─────────────────────────────────────────────────
+
+async fn list_ai_profiles(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<AiModelProfileView>>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let list = state
+        .app
+        .list_ai_model_profiles()
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(list))
+}
+
+async fn save_ai_profile(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<SaveAiModelProfileRequest>,
+) -> Result<Json<AiModelProfileView>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let saved = state
+        .app
+        .save_ai_model_profile(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(saved))
+}
+
+async fn set_default_ai_profile(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<AiModelProfileView>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .activate_default_ai_model_profile(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+async fn delete_ai_profile(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let deleted = state
+        .app
+        .delete_ai_model_profile(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("model profile not found", corr))
+    }
+}
+
+// ── Adaptive Household Memory & Habit Learning ───────────────────────────────
+
+async fn list_ai_memories(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<AiMemoryRecord>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let list = state
+        .app
+        .list_actor_memories(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(list))
+}
+
+async fn save_ai_memory(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<SaveAiMemoryRequest>,
+) -> Result<Json<AiMemoryRecord>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let saved = state
+        .app
+        .save_explicit_memory(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(saved))
+}
+
+async fn learn_ai_habits_now(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let learned = state
+        .app
+        .learn_household_habits(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({
+        "learned_count": learned.len(),
+        "learned": learned,
+    })))
+}
+
+async fn delete_ai_memory(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let deleted = state
+        .app
+        .delete_actor_memory(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("memory not found", corr))
+    }
+}
+
+// ── Camera Vision Captions ───────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 struct CaptionsQuery {
@@ -182,6 +333,8 @@ async fn post_analyze_camera_caption(
     })))
 }
 
+// ── Chat Sessions, Messages & Real-Time SSE Streaming ────────────────────────
+
 async fn list_chat_sessions(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -273,6 +426,8 @@ async fn list_chat_messages(
 #[derive(Debug, Deserialize)]
 struct SendChatMessageBody {
     message: String,
+    #[serde(default)]
+    profile_id: Option<String>,
 }
 
 async fn post_chat_message(
@@ -285,10 +440,39 @@ async fn post_chat_message(
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let res = state
         .app
-        .run_agent_chat_turn(&actor, &id, &body.message)
+        .run_agent_chat_turn(&actor, &id, &body.message, body.profile_id.as_deref())
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(res))
+}
+
+async fn post_chat_message_stream(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(body): Json<SendChatMessageBody>,
+) -> Result<Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let app = state.app.clone();
+    tokio::spawn(async move {
+        app.run_agent_chat_turn_streaming(
+            &actor,
+            &id,
+            &body.message,
+            body.profile_id.as_deref(),
+            tx,
+        )
+        .await;
+    });
+
+    let stream = UnboundedReceiverStream::new(rx).map(|ev| {
+        let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+        Ok(SseEvent::default().data(data))
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 async fn post_execute_agent_action(

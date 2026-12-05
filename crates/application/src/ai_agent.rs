@@ -1,7 +1,8 @@
-//! Pluggable AI Engine for Sentinel:
-//! - Encrypted multi-provider config (`local`, `ollama`, `openai`, `anthropic`, `gemini`)
+//! Pluggable, Upgradeable Agentic AI Engine for Sentinel:
+//! - Encrypted multi-provider config & swappable Model Profiles (`local`, `ollama`, `openai`, `anthropic`, `gemini`)
+//! - Persistent Adaptive Household Memory & Behavioral Habit Learning
 //! - Automatic & on-demand AI Camera Vision Event Captioning + Semantic Timeline Search
-//! - Full Multi-Turn Tool-Calling Agentic Home Chat with Sentinel Safety Guardrails
+//! - 22-Tool Multi-Turn Agentic Home Chat with Real-Time SSE Streaming & Safety Guardrails
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,7 +13,8 @@ use base64::engine::general_purpose::STANDARD as B64_STD;
 use chrono::{Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 use sentinel_core::{
@@ -20,10 +22,12 @@ use sentinel_core::{
     PermissionScope, ResourceHealth, ResourceId, ResourceKind,
 };
 use sentinel_storage::{
-    AiChatMessageRecord, AiChatSessionRecord, CameraEventCaptionRecord, NewCameraEventCaption,
+    AiChatMessageRecord, AiChatSessionRecord, AiMemoryRecord, CameraEventCaptionRecord,
+    NewCameraEventCaption, UpsertAiMemory,
 };
 
 use crate::AppService;
+use crate::ai_memory::AgentStreamEvent;
 
 pub const AI_CONFIG_PREF_KEY: &str = "ai.config_v1";
 
@@ -49,6 +53,10 @@ pub struct StoredAiConfig {
     pub allow_safe_auto_actions: bool,
     #[serde(default)]
     pub custom_instructions: String,
+    #[serde(default = "default_temperature")]
+    pub temperature: f64,
+    #[serde(default = "default_max_rounds")]
+    pub max_tool_rounds: usize,
 }
 
 fn default_provider() -> String {
@@ -59,6 +67,12 @@ fn default_true() -> bool {
 }
 fn default_cooldown() -> u64 {
     25
+}
+fn default_temperature() -> f64 {
+    0.2
+}
+fn default_max_rounds() -> usize {
+    8
 }
 
 impl Default for StoredAiConfig {
@@ -73,6 +87,8 @@ impl Default for StoredAiConfig {
             caption_cooldown_secs: default_cooldown(),
             allow_safe_auto_actions: true,
             custom_instructions: String::new(),
+            temperature: default_temperature(),
+            max_tool_rounds: default_max_rounds(),
         }
     }
 }
@@ -88,6 +104,8 @@ pub struct AiConfigView {
     pub caption_cooldown_secs: u64,
     pub allow_safe_auto_actions: bool,
     pub custom_instructions: String,
+    pub temperature: f64,
+    pub max_tool_rounds: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -99,7 +117,6 @@ pub struct UpdateAiConfigRequest {
     pub chat_model: String,
     #[serde(default)]
     pub vision_model: String,
-    /// Provide a non-empty key to update, `Some("")` to clear, or `None` to keep existing encrypted key.
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default = "default_true")]
@@ -110,6 +127,10 @@ pub struct UpdateAiConfigRequest {
     pub allow_safe_auto_actions: bool,
     #[serde(default)]
     pub custom_instructions: String,
+    #[serde(default = "default_temperature")]
+    pub temperature: f64,
+    #[serde(default = "default_max_rounds")]
+    pub max_tool_rounds: usize,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -135,6 +156,19 @@ pub struct ExecuteAgentActionRequest {
     pub arguments: Value,
 }
 
+#[derive(Debug, Clone)]
+struct EffectiveModelRuntime {
+    provider: String,
+    base_url: String,
+    chat_model: String,
+    vision_model: String,
+    api_key: Option<String>,
+    system_prompt_extra: String,
+    temperature: f64,
+    max_tool_rounds: usize,
+    allow_safe_auto_actions: bool,
+}
+
 // ── Rate Limiter for Background Auto-Captioning ──────────────────────────────
 
 static CAPTION_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -146,7 +180,7 @@ fn caption_semaphore() -> Arc<Semaphore> {
         .clone()
 }
 
-fn default_base_url(provider: &str) -> &'static str {
+pub(crate) fn default_base_url(provider: &str) -> &'static str {
     match provider {
         "ollama" => "http://127.0.0.1:11434",
         "openai" => "https://api.openai.com/v1",
@@ -156,17 +190,17 @@ fn default_base_url(provider: &str) -> &'static str {
     }
 }
 
-fn default_chat_model(provider: &str) -> &'static str {
+pub(crate) fn default_chat_model(provider: &str) -> &'static str {
     match provider {
         "ollama" => "qwen2.5:7b",
         "openai" => "gpt-4o-mini",
         "anthropic" => "claude-sonnet-4-20250514",
         "gemini" => "gemini-2.5-flash",
-        _ => "sentinel-local-v1",
+        _ => "sentinel-local-v2",
     }
 }
 
-fn default_vision_model(provider: &str) -> &'static str {
+pub(crate) fn default_vision_model(provider: &str) -> &'static str {
     match provider {
         "ollama" => "llava",
         "openai" => "gpt-4o-mini",
@@ -176,7 +210,7 @@ fn default_vision_model(provider: &str) -> &'static str {
     }
 }
 
-fn normalize_provider(raw: &str) -> String {
+pub(crate) fn normalize_provider(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "ollama" => "ollama".into(),
         "openai" | "openai-compatible" | "vllm" | "lmstudio" => "openai".into(),
@@ -188,9 +222,46 @@ fn normalize_provider(raw: &str) -> String {
 
 fn ai_http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
+        .timeout(Duration::from_secs(60))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+fn emit_stream(tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>, ev: AgentStreamEvent) {
+    if let Some(sender) = tx {
+        let _ = sender.send(ev);
+    }
+}
+
+fn human_tool_label(name: &str) -> &'static str {
+    match name {
+        "get_home_overview" => "Checking household overview",
+        "list_devices" => "Listing devices & rooms",
+        "control_lights" => "Adjusting lights",
+        "activate_hue_scene" => "Activating Hue scene",
+        "list_unified_scenes" => "Checking scenes & circadian curve",
+        "activate_unified_scene" => "Running unified scene",
+        "create_unified_scene" => "Saving unified scene",
+        "set_adaptive_lighting" => "Updating adaptive lighting",
+        "get_climate_status" => "Checking thermostats",
+        "set_thermostat" => "Adjusting thermostat",
+        "search_camera_events" => "Searching camera timeline & captions",
+        "analyze_camera_live" => "Inspecting live camera snapshot",
+        "snooze_camera_alerts" => "Updating camera alert snooze",
+        "send_doorbell_message" => "Updating doorbell screen",
+        "get_energy_and_cost" => "Calculating live power & cost",
+        "get_home_stats" => "Querying household stats",
+        "search_house_registry" => "Searching house registry & maintenance",
+        "search_house_manuals" => "Searching indexed PDF manuals",
+        "list_automations" => "Listing automations",
+        "toggle_automation" => "Updating automation state",
+        "search_rss_articles" => "Checking RSS feeds",
+        "clip_url_to_reader" => "Clipping URL to Reading List",
+        "remember_fact" => "Saving to Sentinel Memory",
+        "forget_memory" => "Updating Sentinel Memory",
+        "list_memories" => "Reviewing learned memories",
+        _ => "Running Sentinel tool",
+    }
 }
 
 // ── AppService Public Methods ────────────────────────────────────────────────
@@ -233,16 +304,86 @@ impl AppService {
             caption_cooldown_secs: cfg.caption_cooldown_secs.clamp(5, 600),
             allow_safe_auto_actions: cfg.allow_safe_auto_actions,
             custom_instructions: cfg.custom_instructions,
+            temperature: cfg.temperature.clamp(0.0, 2.0),
+            max_tool_rounds: cfg.max_tool_rounds.clamp(1, 12),
             provider,
         }
     }
 
-    fn decrypt_ai_key(&self, cfg: &StoredAiConfig) -> Option<String> {
-        let enc = cfg.api_key_encrypted.as_deref()?;
-        if enc.is_empty() {
+    fn decrypt_secret_opt(&self, enc: Option<&str>) -> Option<String> {
+        let s = enc?;
+        if s.is_empty() {
             return None;
         }
-        self.store().secrets().decrypt_string(enc).ok()
+        self.store().secrets().decrypt_string(s).ok()
+    }
+
+    async fn resolve_runtime(&self, profile_id: Option<&str>) -> EffectiveModelRuntime {
+        let base_cfg = self.load_stored_ai_config().await;
+        if let Some(pid) = profile_id.filter(|s| !s.trim().is_empty())
+            && let Ok(Some(prof)) = self.store().get_ai_model_profile(pid.to_string()).await
+        {
+            let provider = normalize_provider(&prof.provider);
+            let mut prompt_parts = Vec::new();
+            if !base_cfg.custom_instructions.trim().is_empty() {
+                prompt_parts.push(base_cfg.custom_instructions.trim().to_string());
+            }
+            if !prof.system_prompt.trim().is_empty()
+                && prof.system_prompt.trim() != base_cfg.custom_instructions.trim()
+            {
+                prompt_parts.push(prof.system_prompt.trim().to_string());
+            }
+            return EffectiveModelRuntime {
+                base_url: if prof.base_url.trim().is_empty() {
+                    default_base_url(&provider).to_string()
+                } else {
+                    prof.base_url.trim_end_matches('/').to_string()
+                },
+                chat_model: if prof.chat_model.trim().is_empty() {
+                    default_chat_model(&provider).to_string()
+                } else {
+                    prof.chat_model
+                },
+                vision_model: if prof.vision_model.trim().is_empty() {
+                    default_vision_model(&provider).to_string()
+                } else {
+                    prof.vision_model
+                },
+                api_key: self
+                    .decrypt_secret_opt(prof.api_key_encrypted.as_deref())
+                    .or_else(|| self.decrypt_secret_opt(base_cfg.api_key_encrypted.as_deref())),
+                system_prompt_extra: prompt_parts.join("\n\n"),
+                temperature: prof.temperature.clamp(0.0, 2.0),
+                max_tool_rounds: (prof.max_tool_rounds as usize).clamp(1, 12),
+                allow_safe_auto_actions: base_cfg.allow_safe_auto_actions,
+                provider,
+            };
+        }
+
+        let provider = normalize_provider(&base_cfg.provider);
+        EffectiveModelRuntime {
+            base_url: if base_cfg.base_url.trim().is_empty() {
+                default_base_url(&provider).to_string()
+            } else {
+                base_cfg.base_url.trim_end_matches('/').to_string()
+            },
+            chat_model: if base_cfg.chat_model.trim().is_empty() {
+                default_chat_model(&provider).to_string()
+            } else {
+                base_cfg.chat_model
+            },
+            vision_model: if base_cfg.vision_model.trim().is_empty() {
+                default_vision_model(&provider).to_string()
+            } else {
+                base_cfg.vision_model
+            },
+            api_key: self.decrypt_secret_opt(base_cfg.api_key_encrypted.as_deref()),
+            system_prompt_extra: base_cfg.custom_instructions,
+            temperature: base_cfg.temperature.clamp(0.0, 2.0),
+            max_tool_rounds: base_cfg.max_tool_rounds.clamp(1, 12),
+            allow_safe_auto_actions: base_cfg.allow_safe_auto_actions,
+            provider,
+        }
     }
 
     pub async fn update_ai_config(
@@ -280,7 +421,9 @@ impl AppService {
             auto_caption_cameras: req.auto_caption_cameras,
             caption_cooldown_secs: req.caption_cooldown_secs.clamp(5, 600),
             allow_safe_auto_actions: req.allow_safe_auto_actions,
-            custom_instructions: req.custom_instructions.trim().chars().take(2000).collect(),
+            custom_instructions: req.custom_instructions.trim().chars().take(4000).collect(),
+            temperature: req.temperature.clamp(0.0, 2.0),
+            max_tool_rounds: req.max_tool_rounds.clamp(1, 12),
         };
 
         let val = serde_json::to_value(&next)
@@ -295,26 +438,19 @@ impl AppService {
 
     pub async fn test_ai_provider(&self) -> AiProviderTestResult {
         let started = Instant::now();
-        let cfg = self.load_stored_ai_config().await;
-        let provider = normalize_provider(&cfg.provider);
-        let base_url = if cfg.base_url.trim().is_empty() {
-            default_base_url(&provider).to_string()
-        } else {
-            cfg.base_url.trim_end_matches('/').to_string()
-        };
-        let api_key = self.decrypt_ai_key(&cfg);
+        let rt = self.resolve_runtime(None).await;
         let client = ai_http_client();
 
-        match provider.as_str() {
+        match rt.provider.as_str() {
             "local" => AiProviderTestResult {
                 ok: true,
-                provider,
+                provider: rt.provider,
                 latency_ms: started.elapsed().as_millis() as u64,
-                message: "Built-in Sentinel Local Assistant is active (zero external API required). Upgrade anytime to Ollama, OpenAI, Claude, or Gemini.".into(),
-                available_models: vec!["sentinel-local-v1".into()],
+                message: "Built-in Sentinel Local Agent v2 is active (zero external API required). Add Ollama, OpenAI, Claude, or Gemini anytime.".into(),
+                available_models: vec!["sentinel-local-v2".into()],
             },
             "ollama" => {
-                let url = format!("{base_url}/api/tags");
+                let url = format!("{}/api/tags", rt.base_url);
                 match client.get(&url).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         let body = resp.json::<Value>().await.unwrap_or(Value::Null);
@@ -330,7 +466,7 @@ impl AppService {
                             .unwrap_or_default();
                         AiProviderTestResult {
                             ok: true,
-                            provider,
+                            provider: rt.provider,
                             latency_ms: started.elapsed().as_millis() as u64,
                             message: format!(
                                 "Connected to Ollama ({} model{} detected).",
@@ -342,24 +478,24 @@ impl AppService {
                     }
                     Ok(resp) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: format!("Ollama returned HTTP {}", resp.status()),
                         available_models: Vec::new(),
                     },
                     Err(e) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
-                        message: format!("Could not reach Ollama at {base_url}: {e}"),
+                        message: format!("Could not reach Ollama at {}: {e}", rt.base_url),
                         available_models: Vec::new(),
                     },
                 }
             }
             "openai" => {
-                let url = format!("{base_url}/models");
+                let url = format!("{}/models", rt.base_url);
                 let mut req = client.get(&url);
-                if let Some(ref key) = api_key {
+                if let Some(ref key) = rt.api_key {
                     req = req.bearer_auth(key);
                 }
                 match req.send().await {
@@ -378,22 +514,28 @@ impl AppService {
                             .unwrap_or_default();
                         AiProviderTestResult {
                             ok: true,
-                            provider,
+                            provider: rt.provider,
                             latency_ms: started.elapsed().as_millis() as u64,
-                            message: format!("Connected to OpenAI-compatible endpoint ({} models).", models.len()),
+                            message: format!(
+                                "Connected to OpenAI-compatible endpoint ({} models).",
+                                models.len()
+                            ),
                             available_models: models,
                         }
                     }
                     Ok(resp) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
-                        message: format!("Endpoint returned HTTP {} (check API key / base URL).", resp.status()),
+                        message: format!(
+                            "Endpoint returned HTTP {} (check API key / base URL).",
+                            resp.status()
+                        ),
                         available_models: Vec::new(),
                     },
                     Err(e) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: format!("Connection error: {e}"),
                         available_models: Vec::new(),
@@ -401,16 +543,16 @@ impl AppService {
                 }
             }
             "anthropic" => {
-                let Some(key) = api_key else {
+                let Some(key) = rt.api_key else {
                     return AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: "Anthropic API key is required.".into(),
                         available_models: Vec::new(),
                     };
                 };
-                let url = format!("{base_url}/v1/models");
+                let url = format!("{}/v1/models", rt.base_url);
                 match client
                     .get(&url)
                     .header("x-api-key", key)
@@ -433,22 +575,25 @@ impl AppService {
                             .unwrap_or_default();
                         AiProviderTestResult {
                             ok: true,
-                            provider,
+                            provider: rt.provider,
                             latency_ms: started.elapsed().as_millis() as u64,
-                            message: format!("Connected to Anthropic Claude ({} models).", models.len()),
+                            message: format!(
+                                "Connected to Anthropic Claude ({} models).",
+                                models.len()
+                            ),
                             available_models: models,
                         }
                     }
                     Ok(resp) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: format!("Anthropic returned HTTP {}", resp.status()),
                         available_models: Vec::new(),
                     },
                     Err(e) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: format!("Connection error: {e}"),
                         available_models: Vec::new(),
@@ -456,16 +601,16 @@ impl AppService {
                 }
             }
             "gemini" => {
-                let Some(key) = api_key else {
+                let Some(key) = rt.api_key else {
                     return AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: "Gemini API key is required.".into(),
                         available_models: Vec::new(),
                     };
                 };
-                let url = format!("{base_url}/models?key={key}");
+                let url = format!("{}/models?key={key}", rt.base_url);
                 match client.get(&url).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         let body = resp.json::<Value>().await.unwrap_or(Value::Null);
@@ -483,7 +628,7 @@ impl AppService {
                             .unwrap_or_default();
                         AiProviderTestResult {
                             ok: true,
-                            provider,
+                            provider: rt.provider,
                             latency_ms: started.elapsed().as_millis() as u64,
                             message: format!("Connected to Google Gemini ({} models).", models.len()),
                             available_models: models,
@@ -491,14 +636,14 @@ impl AppService {
                     }
                     Ok(resp) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: format!("Gemini returned HTTP {}", resp.status()),
                         available_models: Vec::new(),
                     },
                     Err(e) => AiProviderTestResult {
                         ok: false,
-                        provider,
+                        provider: rt.provider,
                         latency_ms: started.elapsed().as_millis() as u64,
                         message: format!("Connection error: {e}"),
                         available_models: Vec::new(),
@@ -507,17 +652,16 @@ impl AppService {
             }
             _ => AiProviderTestResult {
                 ok: true,
-                provider,
+                provider: rt.provider,
                 latency_ms: 0,
                 message: "Local mode active.".into(),
-                available_models: vec!["sentinel-local-v1".into()],
+                available_models: vec!["sentinel-local-v2".into()],
             },
         }
     }
 
     // ── Camera Vision Event Captioning ───────────────────────────────────────
 
-    /// Non-blocking, rate-limited background hook triggered on `smart.detected` & `doorbell.ring`.
     pub fn spawn_auto_caption_for_event(&self, event: &DomainEvent) {
         if !matches!(
             event.event_type.as_str(),
@@ -535,7 +679,6 @@ impl AppService {
             if !cfg.auto_caption_cameras {
                 return;
             }
-            // Enforce per-camera cooldown so bursts never overload Vision / Protect
             let cooldown = Duration::from_secs(cfg.caption_cooldown_secs.clamp(5, 600));
             {
                 let map = CAPTION_COOLDOWN.get_or_init(|| Mutex::new(HashMap::new()));
@@ -607,20 +750,14 @@ impl AppService {
             .map_err(|e| DomainError::NotFound(e.to_string()))?;
         let ts_ms = timestamp_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
         let det = detection_type.unwrap_or_else(|| "snapshot".to_string());
-        let cfg = self.load_stored_ai_config().await;
-        let provider = normalize_provider(&cfg.provider);
-        let vision_model = if cfg.vision_model.trim().is_empty() {
-            default_vision_model(&provider).to_string()
-        } else {
-            cfg.vision_model.clone()
-        };
+        let rt = self.resolve_runtime(None).await;
 
         let mut caption_text = String::new();
         let mut tags: Vec<String> = vec![det.clone()];
         let mut used_provider = "local".to_string();
         let mut used_model = "sentinel-local-heuristic".to_string();
 
-        if provider != "local"
+        if rt.provider != "local"
             && let Ok(jpeg) = self.fetch_resource_snapshot(actor, resource_id).await
             && !jpeg.is_empty()
         {
@@ -628,20 +765,17 @@ impl AppService {
                 &res.name,
                 &det,
                 custom_question.as_deref(),
-                &cfg.custom_instructions,
+                &rt.system_prompt_extra,
             );
-            if let Ok((cap, parsed_tags)) = self
-                .call_vision_model(&cfg, &provider, &vision_model, &jpeg, &prompt)
-                .await
-            {
+            if let Ok((cap, parsed_tags)) = self.call_vision_model(&rt, &jpeg, &prompt).await {
                 caption_text = cap;
                 for t in parsed_tags {
                     if !tags.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
                         tags.push(t);
                     }
                 }
-                used_provider = provider;
-                used_model = vision_model;
+                used_provider = rt.provider;
+                used_model = rt.vision_model;
             }
         }
 
@@ -663,7 +797,7 @@ impl AppService {
                 other => other,
             };
             caption_text = format!(
-                "{det_label} at {} around {}. (Configure Ollama, OpenAI, Claude, or Gemini Vision in Assistant Settings for detailed visual scene descriptions.)",
+                "{det_label} at {} around {}. (Configure Ollama, OpenAI, Claude, or Gemini Vision in Assistant Settings for detailed visual descriptions.)",
                 res.name, local_time
             );
         }
@@ -685,25 +819,17 @@ impl AppService {
 
     async fn call_vision_model(
         &self,
-        cfg: &StoredAiConfig,
-        provider: &str,
-        model: &str,
+        rt: &EffectiveModelRuntime,
         jpeg: &[u8],
         prompt: &str,
     ) -> Result<(String, Vec<String>), String> {
-        let base_url = if cfg.base_url.trim().is_empty() {
-            default_base_url(provider).to_string()
-        } else {
-            cfg.base_url.trim_end_matches('/').to_string()
-        };
-        let api_key = self.decrypt_ai_key(cfg);
         let b64 = B64_STD.encode(jpeg);
         let client = ai_http_client();
 
-        let raw_text = match provider {
+        let raw_text = match rt.provider.as_str() {
             "ollama" => {
                 let body = json!({
-                    "model": model,
+                    "model": rt.vision_model,
                     "stream": false,
                     "messages": [{
                         "role": "user",
@@ -712,7 +838,7 @@ impl AppService {
                     }]
                 });
                 let resp = client
-                    .post(format!("{base_url}/api/chat"))
+                    .post(format!("{}/api/chat", rt.base_url))
                     .json(&body)
                     .send()
                     .await
@@ -728,7 +854,7 @@ impl AppService {
             }
             "openai" => {
                 let body = json!({
-                    "model": model,
+                    "model": rt.vision_model,
                     "max_tokens": 220,
                     "messages": [{
                         "role": "user",
@@ -742,9 +868,9 @@ impl AppService {
                     }]
                 });
                 let mut req = client
-                    .post(format!("{base_url}/chat/completions"))
+                    .post(format!("{}/chat/completions", rt.base_url))
                     .json(&body);
-                if let Some(ref key) = api_key {
+                if let Some(ref key) = rt.api_key {
                     req = req.bearer_auth(key);
                 }
                 let resp = req.send().await.map_err(|e| e.to_string())?;
@@ -758,9 +884,12 @@ impl AppService {
                     .to_string()
             }
             "anthropic" => {
-                let key = api_key.ok_or_else(|| "missing Anthropic API key".to_string())?;
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Anthropic API key".to_string())?;
                 let body = json!({
-                    "model": model,
+                    "model": rt.vision_model,
                     "max_tokens": 250,
                     "messages": [{
                         "role": "user",
@@ -778,7 +907,7 @@ impl AppService {
                     }]
                 });
                 let resp = client
-                    .post(format!("{base_url}/v1/messages"))
+                    .post(format!("{}/v1/messages", rt.base_url))
                     .header("x-api-key", key)
                     .header("anthropic-version", "2023-06-01")
                     .json(&body)
@@ -795,7 +924,10 @@ impl AppService {
                     .to_string()
             }
             "gemini" => {
-                let key = api_key.ok_or_else(|| "missing Gemini API key".to_string())?;
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Gemini API key".to_string())?;
                 let body = json!({
                     "contents": [{
                         "parts": [
@@ -811,7 +943,8 @@ impl AppService {
                 });
                 let resp = client
                     .post(format!(
-                        "{base_url}/models/{model}:generateContent?key={key}"
+                        "{}/models/{}:generateContent?key={key}",
+                        rt.base_url, rt.vision_model
                     ))
                     .json(&body)
                     .send()
@@ -832,13 +965,55 @@ impl AppService {
         Ok(parse_caption_json_or_text(&raw_text))
     }
 
-    // ── Agentic Home Chat Loop ───────────────────────────────────────────────
+    // ── Agentic Home Chat Loop (Sync + Live SSE Streaming) ───────────────────
 
     pub async fn run_agent_chat_turn(
         &self,
         actor: &ActorContext,
         session_id: &str,
         user_text: &str,
+        profile_id: Option<&str>,
+    ) -> DomainResult<AgentChatTurnResponse> {
+        self.run_agent_chat_turn_internal(actor, session_id, user_text, profile_id, None)
+            .await
+    }
+
+    pub async fn run_agent_chat_turn_streaming(
+        &self,
+        actor: &ActorContext,
+        session_id: &str,
+        user_text: &str,
+        profile_id: Option<&str>,
+        stream_tx: mpsc::UnboundedSender<AgentStreamEvent>,
+    ) {
+        match self
+            .run_agent_chat_turn_internal(
+                actor,
+                session_id,
+                user_text,
+                profile_id,
+                Some(stream_tx.clone()),
+            )
+            .await
+        {
+            Ok(response) => {
+                let _ = stream_tx.send(AgentStreamEvent::Done { response });
+            }
+            Err(e) => {
+                let _ = stream_tx.send(AgentStreamEvent::Error {
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+
+    async fn run_agent_chat_turn_internal(
+        &self,
+        actor: &ActorContext,
+        session_id: &str,
+        user_text: &str,
+        profile_id: Option<&str>,
+        stream_tx: Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> DomainResult<AgentChatTurnResponse> {
         let trimmed = user_text.trim();
         if trimmed.is_empty() {
@@ -857,7 +1032,6 @@ impl AppService {
             ));
         }
 
-        // Auto-title fresh sessions from first user prompt
         if session.title == "New Chat" || session.title.trim().is_empty() {
             let short_title: String = trimmed.chars().take(54).collect();
             let _ = self
@@ -869,7 +1043,7 @@ impl AppService {
 
         let history = self
             .store()
-            .list_ai_chat_messages(session.id.clone(), 24)
+            .list_ai_chat_messages(session.id.clone(), 28)
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
 
@@ -884,33 +1058,67 @@ impl AppService {
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
 
-        let cfg = self.load_stored_ai_config().await;
-        let provider = normalize_provider(&cfg.provider);
+        // Refresh learned behavioral habits lazily (15m throttle) and load all persistent memories
+        emit_stream(
+            &stream_tx,
+            AgentStreamEvent::Status {
+                message: "Loading household memory & state…".into(),
+            },
+        );
+        self.maybe_refresh_behavioral_habits(actor).await;
+        let memories = self
+            .store()
+            .list_ai_memories(Some(actor.actor_id), 45)
+            .await
+            .unwrap_or_default();
 
-        let (reply_text, tool_traces) = if provider == "local" {
-            self.run_local_zero_key_agent(actor, &cfg, trimmed).await
+        let rt = self.resolve_runtime(profile_id).await;
+
+        let (reply_text, tool_traces) = if rt.provider == "local" {
+            self.run_local_zero_key_agent(actor, &rt, trimmed, &stream_tx)
+                .await
         } else {
             match self
-                .run_llm_agent_loop(actor, &cfg, &provider, &history, trimmed)
+                .run_llm_agent_loop(actor, &rt, &memories, &history, trimmed, &stream_tx)
                 .await
             {
                 Ok(res) => res,
                 Err(err) => {
-                    tracing::warn!(provider = %provider, error = %err, "LLM agent call failed; falling back to Sentinel Local Agent");
-                    let (fallback_text, mut traces) =
-                        self.run_local_zero_key_agent(actor, &cfg, trimmed).await;
+                    tracing::warn!(
+                        provider = %rt.provider,
+                        error = %err,
+                        "LLM agent call failed; falling back to Sentinel Local Agent"
+                    );
+                    let (fallback_text, mut traces) = self
+                        .run_local_zero_key_agent(actor, &rt, trimmed, &stream_tx)
+                        .await;
                     traces.insert(
                         0,
                         json!({
                             "tool": "provider_fallback",
                             "status": "warn",
-                            "summary": format!("Provider ({provider}) error: {err}. Used Sentinel Local Assistant."),
+                            "summary": format!("Provider ({}) error: {err}. Used Sentinel Local Agent.", rt.provider),
                         }),
                     );
                     (fallback_text, traces)
                 }
             }
         };
+
+        // Stream reply smoothly in small chunks so the UI renders responsive live typing
+        if stream_tx.is_some() && !reply_text.is_empty() {
+            let words: Vec<&str> = reply_text.split_inclusive(char::is_whitespace).collect();
+            let chunk_size = if words.len() > 80 { 4 } else { 2 };
+            for chunk in words.chunks(chunk_size) {
+                emit_stream(
+                    &stream_tx,
+                    AgentStreamEvent::Delta {
+                        text: chunk.concat(),
+                    },
+                );
+                tokio::time::sleep(Duration::from_millis(12)).await;
+            }
+        }
 
         let assistant_msg = self
             .store()
@@ -938,38 +1146,28 @@ impl AppService {
         req: ExecuteAgentActionRequest,
     ) -> DomainResult<Value> {
         let out = self
-            .execute_agent_tool(actor, &req.tool_name, &req.arguments, true)
+            .execute_agent_tool(actor, &req.tool_name, &req.arguments, true, &None)
             .await;
         Ok(out)
     }
 
-    /// Multi-round tool-calling agent loop (up to 5 rounds) supporting Ollama, OpenAI, Anthropic & Gemini.
     async fn run_llm_agent_loop(
         &self,
         actor: &ActorContext,
-        cfg: &StoredAiConfig,
-        provider: &str,
+        rt: &EffectiveModelRuntime,
+        memories: &[AiMemoryRecord],
         history: &[AiChatMessageRecord],
         user_text: &str,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Result<(String, Vec<Value>), String> {
-        let model = if cfg.chat_model.trim().is_empty() {
-            default_chat_model(provider).to_string()
-        } else {
-            cfg.chat_model.clone()
-        };
-        let base_url = if cfg.base_url.trim().is_empty() {
-            default_base_url(provider).to_string()
-        } else {
-            cfg.base_url.trim_end_matches('/').to_string()
-        };
-        let api_key = self.decrypt_ai_key(cfg);
         let client = ai_http_client();
-        let system_prompt = build_agent_system_prompt(&cfg.custom_instructions);
+        let system_prompt = build_agent_system_prompt(&rt.system_prompt_extra, memories);
         let tool_defs = build_agent_tool_definitions();
+        let max_rounds = rt.max_tool_rounds.clamp(1, 12);
 
         let mut traces: Vec<Value> = Vec::new();
 
-        match provider {
+        match rt.provider.as_str() {
             "openai" | "ollama" => {
                 let mut messages: Vec<Value> = vec![json!({
                     "role": "system",
@@ -978,7 +1176,7 @@ impl AppService {
                 for m in history
                     .iter()
                     .rev()
-                    .take(12)
+                    .take(16)
                     .collect::<Vec<_>>()
                     .into_iter()
                     .rev()
@@ -1003,22 +1201,34 @@ impl AppService {
                     })
                     .collect();
 
-                for _round in 0..5 {
-                    let (endpoint, body) = if provider == "ollama" {
+                for round in 0..max_rounds {
+                    emit_stream(
+                        stream_tx,
+                        AgentStreamEvent::Status {
+                            message: if round == 0 {
+                                format!("Thinking with {}…", rt.chat_model)
+                            } else {
+                                "Synthesizing results…".into()
+                            },
+                        },
+                    );
+                    let (endpoint, body) = if rt.provider == "ollama" {
                         (
-                            format!("{base_url}/api/chat"),
+                            format!("{}/api/chat", rt.base_url),
                             json!({
-                                "model": model,
+                                "model": rt.chat_model,
                                 "stream": false,
+                                "options": { "temperature": rt.temperature },
                                 "messages": messages,
                                 "tools": openai_tools,
                             }),
                         )
                     } else {
                         (
-                            format!("{base_url}/chat/completions"),
+                            format!("{}/chat/completions", rt.base_url),
                             json!({
-                                "model": model,
+                                "model": rt.chat_model,
+                                "temperature": rt.temperature,
                                 "messages": messages,
                                 "tools": openai_tools,
                                 "tool_choice": "auto",
@@ -1027,8 +1237,8 @@ impl AppService {
                     };
 
                     let mut req = client.post(&endpoint).json(&body);
-                    if provider == "openai"
-                        && let Some(ref key) = api_key
+                    if rt.provider == "openai"
+                        && let Some(ref key) = rt.api_key
                     {
                         req = req.bearer_auth(key);
                     }
@@ -1042,7 +1252,7 @@ impl AppService {
                         ));
                     }
                     let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-                    let msg = if provider == "ollama" {
+                    let msg = if rt.provider == "ollama" {
                         val.get("message").cloned().unwrap_or(Value::Null)
                     } else {
                         val.pointer("/choices/0/message")
@@ -1087,21 +1297,40 @@ impl AppService {
                             Some(v) => v.clone(),
                             None => json!({}),
                         };
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolStart {
+                                tool: fn_name.to_string(),
+                                label: human_tool_label(fn_name).to_string(),
+                            },
+                        );
                         let t0 = Instant::now();
                         let result = self
                             .execute_agent_tool(
                                 actor,
                                 fn_name,
                                 &args_val,
-                                cfg.allow_safe_auto_actions,
+                                rt.allow_safe_auto_actions,
+                                stream_tx,
                             )
                             .await;
-                        traces.push(build_trace_entry(
-                            fn_name,
-                            &args_val,
-                            &result,
-                            t0.elapsed().as_millis() as u64,
-                        ));
+                        let dur = t0.elapsed().as_millis() as u64;
+                        let trace = build_trace_entry(fn_name, &args_val, &result, dur);
+                        let status = trace
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok")
+                            .to_string();
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolDone {
+                                tool: fn_name.to_string(),
+                                status,
+                                duration_ms: dur,
+                                trace: trace.clone(),
+                            },
+                        );
+                        traces.push(trace);
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -1113,12 +1342,15 @@ impl AppService {
                 Err("agent exceeded maximum tool rounds".into())
             }
             "anthropic" => {
-                let key = api_key.ok_or_else(|| "missing Anthropic API key".to_string())?;
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Anthropic API key".to_string())?;
                 let mut messages: Vec<Value> = Vec::new();
                 for m in history
                     .iter()
                     .rev()
-                    .take(12)
+                    .take(16)
                     .collect::<Vec<_>>()
                     .into_iter()
                     .rev()
@@ -1140,17 +1372,28 @@ impl AppService {
                     })
                     .collect();
 
-                for _round in 0..5 {
+                for round in 0..max_rounds {
+                    emit_stream(
+                        stream_tx,
+                        AgentStreamEvent::Status {
+                            message: if round == 0 {
+                                format!("Thinking with {}…", rt.chat_model)
+                            } else {
+                                "Synthesizing results…".into()
+                            },
+                        },
+                    );
                     let body = json!({
-                        "model": model,
-                        "max_tokens": 1200,
+                        "model": rt.chat_model,
+                        "max_tokens": 1400,
+                        "temperature": rt.temperature,
                         "system": system_prompt,
                         "tools": claude_tools,
                         "messages": messages,
                     });
                     let resp = client
-                        .post(format!("{base_url}/v1/messages"))
-                        .header("x-api-key", &key)
+                        .post(format!("{}/v1/messages", rt.base_url))
+                        .header("x-api-key", key)
                         .header("anthropic-version", "2023-06-01")
                         .json(&body)
                         .send()
@@ -1202,16 +1445,40 @@ impl AppService {
                         let id = tu.get("id").and_then(Value::as_str).unwrap_or("tool");
                         let name = tu.get("name").and_then(Value::as_str).unwrap_or("");
                         let input = tu.get("input").cloned().unwrap_or_else(|| json!({}));
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolStart {
+                                tool: name.to_string(),
+                                label: human_tool_label(name).to_string(),
+                            },
+                        );
                         let t0 = Instant::now();
                         let result = self
-                            .execute_agent_tool(actor, name, &input, cfg.allow_safe_auto_actions)
+                            .execute_agent_tool(
+                                actor,
+                                name,
+                                &input,
+                                rt.allow_safe_auto_actions,
+                                stream_tx,
+                            )
                             .await;
-                        traces.push(build_trace_entry(
-                            name,
-                            &input,
-                            &result,
-                            t0.elapsed().as_millis() as u64,
-                        ));
+                        let dur = t0.elapsed().as_millis() as u64;
+                        let trace = build_trace_entry(name, &input, &result, dur);
+                        let status = trace
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok")
+                            .to_string();
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolDone {
+                                tool: name.to_string(),
+                                status,
+                                duration_ms: dur,
+                                trace: trace.clone(),
+                            },
+                        );
+                        traces.push(trace);
                         tool_results.push(json!({
                             "type": "tool_result",
                             "tool_use_id": id,
@@ -1223,12 +1490,15 @@ impl AppService {
                 Err("agent exceeded maximum tool rounds".into())
             }
             "gemini" => {
-                let key = api_key.ok_or_else(|| "missing Gemini API key".to_string())?;
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Gemini API key".to_string())?;
                 let mut contents: Vec<Value> = Vec::new();
                 for m in history
                     .iter()
                     .rev()
-                    .take(12)
+                    .take(16)
                     .collect::<Vec<_>>()
                     .into_iter()
                     .rev()
@@ -1261,15 +1531,27 @@ impl AppService {
                     })
                     .collect();
 
-                for _round in 0..5 {
+                for round in 0..max_rounds {
+                    emit_stream(
+                        stream_tx,
+                        AgentStreamEvent::Status {
+                            message: if round == 0 {
+                                format!("Thinking with {}…", rt.chat_model)
+                            } else {
+                                "Synthesizing results…".into()
+                            },
+                        },
+                    );
                     let body = json!({
                         "system_instruction": { "parts": [{ "text": system_prompt }] },
+                        "generationConfig": { "temperature": rt.temperature },
                         "contents": contents,
                         "tools": [{ "function_declarations": gemini_decls }],
                     });
                     let resp = client
                         .post(format!(
-                            "{base_url}/models/{model}:generateContent?key={key}"
+                            "{}/models/{}:generateContent?key={key}",
+                            rt.base_url, rt.chat_model
                         ))
                         .json(&body)
                         .send()
@@ -1315,16 +1597,40 @@ impl AppService {
                         let fc = &fc_wrap["functionCall"];
                         let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
                         let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolStart {
+                                tool: name.to_string(),
+                                label: human_tool_label(name).to_string(),
+                            },
+                        );
                         let t0 = Instant::now();
                         let result = self
-                            .execute_agent_tool(actor, name, &args, cfg.allow_safe_auto_actions)
+                            .execute_agent_tool(
+                                actor,
+                                name,
+                                &args,
+                                rt.allow_safe_auto_actions,
+                                stream_tx,
+                            )
                             .await;
-                        traces.push(build_trace_entry(
-                            name,
-                            &args,
-                            &result,
-                            t0.elapsed().as_millis() as u64,
-                        ));
+                        let dur = t0.elapsed().as_millis() as u64;
+                        let trace = build_trace_entry(name, &args, &result, dur);
+                        let status = trace
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok")
+                            .to_string();
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolDone {
+                                tool: name.to_string(),
+                                status,
+                                duration_ms: dur,
+                                trace: trace.clone(),
+                            },
+                        );
+                        traces.push(trace);
                         resp_parts.push(json!({
                             "functionResponse": {
                                 "name": name,
@@ -1340,18 +1646,164 @@ impl AppService {
         }
     }
 
-    /// Zero-API-key built-in local household assistant so Agentic Home Chat is genuinely
-    /// useful on day 1 before connecting Ollama, OpenAI, Claude, or Gemini!
+    /// Smart Zero-Key Local Agent v2 — directly handles natural light commands ("turn off my
+    /// bedroom lights", "turn off my lights" via learned habits & aliases!), memory teaching,
+    /// thermostat adjustments, manuals RAG, unified scenes, cameras, energy & RSS!
     async fn run_local_zero_key_agent(
         &self,
         actor: &ActorContext,
-        cfg: &StoredAiConfig,
+        rt: &EffectiveModelRuntime,
         user_text: &str,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> (String, Vec<Value>) {
         let lower = user_text.to_ascii_lowercase();
         let mut traces = Vec::new();
         let mut sections: Vec<String> = Vec::new();
 
+        let run_tool = |name: &'static str, args: Value| async move {
+            emit_stream(
+                stream_tx,
+                AgentStreamEvent::ToolStart {
+                    tool: name.to_string(),
+                    label: human_tool_label(name).to_string(),
+                },
+            );
+            let t0 = Instant::now();
+            let res = self
+                .execute_agent_tool(actor, name, &args, rt.allow_safe_auto_actions, stream_tx)
+                .await;
+            let dur = t0.elapsed().as_millis() as u64;
+            let trace = build_trace_entry(name, &args, &res, dur);
+            let status = trace
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("ok")
+                .to_string();
+            emit_stream(
+                stream_tx,
+                AgentStreamEvent::ToolDone {
+                    tool: name.to_string(),
+                    status,
+                    duration_ms: dur,
+                    trace: trace.clone(),
+                },
+            );
+            (res, trace)
+        };
+
+        // 1. Explicit Memory Teaching ("remember that ...", "when I say my lights I mean bedroom")
+        if lower.starts_with("remember ")
+            || lower.contains("remember that ")
+            || lower.contains("when i say ")
+            || lower.contains("is shorthand for")
+            || lower.contains("always means ")
+        {
+            let key = if lower.contains("light") {
+                "alias:my_lights".to_string()
+            } else {
+                format!(
+                    "pref:{}",
+                    lower
+                        .split_whitespace()
+                        .skip(1)
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join("_")
+                )
+            };
+            let category = if lower.contains("shorthand")
+                || lower.contains("when i say")
+                || lower.contains("means")
+            {
+                "alias"
+            } else {
+                "preference"
+            };
+            let (res, trace) = run_tool(
+                "remember_fact",
+                json!({
+                    "category": category,
+                    "memory_key": key,
+                    "content": user_text.trim(),
+                }),
+            )
+            .await;
+            traces.push(trace);
+            if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                sections.push(format!(
+                    "Got it — saved to Sentinel Memory (`{key}`): *“{}”*. I'll apply this automatically going forward.",
+                    user_text.trim()
+                ));
+                return (sections.join("\n\n"), traces);
+            }
+        }
+
+        // 2. Natural Lighting Control ("turn off my bedroom lights", "turn off my lights", "dim office to 30%")
+        let is_light_action =
+            (lower.contains("light") || lower.contains("lamp") || lower.contains("bulb"))
+                && (lower.contains("turn ")
+                    || lower.contains("switch ")
+                    || lower.contains("dim")
+                    || lower.contains("brighten")
+                    || lower.contains("set ")
+                    || lower.contains("shut ")
+                    || lower.contains("kill ")
+                    || lower.contains("cozy")
+                    || lower.contains("warm")
+                    || lower.contains("off")
+                    || lower.contains("on"));
+        if is_light_action {
+            let mut args = serde_json::Map::new();
+            args.insert("query".into(), json!(user_text));
+            if let Some(pct) = extract_percentage(&lower) {
+                args.insert("brightness".into(), json!(pct));
+            }
+            if lower.contains("warm") || lower.contains("cozy") || lower.contains("amber") {
+                args.insert("kelvin".into(), json!(2400));
+                if !args.contains_key("brightness") {
+                    args.insert("brightness".into(), json!(45));
+                }
+            } else if lower.contains("daylight") || lower.contains("cool white") {
+                args.insert("kelvin".into(), json!(5000));
+            } else if lower.contains("off") || lower.contains("shut") || lower.contains("kill") {
+                args.insert("on".into(), json!(false));
+            } else if !args.contains_key("brightness") {
+                args.insert("on".into(), json!(true));
+            }
+
+            let (res, trace) = run_tool("control_lights", Value::Object(args)).await;
+            traces.push(trace);
+            if res.get("pending_approval").and_then(Value::as_bool) == Some(true) {
+                sections.push(format!(
+                    "Ready to {}. Tap **Approve & Run** above to confirm.",
+                    res.get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("adjust lights")
+                ));
+            } else if let Some(names) = res.get("targets").and_then(Value::as_array) {
+                let list: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+                let reason = res
+                    .get("resolution_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let action_desc = res
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Updated");
+                let note = if res.get("used_learned_habit").and_then(Value::as_bool) == Some(true) {
+                    format!(
+                        "\n\n*({reason} — say “when I say my lights I mean …” anytime to update this.)*"
+                    )
+                } else {
+                    String::new()
+                };
+                sections.push(format!("{action_desc} **{}**.{note}", list.join("**, **")));
+            } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                sections.push(format!("Couldn't adjust lights: {err}"));
+            }
+        }
+
+        // 3. Unified Scenes
         let wants_scene = lower.contains("scene")
             || lower.contains("movie night")
             || lower.contains("bedtime")
@@ -1363,25 +1815,15 @@ impl AppService {
                 .iter()
                 .find(|s| lower.contains(&s.name.to_ascii_lowercase()))
             {
-                let args = json!({ "scene_id": matched.id, "scene_name": matched.name });
-                let t0 = Instant::now();
-                let res = self
-                    .execute_agent_tool(
-                        actor,
-                        "activate_unified_scene",
-                        &args,
-                        cfg.allow_safe_auto_actions,
-                    )
-                    .await;
-                traces.push(build_trace_entry(
+                let (res, trace) = run_tool(
                     "activate_unified_scene",
-                    &args,
-                    &res,
-                    t0.elapsed().as_millis() as u64,
-                ));
+                    json!({ "scene_id": matched.id, "scene_name": matched.name }),
+                )
+                .await;
+                traces.push(trace);
                 if res.get("pending_approval").and_then(Value::as_bool) == Some(true) {
                     sections.push(format!(
-                        "Prepared **{}** ({} devices). Tap **Approve & Run** below to activate.",
+                        "Prepared **{}** ({} devices). Tap **Approve & Run** to activate.",
                         matched.name,
                         matched.actions.len()
                     ));
@@ -1393,15 +1835,79 @@ impl AppService {
                     ));
                 }
             } else {
+                let (res, trace) = run_tool("list_unified_scenes", json!({})).await;
+                traces.push(trace);
+                let count = res
+                    .get("scenes")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
                 let names: Vec<String> = scenes.iter().map(|s| s.name.clone()).collect();
-                sections.push(if names.is_empty() {
-                    "You haven't created any Unified Scenes yet — head to **Lights → Circadian & Scenes** to create one in seconds.".into()
+                sections.push(if count == 0 {
+                    "No Unified Scenes configured yet — create one in **Lights → Circadian & Scenes** or ask me to create one.".into()
                 } else {
                     format!("Your Unified Scenes: **{}**.", names.join("**, **"))
                 });
             }
         }
 
+        // 4. Thermostat Control & Status
+        if lower.contains("temp")
+            || lower.contains("thermostat")
+            || lower.contains("hvac")
+            || lower.contains("climate")
+            || lower.contains("heat")
+            || lower.contains("cool")
+            || lower.contains("ecobee")
+        {
+            if let Some(target_f) = extract_target_temp(&lower) {
+                let mut args = json!({ "target_temp_f": target_f });
+                if lower.contains("cool") {
+                    args["mode"] = json!("cool");
+                } else if lower.contains("heat") {
+                    args["mode"] = json!("heat");
+                }
+                let (res, trace) = run_tool("set_thermostat", args).await;
+                traces.push(trace);
+                if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                    sections.push(format!("Set thermostat target to **{target_f:.0}°F**."));
+                } else if res.get("pending_approval").and_then(Value::as_bool) == Some(true) {
+                    sections.push(format!(
+                        "Ready to set thermostat to **{target_f:.0}°F** — tap **Approve & Run** above."
+                    ));
+                }
+            } else if lower.contains("resume") && lower.contains("schedule") {
+                let (res, trace) =
+                    run_tool("set_thermostat", json!({ "resume_schedule": true })).await;
+                traces.push(trace);
+                if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                    sections.push("Resumed thermostat schedule.".into());
+                }
+            } else {
+                let (res, trace) = run_tool("get_climate_status", json!({})).await;
+                traces.push(trace);
+                if let Some(arr) = res.get("thermostats").and_then(Value::as_array)
+                    && !arr.is_empty()
+                {
+                    let mut lines = vec!["**Climate Status:**".to_string()];
+                    for t in arr {
+                        lines.push(format!(
+                            "- **{}**: {:.1}°F (mode: {}, humidity: {:.0}%)",
+                            t.get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Thermostat"),
+                            t.get("current_temp_f")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0),
+                            t.get("hvac_mode").and_then(Value::as_str).unwrap_or("off"),
+                            t.get("humidity").and_then(Value::as_f64).unwrap_or(0.0),
+                        ));
+                    }
+                    sections.push(lines.join("\n"));
+                }
+            }
+        }
+
+        // 5. Cameras & AI Captions
         if lower.contains("camera")
             || lower.contains("door")
             || lower.contains("package")
@@ -1412,17 +1918,12 @@ impl AppService {
             || lower.contains("vehicle")
             || lower.contains("happened")
         {
-            let args = json!({ "query": user_text, "hours": 24 });
-            let t0 = Instant::now();
-            let res = self
-                .execute_agent_tool(actor, "search_camera_events", &args, false)
-                .await;
-            traces.push(build_trace_entry(
+            let (res, trace) = run_tool(
                 "search_camera_events",
-                &args,
-                &res,
-                t0.elapsed().as_millis() as u64,
-            ));
+                json!({ "query": user_text, "hours": 24 }),
+            )
+            .await;
+            traces.push(trace);
             let captions = res
                 .get("captions")
                 .and_then(Value::as_array)
@@ -1468,25 +1969,68 @@ impl AppService {
             }
         }
 
+        // 6. House Manuals RAG & House Registry
+        if lower.contains("manual")
+            || lower.contains("filter")
+            || lower.contains("furnace")
+            || lower.contains("water heater")
+            || lower.contains("septic")
+            || lower.contains("breaker")
+            || lower.contains("panel")
+            || lower.contains("maintenance")
+        {
+            let (mres, mtrace) = run_tool(
+                "search_house_manuals",
+                json!({ "query": user_text, "limit": 4 }),
+            )
+            .await;
+            traces.push(mtrace);
+            let hits = mres
+                .get("hits")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if !hits.is_empty() {
+                let mut lines = vec!["**From Your House Manuals:**".to_string()];
+                for h in hits.iter().take(3) {
+                    lines.push(format!(
+                        "- **{}** (p. {}): {}",
+                        h.get("document_title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Manual"),
+                        h.get("page_number").and_then(Value::as_i64).unwrap_or(1),
+                        h.get("snippet").and_then(Value::as_str).unwrap_or("")
+                    ));
+                }
+                sections.push(lines.join("\n"));
+            } else {
+                let (hres, htrace) = run_tool("search_house_registry", json!({})).await;
+                traces.push(htrace);
+                let overdue = hres
+                    .get("overdue_tasks")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let upcoming = hres
+                    .get("upcoming_tasks")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let assets_n = hres.get("asset_count").and_then(Value::as_u64).unwrap_or(0);
+                sections.push(format!(
+                    "**House Registry:** {assets_n} tracked assets · **{overdue} overdue** and **{upcoming} upcoming** maintenance tasks."
+                ));
+            }
+        }
+
+        // 7. Energy & Cost
         if lower.contains("energy")
             || lower.contains("power")
             || lower.contains("cost")
             || lower.contains("watt")
             || lower.contains("bill")
             || lower.contains("poe")
-            || lower.contains("electric")
         {
-            let args = json!({});
-            let t0 = Instant::now();
-            let res = self
-                .execute_agent_tool(actor, "get_energy_and_cost", &args, false)
-                .await;
-            traces.push(build_trace_entry(
-                "get_energy_and_cost",
-                &args,
-                &res,
-                t0.elapsed().as_millis() as u64,
-            ));
+            let (res, trace) = run_tool("get_energy_and_cost", json!({})).await;
+            traces.push(trace);
             let live_w = res
                 .pointer("/live_watts")
                 .and_then(Value::as_f64)
@@ -1508,62 +2052,19 @@ impl AppService {
             ));
         }
 
-        if lower.contains("temp")
-            || lower.contains("thermostat")
-            || lower.contains("hvac")
-            || lower.contains("climate")
-            || lower.contains("heat")
-            || lower.contains("cool")
-        {
-            let args = json!({});
-            let t0 = Instant::now();
-            let res = self
-                .execute_agent_tool(actor, "get_climate_status", &args, false)
-                .await;
-            traces.push(build_trace_entry(
-                "get_climate_status",
-                &args,
-                &res,
-                t0.elapsed().as_millis() as u64,
-            ));
-            if let Some(arr) = res.get("thermostats").and_then(Value::as_array)
-                && !arr.is_empty()
-            {
-                let mut lines = vec!["**Climate Status:**".to_string()];
-                for t in arr {
-                    lines.push(format!(
-                        "- **{}**: {:.1}°F (mode: {}, humidity: {:.0}%)",
-                        t.get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Thermostat"),
-                        t.get("current_temp_f")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        t.get("hvac_mode").and_then(Value::as_str).unwrap_or("off"),
-                        t.get("humidity").and_then(Value::as_f64).unwrap_or(0.0),
-                    ));
-                }
-                sections.push(lines.join("\n"));
-            }
-        }
-
+        // 8. RSS Articles
         if lower.contains("rss")
             || lower.contains("feed")
             || lower.contains("article")
             || lower.contains("news")
-            || lower.contains("read")
+            || lower.contains("unread")
         {
-            let args = json!({ "unread_only": true, "limit": 6 });
-            let t0 = Instant::now();
-            let res = self
-                .execute_agent_tool(actor, "search_rss_articles", &args, false)
-                .await;
-            traces.push(build_trace_entry(
+            let (res, trace) = run_tool(
                 "search_rss_articles",
-                &args,
-                &res,
-                t0.elapsed().as_millis() as u64,
-            ));
+                json!({ "unread_only": true, "limit": 6 }),
+            )
+            .await;
+            traces.push(trace);
             if let Some(arr) = res.get("articles").and_then(Value::as_array) {
                 if arr.is_empty() {
                     sections.push("You have **0 unread RSS articles** — all caught up!".into());
@@ -1581,93 +2082,33 @@ impl AppService {
             }
         }
 
-        if lower.contains("maintenance")
-            || lower.contains("house")
-            || lower.contains("filter")
-            || lower.contains("breaker")
-            || lower.contains("asset")
-            || lower.contains("due")
+        // 9. Memories query
+        if lower.contains("what do you remember")
+            || lower.contains("my memories")
+            || lower.contains("learned habits")
         {
-            let args = json!({});
-            let t0 = Instant::now();
-            let res = self
-                .execute_agent_tool(actor, "search_house_registry", &args, false)
-                .await;
-            traces.push(build_trace_entry(
-                "search_house_registry",
-                &args,
-                &res,
-                t0.elapsed().as_millis() as u64,
-            ));
-            let overdue = res
-                .get("overdue_tasks")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let upcoming = res
-                .get("upcoming_tasks")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let assets_n = res.get("asset_count").and_then(Value::as_u64).unwrap_or(0);
-            sections.push(format!(
-                "**House Registry:** {assets_n} tracked assets · **{overdue} overdue** and **{upcoming} upcoming** maintenance tasks."
-            ));
-        }
-
-        if (lower.contains("turn on") || lower.contains("turn off") || lower.contains("cozy"))
-            && lower.contains("light")
-        {
-            let turn_on = !lower.contains("turn off");
-            let lights: Vec<_> = self
-                .store()
-                .list_resources()
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|r| r.kind == ResourceKind::Light)
-                .collect();
-            let matched = lights
-                .iter()
-                .find(|l| lower.contains(&l.name.to_ascii_lowercase()))
-                .or_else(|| lights.first());
-            if let Some(target) = matched {
-                let args = if lower.contains("cozy") {
-                    json!({ "resource_id": target.id, "resource_name": target.name, "kelvin": 2400, "brightness": 40 })
+            let (res, trace) = run_tool("list_memories", json!({})).await;
+            traces.push(trace);
+            if let Some(arr) = res.get("memories").and_then(Value::as_array) {
+                if arr.is_empty() {
+                    sections.push("I haven't saved any memories yet — tell me things like *“remember that my lights means bedroom”* or toggle your lights naturally and I'll learn your habits!".into());
                 } else {
-                    json!({ "resource_id": target.id, "resource_name": target.name, "on": turn_on })
-                };
-                let t0 = Instant::now();
-                let res = self
-                    .execute_agent_tool(actor, "control_light", &args, cfg.allow_safe_auto_actions)
-                    .await;
-                traces.push(build_trace_entry(
-                    "control_light",
-                    &args,
-                    &res,
-                    t0.elapsed().as_millis() as u64,
-                ));
-                if res.get("pending_approval").and_then(Value::as_bool) == Some(true) {
-                    sections.push(format!(
-                        "Ready to adjust **{}**. Tap **Approve & Run** below to confirm.",
-                        target.name
-                    ));
-                } else {
-                    sections.push(format!("Updated **{}**.", target.name));
+                    let mut lines = vec![format!("**Sentinel Memory ({} items):**", arr.len())];
+                    for m in arr.iter().take(8) {
+                        lines.push(format!(
+                            "- `{}`: {}",
+                            m.get("memory_key").and_then(Value::as_str).unwrap_or("mem"),
+                            m.get("content").and_then(Value::as_str).unwrap_or("")
+                        ));
+                    }
+                    sections.push(lines.join("\n"));
                 }
             }
         }
 
         if sections.is_empty() {
-            let args = json!({});
-            let t0 = Instant::now();
-            let ov = self
-                .execute_agent_tool(actor, "get_home_overview", &args, false)
-                .await;
-            traces.push(build_trace_entry(
-                "get_home_overview",
-                &args,
-                &ov,
-                t0.elapsed().as_millis() as u64,
-            ));
+            let (ov, trace) = run_tool("get_home_overview", json!({})).await;
+            traces.push(trace);
             let total = ov
                 .get("total_resources")
                 .and_then(Value::as_u64)
@@ -1676,14 +2117,14 @@ impl AppService {
             let lights_on = ov.get("lights_on").and_then(Value::as_u64).unwrap_or(0);
             let cams = ov.get("camera_count").and_then(Value::as_u64).unwrap_or(0);
             sections.push(format!(
-                "**Household Overview:** {total} devices ({offline} offline) · {cams} cameras · {lights_on} lights currently on.\n\n*Tip: Connect Ollama, OpenAI, Anthropic Claude, or Google Gemini via the **Model Settings** button above for full conversational reasoning, vision camera analysis, and multi-step home automation!*"
+                "**Household Overview:** {total} devices ({offline} offline) · {cams} cameras · {lights_on} lights on.\n\nTry commands like *“turn off my bedroom lights”*, *“turn off my lights”*, *“set thermostat to 70”*, or *“what happened at the front door today?”* — or swap to Ollama, OpenAI, Claude, or Gemini in the model picker above for full conversational reasoning!"
             ));
         }
 
         (sections.join("\n\n"), traces)
     }
 
-    // ── Tool Execution Engine (14 Household Tools) ───────────────────────────
+    // ── 22-Tool Execution Engine ─────────────────────────────────────────────
 
     async fn execute_agent_tool(
         &self,
@@ -1691,6 +2132,7 @@ impl AppService {
         name: &str,
         args: &Value,
         allow_auto_mutate: bool,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Value {
         match name {
             "get_home_overview" => {
@@ -1703,13 +2145,19 @@ impl AppService {
                     })
                     .map(|r| r.name.clone())
                     .collect();
-                let lights_on = resources
+                let lights_on: Vec<String> = resources
                     .iter()
                     .filter(|r| {
                         r.kind == ResourceKind::Light
                             && r.state.get("on").and_then(Value::as_bool) == Some(true)
                     })
-                    .count();
+                    .map(|r| r.name.clone())
+                    .collect();
+                let rooms: Vec<String> = resources
+                    .iter()
+                    .filter(|r| r.kind == ResourceKind::LightGroup)
+                    .map(|r| r.name.clone())
+                    .collect();
                 let camera_count = resources
                     .iter()
                     .filter(|r| matches!(r.kind, ResourceKind::Camera | ResourceKind::Doorbell))
@@ -1730,7 +2178,9 @@ impl AppService {
                     "offline_count": offline.len(),
                     "offline_devices": offline,
                     "camera_count": camera_count,
-                    "lights_on": lights_on,
+                    "lights_on": lights_on.len(),
+                    "lit_light_names": lights_on,
+                    "light_rooms": rooms,
                     "thermostats": therm_temps,
                 })
             }
@@ -1757,7 +2207,7 @@ impl AppService {
                             .is_none_or(|qs| r.name.to_ascii_lowercase().contains(qs));
                         ok_kind && ok_q
                     })
-                    .take(40)
+                    .take(50)
                     .map(|r| {
                         json!({
                             "id": r.id,
@@ -1768,10 +2218,347 @@ impl AppService {
                             "brightness": r.state.get("brightness"),
                             "color_temp_k": r.state.get("color_temp_k"),
                             "current_temp_f": r.state.get("current_temp_f"),
+                            "scenes": r.metadata.get("scenes"),
                         })
                     })
                     .collect();
                 json!({ "count": items.len(), "devices": items })
+            }
+            "control_lights" | "control_light" => {
+                let mut explicit_ids: Vec<ResourceId> = Vec::new();
+                if let Some(raw) = args.get("resource_id").and_then(Value::as_str)
+                    && let Ok(rid) = raw.parse::<ResourceId>()
+                {
+                    explicit_ids.push(rid);
+                }
+                if let Some(arr) = args.get("resource_ids").and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(s) = v.as_str()
+                            && let Ok(rid) = s.parse::<ResourceId>()
+                        {
+                            explicit_ids.push(rid);
+                        }
+                    }
+                }
+                let q = args
+                    .get("query")
+                    .or_else(|| args.get("room"))
+                    .or_else(|| args.get("resource_name"))
+                    .and_then(Value::as_str);
+
+                let selection = self.resolve_light_targets(actor, q, &explicit_ids).await;
+                if selection.targets.is_empty() {
+                    return json!({
+                        "error": "No matching lights or rooms found. Call list_devices(kind='light') to see exact names."
+                    });
+                }
+
+                let target_names: Vec<String> =
+                    selection.targets.iter().map(|t| t.name.clone()).collect();
+
+                let (cmd, input, action_label) = if let (Some(hue), Some(sat)) = (
+                    args.get("hue").and_then(Value::as_f64),
+                    args.get("saturation").and_then(Value::as_f64),
+                ) {
+                    let mut obj = json!({
+                        "hue": hue.clamp(0.0, 360.0),
+                        "saturation": sat.clamp(0.0, 100.0),
+                    });
+                    if let Some(b) = args.get("brightness").and_then(Value::as_u64) {
+                        obj["brightness"] = json!(b.clamp(0, 100));
+                    }
+                    ("light.set_color", obj, "Updated color on".to_string())
+                } else if let Some(k) = args.get("kelvin").and_then(Value::as_u64) {
+                    let k_clamped = k.clamp(2000, 6500);
+                    let mut obj = json!({ "color_temp_k": k_clamped });
+                    if let Some(b) = args.get("brightness").and_then(Value::as_u64) {
+                        obj["brightness"] = json!(b.clamp(0, 100));
+                    }
+                    ("light.set_color_temp", obj, format!("Set {k_clamped}K on"))
+                } else if let Some(b) = args.get("brightness").and_then(Value::as_u64) {
+                    let b_clamped = b.clamp(0, 100);
+                    (
+                        "light.set_brightness",
+                        json!({ "brightness": b_clamped }),
+                        format!("Set {b_clamped}% brightness on"),
+                    )
+                } else {
+                    let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
+                    (
+                        "switch.set_state",
+                        json!({ "on": on }),
+                        if on {
+                            "Turned on".to_string()
+                        } else {
+                            "Turned off".to_string()
+                        },
+                    )
+                };
+
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "control_lights",
+                        "arguments": {
+                            "resource_ids": selection.targets.iter().map(|t| t.id).collect::<Vec<_>>(),
+                            "on": args.get("on"),
+                            "brightness": args.get("brightness"),
+                            "kelvin": args.get("kelvin"),
+                            "hue": args.get("hue"),
+                            "saturation": args.get("saturation"),
+                        },
+                        "summary": format!("{action_label} {}", target_names.join(", ")),
+                        "resolution_reason": selection.reason,
+                    });
+                }
+
+                // Execute across all matched Hue rooms & LIFX bulbs concurrently!
+                let mut join = JoinSet::new();
+                for target in selection.targets {
+                    let app = self.clone();
+                    let act = actor.clone();
+                    let cmd_s = cmd.to_string();
+                    let inp = input.clone();
+                    let tname = target.name.clone();
+                    join.spawn(async move {
+                        let req = CommandRequest {
+                            resource_id: Some(target.id),
+                            command_name: cmd_s,
+                            input: inp,
+                            idempotency_key: None,
+                            correlation_id: CorrelationId::new(),
+                            deadline_ms: Some(5000),
+                            confirmation_token: None,
+                        };
+                        match app.execute_command(&act, req).await {
+                            Ok(_) => Ok(tname),
+                            Err(e) => Err(format!("{tname}: {e}")),
+                        }
+                    });
+                }
+                let mut ok_names = Vec::new();
+                let mut errs = Vec::new();
+                while let Some(res) = join.join_next().await {
+                    match res {
+                        Ok(Ok(n)) => ok_names.push(n),
+                        Ok(Err(e)) => errs.push(e),
+                        Err(je) => errs.push(je.to_string()),
+                    }
+                }
+                json!({
+                    "ok": errs.is_empty() || !ok_names.is_empty(),
+                    "action": action_label,
+                    "targets": if ok_names.is_empty() { target_names } else { ok_names },
+                    "errors": errs,
+                    "resolution_reason": selection.reason,
+                    "used_learned_habit": selection.used_learned_habit,
+                })
+            }
+            "activate_hue_scene" => {
+                let room_q = args
+                    .get("room")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let scene_q = args
+                    .get("scene_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let resources = self.store().list_resources().await.unwrap_or_default();
+                let mut found: Option<(ResourceId, String, String, String)> = None;
+                for r in resources
+                    .iter()
+                    .filter(|r| r.kind == ResourceKind::LightGroup)
+                {
+                    if !room_q.is_empty() && !r.name.to_ascii_lowercase().contains(&room_q) {
+                        continue;
+                    }
+                    if let Some(arr) = r.metadata.get("scenes").and_then(Value::as_array) {
+                        for sc in arr {
+                            let sname = sc.get("name").and_then(Value::as_str).unwrap_or("");
+                            let sid = sc.get("id").and_then(Value::as_str).unwrap_or("");
+                            if !sid.is_empty()
+                                && !scene_q.is_empty()
+                                && sname.to_ascii_lowercase().contains(&scene_q)
+                            {
+                                found = Some((
+                                    r.id,
+                                    r.name.clone(),
+                                    sid.to_string(),
+                                    sname.to_string(),
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                let Some((rid, rname, sid, sname)) = found else {
+                    return json!({ "error": "Matching Hue scene not found. Call list_devices(kind='light_group') to inspect available room scenes." });
+                };
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "activate_hue_scene",
+                        "arguments": args,
+                        "summary": format!("Activate Hue scene '{sname}' in {rname}"),
+                    });
+                }
+                let req = CommandRequest {
+                    resource_id: Some(rid),
+                    command_name: "scene.activate".into(),
+                    input: json!({ "scene_id": sid }),
+                    idempotency_key: None,
+                    correlation_id: CorrelationId::new(),
+                    deadline_ms: Some(5000),
+                    confirmation_token: None,
+                };
+                match self.execute_command(actor, req).await {
+                    Ok(_) => json!({ "ok": true, "room": rname, "scene": sname }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "list_unified_scenes" => {
+                let scenes = self.list_unified_scenes().await.unwrap_or_default();
+                let adaptive = self.get_adaptive_lighting_status().await.ok();
+                json!({
+                    "scenes": scenes.iter().map(|s| json!({
+                        "id": s.id,
+                        "name": s.name,
+                        "description": s.description,
+                        "action_count": s.actions.len(),
+                    })).collect::<Vec<_>>(),
+                    "adaptive_lighting": adaptive.map(|a| json!({
+                        "enabled": a.config.enabled,
+                        "phase": a.current.phase,
+                        "kelvin": a.current.kelvin,
+                        "brightness": a.current.brightness,
+                    })),
+                })
+            }
+            "activate_unified_scene" => {
+                let scene_ref = args
+                    .get("scene_id")
+                    .or_else(|| args.get("scene_name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if scene_ref.is_empty() {
+                    return json!({ "error": "scene_id or scene_name is required" });
+                }
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "activate_unified_scene",
+                        "arguments": args,
+                        "summary": format!("Activate unified scene '{scene_ref}'"),
+                    });
+                }
+                match self.activate_unified_scene(actor, scene_ref).await {
+                    Ok(rep) => json!(rep),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "create_unified_scene" => {
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let description = args
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let icon = args
+                    .get("icon")
+                    .and_then(Value::as_str)
+                    .unwrap_or("sparkles")
+                    .to_string();
+                let color = args
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#f59e0b")
+                    .to_string();
+                let raw_actions = args
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut actions = Vec::new();
+                for a in raw_actions {
+                    if let (Some(rid_s), Some(cmd)) = (
+                        a.get("resource_id").and_then(Value::as_str),
+                        a.get("command_name").and_then(Value::as_str),
+                    ) && let Ok(rid) = rid_s.parse::<ResourceId>()
+                    {
+                        actions.push(crate::UnifiedSceneAction {
+                            resource_id: rid,
+                            command_name: cmd.to_string(),
+                            input: a.get("input").cloned().unwrap_or_else(|| json!({})),
+                            label: a.get("label").and_then(Value::as_str).map(str::to_string),
+                        });
+                    }
+                }
+                if name.is_empty() || actions.is_empty() {
+                    return json!({ "error": "name and at least one valid action {resource_id, command_name, input} are required." });
+                }
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "create_unified_scene",
+                        "arguments": args,
+                        "summary": format!("Create unified scene '{name}' ({} actions)", actions.len()),
+                    });
+                }
+                match self
+                    .upsert_unified_scene(
+                        actor,
+                        crate::UnifiedScene {
+                            id: String::new(),
+                            name,
+                            description,
+                            icon,
+                            color,
+                            actions,
+                        },
+                    )
+                    .await
+                {
+                    Ok(saved) => json!({ "ok": true, "scene": saved }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "set_adaptive_lighting" => {
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "set_adaptive_lighting",
+                        "arguments": args,
+                        "summary": "Update circadian adaptive lighting",
+                    });
+                }
+                if args
+                    .get("apply_now")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    let rep = self.run_adaptive_lighting_pass(true).await;
+                    return json!({ "ok": true, "report": rep });
+                }
+                let mut cfg = self.load_adaptive_lighting_config().await;
+                if let Some(en) = args.get("enabled").and_then(Value::as_bool) {
+                    cfg.enabled = en;
+                }
+                match self.save_adaptive_lighting_config(actor, cfg).await {
+                    Ok(st) => {
+                        json!({ "ok": true, "status": st.current, "enabled": st.config.enabled })
+                    }
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
             }
             "search_camera_events" => {
                 let hours = args
@@ -1854,7 +2641,7 @@ impl AppService {
                             && !q_lower.contains("today")
                             && !q_lower.contains("camera")
                         {
-                            let hay = format!("{} {}", cam_name, label).to_ascii_lowercase();
+                            let hay = format!("{cam_name} {label}").to_ascii_lowercase();
                             let words: Vec<&str> = q_lower
                                 .split_whitespace()
                                 .filter(|w| w.len() >= 3)
@@ -1910,6 +2697,58 @@ impl AppService {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
+            "send_doorbell_message" => {
+                let Some(rid) = self
+                    .resolve_resource_arg(args, Some(ResourceKind::Doorbell))
+                    .await
+                else {
+                    return json!({ "error": "Doorbell camera not found." });
+                };
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(30)
+                    .collect::<String>();
+                let msg_type = args.get("message_type").and_then(Value::as_str).unwrap_or(
+                    if text.is_empty() {
+                        "RESET"
+                    } else {
+                        "CUSTOM_MESSAGE"
+                    },
+                );
+                let duration_minutes = args
+                    .get("duration_minutes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(60);
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "send_doorbell_message",
+                        "arguments": args,
+                        "summary": format!("Display '{text}' on doorbell LCD"),
+                    });
+                }
+                let req = CommandRequest {
+                    resource_id: Some(rid),
+                    command_name: "camera.set_lcd_message".into(),
+                    input: json!({
+                        "message_type": msg_type,
+                        "text": text,
+                        "duration_minutes": duration_minutes,
+                    }),
+                    idempotency_key: None,
+                    correlation_id: CorrelationId::new(),
+                    deadline_ms: Some(8000),
+                    confirmation_token: None,
+                };
+                match self.execute_command(actor, req).await {
+                    Ok(_) => json!({ "ok": true, "resource_id": rid, "text": text }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
             "get_climate_status" => {
                 let resources = self.store().list_resources().await.unwrap_or_default();
                 let thermostats: Vec<Value> = resources
@@ -1929,6 +2768,92 @@ impl AppService {
                     })
                     .collect();
                 json!({ "thermostats": thermostats })
+            }
+            "set_thermostat" => {
+                let Some(rid) = self
+                    .resolve_resource_arg(args, Some(ResourceKind::Thermostat))
+                    .await
+                else {
+                    return json!({ "error": "Thermostat not found." });
+                };
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "set_thermostat",
+                        "arguments": args,
+                        "summary": "Update thermostat mode or target temperature",
+                    });
+                }
+                let (cmd, input) = if args
+                    .get("resume_schedule")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    ("climate.resume_schedule", json!({}))
+                } else if let Some(cm) = args.get("comfort_mode").and_then(Value::as_str) {
+                    ("climate.set_comfort_mode", json!({ "comfort_mode": cm }))
+                } else if let Some(tf) = args.get("target_temp_f").and_then(Value::as_f64) {
+                    let mut obj = json!({ "target_temp_f": tf.clamp(50.0, 88.0) });
+                    if let Some(m) = args.get("mode").and_then(Value::as_str)
+                        && let Some(map) = obj.as_object_mut()
+                    {
+                        map.insert("mode".into(), json!(m));
+                    }
+                    ("climate.set_target_temperature", obj)
+                } else if let Some(m) = args.get("mode").and_then(Value::as_str) {
+                    ("climate.set_mode", json!({ "mode": m }))
+                } else {
+                    return json!({ "error": "Specify target_temp_f, mode, comfort_mode, or resume_schedule." });
+                };
+                let req = CommandRequest {
+                    resource_id: Some(rid),
+                    command_name: cmd.into(),
+                    input,
+                    idempotency_key: None,
+                    correlation_id: CorrelationId::new(),
+                    deadline_ms: Some(8000),
+                    confirmation_token: None,
+                };
+                match self.execute_command(actor, req).await {
+                    Ok(_) => json!({ "ok": true, "resource_id": rid, "command": cmd }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "snooze_camera_alerts" => {
+                let Some(rid) = self
+                    .resolve_resource_arg(args, Some(ResourceKind::Camera))
+                    .await
+                else {
+                    return json!({ "error": "Camera not found." });
+                };
+                let minutes = args
+                    .get("minutes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(30)
+                    .clamp(0, 1440);
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "snooze_camera_alerts",
+                        "arguments": json!({ "resource_id": rid, "minutes": minutes }),
+                        "summary": format!("Snooze camera alerts for {minutes} minutes"),
+                    });
+                }
+                let now_ms = Utc::now().timestamp_millis();
+                let mut map = match self.store().get_preference("camera_alert_snooze").await {
+                    Ok(Some(Value::Object(m))) => m,
+                    _ => serde_json::Map::new(),
+                };
+                if minutes == 0 {
+                    map.remove(&rid.to_string());
+                } else {
+                    map.insert(rid.to_string(), json!(now_ms + minutes * 60_000));
+                }
+                let _ = self
+                    .store()
+                    .set_preference("camera_alert_snooze".into(), Value::Object(map))
+                    .await;
+                json!({ "ok": true, "resource_id": rid, "minutes": minutes })
             }
             "get_energy_and_cost" => {
                 let settings = self
@@ -2024,6 +2949,11 @@ impl AppService {
                     .list_house_assets(None)
                     .await
                     .unwrap_or_default();
+                let circuits = self
+                    .store()
+                    .list_house_circuits(None)
+                    .await
+                    .unwrap_or_default();
                 let tasks = self
                     .store()
                     .list_house_maintenance_tasks(None)
@@ -2036,6 +2966,9 @@ impl AppService {
                         q.as_deref().is_none_or(|qs| {
                             a.name.to_ascii_lowercase().contains(qs)
                                 || a.category.to_ascii_lowercase().contains(qs)
+                                || a.manufacturer
+                                    .as_deref()
+                                    .is_some_and(|m| m.to_ascii_lowercase().contains(qs))
                         })
                     })
                     .take(15)
@@ -2046,6 +2979,26 @@ impl AppService {
                             "category": a.category,
                             "manufacturer": a.manufacturer,
                             "model": a.model,
+                            "location": a.location_text,
+                        })
+                    })
+                    .collect();
+                let matched_circuits: Vec<Value> = circuits
+                    .iter()
+                    .filter(|c| {
+                        q.as_deref().is_none_or(|qs| {
+                            c.label_verbatim.to_ascii_lowercase().contains(qs)
+                                || c.note
+                                    .as_deref()
+                                    .is_some_and(|n| n.to_ascii_lowercase().contains(qs))
+                        })
+                    })
+                    .take(12)
+                    .map(|c| {
+                        json!({
+                            "positions": c.positions,
+                            "label": c.label_verbatim,
+                            "amps": c.amperes,
                         })
                     })
                     .collect();
@@ -2071,9 +3024,74 @@ impl AppService {
                 json!({
                     "asset_count": assets.len(),
                     "assets": matched_assets,
+                    "circuits": matched_circuits,
                     "overdue_tasks": overdue,
                     "upcoming_tasks": upcoming,
                 })
+            }
+            "search_house_manuals" => {
+                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(6)
+                    .clamp(1, 15);
+                let hits = self
+                    .store()
+                    .search_house_document_pages(q, None, limit)
+                    .await
+                    .unwrap_or_default();
+                json!({
+                    "count": hits.len(),
+                    "hits": hits.into_iter().map(|h| json!({
+                        "document_id": h.document_id,
+                        "document_title": h.document_title,
+                        "page_number": h.page_number,
+                        "snippet": h.snippet,
+                    })).collect::<Vec<_>>(),
+                })
+            }
+            "list_automations" => {
+                let autos = self.store().list_automations().await.unwrap_or_default();
+                json!({
+                    "count": autos.len(),
+                    "automations": autos.into_iter().map(|a| json!({
+                        "id": a.id,
+                        "name": a.name,
+                        "enabled": a.enabled,
+                        "description": a.description,
+                    })).collect::<Vec<_>>(),
+                })
+            }
+            "toggle_automation" => {
+                let id_or_name = args
+                    .get("automation_id")
+                    .or_else(|| args.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let autos = self.store().list_automations().await.unwrap_or_default();
+                let Some(mut target) = autos.into_iter().find(|a| {
+                    a.id.to_string() == id_or_name
+                        || a.name
+                            .to_ascii_lowercase()
+                            .contains(&id_or_name.to_ascii_lowercase())
+                }) else {
+                    return json!({ "error": "Automation not found." });
+                };
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Admin) {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "toggle_automation",
+                        "arguments": { "automation_id": target.id, "enabled": enabled },
+                        "summary": format!("{} automation '{}'", if enabled { "Enable" } else { "Disable" }, target.name),
+                    });
+                }
+                target.enabled = enabled;
+                match self.store().upsert_automation(&target).await {
+                    Ok(_) => json!({ "ok": true, "name": target.name, "enabled": enabled }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
             }
             "search_rss_articles" => {
                 let unread_only = args
@@ -2114,178 +3132,96 @@ impl AppService {
                     .collect();
                 json!({ "count": items.len(), "articles": items })
             }
-            "list_unified_scenes" => {
-                let scenes = self.list_unified_scenes().await.unwrap_or_default();
-                let adaptive = self.get_adaptive_lighting_status().await.ok();
-                json!({
-                    "scenes": scenes.iter().map(|s| json!({
-                        "id": s.id,
-                        "name": s.name,
-                        "description": s.description,
-                        "action_count": s.actions.len(),
-                    })).collect::<Vec<_>>(),
-                    "adaptive_lighting": adaptive.map(|a| json!({
-                        "enabled": a.config.enabled,
-                        "phase": a.current.phase,
-                        "kelvin": a.current.kelvin,
-                        "brightness": a.current.brightness,
-                    })),
-                })
-            }
-            // ── Mutating Household Tools (Guarded by Safety & Permission Scope) ──
-            "control_light" => {
-                let Some(rid) = self
-                    .resolve_resource_arg(args, Some(ResourceKind::Light))
-                    .await
-                else {
-                    return json!({ "error": "Light not found. Specify resource_id or resource_name." });
-                };
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
-                    return json!({
-                        "pending_approval": true,
-                        "tool_name": "control_light",
-                        "arguments": args,
-                        "summary": "Adjust light power / brightness / color temperature",
-                    });
-                }
-                let (cmd, input) = if let Some(k) = args.get("kelvin").and_then(Value::as_u64) {
-                    let mut obj = json!({ "color_temp_k": k.clamp(2000, 6500) });
-                    if let Some(b) = args.get("brightness").and_then(Value::as_u64)
-                        && let Some(m) = obj.as_object_mut()
-                    {
-                        m.insert("brightness".into(), json!(b.clamp(0, 100)));
+            "clip_url_to_reader" => {
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let note = args.get("note").and_then(Value::as_str).map(str::to_string);
+                match self.clip_url_to_reading_list(actor, url, title, note).await {
+                    Ok(art) => {
+                        json!({ "ok": true, "id": art.id, "title": art.title, "url": art.url })
                     }
-                    ("light.set_color_temp", obj)
-                } else if let Some(b) = args.get("brightness").and_then(Value::as_u64) {
-                    (
-                        "light.set_brightness",
-                        json!({ "brightness": b.clamp(0, 100) }),
-                    )
-                } else {
-                    let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
-                    ("switch.set_state", json!({ "on": on }))
-                };
-                let req = CommandRequest {
-                    resource_id: Some(rid),
-                    command_name: cmd.into(),
-                    input,
-                    idempotency_key: None,
-                    correlation_id: CorrelationId::new(),
-                    deadline_ms: Some(5000),
-                    confirmation_token: None,
-                };
-                match self.execute_command(actor, req).await {
-                    Ok(_) => json!({ "ok": true, "resource_id": rid, "command": cmd }),
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
-            "activate_unified_scene" => {
-                let scene_ref = args
-                    .get("scene_id")
-                    .or_else(|| args.get("scene_name"))
+            // ── Living Adaptive Memory Tools ─────────────────────────────────
+            "remember_fact" => {
+                let category = args
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("preference")
+                    .to_string();
+                let key = args
+                    .get("memory_key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("preference:general")
+                    .to_string();
+                let content = args
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let household_wide = args
+                    .get("household_wide")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if content.is_empty() {
+                    return json!({ "error": "content is required" });
+                }
+                match self
+                    .store()
+                    .upsert_ai_memory(UpsertAiMemory {
+                        actor_id: if household_wide {
+                            None
+                        } else {
+                            Some(actor.actor_id)
+                        },
+                        category,
+                        memory_key: key,
+                        content,
+                        confidence: 0.98,
+                        source: "explicit".into(),
+                        evidence_count: 1,
+                    })
+                    .await
+                {
+                    Ok(rec) => {
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::MemoryLearned {
+                                memory: rec.clone(),
+                            },
+                        );
+                        json!({ "ok": true, "memory": rec })
+                    }
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "forget_memory" => {
+                let key_or_id = args
+                    .get("memory_key")
+                    .or_else(|| args.get("id"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                if scene_ref.is_empty() {
-                    return json!({ "error": "scene_id or scene_name is required" });
-                }
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
-                    return json!({
-                        "pending_approval": true,
-                        "tool_name": "activate_unified_scene",
-                        "arguments": args,
-                        "summary": format!("Activate unified scene '{scene_ref}'"),
-                    });
-                }
-                match self.activate_unified_scene(actor, scene_ref).await {
-                    Ok(rep) => json!(rep),
-                    Err(e) => json!({ "error": e.to_string() }),
-                }
-            }
-            "set_thermostat" => {
-                let Some(rid) = self
-                    .resolve_resource_arg(args, Some(ResourceKind::Thermostat))
-                    .await
-                else {
-                    return json!({ "error": "Thermostat not found." });
-                };
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
-                    return json!({
-                        "pending_approval": true,
-                        "tool_name": "set_thermostat",
-                        "arguments": args,
-                        "summary": "Update thermostat mode or target temperature",
-                    });
-                }
-                let (cmd, input) = if args
-                    .get("resume_schedule")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    ("climate.resume_schedule", json!({}))
-                } else if let Some(cm) = args.get("comfort_mode").and_then(Value::as_str) {
-                    ("climate.set_comfort_mode", json!({ "comfort_mode": cm }))
-                } else if let Some(tf) = args.get("target_temp_f").and_then(Value::as_f64) {
-                    let mut obj = json!({ "target_temp_f": tf.clamp(50.0, 88.0) });
-                    if let Some(m) = args.get("mode").and_then(Value::as_str)
-                        && let Some(map) = obj.as_object_mut()
-                    {
-                        map.insert("mode".into(), json!(m));
-                    }
-                    ("climate.set_target_temperature", obj)
-                } else if let Some(m) = args.get("mode").and_then(Value::as_str) {
-                    ("climate.set_mode", json!({ "mode": m }))
-                } else {
-                    return json!({ "error": "Specify target_temp_f, mode, comfort_mode, or resume_schedule." });
-                };
-                let req = CommandRequest {
-                    resource_id: Some(rid),
-                    command_name: cmd.into(),
-                    input,
-                    idempotency_key: None,
-                    correlation_id: CorrelationId::new(),
-                    deadline_ms: Some(8000),
-                    confirmation_token: None,
-                };
-                match self.execute_command(actor, req).await {
-                    Ok(_) => json!({ "ok": true, "resource_id": rid, "command": cmd }),
-                    Err(e) => json!({ "error": e.to_string() }),
-                }
-            }
-            "snooze_camera_alerts" => {
-                let Some(rid) = self
-                    .resolve_resource_arg(args, Some(ResourceKind::Camera))
-                    .await
-                else {
-                    return json!({ "error": "Camera not found." });
-                };
-                let minutes = args
-                    .get("minutes")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(30)
-                    .clamp(0, 1440);
-                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
-                    return json!({
-                        "pending_approval": true,
-                        "tool_name": "snooze_camera_alerts",
-                        "arguments": json!({ "resource_id": rid, "minutes": minutes }),
-                        "summary": format!("Snooze camera alerts for {minutes} minutes"),
-                    });
-                }
-                let now_ms = Utc::now().timestamp_millis();
-                let mut map = match self.store().get_preference("camera_alert_snooze").await {
-                    Ok(Some(Value::Object(m))) => m,
-                    _ => serde_json::Map::new(),
-                };
-                if minutes == 0 {
-                    map.remove(&rid.to_string());
-                } else {
-                    map.insert(rid.to_string(), json!(now_ms + minutes * 60_000));
-                }
-                let _ = self
+                match self
                     .store()
-                    .set_preference("camera_alert_snooze".into(), Value::Object(map))
-                    .await;
-                json!({ "ok": true, "resource_id": rid, "minutes": minutes })
+                    .delete_ai_memory_by_key(Some(actor.actor_id), key_or_id.to_string())
+                    .await
+                {
+                    Ok(deleted) => json!({ "ok": deleted, "removed": key_or_id }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "list_memories" => {
+                let list = self
+                    .store()
+                    .list_ai_memories(Some(actor.actor_id), 60)
+                    .await
+                    .unwrap_or_default();
+                json!({ "count": list.len(), "memories": list })
             }
             _ => json!({ "error": format!("unknown tool '{name}'") }),
         }
@@ -2324,7 +3260,9 @@ impl AppService {
             return resources
                 .iter()
                 .find(|r| {
-                    r.kind == pk || (pk == ResourceKind::Camera && r.kind == ResourceKind::Doorbell)
+                    r.kind == pk
+                        || (pk == ResourceKind::Camera && r.kind == ResourceKind::Doorbell)
+                        || (pk == ResourceKind::Doorbell && r.kind == ResourceKind::Camera)
                 })
                 .map(|r| r.id);
         }
@@ -2332,7 +3270,47 @@ impl AppService {
     }
 }
 
-// ── Prompt & Tool Schema Helpers ─────────────────────────────────────────────
+// ── Natural-Language Helpers & Prompt Construction ───────────────────────────
+
+fn extract_percentage(lower: &str) -> Option<u64> {
+    for tok in lower.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_digit() && c != '%');
+        if let Some(num_str) = clean.strip_suffix('%')
+            && let Ok(v) = num_str.parse::<u64>()
+        {
+            return Some(v.clamp(0, 100));
+        }
+    }
+    if lower.contains("dim") || lower.contains("brightness") {
+        for tok in lower.split_whitespace() {
+            if let Ok(v) = tok.parse::<u64>()
+                && v <= 100
+            {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn extract_target_temp(lower: &str) -> Option<f64> {
+    if !(lower.contains("set ")
+        || lower.contains("make ")
+        || lower.contains("turn ")
+        || lower.contains("adjust "))
+    {
+        return None;
+    }
+    for tok in lower.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+        if let Ok(v) = clean.parse::<f64>()
+            && (55.0..=85.0).contains(&v)
+        {
+            return Some(v);
+        }
+    }
+    None
+}
 
 fn build_vision_prompt(
     camera_name: &str,
@@ -2398,15 +3376,30 @@ fn parse_caption_json_or_text(raw: &str) -> (String, Vec<String>) {
     (clean.chars().take(280).collect(), Vec::new())
 }
 
-fn build_agent_system_prompt(custom_instructions: &str) -> String {
+fn build_agent_system_prompt(custom_instructions: &str, memories: &[AiMemoryRecord]) -> String {
     let now_str = chrono::Local::now().format("%A, %B %e, %Y at %I:%M %p");
     let mut p = format!(
-        "You are Sentinel, an intelligent, private, self-hosted household control assistant running locally on the homeowner's server. Current local time: {now_str}.\n\
-        Use the provided tools to inspect live cameras & AI event captions, lights (Philips Hue & LIFX), Unified Scenes, Ecobee thermostats, energy/PoE costs, House Operations maintenance/assets, Home Stats, and RSS Reader articles.\n\
-        Be concise, accurate, and grounded strictly in tool outputs. Never fabricate device states or camera sightings. When a tool returns `pending_approval: true`, explain clearly that the user can click Approve & Run below."
+        "You are Sentinel, the intelligent, private, self-hosted household control brain running on the homeowner's local server. Current local time: {now_str}.\n\
+        You have direct agentic tools over the entire house: Philips Hue & LIFX lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats, UniFi Protect cameras & AI Vision, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, Automations, RSS Reader, and persistent Household Memory.\n\n\
+        Core behavioral rules:\n\
+        1. Act directly and decisively when the user asks you to control something (e.g., 'turn off my bedroom lights' -> call `control_lights(query='bedroom', on=false)` immediately, without asking unnecessary clarifying questions).\n\
+        2. Use learned household habits & memories automatically: e.g., if the user says 'turn off my lights' without a room name, `control_lights(query='my lights', on=false)` uses their saved alias or most-frequently toggled interior room and avoids untouched porch/exterior lights.\n\
+        3. Learn continuously: whenever the user corrects you, states a preference, defines a shorthand (e.g. 'when I say my lights I mean bedroom', 'keep bedroom at 68 at night', 'our car is a silver SUV'), or teaches you a household fact, IMMEDIATELY call `remember_fact` so you remember it forever across every future chat.\n\
+        4. Be crisp, natural, and grounded strictly in live tool results. Never fabricate device states, manual specs, or camera sightings. When a tool returns `pending_approval: true`, tell the user to tap **Approve & Run**."
     );
+
+    if !memories.is_empty() {
+        p.push_str("\n\nLearned Household Memory & User Habits (apply automatically):\n");
+        for m in memories.iter().take(25) {
+            p.push_str(&format!(
+                "- [{} | {}] `{}`: {}\n",
+                m.category, m.source, m.memory_key, m.content
+            ));
+        }
+    }
+
     if !custom_instructions.trim().is_empty() {
-        p.push_str("\n\nHomeowner instructions & household memory:\n");
+        p.push_str("\nHomeowner System Instructions:\n");
         p.push_str(custom_instructions.trim());
     }
     p
@@ -2438,27 +3431,127 @@ fn build_agent_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "get_home_overview",
-            "description": "Get live household summary: device counts, offline devices, cameras, lights currently on, and thermostat temps.",
+            "description": "Get live household summary: device counts, offline devices, cameras, currently lit lights, room list, and thermostat temps.",
             "parameters": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "list_devices",
-            "description": "List household devices (cameras, lights, light_groups, thermostats, switches, network) with IDs and live state.",
+            "description": "List household devices (camera, light, light_group, thermostat, switch, network) with IDs, live state, and Hue room scenes.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "description": "Optional kind filter: camera, light, light_group, thermostat, switch" },
+                    "kind": { "type": "string", "description": "Optional filter: camera, light, light_group, thermostat, switch" },
                     "query": { "type": "string", "description": "Optional name substring filter" }
                 }
             }
         }),
         json!({
-            "name": "search_camera_events",
-            "description": "Search AI camera event captions and Protect detection events in natural language (e.g., packages, vehicles, front door, people).",
+            "name": "control_lights",
+            "description": "Control one or more Hue/LIFX lights or rooms simultaneously. Handles room names ('bedroom', 'office', 'living room'), 'all lights', OR ambiguous shorthand ('my lights') using learned user habits & aliases (avoiding untouched porch/exterior lights unless explicitly named).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Natural language search terms" },
+                    "query": { "type": "string", "description": "Room name, bulb name, 'all lights', or 'my lights'" },
+                    "resource_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit resource UUIDs" },
+                    "on": { "type": "boolean" },
+                    "brightness": { "type": "integer", "description": "0-100" },
+                    "kelvin": { "type": "integer", "description": "Color temperature 2000-6500K" },
+                    "hue": { "type": "number", "description": "0-360" },
+                    "saturation": { "type": "number", "description": "0-100" }
+                }
+            }
+        }),
+        json!({
+            "name": "activate_hue_scene",
+            "description": "Activate a native Philips Hue room scene (e.g. 'Concentrate', 'Relax', 'Savanna Sunset') in a named room.",
+            "parameters": {
+                "type": "object",
+                "required": ["scene_name"],
+                "properties": {
+                    "room": { "type": "string" },
+                    "scene_name": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_unified_scenes",
+            "description": "List cross-brand Unified Scenes (Hue + LIFX + Ecobee) and Circadian Adaptive Lighting status.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "activate_unified_scene",
+            "description": "Activate a cross-brand Unified Scene by name or ID across Hue, LIFX, and Ecobee.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scene_name": { "type": "string" },
+                    "scene_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "create_unified_scene",
+            "description": "Create and save a new Unified Cross-Brand Scene combining Hue, LIFX, and Ecobee actions.",
+            "parameters": {
+                "type": "object",
+                "required": ["name", "actions"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "icon": { "type": "string" },
+                    "color": { "type": "string" },
+                    "actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "resource_id": { "type": "string" },
+                                "command_name": { "type": "string" },
+                                "input": { "type": "object" },
+                                "label": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "set_adaptive_lighting",
+            "description": "Enable/disable Circadian Adaptive Lighting or immediately apply the current solar Kelvin curve to active Hue & LIFX bulbs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean" },
+                    "apply_now": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_climate_status",
+            "description": "Inspect all thermostats: indoor temp, humidity, HVAC mode, heat/cool setpoints, and active holds.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "set_thermostat",
+            "description": "Set thermostat target temperature (°F), mode (heat/cool/auto/off), comfort_mode (home/sleep/away), or resume_schedule.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "resource_name": { "type": "string" },
+                    "target_temp_f": { "type": "number" },
+                    "mode": { "type": "string" },
+                    "comfort_mode": { "type": "string" },
+                    "resume_schedule": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "search_camera_events",
+            "description": "Search AI camera event captions and Protect detection events in natural language (packages, vehicles, front door, people).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
                     "hours": { "type": "integer", "description": "Lookback hours (default 24, max 336)" }
                 }
             }
@@ -2469,16 +3562,36 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "camera_name": { "type": "string", "description": "Camera name or partial name" },
-                    "resource_id": { "type": "string", "description": "Optional camera UUID" },
-                    "question": { "type": "string", "description": "Specific question to answer about the live view" }
+                    "camera_name": { "type": "string" },
+                    "resource_id": { "type": "string" },
+                    "question": { "type": "string" }
                 }
             }
         }),
         json!({
-            "name": "get_climate_status",
-            "description": "Inspect all thermostats: indoor temp, humidity, HVAC mode, heat/cool setpoints, and active holds.",
-            "parameters": { "type": "object", "properties": {} }
+            "name": "snooze_camera_alerts",
+            "description": "Snooze push alerts for a camera for N minutes (0 clears snooze).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "camera_name": { "type": "string" },
+                    "resource_id": { "type": "string" },
+                    "minutes": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "send_doorbell_message",
+            "description": "Display a short custom or preset message (up to 30 chars) on a UniFi Protect doorbell LCD screen, or reset it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "camera_name": { "type": "string" },
+                    "text": { "type": "string", "description": "Up to 30 chars; empty resets screen" },
+                    "message_type": { "type": "string", "enum": ["CUSTOM_MESSAGE", "LEAVE_PACKAGE_AT_DOOR", "DO_NOT_DISTURB", "WELCOME", "RESET"] },
+                    "duration_minutes": { "type": "integer" }
+                }
+            }
         }),
         json!({
             "name": "get_energy_and_cost",
@@ -2497,17 +3610,47 @@ fn build_agent_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "search_house_registry",
-            "description": "Search House Operations assets (appliances, HVAC, electrical panel) and overdue/upcoming maintenance tasks.",
+            "description": "Search House Operations assets (HVAC, appliances, water, electrical), breaker panel circuits, and overdue/upcoming maintenance tasks.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Optional asset name or category filter" }
+                    "query": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "search_house_manuals",
+            "description": "Full-text search across indexed PDF owner manuals & house documents (filter sizes, reset procedures, wiring specs, warranty info).",
+            "parameters": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_automations",
+            "description": "List all household automations & their enabled status.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "toggle_automation",
+            "description": "Enable or disable a Sentinel automation by ID or name.",
+            "parameters": {
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                    "automation_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "enabled": { "type": "boolean" }
                 }
             }
         }),
         json!({
             "name": "search_rss_articles",
-            "description": "Search RSS feeds and Reading List articles (unread, saved, or by keyword) to summarize news.",
+            "description": "Search RSS feeds and Reading List articles (unread, saved, or by keyword).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2519,60 +3662,47 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "list_unified_scenes",
-            "description": "List cross-brand Unified Scenes (Hue + LIFX + Ecobee) and Circadian Adaptive Lighting status.",
+            "name": "clip_url_to_reader",
+            "description": "Archive any web article URL into Sentinel's Reading List in full-text Reader Mode.",
+            "parameters": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" },
+                    "title": { "type": "string" },
+                    "note": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "remember_fact",
+            "description": "Save a learned user shorthand, preference, correction, or household fact permanently into Sentinel Memory (e.g., alias:my_lights -> 'Bedroom lights, not porch lights'). Call this whenever the user teaches or corrects you.",
+            "parameters": {
+                "type": "object",
+                "required": ["memory_key", "content"],
+                "properties": {
+                    "category": { "type": "string", "enum": ["alias", "preference", "habit", "fact", "rule"] },
+                    "memory_key": { "type": "string", "description": "Stable snake_case key e.g. alias:my_lights or pref:bedtime_temp" },
+                    "content": { "type": "string", "description": "Clear natural-language rule or fact" },
+                    "household_wide": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "forget_memory",
+            "description": "Delete a saved memory or learned habit by its ID or memory_key.",
+            "parameters": {
+                "type": "object",
+                "required": ["memory_key"],
+                "properties": {
+                    "memory_key": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_memories",
+            "description": "List all saved user preferences, aliases, and learned behavioral habits.",
             "parameters": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "control_light",
-            "description": "Turn a Hue or LIFX light on/off, set brightness (0-100), or set Kelvin color temp (2000-6500).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "resource_id": { "type": "string" },
-                    "resource_name": { "type": "string" },
-                    "on": { "type": "boolean" },
-                    "brightness": { "type": "integer" },
-                    "kelvin": { "type": "integer" }
-                }
-            }
-        }),
-        json!({
-            "name": "activate_unified_scene",
-            "description": "Activate a Unified Cross-Brand Scene by name or ID across Hue, LIFX, and Ecobee.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "scene_name": { "type": "string" },
-                    "scene_id": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "set_thermostat",
-            "description": "Set thermostat target temperature (°F), mode (heat/cool/auto/off), comfort_mode (home/sleep/away), or resume_schedule.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "resource_name": { "type": "string" },
-                    "target_temp_f": { "type": "number" },
-                    "mode": { "type": "string" },
-                    "comfort_mode": { "type": "string" },
-                    "resume_schedule": { "type": "boolean" }
-                }
-            }
-        }),
-        json!({
-            "name": "snooze_camera_alerts",
-            "description": "Snooze push alerts for a specific camera for N minutes (0 clears snooze).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "camera_name": { "type": "string" },
-                    "resource_id": { "type": "string" },
-                    "minutes": { "type": "integer" }
-                }
-            }
         }),
     ]
 }

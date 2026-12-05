@@ -1,4 +1,5 @@
 pub mod ai_agent;
+pub mod ai_memory;
 pub mod devices_service;
 pub mod house_api;
 pub mod house_files;
@@ -14,6 +15,9 @@ pub mod service;
 pub use ai_agent::{
     AI_CONFIG_PREF_KEY, AgentChatTurnResponse, AiConfigView, AiProviderTestResult,
     ExecuteAgentActionRequest, UpdateAiConfigRequest,
+};
+pub use ai_memory::{
+    AgentStreamEvent, AiModelProfileView, SaveAiMemoryRequest, SaveAiModelProfileRequest,
 };
 
 pub use lighting_engine::{

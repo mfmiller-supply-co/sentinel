@@ -1,120 +1,103 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-    AlertTriangle,
     Bot,
+    Brain,
     Check,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
-    Cpu,
-    Eye,
-    KeyRound,
     Loader2,
     Menu,
     MessageSquarePlus,
+    Mic,
+    MicOff,
     Play,
     Send,
     Settings2,
     Sparkles,
+    Square,
     Trash2,
     Wrench,
     X,
 } from "lucide-react";
+import { api, type AiChatMessage, type AiMemoryRecord, type AiToolTrace } from "../api/client";
 import {
-    api,
-    type AiChatMessage,
-    type AiConfigView,
-    type AiProviderTestResult,
-    type AiToolTrace,
-} from "../api/client";
-import { Badge, Button, IosSwitch, ModalDialog } from "../components/ui";
+    MemoryManagerModal,
+    ModelSettingsAndProfilesModal,
+    PROVIDER_PRESETS,
+} from "../components/AssistantMemoryAndProfiles";
+import { Badge, Button } from "../components/ui";
 import { toast } from "../store/toastStore";
 
-const STARTER_PROMPTS = [
-    "What happened at the front door in the last 24 hours?",
-    "How much are my rack PoE and HVAC costing this month?",
-    "Give me a quick household status: climate, lights & offline devices",
-    "Summarize my top unread RSS stories",
-    "Which house maintenance tasks are overdue or coming up?",
-    "List my unified scenes and adaptive lighting status",
+const QUICK_PROMPTS = [
+    { label: "Turn off bedroom lights", prompt: "Turn off my bedroom lights" },
+    { label: "Turn off my lights", prompt: "Turn off my lights" },
+    { label: "Front door today", prompt: "What happened at the front door in the last 24 hours?" },
+    { label: "Energy & monthly bill", prompt: "How much are my rack PoE and HVAC costing this month?" },
+    { label: "Search manuals", prompt: "Search my house manuals for air filter size or maintenance" },
+    { label: "Unread RSS summary", prompt: "Summarize my top unread RSS stories" },
+    {
+        label: "Teach shorthand",
+        prompt: "Remember that when I say my lights I mean bedroom lights, never porch lights",
+    },
 ];
 
-const PROVIDER_META: Array<{
-    id: AiConfigView["provider"];
-    label: string;
-    subtitle: string;
-    defaultUrl: string;
-    defaultChat: string;
-    defaultVision: string;
-    needsKey: boolean;
-}> = [
-    {
-        id: "local",
-        label: "Built-in Local",
-        subtitle: "Zero API keys · instant deterministic household tools",
-        defaultUrl: "",
-        defaultChat: "sentinel-local-v1",
-        defaultVision: "sentinel-local-heuristic",
-        needsKey: false,
-    },
-    {
-        id: "ollama",
-        label: "Ollama (Local LAN)",
-        subtitle: "Private self-hosted LLMs & Vision (Qwen, Llama, LLaVA)",
-        defaultUrl: "http://127.0.0.1:11434",
-        defaultChat: "qwen2.5:7b",
-        defaultVision: "llava",
-        needsKey: false,
-    },
-    {
-        id: "openai",
-        label: "OpenAI / Compatible",
-        subtitle: "OpenAI, vLLM, LM Studio, OpenRouter, or llama.cpp",
-        defaultUrl: "https://api.openai.com/v1",
-        defaultChat: "gpt-4o-mini",
-        defaultVision: "gpt-4o-mini",
-        needsKey: true,
-    },
-    {
-        id: "anthropic",
-        label: "Anthropic Claude",
-        subtitle: "Claude Sonnet / Haiku / Opus with native tool calling & vision",
-        defaultUrl: "https://api.anthropic.com",
-        defaultChat: "claude-sonnet-4-20250514",
-        defaultVision: "claude-sonnet-4-20250514",
-        needsKey: true,
-    },
-    {
-        id: "gemini",
-        label: "Google Gemini",
-        subtitle: "Gemini 2.5 Flash / Pro multimodal vision & agentic tools",
-        defaultUrl: "https://generativelanguage.googleapis.com/v1beta",
-        defaultChat: "gemini-2.5-flash",
-        defaultVision: "gemini-2.5-flash",
-        needsKey: true,
-    },
-];
+interface LiveStreamState {
+    userText: string;
+    status: string;
+    activeTool: { tool: string; label: string } | null;
+    completedTraces: AiToolTrace[];
+    learnedMemories: AiMemoryRecord[];
+    partialText: string;
+}
+
+type SpeechRecognitionCtor = new () => {
+    lang: string;
+    interimResults: boolean;
+    continuous: boolean;
+    onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+    onerror: (() => void) | null;
+    onend: (() => void) | null;
+    start: () => void;
+    stop: () => void;
+};
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+    if (typeof window === "undefined") return null;
+    const w = window as unknown as {
+        SpeechRecognition?: SpeechRecognitionCtor;
+        webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
 
 function renderFormattedText(text: string) {
     const lines = text.split("\n");
     return (
-        <div className="space-y-1.5 text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+        <div className="space-y-1.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
             {lines.map((line, i) => {
                 const trimmed = line.trim();
                 if (!trimmed) return <div key={i} className="h-1" />;
                 const isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ");
                 const content = isBullet ? trimmed.slice(2) : line;
-                const parts = content.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+                const parts = content.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
                 const rendered = parts.map((p, idx) => {
-                    if (p.startsWith("**") && p.endsWith("**")) {
+                    if (p.startsWith("**") && p.endsWith("**") && p.length > 4) {
                         return (
                             <strong key={idx} className="font-semibold text-[var(--text-primary)]">
                                 {p.slice(2, -2)}
                             </strong>
                         );
                     }
-                    if (p.startsWith("`") && p.endsWith("`")) {
+                    if (p.startsWith("*") && p.endsWith("*") && p.length > 2) {
+                        return (
+                            <em key={idx} className="text-[var(--text-secondary)] italic">
+                                {p.slice(1, -1)}
+                            </em>
+                        );
+                    }
+                    if (p.startsWith("`") && p.endsWith("`") && p.length > 2) {
                         return (
                             <code
                                 key={idx}
@@ -156,7 +139,7 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                 setApprovedResult(`Error: ${String(res.error)}`);
                 toast.err(String(res.error));
             } else {
-                setApprovedResult("Executed successfully");
+                setApprovedResult("Executed");
                 toast.ok(`Executed ${trace.tool}`);
                 onApproved();
             }
@@ -173,13 +156,13 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                     ? "border-amber-500/45 bg-amber-500/10"
                     : trace.status === "error"
                       ? "border-rose-500/35 bg-rose-500/8"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75"
             }`}
         >
             <button
                 type="button"
                 onClick={() => setOpen((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left"
+                className="flex min-h-[34px] w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left"
             >
                 <span className="flex min-w-0 items-center gap-1.5">
                     {open ? (
@@ -201,7 +184,7 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                     {approvedResult ? (
                         <Badge tone="ok">{approvedResult}</Badge>
                     ) : isPending ? (
-                        <Badge tone="warn">Needs Approval</Badge>
+                        <Badge tone="warn">Approve</Badge>
                     ) : trace.status === "error" ? (
                         <Badge tone="err">Error</Badge>
                     ) : trace.status === "warn" ? (
@@ -251,14 +234,38 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
 export function AssistantPage() {
     const qc = useQueryClient();
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+    const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+    const [modelMenuOpen, setModelMenuOpen] = useState(false);
     const [inputText, setInputText] = useState("");
     const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [settingsKey, setSettingsKey] = useState(0);
+    const [memoryOpen, setMemoryOpen] = useState(false);
+    const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
+    const [isListening, setIsListening] = useState(false);
+
     const scrollBottomRef = useRef<HTMLDivElement | null>(null);
+    const abortRef = useRef<AbortController | null>(null);
+    const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+    const speechSupported = Boolean(getSpeechRecognitionCtor());
 
     const { data: aiConfig } = useQuery({
         queryKey: ["ai-config"],
         queryFn: () => api.getAiConfig(),
+        staleTime: 30_000,
+    });
+
+    const { data: profiles = [] } = useQuery({
+        queryKey: ["ai-profiles"],
+        queryFn: () => api.listAiProfiles(),
+        staleTime: 30_000,
+    });
+
+    const { data: memories = [] } = useQuery({
+        queryKey: ["ai-memories"],
+        queryFn: () => api.listAiMemories(),
         staleTime: 30_000,
     });
 
@@ -297,120 +304,167 @@ export function AssistantPage() {
         },
     });
 
-    const sendMut = useMutation({
-        mutationFn: async (text: string) => {
-            let sid = effectiveSessionId;
-            if (!sid) {
-                const created = await api.createAiChatSession(text.slice(0, 50));
-                sid = created.id;
-                setActiveSessionId(sid);
-            }
-            return api.sendAiChatMessage(sid, text);
-        },
-        onSuccess: (res) => {
-            setActiveSessionId(res.session.id);
-            qc.setQueryData<AiChatMessage[]>(["ai-chat-messages", res.session.id], (prev = []) => [
-                ...prev,
-                res.user_message,
-                res.assistant_message,
-            ]);
-            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
-            void qc.invalidateQueries({ queryKey: ["resources"] });
-        },
-        onError: (err) => {
-            toast.err(err instanceof Error ? err.message : "Assistant request failed");
-        },
-    });
-
     useEffect(() => {
-        if (messages.length > 0 || sendMut.isPending) {
+        if (messages.length > 0 || liveStream !== null) {
             scrollBottomRef.current?.scrollIntoView({ behavior: "smooth" });
         }
-    }, [messages.length, sendMut.isPending]);
+    }, [messages.length, liveStream]);
 
-    const handleSend = (overrideText?: string) => {
-        const text = (overrideText ?? inputText).trim();
-        if (!text || sendMut.isPending) return;
-        setInputText("");
-        sendMut.mutate(text);
+    const stopStreaming = useCallback(() => {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setLiveStream(null);
+    }, []);
+
+    const handleSend = useCallback(
+        async (overrideText?: string) => {
+            const text = (overrideText ?? inputText).trim();
+            if (!text || liveStream !== null) return;
+            setInputText("");
+            if (textareaRef.current) {
+                textareaRef.current.style.height = "auto";
+            }
+
+            let sid = effectiveSessionId;
+            try {
+                if (!sid) {
+                    const created = await api.createAiChatSession(text.slice(0, 50));
+                    sid = created.id;
+                    setActiveSessionId(sid);
+                }
+            } catch {
+                toast.err("Could not create chat session");
+                return;
+            }
+
+            const ctrl = new AbortController();
+            abortRef.current = ctrl;
+            setLiveStream({
+                userText: text,
+                status: "Connecting to Sentinel…",
+                activeTool: null,
+                completedTraces: [],
+                learnedMemories: [],
+                partialText: "",
+            });
+
+            try {
+                await api.streamAiChatMessage(
+                    sid,
+                    text,
+                    selectedProfileId,
+                    (ev) => {
+                        if (ev.type === "status") {
+                            setLiveStream((prev) => (prev ? { ...prev, status: ev.message } : prev));
+                        } else if (ev.type === "tool_start") {
+                            setLiveStream((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          status: ev.label,
+                                          activeTool: { tool: ev.tool, label: ev.label },
+                                      }
+                                    : prev,
+                            );
+                        } else if (ev.type === "tool_done") {
+                            setLiveStream((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          activeTool: null,
+                                          completedTraces: [...prev.completedTraces, ev.trace],
+                                      }
+                                    : prev,
+                            );
+                        } else if (ev.type === "memory_learned") {
+                            setLiveStream((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          learnedMemories: [...prev.learnedMemories, ev.memory],
+                                      }
+                                    : prev,
+                            );
+                            void qc.invalidateQueries({ queryKey: ["ai-memories"] });
+                        } else if (ev.type === "delta") {
+                            setLiveStream((prev) =>
+                                prev ? { ...prev, partialText: prev.partialText + ev.text } : prev,
+                            );
+                        } else if (ev.type === "done") {
+                            const res = ev.response;
+                            setActiveSessionId(res.session.id);
+                            qc.setQueryData<AiChatMessage[]>(
+                                ["ai-chat-messages", res.session.id],
+                                (prev = []) => [...prev, res.user_message, res.assistant_message],
+                            );
+                            setLiveStream(null);
+                            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+                            void qc.invalidateQueries({ queryKey: ["resources"] });
+                            void qc.invalidateQueries({ queryKey: ["ai-memories"] });
+                        } else if (ev.type === "error") {
+                            toast.err(ev.message);
+                            setLiveStream(null);
+                        }
+                    },
+                    ctrl.signal,
+                );
+            } catch (err) {
+                if (!ctrl.signal.aborted) {
+                    toast.err(err instanceof Error ? err.message : "Assistant stream failed");
+                }
+                setLiveStream(null);
+            } finally {
+                abortRef.current = null;
+            }
+        },
+        [effectiveSessionId, inputText, liveStream, qc, selectedProfileId],
+    );
+
+    const toggleVoiceInput = () => {
+        if (isListening) {
+            recognitionRef.current?.stop();
+            setIsListening(false);
+            return;
+        }
+        const Ctor = getSpeechRecognitionCtor();
+        if (!Ctor) return;
+        const rec = new Ctor();
+        rec.lang = "en-US";
+        rec.interimResults = false;
+        rec.continuous = false;
+        rec.onresult = (ev) => {
+            const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+            if (transcript) {
+                setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+            }
+        };
+        rec.onerror = () => setIsListening(false);
+        rec.onend = () => setIsListening(false);
+        recognitionRef.current = rec;
+        setIsListening(true);
+        try {
+            rec.start();
+        } catch {
+            setIsListening(false);
+        }
     };
 
-    // ── Settings Modal State ─────────────────────────────────────────────────
-    const [draftProvider, setDraftProvider] = useState<AiConfigView["provider"]>("local");
-    const [draftBaseUrl, setDraftBaseUrl] = useState("");
-    const [draftChatModel, setDraftChatModel] = useState("");
-    const [draftVisionModel, setDraftVisionModel] = useState("");
-    const [draftApiKey, setDraftApiKey] = useState("");
-    const [draftAutoCaption, setDraftAutoCaption] = useState(true);
-    const [draftCooldown, setDraftCooldown] = useState(25);
-    const [draftSafeAuto, setDraftSafeAuto] = useState(true);
-    const [draftInstructions, setDraftInstructions] = useState("");
-    const [testResult, setTestResult] = useState<AiProviderTestResult | null>(null);
+    const activeProfile = selectedProfileId
+        ? profiles.find((p) => p.id === selectedProfileId)
+        : profiles.find((p) => p.is_default);
+    const activeProviderMeta =
+        PROVIDER_PRESETS.find((p) => p.id === (activeProfile?.provider ?? aiConfig?.provider ?? "local")) ??
+        PROVIDER_PRESETS[0];
+    const activeModelLabel =
+        activeProfile?.name ?? `${activeProviderMeta?.label ?? "Local"} · ${aiConfig?.chat_model ?? "local"}`;
 
-    const openSettingsModal = () => {
-        const c = aiConfig;
-        setDraftProvider(c?.provider ?? "local");
-        setDraftBaseUrl(c?.base_url ?? "");
-        setDraftChatModel(c?.chat_model ?? "");
-        setDraftVisionModel(c?.vision_model ?? "");
-        setDraftApiKey("");
-        setDraftAutoCaption(c?.auto_caption_cameras ?? true);
-        setDraftCooldown(c?.caption_cooldown_secs ?? 25);
-        setDraftSafeAuto(c?.allow_safe_auto_actions ?? true);
-        setDraftInstructions(c?.custom_instructions ?? "");
-        setTestResult(null);
+    const openSettings = () => {
+        setSettingsKey((k) => k + 1);
         setSettingsOpen(true);
     };
 
-    const selectProviderPreset = (id: AiConfigView["provider"]) => {
-        const meta = PROVIDER_META.find((p) => p.id === id);
-        setDraftProvider(id);
-        if (meta) {
-            setDraftBaseUrl(meta.defaultUrl);
-            setDraftChatModel(meta.defaultChat);
-            setDraftVisionModel(meta.defaultVision);
-        }
-        setTestResult(null);
-    };
-
-    const saveConfigMut = useMutation({
-        mutationFn: () =>
-            api.updateAiConfig({
-                provider: draftProvider,
-                base_url: draftBaseUrl,
-                chat_model: draftChatModel,
-                vision_model: draftVisionModel,
-                api_key: draftApiKey.trim().length > 0 ? draftApiKey.trim() : undefined,
-                auto_caption_cameras: draftAutoCaption,
-                caption_cooldown_secs: draftCooldown,
-                allow_safe_auto_actions: draftSafeAuto,
-                custom_instructions: draftInstructions,
-            }),
-        onSuccess: (saved) => {
-            qc.setQueryData(["ai-config"], saved);
-            toast.ok(`AI Engine updated (${saved.provider} · ${saved.chat_model})`);
-        },
-        onError: () => toast.err("Could not save AI settings"),
-    });
-
-    const testMut = useMutation({
-        mutationFn: async () => {
-            await saveConfigMut.mutateAsync();
-            return api.testAiProvider();
-        },
-        onSuccess: (res) => {
-            setTestResult(res);
-            if (res.ok) toast.ok(res.message);
-            else toast.err(res.message);
-        },
-        onError: () => toast.err("Connectivity test failed"),
-    });
-
-    const activeProviderMeta =
-        PROVIDER_META.find((p) => p.id === (aiConfig?.provider ?? "local")) ?? PROVIDER_META[0];
-
     const renderSessionList = () => (
-        <div className="flex h-full flex-col gap-2">
+        <div className="flex h-full flex-col gap-2.5">
             <Button
                 size="sm"
                 variant="primary"
@@ -425,7 +479,8 @@ export function AssistantPage() {
             <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
                 {sessions.length === 0 ? (
                     <div className="px-2 py-6 text-center text-[12px] text-[var(--text-muted)]">
-                        Start asking Sentinel about your home, cameras, lights, energy, or feeds.
+                        Tell Sentinel to turn off lights, inspect cameras, check energy, or remember your
+                        routines.
                     </div>
                 ) : (
                     sessions.map((s) => {
@@ -433,7 +488,7 @@ export function AssistantPage() {
                         return (
                             <div
                                 key={s.id}
-                                className={`group flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-[12.5px] transition ${
+                                className={`group flex min-h-[40px] items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 text-[13px] transition ${
                                     active
                                         ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -453,7 +508,7 @@ export function AssistantPage() {
                                     type="button"
                                     onClick={() => deleteSessionMut.mutate(s.id)}
                                     aria-label={`Delete chat ${s.title}`}
-                                    className="shrink-0 cursor-pointer rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:text-rose-400"
+                                    className="shrink-0 cursor-pointer rounded p-1 text-[var(--text-muted)] opacity-70 transition sm:opacity-0 sm:group-hover:opacity-100 hover:text-rose-400"
                                 >
                                     <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -466,41 +521,138 @@ export function AssistantPage() {
     );
 
     return (
-        <div className="flex h-[calc(var(--app-height)-7.5rem)] min-h-[540px] w-full flex-col gap-3">
-            {/* Top Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5">
+        <div className="flex h-full min-h-0 w-full flex-col gap-2.5">
+            {/* Ultra-Clean Mobile-First Header + Hot-Swappable Model Pill */}
+            <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                     <button
                         type="button"
                         onClick={() => setMobileDrawerOpen(true)}
-                        aria-label="Chat history"
-                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] lg:hidden"
+                        aria-label="Conversations"
+                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 lg:hidden"
                     >
                         <Menu className="h-4 w-4" />
                     </button>
-                    <div className="flex h-9 w-9 items-center justify-center rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Bot className="h-4.5 w-4.5" />
-                    </div>
-                    <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <h1 className="text-lg font-extrabold tracking-tight sm:text-xl">
-                                Sentinel Assistant
-                            </h1>
-                            <Badge tone={aiConfig?.provider === "local" ? "neutral" : "ok"}>
-                                {activeProviderMeta?.label ?? "Local"} · {aiConfig?.chat_model ?? "local"}
-                            </Badge>
-                        </div>
-                        <p className="hidden text-xs text-[var(--text-muted)] sm:block">
-                            Full agentic home control, AI camera vision search, energy insights &amp; RSS
-                            intelligence
-                        </p>
+
+                    {/* Swappable Model Profile Dropdown Pill */}
+                    <div className="relative min-w-0">
+                        <button
+                            type="button"
+                            onClick={() => setModelMenuOpen((v) => !v)}
+                            className="inline-flex h-9 max-w-[210px] cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] shadow-xs transition hover:border-[var(--accent)]/60 sm:max-w-[320px]"
+                        >
+                            <Bot className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            <span className="truncate">{activeModelLabel}</span>
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        </button>
+
+                        {modelMenuOpen && (
+                            <>
+                                <div className="fixed inset-0 z-40" onClick={() => setModelMenuOpen(false)} />
+                                <div className="sentinel-elevated-panel absolute top-full left-0 z-50 mt-1.5 w-72 rounded-2xl border border-[var(--border-subtle)] p-1.5 shadow-2xl">
+                                    <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                        Switch Model
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setSelectedProfileId(null);
+                                            setModelMenuOpen(false);
+                                        }}
+                                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
+                                            selectedProfileId === null
+                                                ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                        }`}
+                                    >
+                                        <span className="truncate">
+                                            Active Default ({aiConfig?.chat_model ?? "local"})
+                                        </span>
+                                        {selectedProfileId === null && <Check className="h-3.5 w-3.5" />}
+                                    </button>
+                                    {profiles.map((p) => (
+                                        <button
+                                            key={p.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setSelectedProfileId(p.id);
+                                                setModelMenuOpen(false);
+                                                toast.info(`Switched chat model to ${p.name}`);
+                                            }}
+                                            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
+                                                selectedProfileId === p.id
+                                                    ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                            }`}
+                                        >
+                                            <div className="min-w-0">
+                                                <div className="truncate">{p.name}</div>
+                                                <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                                                    {p.provider} · {p.chat_model}
+                                                </div>
+                                            </div>
+                                            {selectedProfileId === p.id && (
+                                                <Check className="h-3.5 w-3.5 shrink-0" />
+                                            )}
+                                        </button>
+                                    ))}
+                                    <div className="mt-1 border-t border-[var(--border-subtle)]/70 pt-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setModelMenuOpen(false);
+                                                openSettings();
+                                            }}
+                                            className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                                        >
+                                            <Settings2 className="h-3.5 w-3.5" />
+                                            <span>Configure / Upgrade Models…</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </>
+                        )}
                     </div>
                 </div>
 
-                <Button size="sm" variant="secondary" onClick={openSettingsModal}>
-                    <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <span>Model &amp; Vision Settings</span>
-                </Button>
+                {/* Right Compact Controls: Memory, New Chat, Settings */}
+                <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => setMemoryOpen(true)}
+                        title="View & teach Sentinel Memory and learned habits"
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 active:scale-95"
+                    >
+                        <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span className="hidden sm:inline">Memory</span>
+                        {memories.length > 0 && (
+                            <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 font-mono text-[10.5px] font-bold text-[var(--accent)]">
+                                {memories.length}
+                            </span>
+                        )}
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => createSessionMut.mutate()}
+                        title="New Chat"
+                        aria-label="New Chat"
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
+                    >
+                        <MessageSquarePlus className="h-4 w-4" />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={openSettings}
+                        title="Model & System Prompt Settings"
+                        aria-label="Model & System Prompt Settings"
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 sm:px-3"
+                    >
+                        <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span className="hidden sm:inline">Models</span>
+                    </button>
+                </div>
             </div>
 
             {/* Main 2-Pane Chat Surface */}
@@ -511,149 +663,230 @@ export function AssistantPage() {
                 </aside>
 
                 {/* Active Conversation Canvas */}
-                <section className="sentinel-surface-card flex min-h-0 flex-col rounded-2xl border border-[var(--border-subtle)] lg:col-span-9">
-                    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
-                        {loadingMessages && messages.length === 0 ? (
+                <section className="sentinel-surface-card flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] lg:col-span-9">
+                    <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-3.5 py-4 sm:px-5 sm:py-5">
+                        {loadingMessages && messages.length === 0 && !liveStream ? (
                             <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                                 Loading conversation…
                             </div>
-                        ) : messages.length === 0 ? (
-                            <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-5 py-6 text-center">
-                                <div className="flex h-14 w-14 items-center justify-center rounded-3xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] shadow-lg">
-                                    <Sparkles className="h-7 w-7" />
+                        ) : messages.length === 0 && !liveStream ? (
+                            <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-4 py-4 text-center">
+                                <div className="flex h-13 w-13 items-center justify-center rounded-3xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] shadow-lg">
+                                    <Sparkles className="h-6 w-6" />
                                 </div>
-                                <div className="space-y-1">
-                                    <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
-                                        Ask anything about your home
+                                <div className="space-y-1 px-2">
+                                    <h2 className="text-lg font-bold tracking-tight text-[var(--text-primary)] sm:text-xl">
+                                        Control &amp; ask your whole home
                                     </h2>
-                                    <p className="text-[13px] text-[var(--text-muted)]">
-                                        Sentinel inspects live cameras, Hue &amp; LIFX lighting, Ecobee
-                                        climate, Rack PoE energy, House Registry, and your RSS feeds — and can
-                                        take safe actions for you.
+                                    <p className="text-[12.5px] text-[var(--text-muted)] sm:text-[13px]">
+                                        Type naturally—Sentinel learns your habits (like which lights{" "}
+                                        <em>“my lights”</em> means), controls Hue/LIFX/Ecobee/Protect, and
+                                        searches manuals, cameras &amp; RSS.
                                     </p>
                                 </div>
-                                <div className="grid w-full gap-2 sm:grid-cols-2">
-                                    {STARTER_PROMPTS.map((p) => (
+
+                                <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                                    {QUICK_PROMPTS.slice(0, 6).map((item) => (
                                         <button
-                                            key={p}
+                                            key={item.label}
                                             type="button"
-                                            onClick={() => handleSend(p)}
-                                            className="cursor-pointer rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-3.5 py-2.5 text-left text-[12.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
+                                            onClick={() => void handleSend(item.prompt)}
+                                            className="cursor-pointer rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-3.5 py-2.5 text-left transition hover:border-[var(--accent)]/60 active:scale-[0.99]"
                                         >
-                                            {p}
+                                            <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                                {item.label}
+                                            </div>
+                                            <div className="mt-0.5 line-clamp-1 text-[11.5px] text-[var(--text-muted)]">
+                                                {item.prompt}
+                                            </div>
                                         </button>
                                     ))}
                                 </div>
                             </div>
                         ) : (
-                            messages.map((m) => {
-                                const isUser = m.role === "user";
-                                return (
-                                    <div
-                                        key={m.id}
-                                        className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-                                    >
+                            <>
+                                {messages.map((m) => {
+                                    const isUser = m.role === "user";
+                                    return (
                                         <div
-                                            className={`max-w-[92%] space-y-2 rounded-2xl px-4 py-3 sm:max-w-[82%] ${
-                                                isUser
-                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                    : "border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                                            }`}
+                                            key={m.id}
+                                            className={`flex ${isUser ? "justify-end" : "justify-start"}`}
                                         >
-                                            {isUser ? (
-                                                <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap">
-                                                    {m.content}
-                                                </p>
-                                            ) : (
-                                                <>
-                                                    {m.tool_calls && m.tool_calls.length > 0 && (
-                                                        <div className="space-y-1.5 pb-1">
-                                                            {m.tool_calls.map((tr, idx) => (
-                                                                <ToolTraceChip
-                                                                    key={`${m.id}-tr-${idx}`}
-                                                                    trace={tr}
-                                                                    onApproved={() => {
-                                                                        void qc.invalidateQueries({
-                                                                            queryKey: ["resources"],
-                                                                        });
-                                                                    }}
-                                                                />
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                    {renderFormattedText(m.content)}
-                                                </>
-                                            )}
+                                            <div
+                                                className={`max-w-[92%] space-y-2 rounded-2xl px-3.5 py-2.5 sm:max-w-[82%] sm:px-4 sm:py-3 ${
+                                                    isUser
+                                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                        : "border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                                                }`}
+                                            >
+                                                {isUser ? (
+                                                    <p className="text-[14px] leading-relaxed whitespace-pre-wrap">
+                                                        {m.content}
+                                                    </p>
+                                                ) : (
+                                                    <>
+                                                        {m.tool_calls && m.tool_calls.length > 0 && (
+                                                            <div className="space-y-1.5 pb-1">
+                                                                {m.tool_calls.map((tr, idx) => (
+                                                                    <ToolTraceChip
+                                                                        key={`${m.id}-tr-${idx}`}
+                                                                        trace={tr}
+                                                                        onApproved={() => {
+                                                                            void qc.invalidateQueries({
+                                                                                queryKey: ["resources"],
+                                                                            });
+                                                                        }}
+                                                                    />
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                        {renderFormattedText(m.content)}
+                                                    </>
+                                                )}
+                                            </div>
                                         </div>
-                                    </div>
-                                );
-                            })
-                        )}
+                                    );
+                                })}
 
-                        {sendMut.isPending && (
-                            <div className="flex justify-start">
-                                <div className="inline-flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[12.5px] text-[var(--text-muted)]">
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                                    <span>Checking live household state &amp; tools…</span>
-                                </div>
-                            </div>
+                                {/* Real-Time Streaming Turn UI */}
+                                {liveStream && (
+                                    <>
+                                        <div className="flex justify-end">
+                                            <div className="max-w-[92%] rounded-2xl bg-[var(--accent)] px-3.5 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)] sm:max-w-[82%] sm:px-4 sm:py-3">
+                                                {liveStream.userText}
+                                            </div>
+                                        </div>
+
+                                        <div className="flex justify-start">
+                                            <div className="max-w-[92%] space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 sm:max-w-[82%] sm:px-4 sm:py-3">
+                                                {liveStream.completedTraces.map((tr, idx) => (
+                                                    <ToolTraceChip
+                                                        key={`live-tr-${idx}`}
+                                                        trace={tr}
+                                                        onApproved={() => undefined}
+                                                    />
+                                                ))}
+
+                                                {liveStream.learnedMemories.map((mem) => (
+                                                    <button
+                                                        key={mem.id}
+                                                        type="button"
+                                                        onClick={() => setMemoryOpen(true)}
+                                                        className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/45 px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[var(--accent)]"
+                                                    >
+                                                        <Brain className="h-3.5 w-3.5 shrink-0" />
+                                                        <span className="truncate">
+                                                            Remembered ({mem.memory_key}): {mem.content}
+                                                        </span>
+                                                    </button>
+                                                ))}
+
+                                                {liveStream.activeTool ? (
+                                                    <div className="inline-flex items-center gap-2 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+                                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                                                        <span>{liveStream.activeTool.label}…</span>
+                                                    </div>
+                                                ) : !liveStream.partialText ? (
+                                                    <div className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+                                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                                                        <span>{liveStream.status}</span>
+                                                    </div>
+                                                ) : null}
+
+                                                {liveStream.partialText &&
+                                                    renderFormattedText(liveStream.partialText)}
+                                            </div>
+                                        </div>
+                                    </>
+                                )}
+                            </>
                         )}
                         <div ref={scrollBottomRef} />
                     </div>
 
-                    {/* Composer */}
+                    {/* Touch-Friendly Mobile + Desktop Composer */}
                     <form
                         onSubmit={(e) => {
                             e.preventDefault();
-                            handleSend();
+                            void handleSend();
                         }}
-                        className="flex items-end gap-2 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 p-3"
+                        className="flex items-end gap-1.5 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 p-2.5 sm:gap-2 sm:p-3"
                     >
+                        {speechSupported && (
+                            <button
+                                type="button"
+                                onClick={toggleVoiceInput}
+                                aria-label={isListening ? "Stop voice input" : "Voice input"}
+                                className={`inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95 ${
+                                    isListening
+                                        ? "animate-pulse border-rose-500 bg-rose-500/20 text-rose-400"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                            </button>
+                        )}
+
                         <textarea
+                            ref={textareaRef}
                             rows={1}
                             value={inputText}
-                            onChange={(e) => setInputText(e.target.value)}
+                            onChange={(e) => {
+                                setInputText(e.target.value);
+                                e.target.style.height = "auto";
+                                e.target.style.height = `${Math.min(128, e.target.scrollHeight)}px`;
+                            }}
                             onKeyDown={(e) => {
                                 if (e.key === "Enter" && !e.shiftKey) {
                                     e.preventDefault();
-                                    handleSend();
+                                    void handleSend();
                                 }
                             }}
-                            placeholder="Ask Sentinel about cameras, lights, climate, energy, house registry, or RSS…"
-                            className="max-h-32 min-h-[42px] flex-1 resize-none rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                            placeholder="Message Sentinel… (e.g. 'turn off my bedroom lights')"
+                            className="max-h-32 min-h-[42px] flex-1 resize-none rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                         />
-                        <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={sendMut.isPending || inputText.trim().length === 0}
-                            className="h-[42px] shrink-0 rounded-2xl px-4"
-                        >
-                            {sendMut.isPending ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
+
+                        {liveStream ? (
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={stopStreaming}
+                                aria-label="Stop response"
+                                className="h-[42px] shrink-0 rounded-2xl px-3.5"
+                            >
+                                <Square className="h-3.5 w-3.5 fill-current" />
+                            </Button>
+                        ) : (
+                            <Button
+                                type="submit"
+                                variant="primary"
+                                disabled={inputText.trim().length === 0}
+                                aria-label="Send message"
+                                className="h-[42px] shrink-0 rounded-2xl px-3.5 sm:px-4"
+                            >
                                 <Send className="h-4 w-4" />
-                            )}
-                            <span className="hidden sm:inline">Send</span>
-                        </Button>
+                                <span className="hidden sm:inline">Send</span>
+                            </Button>
+                        )}
                     </form>
                 </section>
             </div>
 
             {/* Mobile Session Drawer */}
             {mobileDrawerOpen && (
-                <div className="fixed inset-0 z-50 flex lg:hidden">
+                <div className="fixed inset-0 z-[90] flex lg:hidden">
                     <div
                         className="fixed inset-0 bg-black/55 backdrop-blur-xs"
                         onClick={() => setMobileDrawerOpen(false)}
                     />
-                    <div className="relative z-10 flex h-full w-72 max-w-[82vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-4 shadow-2xl">
+                    <div className="relative z-10 flex h-full w-76 max-w-[84vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-4 pt-[max(1rem,env(safe-area-inset-top))] shadow-2xl">
                         <div className="mb-3 flex items-center justify-between">
                             <span className="text-sm font-bold">Conversations</span>
                             <button
                                 type="button"
                                 onClick={() => setMobileDrawerOpen(false)}
-                                className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)]"
+                                className="cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)]"
                             >
                                 <X className="h-4 w-4" />
                             </button>
@@ -663,232 +896,17 @@ export function AssistantPage() {
                 </div>
             )}
 
-            {/* Upgradeable AI Provider, Vision & Memory Settings Modal */}
-            <ModalDialog
+            {/* Adaptive Memory & Learned Habits Modal */}
+            <MemoryManagerModal open={memoryOpen} onOpenChange={setMemoryOpen} />
+
+            {/* Upgradeable Model Profiles & System Instructions Studio */}
+            <ModelSettingsAndProfilesModal
+                key={settingsKey}
                 open={settingsOpen}
-                size="lg"
                 onOpenChange={setSettingsOpen}
-                title="AI Engine, Vision & Memory Settings"
-                description="Swap or upgrade your local Ollama, OpenAI-compatible, Claude, or Gemini chat & vision models anytime. API keys are encrypted at rest with ChaCha20-Poly1305."
-                footer={
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Button
-                            variant="secondary"
-                            disabled={testMut.isPending || saveConfigMut.isPending}
-                            onClick={() => testMut.mutate()}
-                        >
-                            {testMut.isPending ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                                <Cpu className="h-3.5 w-3.5" />
-                            )}
-                            <span>Save &amp; Test Connection</span>
-                        </Button>
-                        <div className="flex gap-2">
-                            <Button variant="ghost" onClick={() => setSettingsOpen(false)}>
-                                Close
-                            </Button>
-                            <Button
-                                variant="primary"
-                                disabled={saveConfigMut.isPending}
-                                onClick={() =>
-                                    saveConfigMut.mutate(undefined, {
-                                        onSuccess: () => setSettingsOpen(false),
-                                    })
-                                }
-                            >
-                                <Check className="h-3.5 w-3.5" />
-                                <span>Save Settings</span>
-                            </Button>
-                        </div>
-                    </div>
-                }
-            >
-                <div className="space-y-4 text-[12.5px]">
-                    {/* Provider Picker Cards */}
-                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {PROVIDER_META.map((p) => {
-                            const active = draftProvider === p.id;
-                            return (
-                                <button
-                                    key={p.id}
-                                    type="button"
-                                    onClick={() => selectProviderPreset(p.id)}
-                                    className={`cursor-pointer rounded-xl border p-2.5 text-left transition ${
-                                        active
-                                            ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
-                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
-                                    }`}
-                                >
-                                    <div className="font-semibold text-[var(--text-primary)]">{p.label}</div>
-                                    <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                                        {p.subtitle}
-                                    </div>
-                                </button>
-                            );
-                        })}
-                    </div>
-
-                    {draftProvider !== "local" && (
-                        <div className="grid gap-3 sm:grid-cols-2">
-                            <label className="space-y-1 sm:col-span-2">
-                                <span className="font-semibold text-[var(--text-secondary)]">Base URL</span>
-                                <input
-                                    type="url"
-                                    value={draftBaseUrl}
-                                    onChange={(e) => setDraftBaseUrl(e.target.value)}
-                                    placeholder="http://192.168.x.x:11434"
-                                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[12.5px] text-[var(--text-primary)]"
-                                />
-                            </label>
-
-                            <label className="space-y-1">
-                                <span className="font-semibold text-[var(--text-secondary)]">
-                                    Chat &amp; Agent Model
-                                </span>
-                                <input
-                                    type="text"
-                                    value={draftChatModel}
-                                    onChange={(e) => setDraftChatModel(e.target.value)}
-                                    placeholder="e.g. qwen2.5:14b or gpt-4o-mini"
-                                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[12.5px] text-[var(--text-primary)]"
-                                />
-                            </label>
-
-                            <label className="space-y-1">
-                                <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
-                                    <Eye className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span>Camera Vision Model</span>
-                                </span>
-                                <input
-                                    type="text"
-                                    value={draftVisionModel}
-                                    onChange={(e) => setDraftVisionModel(e.target.value)}
-                                    placeholder="e.g. llava, qwen2.5vl:7b, gemini-2.5-flash"
-                                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[12.5px] text-[var(--text-primary)]"
-                                />
-                            </label>
-
-                            <label className="space-y-1 sm:col-span-2">
-                                <span className="flex items-center gap-1.5 font-semibold text-[var(--text-secondary)]">
-                                    <KeyRound className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span>
-                                        API Key{" "}
-                                        {aiConfig?.has_api_key && (
-                                            <span className="font-normal text-emerald-400">
-                                                (encrypted key saved — leave blank to keep)
-                                            </span>
-                                        )}
-                                    </span>
-                                </span>
-                                <input
-                                    type="password"
-                                    value={draftApiKey}
-                                    onChange={(e) => setDraftApiKey(e.target.value)}
-                                    placeholder={
-                                        draftProvider === "ollama"
-                                            ? "Not required for local Ollama"
-                                            : "Paste API key…"
-                                    }
-                                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[12.5px] text-[var(--text-primary)]"
-                                />
-                            </label>
-                        </div>
-                    )}
-
-                    {/* Test Result & One-Click Detected Model Chips */}
-                    {testResult && (
-                        <div
-                            className={`rounded-xl border p-3 text-[12px] ${
-                                testResult.ok
-                                    ? "border-emerald-500/35 bg-emerald-500/10"
-                                    : "border-rose-500/40 bg-rose-500/10"
-                            }`}
-                        >
-                            <div className="flex items-center gap-2 font-semibold">
-                                {testResult.ok ? (
-                                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                                ) : (
-                                    <AlertTriangle className="h-4 w-4 text-rose-400" />
-                                )}
-                                <span>{testResult.message}</span>
-                                <span className="ml-auto font-mono text-[11px] opacity-75">
-                                    {testResult.latency_ms}ms
-                                </span>
-                            </div>
-                            {testResult.available_models.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-1.5">
-                                    {testResult.available_models.slice(0, 12).map((m) => (
-                                        <button
-                                            key={m}
-                                            type="button"
-                                            onClick={() => {
-                                                setDraftChatModel(m);
-                                                if (/vl|vision|llava|gpt-4o|claude|gemini/i.test(m)) {
-                                                    setDraftVisionModel(m);
-                                                }
-                                            }}
-                                            className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                                        >
-                                            {m}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-                    )}
-
-                    {/* Vision Captioning & Safety Toggles */}
-                    <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3.5">
-                        <div className="flex items-center justify-between gap-3">
-                            <div>
-                                <div className="font-semibold text-[var(--text-primary)]">
-                                    Auto-Caption Camera Smart Detections
-                                </div>
-                                <div className="text-[11px] text-[var(--text-muted)]">
-                                    Automatically describe doorbell rings &amp; smart detections in the
-                                    background ({draftCooldown}s cooldown per camera).
-                                </div>
-                            </div>
-                            <IosSwitch
-                                checked={draftAutoCaption}
-                                onChange={setDraftAutoCaption}
-                                ariaLabel="Auto-caption camera events"
-                            />
-                        </div>
-                        <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)]/60 pt-3">
-                            <div>
-                                <div className="font-semibold text-[var(--text-primary)]">
-                                    Allow Safe Auto-Actions in Chat
-                                </div>
-                                <div className="text-[11px] text-[var(--text-muted)]">
-                                    When off, every light, scene, thermostat, or snooze command requires
-                                    clicking Approve &amp; Run.
-                                </div>
-                            </div>
-                            <IosSwitch
-                                checked={draftSafeAuto}
-                                onChange={setDraftSafeAuto}
-                                ariaLabel="Allow safe auto-actions"
-                            />
-                        </div>
-                    </div>
-
-                    {/* Household Memory / Custom Instructions */}
-                    <label className="block space-y-1">
-                        <span className="font-semibold text-[var(--text-secondary)]">
-                            Household Memory &amp; Custom Instructions
-                        </span>
-                        <textarea
-                            rows={3}
-                            value={draftInstructions}
-                            onChange={(e) => setDraftInstructions(e.target.value)}
-                            placeholder="Teach Sentinel about your home (e.g. 'Silver SUV is our family car; packages go by the side gate; keep bedroom lights warm after 9pm')…"
-                            className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
-                        />
-                    </label>
-                </div>
-            </ModalDialog>
+                aiConfig={aiConfig}
+                profiles={profiles}
+            />
         </div>
     );
 }

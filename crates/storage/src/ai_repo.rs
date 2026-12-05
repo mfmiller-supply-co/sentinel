@@ -11,7 +11,10 @@ use sentinel_core::{ActorId, ResourceId};
 
 use crate::pool::StorageResult;
 use crate::repositories::Store;
-use crate::schema::{ai_chat_messages, ai_chat_sessions, article_notes, camera_event_captions};
+use crate::schema::{
+    ai_chat_messages, ai_chat_sessions, ai_memories, ai_model_profiles, article_notes,
+    camera_event_captions,
+};
 
 // ── Public Domain Records ────────────────────────────────────────────────────
 
@@ -79,6 +82,64 @@ pub struct AiChatMessageRecord {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiMemoryRecord {
+    pub id: String,
+    pub actor_id: Option<ActorId>,
+    pub category: String,
+    pub memory_key: String,
+    pub content: String,
+    pub confidence: f64,
+    pub source: String,
+    pub evidence_count: i32,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertAiMemory {
+    pub actor_id: Option<ActorId>,
+    pub category: String,
+    pub memory_key: String,
+    pub content: String,
+    pub confidence: f64,
+    pub source: String,
+    pub evidence_count: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiModelProfileRecord {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub base_url: String,
+    pub chat_model: String,
+    pub vision_model: String,
+    pub api_key_encrypted: Option<String>,
+    pub system_prompt: String,
+    pub temperature: f64,
+    pub max_tool_rounds: i32,
+    pub is_default: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertAiModelProfile {
+    pub id: Option<String>,
+    pub name: String,
+    pub provider: String,
+    pub base_url: String,
+    pub chat_model: String,
+    pub vision_model: String,
+    pub api_key_encrypted: Option<String>,
+    pub system_prompt: String,
+    pub temperature: f64,
+    pub max_tool_rounds: i32,
+    pub is_default: bool,
+}
+
 // ── Diesel Row Structs ───────────────────────────────────────────────────────
 
 #[derive(Queryable, Selectable, Insertable)]
@@ -124,6 +185,40 @@ struct AiChatMessageRow {
     content: String,
     tool_calls_json: String,
     created_at: String,
+}
+
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_memories)]
+struct AiMemoryRow {
+    id: String,
+    actor_id: Option<String>,
+    category: String,
+    memory_key: String,
+    content: String,
+    confidence: f64,
+    source: String,
+    evidence_count: i32,
+    last_used_at: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_model_profiles)]
+struct AiModelProfileRow {
+    id: String,
+    name: String,
+    provider: String,
+    base_url: String,
+    chat_model: String,
+    vision_model: String,
+    api_key_encrypted: Option<String>,
+    system_prompt: String,
+    temperature: f64,
+    max_tool_rounds: i32,
+    is_default: i32,
+    created_at: String,
+    updated_at: String,
 }
 
 fn parse_dt(raw: &str) -> DateTime<Utc> {
@@ -181,6 +276,44 @@ impl From<AiChatMessageRow> for AiChatMessageRecord {
             content: r.content,
             tool_calls: serde_json::from_str(&r.tool_calls_json).unwrap_or_default(),
             created_at: parse_dt(&r.created_at),
+        }
+    }
+}
+
+impl From<AiMemoryRow> for AiMemoryRecord {
+    fn from(r: AiMemoryRow) -> Self {
+        Self {
+            id: r.id,
+            actor_id: r.actor_id.and_then(|s| s.parse().ok()),
+            category: r.category,
+            memory_key: r.memory_key,
+            content: r.content,
+            confidence: r.confidence,
+            source: r.source,
+            evidence_count: r.evidence_count,
+            last_used_at: r.last_used_at.as_deref().map(parse_dt),
+            created_at: parse_dt(&r.created_at),
+            updated_at: parse_dt(&r.updated_at),
+        }
+    }
+}
+
+impl From<AiModelProfileRow> for AiModelProfileRecord {
+    fn from(r: AiModelProfileRow) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            provider: r.provider,
+            base_url: r.base_url,
+            chat_model: r.chat_model,
+            vision_model: r.vision_model,
+            api_key_encrypted: r.api_key_encrypted,
+            system_prompt: r.system_prompt,
+            temperature: r.temperature,
+            max_tool_rounds: r.max_tool_rounds,
+            is_default: r.is_default != 0,
+            created_at: parse_dt(&r.created_at),
+            updated_at: parse_dt(&r.updated_at),
         }
     }
 }
@@ -530,6 +663,313 @@ impl Store {
                     .select(AiChatMessageRow::as_select())
                     .load(conn)?;
                 Ok(rows.into_iter().map(AiChatMessageRecord::from).collect())
+            })
+            .await
+    }
+
+    // ── Persistent Adaptive Household Memory ─────────────────────────────────
+
+    pub async fn list_ai_memories(
+        &self,
+        actor_id: Option<ActorId>,
+        limit: i64,
+    ) -> StorageResult<Vec<AiMemoryRecord>> {
+        let cap = limit.clamp(1, 200);
+        let actor_str = actor_id.map(|a| a.to_string());
+        self.db
+            .run(move |conn| {
+                let mut stmt = ai_memories::table.into_boxed();
+                if let Some(ref aid) = actor_str {
+                    stmt = stmt.filter(
+                        ai_memories::actor_id
+                            .is_null()
+                            .or(ai_memories::actor_id.eq(aid)),
+                    );
+                }
+                let rows: Vec<AiMemoryRow> = stmt
+                    .order((
+                        ai_memories::confidence.desc(),
+                        ai_memories::updated_at.desc(),
+                    ))
+                    .limit(cap)
+                    .select(AiMemoryRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiMemoryRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn upsert_ai_memory(&self, input: UpsertAiMemory) -> StorageResult<AiMemoryRecord> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let actor_str = input.actor_id.map(|a| a.to_string());
+        let key_norm = input.memory_key.trim().to_ascii_lowercase();
+        let category = if input.category.trim().is_empty() {
+            "preference".to_string()
+        } else {
+            input.category.trim().to_ascii_lowercase()
+        };
+        let content = input.content.trim().to_string();
+        let confidence = input.confidence.clamp(0.1, 1.0);
+        let source = input.source.trim().to_string();
+        let evidence = input.evidence_count.max(1);
+
+        self.db
+            .run(move |conn| {
+                // Check for an existing memory with the same (actor_id, memory_key)
+                let existing: Option<AiMemoryRow> = match actor_str.as_deref() {
+                    Some(aid) => ai_memories::table
+                        .filter(ai_memories::actor_id.eq(aid))
+                        .filter(ai_memories::memory_key.eq(&key_norm))
+                        .select(AiMemoryRow::as_select())
+                        .first(conn)
+                        .optional()?,
+                    None => ai_memories::table
+                        .filter(ai_memories::actor_id.is_null())
+                        .filter(ai_memories::memory_key.eq(&key_norm))
+                        .select(AiMemoryRow::as_select())
+                        .first(conn)
+                        .optional()?,
+                };
+
+                if let Some(prev) = existing {
+                    // Never overwrite an explicit user rule with an automatic learned habit
+                    if prev.source == "explicit" && source == "learned_habit" {
+                        return Ok(AiMemoryRecord::from(prev));
+                    }
+                    let next_evidence = if source == "learned_habit" {
+                        evidence
+                    } else {
+                        prev.evidence_count.saturating_add(1)
+                    };
+                    let next_conf = confidence.max(prev.confidence);
+                    diesel::update(ai_memories::table.filter(ai_memories::id.eq(&prev.id)))
+                        .set((
+                            ai_memories::category.eq(&category),
+                            ai_memories::content.eq(&content),
+                            ai_memories::confidence.eq(next_conf),
+                            ai_memories::source.eq(&source),
+                            ai_memories::evidence_count.eq(next_evidence),
+                            ai_memories::updated_at.eq(&now_str),
+                        ))
+                        .execute(conn)?;
+                    let updated = ai_memories::table
+                        .filter(ai_memories::id.eq(&prev.id))
+                        .select(AiMemoryRow::as_select())
+                        .first(conn)?;
+                    return Ok(AiMemoryRecord::from(updated));
+                }
+
+                let id = Uuid::new_v4().to_string();
+                let row = AiMemoryRow {
+                    id: id.clone(),
+                    actor_id: actor_str,
+                    category,
+                    memory_key: key_norm,
+                    content,
+                    confidence,
+                    source,
+                    evidence_count: evidence,
+                    last_used_at: None,
+                    created_at: now_str.clone(),
+                    updated_at: now_str,
+                };
+                diesel::insert_into(ai_memories::table)
+                    .values(&row)
+                    .execute(conn)?;
+                Ok(AiMemoryRecord::from(row))
+            })
+            .await
+    }
+
+    pub async fn delete_ai_memory(&self, id: String) -> StorageResult<bool> {
+        self.db
+            .run(move |conn| {
+                let n = diesel::delete(ai_memories::table.filter(ai_memories::id.eq(&id)))
+                    .execute(conn)?;
+                Ok(n > 0)
+            })
+            .await
+    }
+
+    pub async fn delete_ai_memory_by_key(
+        &self,
+        actor_id: Option<ActorId>,
+        key_or_id: String,
+    ) -> StorageResult<bool> {
+        let actor_str = actor_id.map(|a| a.to_string());
+        let norm = key_or_id.trim().to_ascii_lowercase();
+        self.db
+            .run(move |conn| {
+                let by_id =
+                    diesel::delete(ai_memories::table.filter(ai_memories::id.eq(&key_or_id)))
+                        .execute(conn)?;
+                if by_id > 0 {
+                    return Ok(true);
+                }
+                let by_key = match actor_str.as_deref() {
+                    Some(aid) => diesel::delete(
+                        ai_memories::table
+                            .filter(ai_memories::memory_key.eq(&norm))
+                            .filter(
+                                ai_memories::actor_id
+                                    .is_null()
+                                    .or(ai_memories::actor_id.eq(aid)),
+                            ),
+                    )
+                    .execute(conn)?,
+                    None => {
+                        diesel::delete(ai_memories::table.filter(ai_memories::memory_key.eq(&norm)))
+                            .execute(conn)?
+                    }
+                };
+                Ok(by_key > 0)
+            })
+            .await
+    }
+
+    // ── Upgradeable AI Model Profiles ────────────────────────────────────────
+
+    pub async fn list_ai_model_profiles(&self) -> StorageResult<Vec<AiModelProfileRecord>> {
+        self.db
+            .run(|conn| {
+                let rows: Vec<AiModelProfileRow> = ai_model_profiles::table
+                    .order((
+                        ai_model_profiles::is_default.desc(),
+                        ai_model_profiles::updated_at.desc(),
+                    ))
+                    .select(AiModelProfileRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiModelProfileRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn get_ai_model_profile(
+        &self,
+        id: String,
+    ) -> StorageResult<Option<AiModelProfileRecord>> {
+        self.db
+            .run(move |conn| {
+                let row = ai_model_profiles::table
+                    .filter(ai_model_profiles::id.eq(&id))
+                    .select(AiModelProfileRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiModelProfileRecord::from))
+            })
+            .await
+    }
+
+    pub async fn upsert_ai_model_profile(
+        &self,
+        input: UpsertAiModelProfile,
+    ) -> StorageResult<AiModelProfileRecord> {
+        let now = Utc::now().to_rfc3339();
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let is_def = i32::from(input.is_default);
+        let temp = input.temperature.clamp(0.0, 2.0);
+        let max_rounds = input.max_tool_rounds.clamp(1, 12);
+
+        self.db
+            .run(move |conn| {
+                if is_def != 0 {
+                    diesel::update(ai_model_profiles::table)
+                        .set(ai_model_profiles::is_default.eq(0))
+                        .execute(conn)?;
+                }
+                let existing: Option<AiModelProfileRow> = ai_model_profiles::table
+                    .filter(ai_model_profiles::id.eq(&id))
+                    .select(AiModelProfileRow::as_select())
+                    .first(conn)
+                    .optional()?;
+
+                if let Some(prev) = existing {
+                    let key_enc = input.api_key_encrypted.or(prev.api_key_encrypted);
+                    diesel::update(ai_model_profiles::table.filter(ai_model_profiles::id.eq(&id)))
+                        .set((
+                            ai_model_profiles::name.eq(&input.name),
+                            ai_model_profiles::provider.eq(&input.provider),
+                            ai_model_profiles::base_url.eq(&input.base_url),
+                            ai_model_profiles::chat_model.eq(&input.chat_model),
+                            ai_model_profiles::vision_model.eq(&input.vision_model),
+                            ai_model_profiles::api_key_encrypted.eq(&key_enc),
+                            ai_model_profiles::system_prompt.eq(&input.system_prompt),
+                            ai_model_profiles::temperature.eq(temp),
+                            ai_model_profiles::max_tool_rounds.eq(max_rounds),
+                            ai_model_profiles::is_default.eq(is_def),
+                            ai_model_profiles::updated_at.eq(&now),
+                        ))
+                        .execute(conn)?;
+                    let updated = ai_model_profiles::table
+                        .filter(ai_model_profiles::id.eq(&id))
+                        .select(AiModelProfileRow::as_select())
+                        .first(conn)?;
+                    return Ok(AiModelProfileRecord::from(updated));
+                }
+
+                let row = AiModelProfileRow {
+                    id: id.clone(),
+                    name: input.name,
+                    provider: input.provider,
+                    base_url: input.base_url,
+                    chat_model: input.chat_model,
+                    vision_model: input.vision_model,
+                    api_key_encrypted: input.api_key_encrypted,
+                    system_prompt: input.system_prompt,
+                    temperature: temp,
+                    max_tool_rounds: max_rounds,
+                    is_default: is_def,
+                    created_at: now.clone(),
+                    updated_at: now,
+                };
+                diesel::insert_into(ai_model_profiles::table)
+                    .values(&row)
+                    .execute(conn)?;
+                Ok(AiModelProfileRecord::from(row))
+            })
+            .await
+    }
+
+    pub async fn set_default_ai_model_profile(
+        &self,
+        id: String,
+    ) -> StorageResult<Option<AiModelProfileRecord>> {
+        self.db
+            .run(move |conn| {
+                let exists: Option<AiModelProfileRow> = ai_model_profiles::table
+                    .filter(ai_model_profiles::id.eq(&id))
+                    .select(AiModelProfileRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                diesel::update(ai_model_profiles::table)
+                    .set(ai_model_profiles::is_default.eq(0))
+                    .execute(conn)?;
+                diesel::update(ai_model_profiles::table.filter(ai_model_profiles::id.eq(&id)))
+                    .set(ai_model_profiles::is_default.eq(1))
+                    .execute(conn)?;
+                let updated = ai_model_profiles::table
+                    .filter(ai_model_profiles::id.eq(&id))
+                    .select(AiModelProfileRow::as_select())
+                    .first(conn)?;
+                Ok(Some(AiModelProfileRecord::from(updated)))
+            })
+            .await
+    }
+
+    pub async fn delete_ai_model_profile(&self, id: String) -> StorageResult<bool> {
+        self.db
+            .run(move |conn| {
+                let n =
+                    diesel::delete(ai_model_profiles::table.filter(ai_model_profiles::id.eq(&id)))
+                        .execute(conn)?;
+                Ok(n > 0)
             })
             .await
     }

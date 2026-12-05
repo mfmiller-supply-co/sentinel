@@ -19,6 +19,13 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
         defaultKey: "Mod+K",
     },
     {
+        id: "assistant.open",
+        label: "Open Sentinel AI Assistant",
+        description: "Jump straight to the agentic household chat from anywhere",
+        scope: "global",
+        defaultKey: "Mod+J",
+    },
+    {
         id: "shortcuts.help",
         label: "Show Keyboard Shortcuts",
         description: "Open keyboard shortcut reference and remapping panel",

@@ -20,6 +20,7 @@ import {
     QrCode,
     Rss,
     Search,
+    Sparkles,
     Users,
 } from "lucide-react";
 import { api, sentinelQueries, type AuthSessionInfo, type DeviceCommandWsMessage } from "../api/client";
@@ -50,22 +51,34 @@ import { KbdChord, StatusDot } from "./ui";
 
 const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     {
-        title: "Smart Home",
-        ids: ["launcher", "security", "climate", "lights", "appliances", "automations"],
+        title: "Home",
+        ids: ["launcher", "security", "lights", "climate", "reader"],
     },
     {
         title: "House",
-        ids: ["assistant", "house", "reader", "stats", "network", "homekit"],
-    },
-    {
-        title: "Household",
-        ids: ["system", "themes"],
+        ids: ["house", "automations", "stats", "network"],
     },
 ];
 
-const PRIMARY_NAV_IDS = NAV_SECTIONS.flatMap((s) => s.ids);
+// Used by compact rail, horizontal topbar, and desktop dock skins so Assistant is always front-and-center.
+const PRIMARY_NAV_IDS = [
+    "launcher",
+    "assistant",
+    "security",
+    "lights",
+    "climate",
+    "reader",
+    "house",
+    "automations",
+    "stats",
+    "network",
+] as const;
 
 const SECONDARY_NAV_IDS = [
+    "appliances",
+    "homekit",
+    "system",
+    "themes",
     "integrations",
     "activity",
     "ai-api",
@@ -362,6 +375,9 @@ export function AppShell({
     useHotkey(resolveShortcutKey("command_palette.open", overrides), () => togglePalette(), {
         ignoreInputs: false,
     });
+    useHotkey(resolveShortcutKey("assistant.open", overrides), () => void navigate({ to: "/assistant" }), {
+        ignoreInputs: false,
+    });
     useHotkey(resolveShortcutKey("shortcuts.help", overrides), () => toggleShortcuts(), {
         ignoreInputs: true,
     });
@@ -418,6 +434,7 @@ export function AppShell({
     const isItemActive = (item: NavItem) =>
         item.path === "/" ? pathname === "/" : pathname === item.path || pathname.startsWith(`${item.path}/`);
 
+    const isAssistantRoute = pathname === "/assistant" || pathname.startsWith("/assistant/");
     const effectiveRail = kioskMode || sidebarRail;
     const shellLayout = activeSkin.layout.shell;
     const headerStyle = activeSkin.layout.header;
@@ -510,22 +527,61 @@ export function AppShell({
                                 </button>
                             </>
                         ) : (
-                            <button
-                                type="button"
-                                onClick={() => setPaletteOpen(true)}
-                                className="flex h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3.5 text-[13px] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-[0.99]"
-                            >
-                                <span className="inline-flex items-center gap-2 truncate">
-                                    <Search className="h-3.5 w-3.5 shrink-0" />
-                                    <span className="truncate">Search…</span>
-                                </span>
-                                <KbdChord
-                                    keys={formatShortcutParts(
-                                        resolveShortcutKey("command_palette.open", overrides),
-                                    )}
-                                    size="sm"
-                                />
-                            </button>
+                            <div className="space-y-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setPaletteOpen(true)}
+                                    className="flex h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3.5 text-[13px] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-[0.99]"
+                                >
+                                    <span className="inline-flex items-center gap-2 truncate">
+                                        <Search className="h-3.5 w-3.5 shrink-0" />
+                                        <span className="truncate">Search…</span>
+                                    </span>
+                                    <KbdChord
+                                        keys={formatShortcutParts(
+                                            resolveShortcutKey("command_palette.open", overrides),
+                                        )}
+                                        size="sm"
+                                    />
+                                </button>
+                                {canAccessPath("/assistant") && (
+                                    <Link
+                                        to="/assistant"
+                                        aria-current={isAssistantRoute ? "page" : undefined}
+                                        className={`group flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 active:scale-[0.99] ${
+                                            isAssistantRoute
+                                                ? "sentinel-nav-pill-active border-[var(--accent)]/40 shadow-sm"
+                                                : "border-[var(--accent)]/25 bg-[var(--accent-soft)]/55 text-[var(--text-primary)] hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]"
+                                        }`}
+                                    >
+                                        <span className="flex min-w-0 items-center gap-2.5">
+                                            <span
+                                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                                                    isAssistantRoute
+                                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                        : "bg-[var(--accent)]/15 text-[var(--accent)] group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)]"
+                                                } transition-colors`}
+                                            >
+                                                <Sparkles className="h-3.5 w-3.5" />
+                                            </span>
+                                            <span className="min-w-0">
+                                                <span className="block truncate text-[13px] font-semibold leading-tight">
+                                                    Sentinel AI
+                                                </span>
+                                                <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                                                    Ask or control home
+                                                </span>
+                                            </span>
+                                        </span>
+                                        <KbdChord
+                                            keys={formatShortcutParts(
+                                                resolveShortcutKey("assistant.open", overrides),
+                                            )}
+                                            size="sm"
+                                        />
+                                    </Link>
+                                )}
+                            </div>
                         )}
                     </div>
 
@@ -661,7 +717,7 @@ export function AppShell({
                                                     onClick={toggleSystemNav}
                                                     className="flex min-h-[34px] w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                                 >
-                                                    <span>Tools &amp; Admin</span>
+                                                    <span>More &amp; Settings</span>
                                                     {systemNavExpanded || onSecondaryRoute ? (
                                                         <ChevronDown className="h-3.5 w-3.5" />
                                                     ) : (
@@ -672,6 +728,15 @@ export function AppShell({
                                                 {(systemNavExpanded || onSecondaryRoute) && (
                                                     <div className="mt-1 space-y-2.5">
                                                         {[
+                                                            {
+                                                                label: "Home & Settings",
+                                                                ids: [
+                                                                    "appliances",
+                                                                    "homekit",
+                                                                    "system",
+                                                                    "themes",
+                                                                ],
+                                                            },
                                                             {
                                                                 label: "System",
                                                                 ids: [
@@ -698,7 +763,16 @@ export function AppShell({
                                                                         {grp.label}
                                                                     </div>
                                                                     {grpItems.map((item) => {
-                                                                        const Icon = item.icon;
+                                                                        const Icon =
+                                                                            item.id === "system"
+                                                                                ? Users
+                                                                                : item.icon;
+                                                                        const label =
+                                                                            item.id === "system"
+                                                                                ? "People & Settings"
+                                                                                : item.id === "themes"
+                                                                                  ? "Appearance"
+                                                                                  : item.label;
                                                                         const active = isItemActive(item);
                                                                         return (
                                                                             <Link
@@ -712,7 +786,7 @@ export function AppShell({
                                                                             >
                                                                                 <Icon className="h-3.5 w-3.5 shrink-0" />
                                                                                 <span className="truncate">
-                                                                                    {item.label}
+                                                                                    {label}
                                                                                 </span>
                                                                             </Link>
                                                                         );
@@ -1322,13 +1396,26 @@ export function AppShell({
 
                 <main
                     data-skin-slot="main"
-                    className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 pt-3 pb-28 sm:px-6 md:pt-4 ${
+                    className={`min-h-0 min-w-0 flex-1 overflow-x-hidden ${
+                        isAssistantRoute
+                            ? `flex flex-col overflow-hidden px-3 pt-2 pb-[5.5rem] sm:px-5 md:pt-3 ${
+                                  showDesktopDock ? "md:pb-24" : "md:pb-4"
+                              }`
+                            : `overflow-y-auto overscroll-y-contain px-4 pt-3 pb-28 sm:px-6 md:pt-4 ${
+                                  showDesktopDock ? "md:pb-24" : "md:pb-8"
+                              }`
+                    } ${
                         !showTopNavBar && headerStyle !== "minimal"
                             ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
                             : "lg:px-8"
-                    } ${showDesktopDock ? "md:pb-24" : "md:pb-8"}`}
+                    }`}
                 >
-                    <div data-skin-slot="main-inner" className="mx-auto w-full max-w-[1600px]">
+                    <div
+                        data-skin-slot="main-inner"
+                        className={`mx-auto w-full max-w-[1600px] ${
+                            isAssistantRoute ? "flex min-h-0 flex-1 flex-col" : ""
+                        }`}
+                    >
                         {children}
                     </div>
                 </main>
@@ -1389,6 +1476,22 @@ export function AppShell({
                                 className="my-0.5 h-px w-5 bg-[var(--border-subtle)]/80"
                                 aria-hidden="true"
                             />
+
+                            {/* Sentinel AI (⌘J) */}
+                            {canAccessPath("/assistant") && (
+                                <Link
+                                    to="/assistant"
+                                    aria-label="Sentinel AI Assistant"
+                                    title="Sentinel AI (⌘J)"
+                                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                                        isAssistantRoute
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                            : "bg-[var(--accent-soft)]/70 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                    }`}
+                                >
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                </Link>
+                            )}
 
                             {/* Search (⌘K) */}
                             <button

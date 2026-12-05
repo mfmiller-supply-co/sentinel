@@ -412,6 +412,8 @@ export interface AiConfigView {
     caption_cooldown_secs: number;
     allow_safe_auto_actions: boolean;
     custom_instructions: string;
+    temperature?: number;
+    max_tool_rounds?: number;
 }
 
 export interface UpdateAiConfigRequest {
@@ -424,7 +426,73 @@ export interface UpdateAiConfigRequest {
     caption_cooldown_secs: number;
     allow_safe_auto_actions: boolean;
     custom_instructions: string;
+    temperature?: number;
+    max_tool_rounds?: number;
 }
+
+export interface AiModelProfileView {
+    id: string;
+    name: string;
+    provider: "local" | "ollama" | "openai" | "anthropic" | "gemini";
+    base_url: string;
+    chat_model: string;
+    vision_model: string;
+    has_api_key: boolean;
+    system_prompt: string;
+    temperature: number;
+    max_tool_rounds: number;
+    is_default: boolean;
+}
+
+export interface SaveAiModelProfileRequest {
+    id?: string | null;
+    name: string;
+    provider: string;
+    base_url: string;
+    chat_model: string;
+    vision_model: string;
+    api_key?: string | null;
+    system_prompt: string;
+    temperature: number;
+    max_tool_rounds: number;
+    is_default: boolean;
+}
+
+export interface AiMemoryRecord {
+    id: string;
+    actor_id?: string | null;
+    category: string;
+    memory_key: string;
+    content: string;
+    confidence: number;
+    source: string;
+    evidence_count: number;
+    last_used_at?: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface SaveAiMemoryRequest {
+    category: string;
+    memory_key: string;
+    content: string;
+    household_wide?: boolean;
+}
+
+export type AgentStreamEvent =
+    | { type: "status"; message: string }
+    | { type: "tool_start"; tool: string; label: string }
+    | {
+          type: "tool_done";
+          tool: string;
+          status: string;
+          duration_ms: number;
+          trace: AiToolTrace;
+      }
+    | { type: "memory_learned"; memory: AiMemoryRecord }
+    | { type: "delta"; text: string }
+    | { type: "done"; response: AgentChatTurnResponse }
+    | { type: "error"; message: string };
 
 export interface AiProviderTestResult {
     ok: boolean;
@@ -1977,14 +2045,94 @@ export const api = {
         }),
     listAiChatMessages: (sessionId: string) =>
         apiFetch<AiChatMessage[]>(`/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`),
-    sendAiChatMessage: (sessionId: string, message: string) =>
+    sendAiChatMessage: (sessionId: string, message: string, profileId?: string | null) =>
         apiFetch<AgentChatTurnResponse>(
             `/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
             {
                 method: "POST",
-                body: JSON.stringify({ message }),
+                body: JSON.stringify({
+                    message,
+                    ...(profileId ? { profile_id: profileId } : {}),
+                }),
             },
         ),
+    streamAiChatMessage: async (
+        sessionId: string,
+        message: string,
+        profileId: string | null | undefined,
+        onEvent: (event: AgentStreamEvent) => void,
+        signal?: AbortSignal,
+    ): Promise<void> => {
+        const headers = new Headers({
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+        });
+        if (csrfToken) {
+            headers.set("X-CSRF-Token", csrfToken);
+        }
+        const resp = await fetch(`/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/stream`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers,
+            signal,
+            body: JSON.stringify({
+                message,
+                ...(profileId ? { profile_id: profileId } : {}),
+            }),
+        });
+        if (!resp.ok || !resp.body) {
+            throw new Error(`Stream failed (HTTP ${resp.status})`);
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split("\n\n");
+            buffer = blocks.pop() ?? "";
+            for (const block of blocks) {
+                const lines = block.split("\n");
+                for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed.startsWith("data:")) continue;
+                    const jsonStr = trimmed.slice(5).trim();
+                    if (!jsonStr) continue;
+                    try {
+                        const parsed = JSON.parse(jsonStr) as AgentStreamEvent;
+                        onEvent(parsed);
+                    } catch {
+                        // ignore malformed SSE chunk
+                    }
+                }
+            }
+        }
+    },
+    listAiProfiles: () => apiFetch<AiModelProfileView[]>("/api/v1/ai/profiles"),
+    saveAiProfile: (body: SaveAiModelProfileRequest) =>
+        apiFetch<AiModelProfileView>("/api/v1/ai/profiles", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    setDefaultAiProfile: (id: string) =>
+        apiFetch<AiModelProfileView>(`/api/v1/ai/profiles/${encodeURIComponent(id)}/default`, {
+            method: "POST",
+        }),
+    deleteAiProfile: (id: string) =>
+        apiFetch<void>(`/api/v1/ai/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    listAiMemories: () => apiFetch<AiMemoryRecord[]>("/api/v1/ai/memories"),
+    saveAiMemory: (body: SaveAiMemoryRequest) =>
+        apiFetch<AiMemoryRecord>("/api/v1/ai/memories", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    learnAiHabitsNow: () =>
+        apiFetch<{ learned_count: number; learned: AiMemoryRecord[] }>("/api/v1/ai/memories/learn", {
+            method: "POST",
+        }),
+    deleteAiMemory: (id: string) =>
+        apiFetch<void>(`/api/v1/ai/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
     executeAgentAction: (tool_name: string, args: Record<string, unknown>) =>
         apiFetch<Record<string, unknown>>("/api/v1/ai/chat/execute-action", {
             method: "POST",

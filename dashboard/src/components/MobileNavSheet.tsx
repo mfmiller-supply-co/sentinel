@@ -3,7 +3,6 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
     BarChart3,
-    Bot,
     ChevronDown,
     ChevronRight,
     Compass,
@@ -20,6 +19,7 @@ import {
     Rss,
     Search,
     ShieldCheck,
+    Sparkles,
     Thermometer,
     Users,
     Video,
@@ -38,16 +38,16 @@ import { UserAvatar } from "./UserAvatar";
 const DOCK_TABS = [
     { path: "/", label: "Home", icon: Compass, exact: true },
     { path: "/security", label: "Cameras", icon: Video, exact: false },
-    { path: "/climate", label: "Climate", icon: Thermometer, exact: false },
+    { path: "/assistant", label: "AI", icon: Sparkles, exact: false },
     { path: "/lights", label: "Lights", icon: Lightbulb, exact: false },
 ] as const;
 
 const SHEET_LINKS = [
     {
-        path: "/assistant",
-        label: "AI Assistant",
-        description: "Agentic home chat, camera vision & model upgrades",
-        icon: Bot,
+        path: "/climate",
+        label: "Climate",
+        description: "Thermostats, temperatures & room sensors",
+        icon: Thermometer,
     },
     {
         path: "/reader",
@@ -629,7 +629,7 @@ export function MobileNavSheet({
                                                 },
                                                 {
                                                     label: "Personal",
-                                                    ids: ["apps", "reader", "lab"],
+                                                    ids: ["apps", "lab"],
                                                 },
                                             ].map((grp) => {
                                                 const grpItems = secondaryItems.filter((i) =>
