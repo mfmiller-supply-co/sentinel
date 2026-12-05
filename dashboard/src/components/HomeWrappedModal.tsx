@@ -338,11 +338,12 @@ export function HomeWrappedModal({
     const [currentYear] = useState(() => new Date().getFullYear());
     const [year, setYear] = useState<number>(initialYear ?? currentYear);
     const [slide, setSlide] = useState(0);
-    const [detailsOpen, setDetailsOpen] = useState(false);
+    const [scrolledDown, setScrolledDown] = useState(false);
     const [selectedHour, setSelectedHour] = useState<number | null>(null);
-    const [swipeOffset, setSwipeOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+    const [swipeX, setSwipeX] = useState(0);
     const stageRef = useRef<HTMLDivElement | null>(null);
-    const swipeStartRef = useRef<{ x: number; y: number; scrollTop: number; active: boolean } | null>(null);
+    const deepDiveRef = useRef<HTMLDivElement | null>(null);
+    const swipeStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
 
     useEffect(() => {
         if (!open || typeof window === "undefined") return;
@@ -367,10 +368,10 @@ export function HomeWrappedModal({
     const goToSlide = useCallback((nextIdx: number) => {
         hapticTap("light");
         setSlide(nextIdx);
-        setDetailsOpen(false);
+        setScrolledDown(false);
         setSelectedHour(null);
         if (stageRef.current) {
-            stageRef.current.scrollTo({ top: 0, behavior: "smooth" });
+            stageRef.current.scrollTo({ top: 0, behavior: "instant" });
         }
     }, []);
 
@@ -382,9 +383,14 @@ export function HomeWrappedModal({
         goToSlide(slide > 0 ? slide - 1 : TOTAL_SLIDES - 1);
     }, [goToSlide, slide]);
 
-    const toggleDetails = useCallback((next?: boolean) => {
+    const scrollToDeepDive = useCallback(() => {
         hapticTap("light");
-        setDetailsOpen((prev) => (typeof next === "boolean" ? next : !prev));
+        deepDiveRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, []);
+
+    const scrollToTop = useCallback(() => {
+        hapticTap("light");
+        stageRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     }, []);
 
     // Manual keyboard navigation (zero auto-advance)
@@ -392,23 +398,22 @@ export function HomeWrappedModal({
         if (!open) return;
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
-                if (detailsOpen) setDetailsOpen(false);
-                else onClose();
+                onClose();
             } else if (e.key === "ArrowRight") {
                 nextSlide();
             } else if (e.key === "ArrowLeft") {
                 prevSlide();
             } else if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setDetailsOpen(true);
+                scrollToDeepDive();
             } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setDetailsOpen(false);
+                scrollToTop();
             }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [open, detailsOpen, onClose, nextSlide, prevSlide]);
+    }, [open, onClose, nextSlide, prevSlide, scrollToDeepDive, scrollToTop]);
 
     const handleTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
         const touch = e.touches[0];
@@ -416,59 +421,44 @@ export function HomeWrappedModal({
         swipeStartRef.current = {
             x: touch.clientX,
             y: touch.clientY,
-            scrollTop: stageRef.current?.scrollTop ?? 0,
             active: true,
         };
-        setSwipeOffset({ x: 0, y: 0 });
+        setSwipeX(0);
     }, []);
 
-    const handleTouchMove = useCallback(
-        (e: React.TouchEvent<HTMLDivElement>) => {
-            const start = swipeStartRef.current;
-            const touch = e.touches[0];
-            if (!start || !start.active || !touch) return;
-            const dx = touch.clientX - start.x;
-            const dy = touch.clientY - start.y;
+    const handleTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+        const start = swipeStartRef.current;
+        const touch = e.touches[0];
+        if (!start || !start.active || !touch) return;
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
 
-            if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-                setSwipeOffset({ x: Math.max(-130, Math.min(130, dx)), y: 0 });
-            } else if (!detailsOpen && start.scrollTop <= 4 && dy > 14 && dy > Math.abs(dx) * 1.15) {
-                setSwipeOffset({ x: 0, y: Math.min(72, dy * 0.55) });
-            }
-        },
-        [detailsOpen],
-    );
+        // Only track horizontal swipes so native vertical touch scrolling stays 100% unobstructed
+        if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            setSwipeX(Math.max(-130, Math.min(130, dx)));
+        } else if (Math.abs(dy) > 12) {
+            start.active = false;
+            setSwipeX(0);
+        }
+    }, []);
 
     const handleTouchEnd = useCallback(
         (e: React.TouchEvent<HTMLDivElement>) => {
             const start = swipeStartRef.current;
             swipeStartRef.current = null;
             const touch = e.changedTouches[0];
-            setSwipeOffset({ x: 0, y: 0 });
-            if (!start || !touch) return;
+            setSwipeX(0);
+            if (!start || !start.active || !touch) return;
 
             const dx = touch.clientX - start.x;
             const dy = touch.clientY - start.y;
 
-            // Horizontal swipe: previous / next slide
-            if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+            if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.35) {
                 if (dx < 0) nextSlide();
                 else prevSlide();
-                return;
-            }
-
-            // Swipe DOWN when closed (or at top of slide) -> reveal deeper stats!
-            if (!detailsOpen && start.scrollTop <= 8 && dy >= 42 && dy > Math.abs(dx) * 1.1) {
-                toggleDetails(true);
-                return;
-            }
-
-            // Swipe UP when already open and at top -> collapse extra stats
-            if (detailsOpen && start.scrollTop <= 8 && dy <= -48 && Math.abs(dy) > Math.abs(dx) * 1.1) {
-                toggleDetails(false);
             }
         },
-        [detailsOpen, nextSlide, prevSlide, toggleDetails],
+        [nextSlide, prevSlide],
     );
 
     if (!open) return null;
@@ -1040,515 +1030,523 @@ export function HomeWrappedModal({
                 </div>
             </div>
 
-            {/* Center Story Stage: Swipe Left/Right for Pages, Swipe Down for Extra Stats */}
+            {/* Center Story Stage: Native Vertical Scroll for Extra Stats, Horizontal Swipe for Pages */}
             <div
                 ref={stageRef}
+                onScroll={(e) => {
+                    const top = e.currentTarget.scrollTop;
+                    setScrolledDown(top > 60);
+                }}
                 onTouchStart={handleTouchStart}
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
                 onTouchCancel={() => {
                     swipeStartRef.current = null;
-                    setSwipeOffset({ x: 0, y: 0 });
+                    setSwipeX(0);
                 }}
-                className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-3.5 py-4 sm:px-5 sm:py-6"
+                className="relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-y-contain scroll-smooth px-3.5 py-3 sm:px-5 sm:py-5"
+                style={{ WebkitOverflowScrolling: "touch" }}
             >
                 {isLoading || !report ? (
-                    <div className="my-auto flex items-center gap-3 rounded-2xl border border-white/15 bg-black/45 px-6 py-4 text-sm font-medium backdrop-blur-xl">
-                        <Sparkles className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                        <span>Assembling your {year} Home Wrapped…</span>
+                    <div className="flex min-h-full items-center justify-center">
+                        <div className="flex items-center gap-3 rounded-2xl border border-white/15 bg-black/45 px-6 py-4 text-sm font-medium backdrop-blur-xl">
+                            <Sparkles className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                            <span>Assembling your {year} Home Wrapped…</span>
+                        </div>
                     </div>
                 ) : (
                     <div
-                        className="my-auto w-full max-w-2xl space-y-3"
+                        key={slide}
+                        className="mx-auto w-full max-w-2xl pb-6"
                         style={{
-                            transform:
-                                swipeOffset.x !== 0 || swipeOffset.y !== 0
-                                    ? `translate3d(${swipeOffset.x * 0.42}px, ${swipeOffset.y * 0.45}px, 0)`
-                                    : undefined,
+                            transform: swipeX !== 0 ? `translate3d(${swipeX * 0.42}px, 0, 0)` : undefined,
                             transition:
-                                swipeOffset.x === 0 && swipeOffset.y === 0
-                                    ? "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)"
-                                    : "none",
+                                swipeX === 0 ? "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
                         }}
                     >
-                        {/* ── Main Editorial Slide Card ── */}
-                        <div
-                            key={slide}
-                            className="sentinel-modal-in relative overflow-hidden rounded-[28px] border border-white/15 bg-black/45 p-6 shadow-2xl backdrop-blur-2xl sm:p-9"
-                            style={{
-                                boxShadow: `0 24px 64px -18px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.12)`,
-                            }}
-                        >
-                            {/* Subtle top luminous accent bar */}
+                        {/* ── First Fold: Main Editorial Hero Card (Centered in Viewport) ── */}
+                        <div className="flex min-h-[calc(100dvh-11.5rem)] flex-col justify-center gap-4 py-2">
                             <div
-                                className="pointer-events-none absolute inset-x-0 top-0 h-[3px]"
+                                className="sentinel-modal-in relative overflow-hidden rounded-[28px] border border-white/15 bg-black/45 p-6 shadow-2xl backdrop-blur-2xl sm:p-9"
                                 style={{
-                                    background: `linear-gradient(90deg, transparent 5%, ${slideMeta.accent} 50%, transparent 95%)`,
+                                    boxShadow: `0 24px 64px -18px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.12)`,
                                 }}
-                            />
+                            >
+                                {/* Subtle top luminous accent bar */}
+                                <div
+                                    className="pointer-events-none absolute inset-x-0 top-0 h-[3px]"
+                                    style={{
+                                        background: `linear-gradient(90deg, transparent 5%, ${slideMeta.accent} 50%, transparent 95%)`,
+                                    }}
+                                />
 
-                            {/* Slide 0: Cover */}
-                            {slide === 0 && (
-                                <div className="space-y-6 text-center">
-                                    <div
-                                        className="mx-auto inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-bold tracking-[0.14em] uppercase"
-                                        style={{
-                                            borderColor: `${slideMeta.accent}66`,
-                                            backgroundColor: `${slideMeta.accent}1f`,
-                                            color: slideMeta.accent,
-                                        }}
-                                    >
-                                        <Sparkles className="h-3.5 w-3.5" />
-                                        {report.wrapped.is_december
-                                            ? `December ${year} Edition`
-                                            : `${year} Edition`}
-                                    </div>
-
-                                    <div className="space-y-2.5">
+                                {/* Slide 0: Cover */}
+                                {slide === 0 && (
+                                    <div className="space-y-6 text-center">
                                         <div
-                                            className="font-mono text-6xl font-black tracking-tighter sm:text-8xl"
+                                            className="mx-auto inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-bold tracking-[0.14em] uppercase"
                                             style={{
-                                                background: `linear-gradient(135deg, #ffffff 15%, ${slideMeta.accent} 85%)`,
-                                                WebkitBackgroundClip: "text",
-                                                WebkitTextFillColor: "transparent",
+                                                borderColor: `${slideMeta.accent}66`,
+                                                backgroundColor: `${slideMeta.accent}1f`,
+                                                color: slideMeta.accent,
                                             }}
                                         >
-                                            {year}
+                                            <Sparkles className="h-3.5 w-3.5" />
+                                            {report.wrapped.is_december
+                                                ? `December ${year} Edition`
+                                                : `${year} Edition`}
                                         </div>
-                                        <h1 className="break-words text-2xl font-extrabold tracking-tight text-white sm:text-4xl">
-                                            {householdName}
-                                        </h1>
-                                        <p className="mx-auto max-w-md text-xs leading-relaxed text-white/65 sm:text-sm">
-                                            Every light dimmed, every camera alert, every degree of comfort —
-                                            captured 100% locally on your own hardware.
-                                        </p>
-                                    </div>
 
-                                    <div className="grid grid-cols-3 gap-2.5 pt-1">
-                                        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
+                                        <div className="space-y-2.5">
                                             <div
-                                                className="truncate font-mono text-xl font-black tabular-nums sm:text-3xl"
-                                                style={{ color: slideMeta.accent }}
+                                                className="font-mono text-6xl font-black tracking-tighter sm:text-8xl"
+                                                style={{
+                                                    background: `linear-gradient(135deg, #ffffff 15%, ${slideMeta.accent} 85%)`,
+                                                    WebkitBackgroundClip: "text",
+                                                    WebkitTextFillColor: "transparent",
+                                                }}
                                             >
-                                                {fmtCompact(report.total_events)}
+                                                {year}
                                             </div>
-                                            <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
-                                                Signals
-                                            </div>
+                                            <h1 className="break-words text-2xl font-extrabold tracking-tight text-white sm:text-4xl">
+                                                {householdName}
+                                            </h1>
+                                            <p className="mx-auto max-w-md text-xs leading-relaxed text-white/65 sm:text-sm">
+                                                Every light dimmed, every camera alert, every degree of
+                                                comfort — captured 100% locally on your own hardware.
+                                            </p>
                                         </div>
-                                        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-                                            <div className="truncate font-mono text-xl font-black tabular-nums text-emerald-400 sm:text-3xl">
-                                                {fmtCompact(report.wrapped.days_tracked)}
+
+                                        <div className="grid grid-cols-3 gap-2.5 pt-1">
+                                            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
+                                                <div
+                                                    className="truncate font-mono text-xl font-black tabular-nums sm:text-3xl"
+                                                    style={{ color: slideMeta.accent }}
+                                                >
+                                                    {fmtCompact(report.total_events)}
+                                                </div>
+                                                <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
+                                                    Signals
+                                                </div>
                                             </div>
-                                            <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
-                                                Active Days
+                                            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
+                                                <div className="truncate font-mono text-xl font-black tabular-nums text-emerald-400 sm:text-3xl">
+                                                    {fmtCompact(report.wrapped.days_tracked)}
+                                                </div>
+                                                <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
+                                                    Active Days
+                                                </div>
                                             </div>
-                                        </div>
-                                        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-                                            <div className="truncate font-mono text-xl font-black tabular-nums text-amber-300 sm:text-3xl">
-                                                {fmtCompact(report.tracked_resources)}
-                                            </div>
-                                            <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
-                                                Devices
+                                            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
+                                                <div className="truncate font-mono text-xl font-black tabular-nums text-amber-300 sm:text-3xl">
+                                                    {fmtCompact(report.tracked_resources)}
+                                                </div>
+                                                <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
+                                                    Devices
+                                                </div>
                                             </div>
                                         </div>
                                     </div>
-                                </div>
-                            )}
+                                )}
 
-                            {/* Slide 1: Daily Rhythm */}
-                            {slide === 1 && (
-                                <div className="space-y-5">
-                                    <div className="flex flex-wrap items-end justify-between gap-3">
+                                {/* Slide 1: Daily Rhythm */}
+                                {slide === 1 && (
+                                    <div className="space-y-5">
+                                        <div className="flex flex-wrap items-end justify-between gap-3">
+                                            <div>
+                                                <div
+                                                    className="flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase"
+                                                    style={{ color: slideMeta.accent }}
+                                                >
+                                                    <Activity className="h-3.5 w-3.5" />
+                                                    Signature Peak Hour
+                                                </div>
+                                                <div className="mt-1 font-mono text-4xl font-black tracking-tight text-white sm:text-6xl">
+                                                    {report.wrapped.signature_hour_label}
+                                                </div>
+                                            </div>
+                                            <div className="rounded-2xl border border-white/12 bg-white/[0.05] px-4 py-2.5 text-right">
+                                                <div className="flex items-center justify-end gap-1.5 text-[11px] font-semibold text-violet-300">
+                                                    <MoonStar className="h-3.5 w-3.5" />
+                                                    Night Owl
+                                                </div>
+                                                <div className="font-mono text-2xl font-black text-white">
+                                                    {Math.round(report.wrapped.night_owl_pct)}%
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Interactive 24-Hour Bar Wave */}
+                                        <div className="space-y-2 rounded-2xl border border-white/10 bg-black/30 p-3.5">
+                                            {inspectedHour && (
+                                                <div className="flex items-center justify-between text-xs">
+                                                    <span className="font-semibold text-white">
+                                                        {inspectedHour.label}
+                                                        {inspectedHour.hour === report.wrapped.signature_hour
+                                                            ? " · Peak"
+                                                            : ""}
+                                                    </span>
+                                                    <span className="font-mono text-[11.5px] text-white/70">
+                                                        {fmtNum(inspectedHour.activity)} events ·{" "}
+                                                        {fmtNum(inspectedHour.commands)} cmds
+                                                    </span>
+                                                </div>
+                                            )}
+                                            <div className="flex h-36 items-end gap-1 pt-2 sm:h-40">
+                                                {report.hourly_rhythm.map((h) => {
+                                                    const pct = Math.max(
+                                                        10,
+                                                        Math.round((h.activity / maxHourActivity) * 100),
+                                                    );
+                                                    const isPeak = h.hour === report.wrapped.signature_hour;
+                                                    const isSel = selectedHour === h.hour;
+                                                    return (
+                                                        <button
+                                                            key={h.hour}
+                                                            type="button"
+                                                            onClick={() => setSelectedHour(h.hour)}
+                                                            onMouseEnter={() => setSelectedHour(h.hour)}
+                                                            aria-label={`${h.label}: ${h.activity} events`}
+                                                            className="flex h-full flex-1 cursor-pointer flex-col justify-end focus:outline-none"
+                                                        >
+                                                            <div
+                                                                style={{
+                                                                    height: `${pct}%`,
+                                                                    background: isPeak
+                                                                        ? "linear-gradient(180deg, #c4b5fd 0%, #8b5cf6 100%)"
+                                                                        : isSel
+                                                                          ? "linear-gradient(180deg, #67e8f9 0%, #06b6d4 100%)"
+                                                                          : h.hour >= 22 || h.hour <= 4
+                                                                            ? "rgba(139,92,246,0.48)"
+                                                                            : "rgba(6,182,212,0.52)",
+                                                                    boxShadow:
+                                                                        isPeak || isSel
+                                                                            ? "0 0 14px rgba(139,92,246,0.65)"
+                                                                            : undefined,
+                                                                }}
+                                                                className="w-full rounded-t-md transition-all duration-200"
+                                                            />
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex justify-between font-mono text-[10px] text-white/45">
+                                                <span>12 AM</span>
+                                                <span>6 AM</span>
+                                                <span>12 PM</span>
+                                                <span>6 PM</span>
+                                                <span>11 PM</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Slide 2: Perimeter & Cameras */}
+                                {slide === 2 && (
+                                    <div className="space-y-5">
                                         <div>
                                             <div
                                                 className="flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase"
                                                 style={{ color: slideMeta.accent }}
                                             >
-                                                <Activity className="h-3.5 w-3.5" />
-                                                Signature Peak Hour
+                                                <Shield className="h-3.5 w-3.5" />
+                                                Perimeter &amp; Cameras
                                             </div>
-                                            <div className="mt-1 font-mono text-4xl font-black tracking-tight text-white sm:text-6xl">
-                                                {report.wrapped.signature_hour_label}
+                                            <div className="mt-1 font-mono text-4xl font-black tracking-tight tabular-nums text-white sm:text-6xl">
+                                                {fmtNum(totalCameraMoments)}
                                             </div>
+                                            <p className="mt-1 text-xs text-white/65 sm:text-sm">
+                                                camera moments captured privately with zero cloud
+                                                subscriptions.
+                                            </p>
                                         </div>
-                                        <div className="rounded-2xl border border-white/12 bg-white/[0.05] px-4 py-2.5 text-right">
-                                            <div className="flex items-center justify-end gap-1.5 text-[11px] font-semibold text-violet-300">
-                                                <MoonStar className="h-3.5 w-3.5" />
-                                                Night Owl
-                                            </div>
-                                            <div className="font-mono text-2xl font-black text-white">
-                                                {Math.round(report.wrapped.night_owl_pct)}%
-                                            </div>
-                                        </div>
-                                    </div>
 
-                                    {/* Interactive 24-Hour Bar Wave */}
-                                    <div className="space-y-2 rounded-2xl border border-white/10 bg-black/30 p-3.5">
-                                        {inspectedHour && (
-                                            <div className="flex items-center justify-between text-xs">
-                                                <span className="font-semibold text-white">
-                                                    {inspectedHour.label}
-                                                    {inspectedHour.hour === report.wrapped.signature_hour
-                                                        ? " · Peak"
-                                                        : ""}
-                                                </span>
-                                                <span className="font-mono text-[11.5px] text-white/70">
-                                                    {fmtNum(inspectedHour.activity)} events ·{" "}
-                                                    {fmtNum(inspectedHour.commands)} cmds
-                                                </span>
+                                        {report.security.top_cameras[0] && (
+                                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/12 px-4 py-3.5">
+                                                <div className="flex min-w-0 items-center gap-3">
+                                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-400/20 text-emerald-300">
+                                                        <Camera className="h-5 w-5" />
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                                                            MVP Camera
+                                                        </div>
+                                                        <div className="truncate text-base font-bold text-white">
+                                                            {report.security.top_cameras[0].name}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div className="shrink-0 font-mono text-xl font-black tabular-nums text-emerald-300">
+                                                    {fmtCompact(report.security.top_cameras[0].count)}
+                                                </div>
                                             </div>
                                         )}
-                                        <div className="flex h-36 items-end gap-1 pt-2 sm:h-40">
-                                            {report.hourly_rhythm.map((h) => {
-                                                const pct = Math.max(
-                                                    10,
-                                                    Math.round((h.activity / maxHourActivity) * 100),
-                                                );
-                                                const isPeak = h.hour === report.wrapped.signature_hour;
-                                                const isSel = selectedHour === h.hour;
-                                                return (
-                                                    <button
-                                                        key={h.hour}
-                                                        type="button"
-                                                        onClick={() => setSelectedHour(h.hour)}
-                                                        onMouseEnter={() => setSelectedHour(h.hour)}
-                                                        aria-label={`${h.label}: ${h.activity} events`}
-                                                        className="flex h-full flex-1 cursor-pointer flex-col justify-end focus:outline-none"
-                                                    >
-                                                        <div
-                                                            style={{
-                                                                height: `${pct}%`,
-                                                                background: isPeak
-                                                                    ? "linear-gradient(180deg, #c4b5fd 0%, #8b5cf6 100%)"
-                                                                    : isSel
-                                                                      ? "linear-gradient(180deg, #67e8f9 0%, #06b6d4 100%)"
-                                                                      : h.hour >= 22 || h.hour <= 4
-                                                                        ? "rgba(139,92,246,0.48)"
-                                                                        : "rgba(6,182,212,0.52)",
-                                                                boxShadow:
-                                                                    isPeak || isSel
-                                                                        ? "0 0 14px rgba(139,92,246,0.65)"
-                                                                        : undefined,
-                                                            }}
-                                                            className="w-full rounded-t-md transition-all duration-200"
-                                                        />
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
-                                        <div className="flex justify-between font-mono text-[10px] text-white/45">
-                                            <span>12 AM</span>
-                                            <span>6 AM</span>
-                                            <span>12 PM</span>
-                                            <span>6 PM</span>
-                                            <span>11 PM</span>
+
+                                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                                            {[
+                                                { label: "Motion", val: report.security.total_motion },
+                                                { label: "People", val: report.security.person },
+                                                { label: "Vehicles", val: report.security.vehicle },
+                                                { label: "Packages", val: report.security.package },
+                                            ].map((item) => (
+                                                <div
+                                                    key={item.label}
+                                                    className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center"
+                                                >
+                                                    <div className="font-mono text-xl font-black tabular-nums text-white">
+                                                        {fmtCompact(item.val)}
+                                                    </div>
+                                                    <div className="mt-0.5 text-[11px] text-white/55">
+                                                        {item.label}
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
                                     </div>
-                                </div>
-                            )}
+                                )}
 
-                            {/* Slide 2: Perimeter & Cameras */}
-                            {slide === 2 && (
-                                <div className="space-y-5">
-                                    <div>
+                                {/* Slide 3: Climate & Lighting Atmosphere */}
+                                {slide === 3 && (
+                                    <div className="space-y-5">
                                         <div
                                             className="flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase"
                                             style={{ color: slideMeta.accent }}
                                         >
-                                            <Shield className="h-3.5 w-3.5" />
-                                            Perimeter &amp; Cameras
+                                            <Thermometer className="h-3.5 w-3.5" />
+                                            Comfort &amp; Lighting Mood
                                         </div>
-                                        <div className="mt-1 font-mono text-4xl font-black tracking-tight tabular-nums text-white sm:text-6xl">
-                                            {fmtNum(totalCameraMoments)}
-                                        </div>
-                                        <p className="mt-1 text-xs text-white/65 sm:text-sm">
-                                            camera moments captured privately with zero cloud subscriptions.
-                                        </p>
-                                    </div>
 
-                                    {report.security.top_cameras[0] && (
-                                        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/12 px-4 py-3.5">
-                                            <div className="flex min-w-0 items-center gap-3">
-                                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-400/20 text-emerald-300">
-                                                    <Camera className="h-5 w-5" />
+                                        <div className="grid gap-3.5 sm:grid-cols-2">
+                                            <div className="space-y-2 rounded-2xl border border-orange-400/25 bg-gradient-to-br from-orange-500/15 to-transparent p-5">
+                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-300">
+                                                    <Flame className="h-3.5 w-3.5" />
+                                                    Average Indoor Temp
                                                 </div>
-                                                <div className="min-w-0">
-                                                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                                                        MVP Camera
-                                                    </div>
-                                                    <div className="truncate text-base font-bold text-white">
-                                                        {report.security.top_cameras[0].name}
-                                                    </div>
+                                                <div className="font-mono text-4xl font-black tabular-nums text-white sm:text-5xl">
+                                                    {report.climate.avg_temp_f !== null &&
+                                                    report.climate.avg_temp_f !== undefined
+                                                        ? `${report.climate.avg_temp_f.toFixed(1)}°`
+                                                        : "—"}
                                                 </div>
-                                            </div>
-                                            <div className="shrink-0 font-mono text-xl font-black tabular-nums text-emerald-300">
-                                                {fmtCompact(report.security.top_cameras[0].count)}
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                                        {[
-                                            { label: "Motion", val: report.security.total_motion },
-                                            { label: "People", val: report.security.person },
-                                            { label: "Vehicles", val: report.security.vehicle },
-                                            { label: "Packages", val: report.security.package },
-                                        ].map((item) => (
-                                            <div
-                                                key={item.label}
-                                                className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center"
-                                            >
-                                                <div className="font-mono text-xl font-black tabular-nums text-white">
-                                                    {fmtCompact(item.val)}
-                                                </div>
-                                                <div className="mt-0.5 text-[11px] text-white/55">
-                                                    {item.label}
+                                                <div className="text-xs leading-relaxed text-white/65">
+                                                    {report.climate.min_temp_f !== null &&
+                                                    report.climate.min_temp_f !== undefined &&
+                                                    report.climate.max_temp_f !== null &&
+                                                    report.climate.max_temp_f !== undefined
+                                                        ? `${report.climate.min_temp_f.toFixed(1)}°F – ${report.climate.max_temp_f.toFixed(1)}°F range`
+                                                        : "Steady indoor comfort"}
+                                                    {report.climate.avg_humidity_pct !== null &&
+                                                    report.climate.avg_humidity_pct !== undefined
+                                                        ? ` · ${Math.round(report.climate.avg_humidity_pct)}% RH`
+                                                        : ""}
                                                 </div>
                                             </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
 
-                            {/* Slide 3: Climate & Lighting Atmosphere */}
-                            {slide === 3 && (
-                                <div className="space-y-5">
-                                    <div
-                                        className="flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase"
-                                        style={{ color: slideMeta.accent }}
-                                    >
-                                        <Thermometer className="h-3.5 w-3.5" />
-                                        Comfort &amp; Lighting Mood
-                                    </div>
-
-                                    <div className="grid gap-3.5 sm:grid-cols-2">
-                                        <div className="space-y-2 rounded-2xl border border-orange-400/25 bg-gradient-to-br from-orange-500/15 to-transparent p-5">
-                                            <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-300">
-                                                <Flame className="h-3.5 w-3.5" />
-                                                Average Indoor Temp
-                                            </div>
-                                            <div className="font-mono text-4xl font-black tabular-nums text-white sm:text-5xl">
-                                                {report.climate.avg_temp_f !== null &&
-                                                report.climate.avg_temp_f !== undefined
-                                                    ? `${report.climate.avg_temp_f.toFixed(1)}°`
-                                                    : "—"}
-                                            </div>
-                                            <div className="text-xs leading-relaxed text-white/65">
-                                                {report.climate.min_temp_f !== null &&
-                                                report.climate.min_temp_f !== undefined &&
-                                                report.climate.max_temp_f !== null &&
-                                                report.climate.max_temp_f !== undefined
-                                                    ? `${report.climate.min_temp_f.toFixed(1)}°F – ${report.climate.max_temp_f.toFixed(1)}°F range`
-                                                    : "Steady indoor comfort"}
-                                                {report.climate.avg_humidity_pct !== null &&
-                                                report.climate.avg_humidity_pct !== undefined
-                                                    ? ` · ${Math.round(report.climate.avg_humidity_pct)}% RH`
-                                                    : ""}
-                                            </div>
-                                        </div>
-
-                                        <div className="space-y-2 rounded-2xl border border-amber-300/25 bg-gradient-to-br from-amber-400/15 to-transparent p-5">
-                                            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
-                                                <Lightbulb className="h-3.5 w-3.5" />
-                                                Lighting Shifts
-                                            </div>
-                                            <div className="font-mono text-4xl font-black tabular-nums text-white sm:text-5xl">
-                                                {fmtCompact(totalLightingActivity)}
-                                            </div>
-                                            <div className="text-xs leading-relaxed text-white/65">
-                                                {report.lighting.switch_toggles} toggles ·{" "}
-                                                {report.lighting.brightness_changes} dimmers
-                                                {report.lighting.top_lights[0]
-                                                    ? ` · Top: ${report.lighting.top_lights[0].name}`
-                                                    : ""}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Slide 4: Engine Room */}
-                            {slide === 4 && (
-                                <div className="space-y-5">
-                                    <div
-                                        className="flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase"
-                                        style={{ color: slideMeta.accent }}
-                                    >
-                                        <Zap className="h-3.5 w-3.5" />
-                                        The Engine Room
-                                    </div>
-
-                                    <div className="grid grid-cols-3 gap-2.5">
-                                        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
-                                            <div className="text-[10.5px] font-semibold text-white/55">
-                                                Avg Rack PoE
-                                            </div>
-                                            <div className="mt-1 font-mono text-2xl font-black tabular-nums text-sky-400 sm:text-3xl">
-                                                {report.network.avg_poe_watts !== null &&
-                                                report.network.avg_poe_watts !== undefined
-                                                    ? `${report.network.avg_poe_watts.toFixed(1)}W`
-                                                    : "—"}
-                                            </div>
-                                            {report.network.estimated_poe_kwh !== null &&
-                                                report.network.estimated_poe_kwh !== undefined && (
-                                                    <div className="mt-0.5 text-[10.5px] text-white/45">
-                                                        ~{report.network.estimated_poe_kwh} kWh
-                                                    </div>
-                                                )}
-                                        </div>
-                                        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
-                                            <div className="flex items-center gap-1 text-[10.5px] font-semibold text-white/55">
-                                                <Wifi className="h-3 w-3 shrink-0" /> Peak LAN
-                                            </div>
-                                            <div className="mt-1 font-mono text-2xl font-black tabular-nums text-emerald-400 sm:text-3xl">
-                                                {fmtCompact(report.network.peak_clients)}
-                                            </div>
-                                            <div className="mt-0.5 text-[10.5px] text-white/45">devices</div>
-                                        </div>
-                                        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
-                                            <div className="text-[10.5px] font-semibold text-white/55">
-                                                Automations
-                                            </div>
-                                            <div className="mt-1 font-mono text-2xl font-black tabular-nums text-amber-300 sm:text-3xl">
-                                                {fmtCompact(report.automation_runs)}
-                                            </div>
-                                            <div className="mt-0.5 text-[10.5px] text-white/45">
-                                                rule runs
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {report.top_actors[0] && (
-                                        <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-400/30 bg-blue-500/12 px-4 py-3.5">
-                                            <div className="min-w-0">
-                                                <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
-                                                    Household Commander
+                                            <div className="space-y-2 rounded-2xl border border-amber-300/25 bg-gradient-to-br from-amber-400/15 to-transparent p-5">
+                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                                                    <Lightbulb className="h-3.5 w-3.5" />
+                                                    Lighting Shifts
                                                 </div>
-                                                <div className="mt-0.5 truncate text-lg font-extrabold text-white">
-                                                    {report.top_actors[0].name}
+                                                <div className="font-mono text-4xl font-black tabular-nums text-white sm:text-5xl">
+                                                    {fmtCompact(totalLightingActivity)}
                                                 </div>
-                                            </div>
-                                            <div className="shrink-0 text-right font-mono">
-                                                <div className="text-lg font-black text-sky-300">
-                                                    {fmtCompact(report.top_actors[0].count)}
-                                                </div>
-                                                <div className="text-[10.5px] text-white/55">
-                                                    {Math.round(report.top_actors[0].share_pct)}% of cmds
+                                                <div className="text-xs leading-relaxed text-white/65">
+                                                    {report.lighting.switch_toggles} toggles ·{" "}
+                                                    {report.lighting.brightness_changes} dimmers
+                                                    {report.lighting.top_lights[0]
+                                                        ? ` · Top: ${report.lighting.top_lights[0].name}`
+                                                        : ""}
                                                 </div>
                                             </div>
                                         </div>
-                                    )}
-                                </div>
-                            )}
-
-                            {/* Slide 5: Persona Finale */}
-                            {slide === 5 && (
-                                <div className="space-y-5 text-center">
-                                    <div
-                                        className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl border shadow-lg"
-                                        style={{
-                                            borderColor: `${slideMeta.accent}70`,
-                                            background: `linear-gradient(135deg, ${slideMeta.accent}33 0%, rgba(168,85,247,0.28) 100%)`,
-                                            color: slideMeta.accent,
-                                            boxShadow: `0 0 36px ${slideMeta.accent}40`,
-                                        }}
-                                    >
-                                        <Award className="h-8 w-8" />
                                     </div>
-
-                                    <div className="space-y-2">
-                                        <div
-                                            className="text-[11px] font-bold tracking-[0.2em] uppercase"
-                                            style={{ color: slideMeta.accent }}
-                                        >
-                                            Your {year} Home Archetype
-                                        </div>
-                                        <h2 className="text-3xl font-black tracking-tight text-white sm:text-5xl">
-                                            {report.wrapped.persona_title}
-                                        </h2>
-                                        <p className="mx-auto max-w-lg text-xs leading-relaxed text-white/70 sm:text-sm">
-                                            {report.wrapped.persona_tagline}
-                                        </p>
-                                    </div>
-
-                                    <div className="flex flex-wrap items-center justify-center gap-2">
-                                        {report.wrapped.persona_traits.map((trait) => (
-                                            <span
-                                                key={trait}
-                                                className="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1 text-xs font-semibold text-white/90"
-                                            >
-                                                {trait}
-                                            </span>
-                                        ))}
-                                    </div>
-
-                                    <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => downloadWrappedPoster(report, householdName)}
-                                            className="sentinel-btn sentinel-btn-primary inline-flex h-11 cursor-pointer items-center gap-2 rounded-full px-6 text-xs font-bold text-[var(--accent-fg)] shadow-lg sm:text-sm"
-                                        >
-                                            <Download className="h-4 w-4" />
-                                            Save Poster PNG
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => goToSlide(0)}
-                                            className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-white/20 bg-white/10 px-5 text-xs font-semibold text-white transition hover:bg-white/15 sm:text-sm"
-                                        >
-                                            <RotateCcw className="h-3.5 w-3.5" />
-                                            Replay
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
-                        {/* ── Swipe-Down / Tap Pill to Reveal Additional Stats on Every Slide ── */}
-                        <div className="flex flex-col items-center">
-                            <button
-                                type="button"
-                                onClick={() => toggleDetails()}
-                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-4 py-2 text-xs font-semibold text-white/85 backdrop-blur-xl transition hover:border-white/35 hover:text-white active:scale-95"
-                            >
-                                {detailsOpen ? (
-                                    <>
-                                        <ChevronUp className="h-4 w-4" style={{ color: slideMeta.accent }} />
-                                        <span>Hide extra stats</span>
-                                    </>
-                                ) : (
-                                    <>
-                                        <ChevronDown
-                                            className="h-4 w-4 animate-bounce"
-                                            style={{ color: slideMeta.accent }}
-                                        />
-                                        <span>Swipe down for extra stats</span>
-                                    </>
                                 )}
-                            </button>
+
+                                {/* Slide 4: Engine Room */}
+                                {slide === 4 && (
+                                    <div className="space-y-5">
+                                        <div
+                                            className="flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase"
+                                            style={{ color: slideMeta.accent }}
+                                        >
+                                            <Zap className="h-3.5 w-3.5" />
+                                            The Engine Room
+                                        </div>
+
+                                        <div className="grid grid-cols-3 gap-2.5">
+                                            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                                                <div className="text-[10.5px] font-semibold text-white/55">
+                                                    Avg Rack PoE
+                                                </div>
+                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-sky-400 sm:text-3xl">
+                                                    {report.network.avg_poe_watts !== null &&
+                                                    report.network.avg_poe_watts !== undefined
+                                                        ? `${report.network.avg_poe_watts.toFixed(1)}W`
+                                                        : "—"}
+                                                </div>
+                                                {report.network.estimated_poe_kwh !== null &&
+                                                    report.network.estimated_poe_kwh !== undefined && (
+                                                        <div className="mt-0.5 text-[10.5px] text-white/45">
+                                                            ~{report.network.estimated_poe_kwh} kWh
+                                                        </div>
+                                                    )}
+                                            </div>
+                                            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                                                <div className="flex items-center gap-1 text-[10.5px] font-semibold text-white/55">
+                                                    <Wifi className="h-3 w-3 shrink-0" /> Peak LAN
+                                                </div>
+                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-emerald-400 sm:text-3xl">
+                                                    {fmtCompact(report.network.peak_clients)}
+                                                </div>
+                                                <div className="mt-0.5 text-[10.5px] text-white/45">
+                                                    devices
+                                                </div>
+                                            </div>
+                                            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                                                <div className="text-[10.5px] font-semibold text-white/55">
+                                                    Automations
+                                                </div>
+                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-amber-300 sm:text-3xl">
+                                                    {fmtCompact(report.automation_runs)}
+                                                </div>
+                                                <div className="mt-0.5 text-[10.5px] text-white/45">
+                                                    rule runs
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {report.top_actors[0] && (
+                                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-400/30 bg-blue-500/12 px-4 py-3.5">
+                                                <div className="min-w-0">
+                                                    <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                                                        Household Commander
+                                                    </div>
+                                                    <div className="mt-0.5 truncate text-lg font-extrabold text-white">
+                                                        {report.top_actors[0].name}
+                                                    </div>
+                                                </div>
+                                                <div className="shrink-0 text-right font-mono">
+                                                    <div className="text-lg font-black text-sky-300">
+                                                        {fmtCompact(report.top_actors[0].count)}
+                                                    </div>
+                                                    <div className="text-[10.5px] text-white/55">
+                                                        {Math.round(report.top_actors[0].share_pct)}% of cmds
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* Slide 5: Persona Finale */}
+                                {slide === 5 && (
+                                    <div className="space-y-5 text-center">
+                                        <div
+                                            className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl border shadow-lg"
+                                            style={{
+                                                borderColor: `${slideMeta.accent}70`,
+                                                background: `linear-gradient(135deg, ${slideMeta.accent}33 0%, rgba(168,85,247,0.28) 100%)`,
+                                                color: slideMeta.accent,
+                                                boxShadow: `0 0 36px ${slideMeta.accent}40`,
+                                            }}
+                                        >
+                                            <Award className="h-8 w-8" />
+                                        </div>
+
+                                        <div className="space-y-2">
+                                            <div
+                                                className="text-[11px] font-bold tracking-[0.2em] uppercase"
+                                                style={{ color: slideMeta.accent }}
+                                            >
+                                                Your {year} Home Archetype
+                                            </div>
+                                            <h2 className="text-3xl font-black tracking-tight text-white sm:text-5xl">
+                                                {report.wrapped.persona_title}
+                                            </h2>
+                                            <p className="mx-auto max-w-lg text-xs leading-relaxed text-white/70 sm:text-sm">
+                                                {report.wrapped.persona_tagline}
+                                            </p>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center justify-center gap-2">
+                                            {report.wrapped.persona_traits.map((trait) => (
+                                                <span
+                                                    key={trait}
+                                                    className="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1 text-xs font-semibold text-white/90"
+                                                >
+                                                    {trait}
+                                                </span>
+                                            ))}
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => downloadWrappedPoster(report, householdName)}
+                                                className="sentinel-btn sentinel-btn-primary inline-flex h-11 cursor-pointer items-center gap-2 rounded-full px-6 text-xs font-bold text-[var(--accent-fg)] shadow-lg sm:text-sm"
+                                            >
+                                                <Download className="h-4 w-4" />
+                                                Save Poster PNG
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => goToSlide(0)}
+                                                className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-white/20 bg-white/10 px-5 text-xs font-semibold text-white transition hover:bg-white/15 sm:text-sm"
+                                            >
+                                                <RotateCcw className="h-3.5 w-3.5" />
+                                                Replay
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Subtle Scroll Cue at Bottom of Hero Fold */}
+                            <div
+                                className={`flex justify-center transition-opacity duration-300 ${
+                                    scrolledDown ? "opacity-40" : "opacity-100"
+                                }`}
+                            >
+                                <button
+                                    type="button"
+                                    onClick={scrollToDeepDive}
+                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-4 py-2 text-xs font-semibold text-white/85 backdrop-blur-xl transition hover:border-white/35 hover:text-white active:scale-95"
+                                >
+                                    <ChevronDown
+                                        className="h-4 w-4 animate-bounce"
+                                        style={{ color: slideMeta.accent }}
+                                    />
+                                    <span>Scroll down for extra stats</span>
+                                </button>
+                            </div>
                         </div>
 
-                        {/* ── Expandable Per-Slide Extra Stats Breakdown ── */}
-                        {detailsOpen && (
-                            <div className="sentinel-modal-in rounded-[26px] border border-white/15 bg-black/55 p-5 shadow-2xl backdrop-blur-2xl sm:p-6">
-                                <div className="mb-4 flex items-center justify-between gap-2 border-b border-white/10 pb-3">
-                                    <div className="flex items-center gap-2">
-                                        <span
-                                            className="h-2 w-2 rounded-full"
-                                            style={{ backgroundColor: slideMeta.accent }}
-                                        />
-                                        <span className="text-xs font-bold uppercase tracking-wider text-white/90">
-                                            {slideMeta.badge} · Deep Dive
-                                        </span>
-                                    </div>
-                                    <span className="text-[11px] text-white/45">
-                                        Swipe up or tap above to collapse
+                        {/* ── Second Fold: Always-Present Scrollable Deep Dive Breakdown ── */}
+                        <div
+                            ref={deepDiveRef}
+                            className="scroll-mt-3 rounded-[26px] border border-white/15 bg-black/55 p-5 shadow-2xl backdrop-blur-2xl sm:p-6"
+                        >
+                            <div className="mb-4 flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+                                <div className="flex items-center gap-2">
+                                    <span
+                                        className="h-2 w-2 rounded-full"
+                                        style={{ backgroundColor: slideMeta.accent }}
+                                    />
+                                    <span className="text-xs font-bold uppercase tracking-wider text-white/90">
+                                        {slideMeta.badge} · Deep Dive
                                     </span>
                                 </div>
-                                {renderDeepStats(report)}
+                                <button
+                                    type="button"
+                                    onClick={scrollToTop}
+                                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-white/70 transition hover:border-white/25 hover:text-white"
+                                >
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                    <span>Top</span>
+                                </button>
                             </div>
-                        )}
+                            {renderDeepStats(report)}
+                        </div>
                     </div>
                 )}
             </div>
@@ -1568,7 +1566,7 @@ export function HomeWrappedModal({
                         {slide + 1} / {TOTAL_SLIDES}
                     </span>
                     <span className="text-[10px] text-white/50 sm:hidden">
-                        Swipe ← → pages · ↓ extra stats
+                        Swipe ← → pages · Scroll ↕ stats
                     </span>
                 </div>
                 <button
