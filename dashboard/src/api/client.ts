@@ -2299,12 +2299,16 @@ export const api = {
     deletePolicy: (id: string) =>
         apiFetch<void>(`/api/v1/policies/${encodeURIComponent(id)}`, { method: "DELETE" }),
     evaluatePolicy: (body: {
-        user_id: string;
+        user_id?: string | null;
         device_id?: string | null;
         client_ip?: string | null;
         target_type: string;
         target_id?: string | null;
         action?: string;
+        subject_type?: string | null;
+        ai_provider?: string | null;
+        token_id?: string | null;
+        source_zone?: string | null;
     }) =>
         apiFetch<PolicyDecision>("/api/v1/policies/evaluate", {
             method: "POST",
@@ -2745,11 +2749,28 @@ export interface PolicyConditions {
     time_window?: PolicyTimeWindow | null;
     expires_at?: string | null;
     require_approved_device?: boolean;
+    source_zone?: string | null;
+    dest_zone?: string | null;
+    log_matches?: boolean;
+    ai_providers?: string[];
+    max_calls_per_hour?: number | null;
+    block_exterior?: boolean;
+    dry_run?: boolean;
 }
 
-export type PolicyEffect = "allow" | "deny";
-export type PolicySubjectType = "any" | "role" | "user" | "device";
-export type PolicyTargetType = "all" | "service" | "resource" | "resource_kind" | "section" | "command";
+export type PolicyEffect = "allow" | "deny" | "require_approval" | "audit";
+export type PolicySubjectType = "any" | "role" | "user" | "device" | "ai_agent" | "api_token" | "zone";
+export type PolicyTargetType =
+    | "all"
+    | "service"
+    | "resource"
+    | "resource_kind"
+    | "space"
+    | "section"
+    | "command"
+    | "ai_tool"
+    | "ai_risk"
+    | "automation";
 
 export interface AccessPolicyRecord {
     id: string;
@@ -2813,6 +2834,9 @@ export interface PolicyDecision {
     matched_policy_name?: string | null;
     reason: string;
     trace: PolicyTraceEntry[];
+    requires_approval?: boolean;
+    audit_logged?: boolean;
+    dry_run_matched?: boolean;
 }
 
 export interface DeviceEnrollmentRecord {

@@ -46,6 +46,27 @@ pub struct PolicyConditions {
     pub expires_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub require_approved_device: bool,
+    /// Optional explicit UniFi-style source zone tag ("household" | "devices" | "ai_agents" | "api_mcp" | "guests" | "external")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_zone: Option<String>,
+    /// Optional explicit UniFi-style destination zone tag ("smart_home" | "cameras" | "climate" | "services" | "ai_tools" | "system")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest_zone: Option<String>,
+    /// Log a structured security audit event whenever this rule matches
+    #[serde(default)]
+    pub log_matches: bool,
+    /// Optional AI provider filter (e.g. ["openai", "anthropic", "gemini", "ollama", "local", "mcp"])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_providers: Vec<String>,
+    /// Optional hourly invocation cap (ideal for AI agents, MCP tokens, and high-frequency commands)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_calls_per_hour: Option<u32>,
+    /// Protect exterior / porch / floodlight devices under this rule
+    #[serde(default)]
+    pub block_exterior: bool,
+    /// Monitor / shadow mode: record match in trace & audit log without enforcing block/approval
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

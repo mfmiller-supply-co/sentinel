@@ -1313,6 +1313,7 @@ impl AppService {
         let out = self
             .execute_agent_tool(
                 actor,
+                "approved_action",
                 &req.tool_name,
                 &req.arguments,
                 true,
@@ -1512,6 +1513,7 @@ impl AppService {
                         } else {
                             self.execute_agent_tool(
                                 actor,
+                                &rt.provider,
                                 fn_name,
                                 &args_val,
                                 rt.allow_safe_auto_actions,
@@ -1665,6 +1667,7 @@ impl AppService {
                         } else {
                             self.execute_agent_tool(
                                 actor,
+                                &rt.provider,
                                 name,
                                 &input,
                                 rt.allow_safe_auto_actions,
@@ -1822,6 +1825,7 @@ impl AppService {
                         } else {
                             self.execute_agent_tool(
                                 actor,
+                                &rt.provider,
                                 name,
                                 &args,
                                 rt.allow_safe_auto_actions,
@@ -2028,6 +2032,7 @@ impl AppService {
             let res = self
                 .execute_agent_tool(
                     actor,
+                    &rt.provider,
                     name,
                     &args,
                     rt.allow_safe_auto_actions,
@@ -3101,6 +3106,7 @@ impl AppService {
     async fn execute_agent_tool(
         &self,
         actor: &ActorContext,
+        ai_provider: &str,
         name: &str,
         args: &Value,
         allow_auto_mutate: bool,
@@ -3108,6 +3114,48 @@ impl AppService {
         original_user_text: Option<&str>,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Value {
+        // Deterministic Layer-7 AI Firewall Policy Gate (runs for all providers: local, Ollama, OpenAI, Claude, Gemini)
+        if !explicit_approval {
+            let risk_tier = match crate::ai_guardrails::classify_tool(name) {
+                Some(crate::ai_guardrails::ToolRiskClass::ReadOnly) => "read_only",
+                Some(crate::ai_guardrails::ToolRiskClass::SafeReversibleMutation) => {
+                    "safe_reversible_mutation"
+                }
+                Some(crate::ai_guardrails::ToolRiskClass::GuardedHighImpact) | None => {
+                    "guarded_high_impact"
+                }
+            };
+            let inferred_kind = crate::policy_engine::infer_resource_kind_for_ai_tool(name);
+            let pol_dec = self
+                .evaluate_ai_tool_policy(actor, ai_provider, name, risk_tier, inferred_kind)
+                .await;
+            if pol_dec.requires_approval {
+                return json!({
+                    "pending_approval": true,
+                    "tool_name": name,
+                    "arguments": args,
+                    "policy_id": pol_dec.matched_policy_id,
+                    "policy_name": pol_dec.matched_policy_name,
+                    "summary": format!(
+                        "{}: {}",
+                        pol_dec
+                            .matched_policy_name
+                            .as_deref()
+                            .unwrap_or("Firewall Policy"),
+                        human_tool_label(name)
+                    ),
+                });
+            }
+            if !pol_dec.allowed {
+                return json!({
+                    "error": format!("Firewall policy blocked '{}': {}", name, pol_dec.reason),
+                    "guardrail_blocked": true,
+                    "policy_id": pol_dec.matched_policy_id,
+                    "policy_name": pol_dec.matched_policy_name,
+                });
+            }
+        }
+
         match name {
             "get_home_overview" => {
                 let resources = self.store().list_resources().await.unwrap_or_default();

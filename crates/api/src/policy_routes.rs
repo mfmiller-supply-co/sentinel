@@ -71,7 +71,8 @@ pub struct UpdatePolicyRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct EvaluatePolicyRequest {
-    pub user_id: ActorId,
+    #[serde(default)]
+    pub user_id: Option<ActorId>,
     #[serde(default)]
     pub device_id: Option<String>,
     #[serde(default)]
@@ -81,6 +82,14 @@ pub struct EvaluatePolicyRequest {
     pub target_id: Option<String>,
     #[serde(default = "default_action")]
     pub action: String,
+    #[serde(default)]
+    pub subject_type: Option<String>,
+    #[serde(default)]
+    pub ai_provider: Option<String>,
+    #[serde(default)]
+    pub token_id: Option<String>,
+    #[serde(default)]
+    pub source_zone: Option<String>,
 }
 
 fn default_action() -> String {
@@ -304,6 +313,10 @@ async fn evaluate_policy(
             req.target_type,
             req.target_id,
             req.action,
+            req.subject_type,
+            req.ai_provider,
+            req.token_id,
+            req.source_zone,
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;

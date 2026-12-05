@@ -1,7 +1,9 @@
 //! Sentinel Layer-7 Household Access Policy Firewall Engine, 1-Tap Device Enrollment,
 //! Access Request Approval Workflow, and Forward-Auth SSO Evaluation.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::{Mutex, OnceLock};
 
 use chrono::{DateTime, Datelike, Duration, Local, Timelike, Utc};
 use rand::{Rng, RngCore};
@@ -23,20 +25,38 @@ use sentinel_storage::{
 use crate::devices_service::hash_session_token;
 use crate::service::{AppService, AuthSessionInfo, map_storage, require_scope};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PolicyEvalInput {
     pub user_id: ActorId,
     pub role_id: Option<String>,
     pub device_id: Option<String>,
     pub is_admin: bool,
     pub client_ip: Option<String>,
-    /// "service" | "resource" | "resource_kind" | "section" | "command" | "all"
+    /// "service" | "resource" | "resource_kind" | "space" | "section" | "command" | "ai_tool" | "ai_risk" | "automation" | "all"
     pub target_type: String,
     pub target_id: Option<String>,
     /// Optional secondary kind (e.g. "camera", "light", "thermostat") when target_type == "resource"
     pub target_kind: Option<String>,
-    /// "view" | "control" | "access" | "snapshot" | "stream" | "*"
+    /// "view" | "control" | "access" | "snapshot" | "stream" | "invoke" | "*"
     pub action: String,
+    /// Optional explicit subject kind ("user" | "ai_agent" | "api_token" | "automation")
+    #[serde(default)]
+    pub subject_kind: Option<String>,
+    /// AI provider identifier when evaluating AI tool policies ("local" | "ollama" | "openai" | "anthropic" | "gemini" | "mcp")
+    #[serde(default)]
+    pub ai_provider: Option<String>,
+    /// API / MCP token ID when evaluating token-based access
+    #[serde(default)]
+    pub token_id: Option<String>,
+    /// Explicit UniFi-style source trust zone ("household" | "devices" | "ai_agents" | "api_mcp" | "guests" | "external")
+    #[serde(default)]
+    pub source_zone: Option<String>,
+    /// AI tool risk tier ("read_only" | "safe_reversible_mutation" | "guarded_high_impact")
+    #[serde(default)]
+    pub target_risk: Option<String>,
+    /// Space / room IDs that contain the target resource (for target_type == "space")
+    #[serde(default)]
+    pub target_space_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,11 +72,37 @@ pub struct PolicyTraceEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyDecision {
     pub allowed: bool,
+    /// "allow" | "deny" | "require_approval" | "audit"
     pub effect: String,
     pub matched_policy_id: Option<String>,
     pub matched_policy_name: Option<String>,
     pub reason: String,
     pub trace: Vec<PolicyTraceEntry>,
+    #[serde(default)]
+    pub requires_approval: bool,
+    #[serde(default)]
+    pub audit_logged: bool,
+    #[serde(default)]
+    pub dry_run_matched: bool,
+}
+
+fn rate_limit_buckets() -> &'static Mutex<HashMap<String, Vec<DateTime<Utc>>>> {
+    static BUCKETS: OnceLock<Mutex<HashMap<String, Vec<DateTime<Utc>>>>> = OnceLock::new();
+    BUCKETS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn check_and_record_rate_limit(key: &str, max_per_hour: u32, now: DateTime<Utc>) -> bool {
+    let cutoff = now - Duration::hours(1);
+    let Ok(mut map) = rate_limit_buckets().lock() else {
+        return true;
+    };
+    let entries = map.entry(key.to_string()).or_default();
+    entries.retain(|ts| *ts >= cutoff);
+    if entries.len() >= max_per_hour as usize {
+        return false;
+    }
+    entries.push(now);
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,21 +292,171 @@ fn action_matches(policy_actions: &[String], action: &str) -> bool {
     })
 }
 
+fn is_cloud_ai_provider(provider: &str) -> bool {
+    matches!(
+        provider.to_ascii_lowercase().as_str(),
+        "openai"
+            | "anthropic"
+            | "claude"
+            | "gemini"
+            | "google"
+            | "openrouter"
+            | "cloud"
+            | "cloud_llm"
+    )
+}
+
+fn is_local_ai_provider(provider: &str) -> bool {
+    matches!(
+        provider.to_ascii_lowercase().as_str(),
+        "local" | "sentinel_local" | "ollama" | "lmstudio" | "vllm"
+    )
+}
+
+fn derive_source_zone(input: &PolicyEvalInput) -> &'static str {
+    if let Some(ref explicit) = input.source_zone {
+        return match explicit.to_ascii_lowercase().as_str() {
+            "household" => "household",
+            "devices" => "devices",
+            "ai_agents" | "ai" => "ai_agents",
+            "api_mcp" | "api" | "mcp" => "api_mcp",
+            "guests" | "guest" => "guests",
+            "external" | "wan" => "external",
+            "automations" => "automations",
+            _ => "household",
+        };
+    }
+    if input.subject_kind.as_deref() == Some("ai_agent") || input.ai_provider.is_some() {
+        if input
+            .ai_provider
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("mcp"))
+        {
+            return "api_mcp";
+        }
+        return "ai_agents";
+    }
+    if input.subject_kind.as_deref() == Some("api_token") || input.token_id.is_some() {
+        return "api_mcp";
+    }
+    if input
+        .role_id
+        .as_deref()
+        .is_some_and(|r| r.to_ascii_lowercase().contains("guest"))
+    {
+        return "guests";
+    }
+    if input
+        .client_ip
+        .as_deref()
+        .is_some_and(|ip| !is_lan_or_tailscale_ip(ip))
+    {
+        return "external";
+    }
+    if input.device_id.is_some() {
+        return "devices";
+    }
+    "household"
+}
+
+fn matches_wildcard_pattern(pattern: &str, actual: &str) -> bool {
+    let p = pattern.trim().to_ascii_lowercase();
+    let a = actual.trim().to_ascii_lowercase();
+    if p.is_empty() || p == "*" {
+        return true;
+    }
+    if let Some(prefix) = p.strip_suffix('*') {
+        return a.starts_with(prefix);
+    }
+    if let Some(suffix) = p.strip_prefix('*') {
+        return a.ends_with(suffix);
+    }
+    p == a
+}
+
+fn ai_provider_matches(expected: &str, actual: &str) -> bool {
+    let e = expected.trim().to_ascii_lowercase();
+    let a = actual.trim().to_ascii_lowercase();
+    if e.is_empty() || e == "*" || e == "all" {
+        return true;
+    }
+    if e == "cloud_llm" || e == "cloud" {
+        return is_cloud_ai_provider(&a);
+    }
+    if e == "local_only" || e == "local_llm" {
+        return is_local_ai_provider(&a);
+    }
+    e == a
+}
+
 fn subject_matches(policy: &AccessPolicyRecord, input: &PolicyEvalInput) -> bool {
+    let is_ai_call =
+        input.subject_kind.as_deref() == Some("ai_agent") || input.ai_provider.is_some();
+    let is_token_call =
+        input.subject_kind.as_deref() == Some("api_token") || input.token_id.is_some();
     match policy.subject_type.as_str() {
         "any" => true,
-        "user" => policy
-            .subject_id
-            .as_deref()
-            .is_some_and(|id| id == input.user_id.to_string()),
-        "role" => policy
-            .subject_id
-            .as_deref()
-            .is_some_and(|id| input.role_id.as_deref() == Some(id)),
-        "device" => policy
-            .subject_id
-            .as_deref()
-            .is_some_and(|id| input.device_id.as_deref() == Some(id)),
+        "user" => {
+            !is_ai_call
+                && policy
+                    .subject_id
+                    .as_deref()
+                    .is_some_and(|id| id == input.user_id.to_string())
+        }
+        "role" => {
+            !is_ai_call
+                && policy
+                    .subject_id
+                    .as_deref()
+                    .is_some_and(|id| input.role_id.as_deref() == Some(id))
+        }
+        "device" => {
+            !is_ai_call
+                && policy
+                    .subject_id
+                    .as_deref()
+                    .is_some_and(|id| input.device_id.as_deref() == Some(id))
+        }
+        "ai_agent" => {
+            if !is_ai_call {
+                return false;
+            }
+            let expected = policy.subject_id.as_deref().unwrap_or("*");
+            let actual = input.ai_provider.as_deref().unwrap_or("local");
+            ai_provider_matches(expected, actual)
+        }
+        "api_token" => {
+            if !is_token_call {
+                return false;
+            }
+            match policy
+                .subject_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                None | Some("*") => true,
+                Some(expected) => input
+                    .token_id
+                    .as_deref()
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected)),
+            }
+        }
+        "zone" => {
+            let expected = policy.subject_id.as_deref().unwrap_or("*");
+            if expected == "*" || expected.is_empty() {
+                return true;
+            }
+            let actual_zone = derive_source_zone(input);
+            if expected.eq_ignore_ascii_case("external") {
+                return actual_zone == "external"
+                    || input
+                        .client_ip
+                        .as_deref()
+                        .is_some_and(|ip| !is_lan_or_tailscale_ip(ip));
+            }
+            expected.eq_ignore_ascii_case(actual_zone)
+        }
         _ => false,
     }
 }
@@ -294,7 +490,9 @@ fn target_matches(policy: &AccessPolicyRecord, input: &PolicyEvalInput) -> bool 
                 }
         }
         "resource_kind" => {
-            (input.target_type == "resource" || input.target_type == "resource_kind")
+            (input.target_type == "resource"
+                || input.target_type == "resource_kind"
+                || input.target_type == "ai_tool")
                 && match tid {
                     None | Some("*") => true,
                     Some(expected) => {
@@ -306,6 +504,20 @@ fn target_matches(policy: &AccessPolicyRecord, input: &PolicyEvalInput) -> bool 
                             },
                         );
                         actual_kind.is_some_and(|k| k.eq_ignore_ascii_case(expected))
+                    }
+                }
+        }
+        "space" => {
+            (input.target_type == "space" || !input.target_space_ids.is_empty())
+                && match tid {
+                    None | Some("*") => true,
+                    Some(expected) => {
+                        input.target_id.as_deref().is_some_and(|actual| {
+                            input.target_type == "space" && actual.eq_ignore_ascii_case(expected)
+                        }) || input
+                            .target_space_ids
+                            .iter()
+                            .any(|sid| sid.eq_ignore_ascii_case(expected))
                     }
                 }
         }
@@ -323,13 +535,48 @@ fn target_matches(policy: &AccessPolicyRecord, input: &PolicyEvalInput) -> bool 
             input.target_type == "command"
                 && match tid {
                     None | Some("*") => true,
-                    Some(prefix) => input.target_id.as_deref().is_some_and(|cmd| {
-                        if let Some(stem) = prefix.strip_suffix('*') {
-                            cmd.starts_with(stem)
-                        } else {
-                            cmd.eq_ignore_ascii_case(prefix)
-                        }
-                    }),
+                    Some(prefix) => input
+                        .target_id
+                        .as_deref()
+                        .is_some_and(|cmd| matches_wildcard_pattern(prefix, cmd)),
+                }
+        }
+        "ai_tool" => {
+            input.target_type == "ai_tool"
+                && match tid {
+                    None | Some("*") => true,
+                    Some(pattern) => input
+                        .target_id
+                        .as_deref()
+                        .is_some_and(|tool| matches_wildcard_pattern(pattern, tool)),
+                }
+        }
+        "ai_risk" => {
+            (input.target_type == "ai_tool" || input.target_type == "ai_risk")
+                && match tid {
+                    None | Some("*") => true,
+                    Some(expected) => {
+                        let actual_risk =
+                            input
+                                .target_risk
+                                .as_deref()
+                                .or(if input.target_type == "ai_risk" {
+                                    input.target_id.as_deref()
+                                } else {
+                                    None
+                                });
+                        actual_risk.is_some_and(|r| r.eq_ignore_ascii_case(expected))
+                    }
+                }
+        }
+        "automation" => {
+            input.target_type == "automation"
+                && match tid {
+                    None | Some("*") => true,
+                    Some(expected) => input
+                        .target_id
+                        .as_deref()
+                        .is_some_and(|actual| actual.eq_ignore_ascii_case(expected)),
                 }
         }
         _ => false,
@@ -346,6 +593,20 @@ fn conditions_match(
         && exp < now
     {
         return Err("policy expired".into());
+    }
+    if !cond.ai_providers.is_empty() {
+        let matched = input.ai_provider.as_deref().is_some_and(|actual| {
+            cond.ai_providers
+                .iter()
+                .any(|allowed| ai_provider_matches(allowed, actual))
+        });
+        if !matched {
+            return Err(format!(
+                "AI provider '{}' did not match {:?}",
+                input.ai_provider.as_deref().unwrap_or("none"),
+                cond.ai_providers
+            ));
+        }
     }
     if cond.lan_only {
         match input.client_ip.as_deref() {
@@ -372,7 +633,7 @@ fn conditions_match(
             tw.start_hhmm, tw.end_hhmm
         ));
     }
-    if cond.require_approved_device {
+    if cond.require_approved_device && input.subject_kind.as_deref() != Some("ai_agent") {
         let approved = device.is_some_and(|d| {
             !d.revoked
                 && d.trust_status.eq_ignore_ascii_case("approved")
@@ -403,9 +664,15 @@ pub fn evaluate_policy_rules(
     now: DateTime<Utc>,
 ) -> PolicyDecision {
     let mut trace = Vec::new();
+    let mut dry_run_matched = false;
+    let is_ai_or_token = matches!(
+        input.subject_kind.as_deref(),
+        Some("ai_agent" | "api_token")
+    );
 
-    // 1. Device-level trust & firewall enforcement (non-admin accounts)
+    // 1. Device-level trust & firewall enforcement (non-admin human accounts)
     if !input.is_admin
+        && !is_ai_or_token
         && let Some(dev) = device
     {
         if dev.revoked || dev.trust_status.eq_ignore_ascii_case("blocked") {
@@ -416,6 +683,9 @@ pub fn evaluate_policy_rules(
                 matched_policy_name: Some("Device Firewall".into()),
                 reason: format!("Device '{}' is blocked by household admin", dev.device_name),
                 trace,
+                requires_approval: false,
+                audit_logged: false,
+                dry_run_matched: false,
             };
         }
         if dev.trust_status.eq_ignore_ascii_case("pending") {
@@ -429,6 +699,9 @@ pub fn evaluate_policy_rules(
                     dev.device_name
                 ),
                 trace,
+                requires_approval: false,
+                audit_logged: false,
+                dry_run_matched: false,
             };
         }
         if let Some(exp) = dev.trust_expires_at
@@ -444,6 +717,9 @@ pub fn evaluate_policy_rules(
                     dev.device_name
                 ),
                 trace,
+                requires_approval: false,
+                audit_logged: false,
+                dry_run_matched: false,
             };
         }
         if dev.lan_only
@@ -460,12 +736,15 @@ pub fn evaluate_policy_rules(
                     dev.device_name
                 ),
                 trace,
+                requires_approval: false,
+                audit_logged: false,
+                dry_run_matched: false,
             };
         }
     }
 
-    // Admin fail-safe: real admins always pass unless explicitly previewing/simulating
-    if input.is_admin {
+    // Admin fail-safe for human UI sessions (AI agents & API tokens ALWAYS evaluate explicit firewall rules!)
+    if input.is_admin && !is_ai_or_token {
         return PolicyDecision {
             allowed: true,
             effect: "allow".into(),
@@ -473,6 +752,9 @@ pub fn evaluate_policy_rules(
             matched_policy_name: Some("Household Admin".into()),
             reason: "Household admin has full access".into(),
             trace,
+            requires_approval: false,
+            audit_logged: false,
+            dry_run_matched: false,
         };
     }
 
@@ -487,7 +769,7 @@ pub fn evaluate_policy_rules(
         }
         if input.target_type == "service"
             && pol.target_type == "service"
-            && pol.effect.eq_ignore_ascii_case("allow")
+            && matches!(pol.effect.to_ascii_lowercase().as_str(), "allow" | "audit")
             && pol.target_id.as_deref().is_some_and(|tid| {
                 input
                     .target_id
@@ -527,7 +809,25 @@ pub fn evaluate_policy_rules(
             continue;
         }
 
-        let is_allow = pol.effect.eq_ignore_ascii_case("allow");
+        // Monitor / Shadow Mode: log trace hit without terminating evaluation
+        if pol.conditions.dry_run {
+            dry_run_matched = true;
+            trace.push(PolicyTraceEntry {
+                policy_id: pol.id.clone(),
+                policy_name: pol.name.clone(),
+                priority: pol.priority,
+                effect: pol.effect.clone(),
+                matched: true,
+                reason: format!(
+                    "DRY-RUN shadow hit on '{}' (priority {}) — continuing evaluation",
+                    pol.name, pol.priority
+                ),
+            });
+            continue;
+        }
+
+        let eff_lower = pol.effect.to_ascii_lowercase();
+        let audit_logged = pol.conditions.log_matches || eff_lower == "audit";
         trace.push(PolicyTraceEntry {
             policy_id: pol.id.clone(),
             policy_name: pol.name.clone(),
@@ -536,21 +836,43 @@ pub fn evaluate_policy_rules(
             matched: true,
             reason: format!("Matched rule '{}' (priority {})", pol.name, pol.priority),
         });
+
+        let (allowed, requires_approval, norm_effect, reason) = match eff_lower.as_str() {
+            "allow" => (
+                true,
+                false,
+                "allow".to_string(),
+                format!("Allowed by policy '{}'", pol.name),
+            ),
+            "audit" => (
+                true,
+                false,
+                "audit".to_string(),
+                format!("Allowed & logged by audit policy '{}'", pol.name),
+            ),
+            "require_approval" => (
+                false,
+                true,
+                "require_approval".to_string(),
+                format!("Requires 1-tap approval per policy '{}'", pol.name),
+            ),
+            _ => (
+                false,
+                false,
+                "deny".to_string(),
+                format!("Blocked by policy '{}'", pol.name),
+            ),
+        };
         return PolicyDecision {
-            allowed: is_allow,
-            effect: if is_allow {
-                "allow".into()
-            } else {
-                "deny".into()
-            },
+            allowed,
+            effect: norm_effect,
             matched_policy_id: Some(pol.id.clone()),
             matched_policy_name: Some(pol.name.clone()),
-            reason: if is_allow {
-                format!("Allowed by policy '{}'", pol.name)
-            } else {
-                format!("Blocked by policy '{}'", pol.name)
-            },
+            reason,
             trace,
+            requires_approval,
+            audit_logged,
+            dry_run_matched,
         };
     }
 
@@ -564,6 +886,9 @@ pub fn evaluate_policy_rules(
             matched_policy_name: Some("Service Allowlist".into()),
             reason: "This service is restricted to explicitly authorized people/devices".into(),
             trace,
+            requires_approval: false,
+            audit_logged: false,
+            dry_run_matched,
         };
     }
 
@@ -576,13 +901,16 @@ pub fn evaluate_policy_rules(
             "deny".into()
         },
         matched_policy_id: None,
-        matched_policy_name: Some("Default Role Policy".into()),
+        matched_policy_name: Some("Default Zone Policy".into()),
         reason: if fallback_allow {
-            "Allowed by role permissions (no custom deny rule matched)".into()
+            "Allowed by default policy (no blocking firewall rule matched)".into()
         } else {
             "Denied by default role permissions".into()
         },
         trace,
+        requires_approval: false,
+        audit_logged: false,
+        dry_run_matched,
     }
 }
 
@@ -640,6 +968,9 @@ impl AppService {
                 matched_policy_name: Some("Internal Runtime".into()),
                 reason: "Internal system actor".into(),
                 trace: Vec::new(),
+                requires_approval: false,
+                audit_logged: false,
+                dry_run_matched: false,
             });
         }
 
@@ -652,6 +983,9 @@ impl AppService {
                 matched_policy_name: Some("Household Admin".into()),
                 reason: "Household admin has full access".into(),
                 trace: Vec::new(),
+                requires_approval: false,
+                audit_logged: false,
+                dry_run_matched: false,
             });
         }
 
@@ -680,6 +1014,7 @@ impl AppService {
             target_id,
             target_kind,
             action: action.to_string(),
+            ..Default::default()
         };
 
         Ok(evaluate_policy_rules(
@@ -689,6 +1024,118 @@ impl AppService {
             fallback_allow,
             Utc::now(),
         ))
+    }
+
+    /// Evaluates UniFi-style Zone & AI Firewall Policies before Sentinel AI or MCP executes a tool.
+    /// Explicit `ai_agent` / `zone:ai_agents` / `api_token` policies apply deterministically even
+    /// for admin chat sessions so homeowners can put hard guardrails on Cloud LLMs or specific tools!
+    pub async fn evaluate_ai_tool_policy(
+        &self,
+        actor: &ActorContext,
+        ai_provider: &str,
+        tool_name: &str,
+        risk_tier: &str,
+        inferred_resource_kind: Option<&str>,
+    ) -> PolicyDecision {
+        let policies = self
+            .store()
+            .list_access_policies()
+            .await
+            .unwrap_or_default();
+        let ai_policies: Vec<AccessPolicyRecord> = policies
+            .into_iter()
+            .filter(|p| {
+                p.enabled && matches!(p.subject_type.as_str(), "ai_agent" | "api_token" | "zone")
+            })
+            .collect();
+        if ai_policies.is_empty() {
+            return PolicyDecision {
+                allowed: true,
+                effect: "allow".into(),
+                matched_policy_id: None,
+                matched_policy_name: Some("Default AI Guardrails".into()),
+                reason: "No custom AI firewall rule matched".into(),
+                trace: Vec::new(),
+                requires_approval: false,
+                audit_logged: false,
+                dry_run_matched: false,
+            };
+        }
+
+        let action = if risk_tier == "read_only" {
+            "view"
+        } else {
+            "control"
+        };
+        let input = PolicyEvalInput {
+            user_id: actor.actor_id,
+            role_id: actor.role_id.clone(),
+            device_id: actor.device_id.clone(),
+            is_admin: false,
+            client_ip: actor.client_ip.clone(),
+            target_type: "ai_tool".into(),
+            target_id: Some(tool_name.to_string()),
+            target_kind: inferred_resource_kind.map(str::to_string),
+            action: action.into(),
+            subject_kind: Some("ai_agent".into()),
+            ai_provider: Some(ai_provider.to_string()),
+            source_zone: Some(if ai_provider.eq_ignore_ascii_case("mcp") {
+                "api_mcp".into()
+            } else {
+                "ai_agents".into()
+            }),
+            target_risk: Some(risk_tier.to_string()),
+            ..Default::default()
+        };
+
+        let now = Utc::now();
+        let mut decision = evaluate_policy_rules(&ai_policies, &input, None, true, now);
+
+        // Enforce hourly rate limit if the matched policy configures `max_calls_per_hour`
+        if decision.allowed
+            && let Some(ref pid) = decision.matched_policy_id
+            && let Some(pol) = ai_policies.iter().find(|p| &p.id == pid)
+            && let Some(limit) = pol.conditions.max_calls_per_hour
+            && limit > 0
+        {
+            let key = format!("ai_policy:{}:{}:{}", pol.id, ai_provider, actor.actor_id);
+            if !check_and_record_rate_limit(&key, limit, now) {
+                decision.allowed = false;
+                decision.effect = "deny".into();
+                decision.reason = format!(
+                    "Rate limit exceeded ({limit}/hr) enforced by policy '{}'",
+                    pol.name
+                );
+            }
+        }
+
+        if decision.audit_logged || !decision.allowed || decision.requires_approval {
+            self.events()
+                .publish(
+                    DomainEvent::new(
+                        "security.policy_hit",
+                        "policy_engine",
+                        None,
+                        json!({
+                            "subject": format!("ai_agent:{ai_provider}"),
+                            "tool": tool_name,
+                            "effect": decision.effect,
+                            "policy_id": decision.matched_policy_id,
+                            "policy_name": decision.matched_policy_name,
+                            "reason": decision.reason,
+                            "dry_run": decision.dry_run_matched,
+                        }),
+                    )
+                    .with_severity(if !decision.allowed {
+                        EventSeverity::Warning
+                    } else {
+                        EventSeverity::Info
+                    }),
+                )
+                .await;
+        }
+
+        decision
     }
 
     /// Filters a list of resources using the Layer-7 Policy Firewall (fast single-query batch).
@@ -735,6 +1182,7 @@ impl AppService {
                 target_id: Some(res.id.to_string()),
                 target_kind: kind_str,
                 action: "view".into(),
+                ..Default::default()
             };
             let dec = evaluate_policy_rules(&policies, &input, device.as_ref(), true, now);
             if dec.allowed {
@@ -785,6 +1233,7 @@ impl AppService {
                 target_id: Some(app.id.clone()),
                 target_kind: None,
                 action: "access".into(),
+                ..Default::default()
             };
             let dec = evaluate_policy_rules(&policies, &input, device.as_ref(), true, now);
             if dec.allowed {
@@ -907,30 +1356,55 @@ impl AppService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn simulate_policy_evaluation(
         &self,
         actor: &ActorContext,
-        user_id: ActorId,
+        user_id: Option<ActorId>,
         device_id: Option<String>,
         client_ip: Option<String>,
         target_type: String,
         target_id: Option<String>,
         action: String,
+        subject_type: Option<String>,
+        ai_provider: Option<String>,
+        token_id: Option<String>,
+        source_zone: Option<String>,
     ) -> DomainResult<PolicyDecision> {
         require_scope(actor, PermissionScope::Admin)?;
-        let users = self.store().list_admin_users().await.map_err(map_storage)?;
-        let user = users
-            .into_iter()
-            .find(|u| u.id == user_id)
-            .ok_or_else(|| DomainError::NotFound("user not found".into()))?;
-        let role = self
-            .store()
-            .find_role(user.role_id.clone())
-            .await
-            .map_err(map_storage)?;
-        let is_admin = role
-            .as_ref()
-            .is_some_and(|r| r.has_scope(PermissionScope::Admin));
+
+        let is_ai_sim = matches!(subject_type.as_deref(), Some("ai_agent" | "api_token"))
+            || ai_provider.is_some()
+            || token_id.is_some();
+
+        let (resolved_uid, role_id, is_admin, fallback_allow) = if is_ai_sim {
+            (user_id.unwrap_or(actor.actor_id), None, false, true)
+        } else {
+            let uid = user_id.ok_or_else(|| {
+                DomainError::Validation("Select a person, AI agent, or token to simulate".into())
+            })?;
+            let users = self.store().list_admin_users().await.map_err(map_storage)?;
+            let user = users
+                .into_iter()
+                .find(|u| u.id == uid)
+                .ok_or_else(|| DomainError::NotFound("user not found".into()))?;
+            let role = self
+                .store()
+                .find_role(user.role_id.clone())
+                .await
+                .map_err(map_storage)?;
+            let is_adm = role
+                .as_ref()
+                .is_some_and(|r| r.has_scope(PermissionScope::Admin));
+            let fb = match role.as_ref() {
+                Some(r) if action.eq_ignore_ascii_case("control") => {
+                    r.has_scope(PermissionScope::Control)
+                }
+                Some(r) => r.has_scope(PermissionScope::Observe),
+                None => false,
+            };
+            (user.id, Some(user.role_id), is_adm, fb)
+        };
 
         let device = if let Some(ref did) = device_id {
             self.store()
@@ -941,7 +1415,7 @@ impl AppService {
             None
         };
 
-        let target_kind = if target_type == "resource"
+        let mut target_kind = if target_type == "resource"
             && let Some(ref tid) = target_id
             && let Ok(rid) = tid.parse()
         {
@@ -960,12 +1434,26 @@ impl AppService {
             None
         };
 
-        let fallback_allow = match role.as_ref() {
-            Some(r) if action.eq_ignore_ascii_case("control") => {
-                r.has_scope(PermissionScope::Control)
+        // If simulating an AI tool, automatically populate target_risk and inferred resource_kind!
+        let target_risk = if target_type == "ai_tool"
+            && let Some(ref tool) = target_id
+        {
+            if target_kind.is_none() {
+                target_kind = infer_resource_kind_for_ai_tool(tool).map(str::to_string);
             }
-            Some(r) => r.has_scope(PermissionScope::Observe),
-            None => false,
+            crate::ai_guardrails::classify_tool(tool).map(|r| match r {
+                crate::ai_guardrails::ToolRiskClass::ReadOnly => "read_only".to_string(),
+                crate::ai_guardrails::ToolRiskClass::SafeReversibleMutation => {
+                    "safe_reversible_mutation".to_string()
+                }
+                crate::ai_guardrails::ToolRiskClass::GuardedHighImpact => {
+                    "guarded_high_impact".to_string()
+                }
+            })
+        } else if target_type == "ai_risk" {
+            target_id.clone()
+        } else {
+            None
         };
 
         let policies = self
@@ -974,8 +1462,8 @@ impl AppService {
             .await
             .map_err(map_storage)?;
         let input = PolicyEvalInput {
-            user_id: user.id,
-            role_id: Some(user.role_id),
+            user_id: resolved_uid,
+            role_id,
             device_id,
             is_admin,
             client_ip,
@@ -983,6 +1471,20 @@ impl AppService {
             target_id,
             target_kind,
             action,
+            subject_kind: subject_type.or_else(|| {
+                if ai_provider.is_some() {
+                    Some("ai_agent".into())
+                } else if token_id.is_some() {
+                    Some("api_token".into())
+                } else {
+                    None
+                }
+            }),
+            ai_provider,
+            token_id,
+            source_zone,
+            target_risk,
+            ..Default::default()
         };
         Ok(evaluate_policy_rules(
             &policies,
@@ -1715,6 +2217,7 @@ impl AppService {
                     target_id: Some(app.id.clone()),
                     target_kind: None,
                     action: "access".into(),
+                    ..Default::default()
                 };
                 let dec = evaluate_policy_rules(&policies, &input, None, fallback, now);
                 if dec.allowed {
@@ -1742,6 +2245,7 @@ impl AppService {
                     target_id: Some(app.id.clone()),
                     target_kind: None,
                     action: "access".into(),
+                    ..Default::default()
                 };
                 let dec = evaluate_policy_rules(&policies, &input, Some(dev), fallback, now);
                 if dec.allowed {
@@ -1769,6 +2273,32 @@ impl AppService {
     }
 }
 
+/// Maps a Sentinel AI tool name to the smart-home `resource_kind` it primarily governs,
+/// enabling category-level UniFi Zone rules like "Block Cloud LLMs from Cameras" or
+/// "Require Approval for AI on Thermostats".
+#[must_use]
+pub fn infer_resource_kind_for_ai_tool(tool_name: &str) -> Option<&'static str> {
+    match tool_name {
+        "search_camera_events"
+        | "analyze_camera_live"
+        | "snooze_camera_alerts"
+        | "list_camera_bookmarks"
+        | "create_camera_bookmark" => Some("camera"),
+        "send_doorbell_message" => Some("doorbell"),
+        "control_lights"
+        | "activate_hue_scene"
+        | "activate_unified_scene"
+        | "create_unified_scene"
+        | "set_adaptive_lighting" => Some("light"),
+        "get_climate_status" | "set_thermostat" => Some("thermostat"),
+        "control_appliance" | "control_hatch" => Some("appliance"),
+        "get_network_status" | "get_guest_wifi" | "create_guest_wifi_pass" => {
+            Some("network_device")
+        }
+        _ => None,
+    }
+}
+
 fn validate_policy_fields(
     name: &str,
     effect: &str,
@@ -1778,22 +2308,34 @@ fn validate_policy_fields(
     if name.trim().is_empty() {
         return Err(DomainError::Validation("policy name is required".into()));
     }
-    if !matches!(effect, "allow" | "deny") {
+    if !matches!(effect, "allow" | "deny" | "require_approval" | "audit") {
         return Err(DomainError::Validation(
-            "effect must be 'allow' or 'deny'".into(),
+            "effect must be 'allow', 'deny', 'require_approval', or 'audit'".into(),
         ));
     }
-    if !matches!(subject_type, "any" | "role" | "user" | "device") {
+    if !matches!(
+        subject_type,
+        "any" | "role" | "user" | "device" | "ai_agent" | "api_token" | "zone"
+    ) {
         return Err(DomainError::Validation(
-            "subject_type must be any, role, user, or device".into(),
+            "subject_type must be any, role, user, device, ai_agent, api_token, or zone".into(),
         ));
     }
     if !matches!(
         target_type,
-        "all" | "service" | "resource" | "resource_kind" | "section" | "command"
+        "all"
+            | "service"
+            | "resource"
+            | "resource_kind"
+            | "space"
+            | "section"
+            | "command"
+            | "ai_tool"
+            | "ai_risk"
+            | "automation"
     ) {
         return Err(DomainError::Validation(
-            "target_type must be all, service, resource, resource_kind, section, or command".into(),
+            "target_type must be all, service, resource, resource_kind, space, section, command, ai_tool, ai_risk, or automation".into(),
         ));
     }
     Ok(())
@@ -1874,6 +2416,7 @@ mod tests {
             target_id: Some("app-plex".into()),
             target_kind: None,
             action: "access".into(),
+            ..Default::default()
         };
         let wife_dec = evaluate_policy_rules(&policies, &wife_input, None, true, Utc::now());
         assert!(wife_dec.allowed);
@@ -1936,6 +2479,7 @@ mod tests {
             target_id: Some("res-master".into()),
             target_kind: Some("light".into()),
             action: "control".into(),
+            ..Default::default()
         };
         assert!(!evaluate_policy_rules(&policies, &master_input, None, true, Utc::now()).allowed);
 
@@ -1972,5 +2516,104 @@ mod tests {
         assert!(matches_time_window_at(&overnight, 23 * 60, 3));
         assert!(matches_time_window_at(&overnight, 2 * 60, 3));
         assert!(!matches_time_window_at(&overnight, 14 * 60, 3));
+    }
+
+    #[test]
+    fn ai_agent_zone_rules_enforce_cloud_block_approval_and_dry_run() {
+        let policies = vec![
+            mk_policy(
+                "dry-run-audit",
+                5,
+                "deny",
+                "ai_agent",
+                Some("*"),
+                "ai_tool",
+                Some("control_*"),
+                &["*"],
+                PolicyConditions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            ),
+            mk_policy(
+                "block-cloud-cameras",
+                10,
+                "deny",
+                "ai_agent",
+                Some("cloud_llm"),
+                "resource_kind",
+                Some("camera"),
+                &["*"],
+                PolicyConditions::default(),
+            ),
+            mk_policy(
+                "approve-ai-thermostat",
+                20,
+                "require_approval",
+                "zone",
+                Some("ai_agents"),
+                "ai_tool",
+                Some("set_thermostat"),
+                &["control"],
+                PolicyConditions {
+                    log_matches: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        // Cloud LLM (OpenAI) accessing camera tool -> DENIED
+        let cloud_cam = PolicyEvalInput {
+            subject_kind: Some("ai_agent".into()),
+            ai_provider: Some("openai".into()),
+            target_type: "ai_tool".into(),
+            target_id: Some("analyze_camera_live".into()),
+            target_kind: Some("camera".into()),
+            action: "view".into(),
+            ..Default::default()
+        };
+        let dec1 = evaluate_policy_rules(&policies, &cloud_cam, None, true, Utc::now());
+        assert!(!dec1.allowed);
+        assert_eq!(
+            dec1.matched_policy_id.as_deref(),
+            Some("block-cloud-cameras")
+        );
+
+        // Local Ollama accessing camera tool -> ALLOWED (cloud_llm rule skipped!)
+        let local_cam = PolicyEvalInput {
+            ai_provider: Some("ollama".into()),
+            ..cloud_cam
+        };
+        let dec2 = evaluate_policy_rules(&policies, &local_cam, None, true, Utc::now());
+        assert!(dec2.allowed);
+
+        // AI Agent calling set_thermostat -> REQUIRE APPROVAL + audit logged
+        let therm_call = PolicyEvalInput {
+            subject_kind: Some("ai_agent".into()),
+            ai_provider: Some("local".into()),
+            target_type: "ai_tool".into(),
+            target_id: Some("set_thermostat".into()),
+            target_kind: Some("thermostat".into()),
+            action: "control".into(),
+            ..Default::default()
+        };
+        let dec3 = evaluate_policy_rules(&policies, &therm_call, None, true, Utc::now());
+        assert!(!dec3.allowed);
+        assert!(dec3.requires_approval);
+        assert!(dec3.audit_logged);
+        assert_eq!(dec3.effect, "require_approval");
+
+        // Dry-run rule on control_lights records shadow hit without blocking
+        let lights_call = PolicyEvalInput {
+            subject_kind: Some("ai_agent".into()),
+            ai_provider: Some("local".into()),
+            target_type: "ai_tool".into(),
+            target_id: Some("control_lights".into()),
+            action: "control".into(),
+            ..Default::default()
+        };
+        let dec4 = evaluate_policy_rules(&policies, &lights_call, None, true, Utc::now());
+        assert!(dec4.allowed);
+        assert!(dec4.dry_run_matched);
     }
 }
