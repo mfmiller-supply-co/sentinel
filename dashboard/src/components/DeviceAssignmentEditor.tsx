@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Camera,
     Check,
+    CheckCircle2,
     Lightbulb,
+    Loader2,
     Plug,
     Plus,
     Search,
@@ -63,43 +65,74 @@ export function AssignedMembersPills({
     );
 }
 
-function AssignmentBody({ resource }: { resource: Resource }) {
+function AssignmentBody({ resource, onDone }: { resource: Resource; onDone?: () => void }) {
     const qc = useQueryClient();
     const { data: members = [], isLoading } = useQuery({
         queryKey: ["household-members"],
         queryFn: api.listHouseholdMembers,
         staleTime: 20_000,
     });
+    const { data: liveResources = [] } = useQuery({
+        queryKey: ["resources"],
+        queryFn: api.listResources,
+        staleTime: 15_000,
+    });
 
-    const assignedIds = readAssignedUserIds(resource);
-    const aliases = readCustomAliases(resource);
+    const liveResource = useMemo(
+        () => liveResources.find((r) => r.id === resource.id) ?? resource,
+        [liveResources, resource],
+    );
+
+    const serverIds = useMemo(() => readAssignedUserIds(liveResource), [liveResource]);
+    const serverAliases = useMemo(() => readCustomAliases(liveResource), [liveResource]);
+
+    const [optimisticIds, setOptimisticIds] = useState<string[] | null>(null);
+    const [optimisticAliases, setOptimisticAliases] = useState<string[] | null>(null);
     const [aliasInput, setAliasInput] = useState("");
+    const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
+
+    const assignedIds = optimisticIds ?? serverIds;
+    const aliases = optimisticAliases ?? serverAliases;
 
     const saveMut = useMutation({
-        mutationFn: (payload: { assigned_user_ids: string[]; custom_aliases: string[] }) =>
-            api.updateResourceAssignment(resource.id, payload),
-        onSuccess: () => {
+        mutationFn: (payload: { assigned_user_ids: string[]; custom_aliases: string[]; feedback: string }) =>
+            api.updateResourceAssignment(resource.id, {
+                assigned_user_ids: payload.assigned_user_ids,
+                custom_aliases: payload.custom_aliases,
+            }),
+        onSuccess: (updated, vars) => {
+            qc.setQueryData<Resource[]>(["resources"], (prev) =>
+                prev ? prev.map((r) => (r.id === updated.id ? updated : r)) : prev,
+            );
+            qc.setQueryData<Resource>(["resource", updated.id], updated);
+            setOptimisticIds(readAssignedUserIds(updated));
+            setOptimisticAliases(readCustomAliases(updated));
+            setSavedFeedback(vars.feedback);
+            toast.ok(vars.feedback);
             void qc.invalidateQueries({ queryKey: ["resources"] });
             void qc.invalidateQueries({ queryKey: ["resource", resource.id] });
             void qc.invalidateQueries({ queryKey: ["household-members"] });
         },
-        onError: (err) => toast.err(err instanceof Error ? err.message : "Could not save assignment"),
+        onError: (err) => {
+            setOptimisticIds(null);
+            setOptimisticAliases(null);
+            setSavedFeedback(null);
+            toast.err(err instanceof Error ? err.message : "Could not save assignment");
+        },
     });
 
     const toggleMember = (member: HouseholdMemberSummary) => {
         const exists = assignedIds.includes(member.id);
         const nextIds = exists ? assignedIds.filter((id) => id !== member.id) : [...assignedIds, member.id];
-        saveMut.mutate(
-            { assigned_user_ids: nextIds, custom_aliases: aliases },
-            {
-                onSuccess: () =>
-                    toast.ok(
-                        exists
-                            ? `Unassigned ${resource.name} from ${member.name}`
-                            : `Assigned ${resource.name} to ${member.name}`,
-                    ),
-            },
-        );
+        setOptimisticIds(nextIds);
+        setSavedFeedback(null);
+        saveMut.mutate({
+            assigned_user_ids: nextIds,
+            custom_aliases: aliases,
+            feedback: exists
+                ? `Removed ${member.name} from ${liveResource.name}`
+                : `Assigned ${liveResource.name} to ${member.name}`,
+        });
     };
 
     const addAlias = () => {
@@ -111,25 +144,50 @@ function AssignmentBody({ resource }: { resource: Resource }) {
         }
         const nextAliases = [...aliases, trimmed];
         setAliasInput("");
-        saveMut.mutate(
-            { assigned_user_ids: assignedIds, custom_aliases: nextAliases },
-            { onSuccess: () => toast.ok(`Added alias "${trimmed}"`) },
-        );
+        setOptimisticAliases(nextAliases);
+        setSavedFeedback(null);
+        saveMut.mutate({
+            assigned_user_ids: assignedIds,
+            custom_aliases: nextAliases,
+            feedback: `Added alias "${trimmed}"`,
+        });
     };
 
     const removeAlias = (target: string) => {
         const nextAliases = aliases.filter((a) => a !== target);
-        saveMut.mutate({ assigned_user_ids: assignedIds, custom_aliases: nextAliases });
+        setOptimisticAliases(nextAliases);
+        setSavedFeedback(null);
+        saveMut.mutate({
+            assigned_user_ids: assignedIds,
+            custom_aliases: nextAliases,
+            feedback: `Removed alias "${target}"`,
+        });
     };
 
     return (
         <div className="space-y-4">
-            <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+            <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                        Household Members (Accounts &amp; Child/Family Profiles)
+                        Household Members{" "}
+                        <span className="font-normal text-[var(--text-muted)]">· Multi-select</span>
                     </span>
-                    {saveMut.isPending && <span className="text-[11px] text-[var(--accent)]">Saving…</span>}
+                    <div className="flex items-center gap-1.5">
+                        {saveMut.isPending ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                Saving…
+                            </span>
+                        ) : savedFeedback ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Saved
+                            </span>
+                        ) : null}
+                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--text-muted)]">
+                            {assignedIds.length} assigned
+                        </span>
+                    </div>
                 </div>
 
                 {isLoading ? (
@@ -144,9 +202,10 @@ function AssignmentBody({ resource }: { resource: Resource }) {
                                 <button
                                     key={m.id}
                                     type="button"
+                                    aria-pressed={selected}
                                     disabled={saveMut.isPending}
                                     onClick={() => toggleMember(m)}
-                                    className={`inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                                    className={`inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border pr-2.5 pl-3 text-xs font-semibold transition active:scale-95 ${
                                         selected
                                             ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] shadow-xs"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -168,15 +227,30 @@ function AssignmentBody({ resource }: { resource: Resource }) {
                                             {m.member_kind}
                                         </span>
                                     )}
-                                    {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                                    <span
+                                        className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition ${
+                                            selected
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "border-[var(--border-strong)]/70 bg-transparent"
+                                        }`}
+                                    >
+                                        {selected && <Check className="h-3 w-3" strokeWidth={2.8} />}
+                                    </span>
                                 </button>
                             );
                         })}
                     </div>
                 )}
 
+                {savedFeedback && (
+                    <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] font-medium text-emerald-300">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        <span>{savedFeedback}</span>
+                    </div>
+                )}
+
                 <p className="text-[11.5px] leading-snug text-[var(--text-muted)]">
-                    Sentinel AI deterministically resolves prompts like{" "}
+                    Tap as many family members as share this device or room. Sentinel AI resolves prompts like{" "}
                     <span className="font-medium text-[var(--text-secondary)]">
                         “Turn off Kelsie’s light”
                     </span>{" "}
@@ -241,6 +315,14 @@ function AssignmentBody({ resource }: { resource: Resource }) {
                     </Button>
                 </div>
             </div>
+
+            {onDone && (
+                <div className="flex items-center justify-end border-t border-[var(--border-subtle)]/70 pt-3">
+                    <Button size="sm" variant="primary" onClick={onDone} className="!rounded-full px-5">
+                        Done
+                    </Button>
+                </div>
+            )}
         </div>
     );
 }
@@ -249,9 +331,9 @@ export function DeviceAssignmentSection({ resource }: { resource: Resource }) {
     return (
         <Section
             title="Assigned To & AI Aliases"
-            subtitle="Link this device to family members (including children without accounts) so Sentinel AI targets it deterministically."
+            subtitle="Link this device to one or more family members (including children without accounts) so Sentinel AI targets it deterministically."
         >
-            <AssignmentBody resource={resource} />
+            <AssignmentBody key={resource.id} resource={resource} />
         </Section>
     );
 }
@@ -270,9 +352,9 @@ export function DeviceAssignmentModal({
                 if (!open) onClose();
             }}
             title={resource ? `Assign ${resource.name}` : "Assign Device"}
-            description="Tap family members who own this device or add voice aliases for Sentinel AI."
+            description="Select one or more family members who own or share this device, or add voice aliases."
         >
-            {resource && <AssignmentBody resource={resource} />}
+            {resource && <AssignmentBody key={resource.id} resource={resource} onDone={onClose} />}
         </ModalDialog>
     );
 }
@@ -299,38 +381,74 @@ export function MemberDevicesModal({
 }) {
     const qc = useQueryClient();
     const [search, setSearch] = useState("");
+    const [lastSavedFor, setLastSavedFor] = useState<{ memberId: string; text: string } | null>(null);
     const { data: resources = [] } = useQuery({
         queryKey: ["resources"],
         queryFn: api.listResources,
         enabled: member !== null,
     });
 
+    const lastSaved = member && lastSavedFor?.memberId === member.id ? lastSavedFor.text : null;
+
+    const assignedCount = useMemo(
+        () => (member ? resources.filter((r) => readAssignedUserIds(r).includes(member.id)).length : 0),
+        [member, resources],
+    );
+
     const toggleMut = useMutation({
         mutationFn: async ({ res, assign }: { res: Resource; assign: boolean }) => {
-            if (!member) return;
+            if (!member) return null;
             const currentIds = readAssignedUserIds(res);
             const aliases = readCustomAliases(res);
             const nextIds = assign
                 ? Array.from(new Set([...currentIds, member.id]))
                 : currentIds.filter((id) => id !== member.id);
-            await api.updateResourceAssignment(res.id, {
+            const updated = await api.updateResourceAssignment(res.id, {
                 assigned_user_ids: nextIds,
                 custom_aliases: aliases,
             });
-            return { res, assign };
+            return { updated, assign };
+        },
+        onMutate: async ({ res, assign }) => {
+            if (!member) return;
+            const prev = qc.getQueryData<Resource[]>(["resources"]);
+            qc.setQueryData<Resource[]>(["resources"], (list) =>
+                list
+                    ? list.map((item) => {
+                          if (item.id !== res.id) return item;
+                          const cur = readAssignedUserIds(item);
+                          const next = assign
+                              ? Array.from(new Set([...cur, member.id]))
+                              : cur.filter((id) => id !== member.id);
+                          return {
+                              ...item,
+                              metadata: { ...item.metadata, assigned_user_ids: next },
+                          };
+                      })
+                    : list,
+            );
+            return { prev };
         },
         onSuccess: (out) => {
+            if (out && member) {
+                qc.setQueryData<Resource[]>(["resources"], (list) =>
+                    list ? list.map((item) => (item.id === out.updated.id ? out.updated : item)) : list,
+                );
+                const msg = out.assign
+                    ? `Assigned ${out.updated.name} to ${member.name}`
+                    : `Removed ${out.updated.name} from ${member.name}`;
+                setLastSavedFor({ memberId: member.id, text: msg });
+                toast.ok(msg);
+            }
             void qc.invalidateQueries({ queryKey: ["resources"] });
             void qc.invalidateQueries({ queryKey: ["household-members"] });
-            if (out && member) {
-                toast.ok(
-                    out.assign
-                        ? `Assigned ${out.res.name} to ${member.name}`
-                        : `Removed ${out.res.name} from ${member.name}`,
-                );
-            }
         },
-        onError: (err) => toast.err(err instanceof Error ? err.message : "Could not update assignment"),
+        onError: (err, _vars, ctx) => {
+            if (ctx?.prev) {
+                qc.setQueryData(["resources"], ctx.prev);
+            }
+            toast.err(err instanceof Error ? err.message : "Could not update assignment");
+        },
     });
 
     const grouped = useMemo(() => {
@@ -376,6 +494,36 @@ export function MemberDevicesModal({
         >
             {member && (
                 <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                            Tap any devices to assign{" "}
+                            <span className="font-normal text-[var(--text-muted)]">· Multi-select</span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                            {toggleMut.isPending ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    Saving…
+                                </span>
+                            ) : lastSaved ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    Saved
+                                </span>
+                            ) : null}
+                            <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--text-muted)]">
+                                {assignedCount} assigned
+                            </span>
+                        </div>
+                    </div>
+
+                    {lastSaved && (
+                        <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] font-medium text-emerald-300">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                            <span>{lastSaved}</span>
+                        </div>
+                    )}
+
                     <div className="relative">
                         <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
                         <input
@@ -457,6 +605,23 @@ export function MemberDevicesModal({
                                 “Turn off {member.name}’s light”
                             </strong>
                         </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 pt-3">
+                        <span className="text-xs text-[var(--text-muted)]">
+                            {assignedCount} {assignedCount === 1 ? "device" : "devices"} assigned to{" "}
+                            <strong className="text-[var(--text-primary)]">{member.name}</strong>
+                        </span>
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => {
+                                setSearch("");
+                                onClose();
+                            }}
+                            className="!rounded-full px-5"
+                        >
+                            Done
+                        </Button>
                     </div>
                 </div>
             )}

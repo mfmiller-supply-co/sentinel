@@ -24,6 +24,7 @@ import { api, sentinelQueries, SentinelApiError, type Resource, type TrustState 
 import { ClimateOrbDial } from "../components/ClimateOrbDial";
 import { DeviceAssignmentSection } from "../components/DeviceAssignmentEditor";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
+import { HatchControlPanel } from "../components/HatchControlPanel";
 import {
     DoorbellMessageSheet,
     formatLcdSummary,
@@ -493,6 +494,7 @@ function ApplianceHeroControl({
     const appType = typeof stateObj.appliance_type === "string" ? stateObj.appliance_type : "appliance";
     const isFanLike = appType === "air_purifier" || appType === "fan";
     const isHumidifierLike = appType === "dehumidifier" || appType === "humidifier";
+    const isSoundMachine = appType === "sound_machine";
     const serverOn = asBool(stateObj.on) ?? stateObj.operation_state === "running";
     const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
     const fanPct = asNum(stateObj.percentage);
@@ -520,7 +522,9 @@ function ApplianceHeroControl({
                                 : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                         }`}
                     >
-                        {isFanLike ? (
+                        {isSoundMachine ? (
+                            <Volume2 className="h-7 w-7" />
+                        ) : isFanLike ? (
                             <Fan className="h-7 w-7" />
                         ) : isHumidifierLike ? (
                             <Droplets className="h-7 w-7" />
@@ -557,6 +561,12 @@ function ApplianceHeroControl({
                     />
                 )}
             </div>
+
+            {isSoundMachine && (
+                <div className="border-t border-[var(--border-subtle)] pt-2">
+                    <HatchControlPanel state={stateObj} onCommand={onCommand} defaultTab="routines" />
+                </div>
+            )}
 
             {isFanLike && (
                 <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">

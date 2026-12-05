@@ -118,6 +118,9 @@ export function ClimateOrbDial({
 
     const [dragTarget, setDragTarget] = useState<number | null>(null);
     const [tilt, setTilt] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
+    const dragActiveRef = useRef(false);
+    const dragMovedRef = useRef(false);
+    const dragStartClientRef = useRef<{ x: number; y: number } | null>(null);
 
     const activeMode = mode.toLowerCase();
     const isOff = activeMode === "off";
@@ -233,23 +236,67 @@ export function ClimateOrbDial({
         });
     };
 
+    const toSvgPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
+        const svg = svgRef.current;
+        if (!svg) return null;
+        const rect = svg.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        return {
+            x: ((clientX - rect.left) / rect.width) * size,
+            y: ((clientY - rect.top) / rect.height) * size,
+        };
+    };
+
+    const isNearKnob = (clientX: number, clientY: number, radiusSvg: number): boolean => {
+        const pt = toSvgPoint(clientX, clientY);
+        if (!pt) return false;
+        const dx = pt.x - knobPos.x;
+        const dy = pt.y - knobPos.y;
+        return Math.hypot(dx, dy) <= radiusSvg;
+    };
+
+    const isOnTrackRing = (clientX: number, clientY: number): boolean => {
+        const pt = toSvgPoint(clientX, clientY);
+        if (!pt) return false;
+        const r = Math.hypot(pt.x - cx, pt.y - cy);
+        return r >= 86 && r <= 128;
+    };
+
     const handlePointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
         if (reorderMode || disabled || isOff || isAuto) return;
+        // Safety against accidental scroll touches on mobile:
+        // - Touch / pen MUST grab the setpoint thumb knob directly (not random taps on the dial while scrolling).
+        // - Mouse must start on the thumb knob or outer dial ring (never on the center readout glass).
+        const isTouch = e.pointerType === "touch" || e.pointerType === "pen";
+        const canStartDrag = isTouch
+            ? isNearKnob(e.clientX, e.clientY, 26)
+            : isNearKnob(e.clientX, e.clientY, 22) || isOnTrackRing(e.clientX, e.clientY);
+        if (!canStartDrag) return;
+
+        e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
+        dragActiveRef.current = true;
+        dragMovedRef.current = false;
+        dragStartClientRef.current = { x: e.clientX, y: e.clientY };
         updateTiltFromPointer(e.clientX, e.clientY);
-        const next = computeTempFromPointer(e.clientX, e.clientY);
-        if (next !== null) {
-            setDragTarget(next);
-            lastHapticTempRef.current = next;
-            hapticTap();
-        }
+        // Start from current target so simply touching the knob never jumps the temperature
+        setDragTarget(targetTempF);
+        lastHapticTempRef.current = targetTempF;
+        hapticTap();
     };
 
     const handlePointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
         if (e.pointerType !== "touch") {
             updateTiltFromPointer(e.clientX, e.clientY);
         }
-        if (dragTarget === null) return;
+        if (!dragActiveRef.current || dragTarget === null) return;
+        const start = dragStartClientRef.current;
+        if (start && !dragMovedRef.current) {
+            if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) {
+                return;
+            }
+            dragMovedRef.current = true;
+        }
         updateTiltFromPointer(e.clientX, e.clientY);
         const next = computeTempFromPointer(e.clientX, e.clientY);
         if (next !== null && next !== dragTarget) {
@@ -261,13 +308,32 @@ export function ClimateOrbDial({
         }
     };
 
-    const handlePointerUp = () => {
-        if (dragTarget === null) return;
-        const finalTemp = dragTarget;
+    const handlePointerCancel = () => {
+        // NEVER commit on pointer cancel (browser scroll takeover / system gesture)
+        dragActiveRef.current = false;
+        dragMovedRef.current = false;
+        dragStartClientRef.current = null;
         setDragTarget(null);
         lastHapticTempRef.current = null;
         setTilt({ rx: 0, ry: 0 });
-        onCommitTarget(finalTemp);
+    };
+
+    const handlePointerUp = () => {
+        if (!dragActiveRef.current || dragTarget === null) {
+            handlePointerCancel();
+            return;
+        }
+        const finalTemp = dragTarget;
+        const didMove = dragMovedRef.current;
+        dragActiveRef.current = false;
+        dragMovedRef.current = false;
+        dragStartClientRef.current = null;
+        setDragTarget(null);
+        lastHapticTempRef.current = null;
+        setTilt({ rx: 0, ry: 0 });
+        if (didMove && finalTemp !== targetTempF) {
+            onCommitTarget(finalTemp);
+        }
     };
 
     const statusBadgeText = isHeating
@@ -368,16 +434,12 @@ export function ClimateOrbDial({
                     <svg
                         ref={svgRef}
                         viewBox={`0 0 ${size} ${size}`}
-                        className={`block h-full w-full select-none overflow-visible ${
-                            reorderMode || disabled || isOff || isAuto
-                                ? ""
-                                : "cursor-grab active:cursor-grabbing"
-                        }`}
-                        style={{ touchAction: reorderMode ? "auto" : "none" }}
+                        className="block h-full w-full select-none overflow-visible"
+                        style={{ touchAction: "pan-y" }}
                         onPointerDown={handlePointerDown}
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}
-                        onPointerCancel={handlePointerUp}
+                        onPointerCancel={handlePointerCancel}
                         role="slider"
                         aria-label={`${name} target temperature`}
                         aria-valuemin={CLIMATE_ORB_MIN_F}
@@ -648,9 +710,17 @@ export function ClimateOrbDial({
                                 );
                             })()}
 
-                        {/* 6. Floating 3D Tactile Setpoint Thumb Knob */}
+                        {/* 6. Floating 3D Tactile Setpoint Thumb Knob (only grab zone locks touch scroll!) */}
                         {!isOff && !isAuto && (
-                            <g filter={`url(#${uid}-knob-shadow)`}>
+                            <g
+                                filter={`url(#${uid}-knob-shadow)`}
+                                className={
+                                    reorderMode || disabled ? "" : "cursor-grab active:cursor-grabbing"
+                                }
+                                style={{ touchAction: reorderMode || disabled ? "auto" : "none" }}
+                            >
+                                {/* Generous invisible touch handle solely around the thumb knob */}
+                                <circle cx={knobPos.x} cy={knobPos.y} r={24} fill="transparent" />
                                 <circle
                                     cx={knobPos.x}
                                     cy={knobPos.y}

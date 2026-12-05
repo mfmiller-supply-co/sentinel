@@ -10,7 +10,7 @@ export function ToastViewport() {
     return (
         <div
             aria-live="polite"
-            className="pointer-events-none fixed right-4 bottom-20 left-4 z-50 flex flex-col items-center gap-2 md:right-6 md:bottom-6 md:left-auto md:items-end"
+            className="pointer-events-none fixed right-4 bottom-20 left-4 z-[120] flex flex-col items-center gap-2 md:right-6 md:bottom-6 md:left-auto md:items-end"
         >
             {items.map((item) => {
                 const Icon = item.tone === "ok" ? CheckCircle2 : item.tone === "err" ? AlertTriangle : Info;

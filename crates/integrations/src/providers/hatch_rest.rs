@@ -64,14 +64,88 @@ struct HatchDeviceMeta {
     thing_name: String,
     mac: String,
     product: String,
-    favorites: Vec<HatchFavorite>,
+    favorites: Vec<HatchRoutineDetail>,
+    routines: Vec<HatchRoutineDetail>,
+    schedules: Vec<HatchRoutineDetail>,
+    sound_catalog: Vec<HatchSoundCatalogItem>,
+    color_catalog: HashMap<i64, HatchColorCatalogItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct HatchFavorite {
+struct HatchSoundCatalogItem {
+    id: i64,
+    key: String,
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct HatchColorCatalogItem {
+    name: String,
+    rgb: Option<[u8; 3]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HatchRoutineStep {
+    index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brightness: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_minutes: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HatchRoutineDetail {
     id: i64,
     name: String,
+    display_name: String,
+    routine_type: String,
     active: bool,
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_order: Option<i64>,
+    has_schedule: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_time_raw: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_time_raw: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    days_of_week: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    days_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brightness: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_minutes: Option<u32>,
+    #[serde(default)]
+    steps: Vec<HatchRoutineStep>,
 }
 
 // ── Sound Track Tables (exact Hatch IDs & URLs) ──────────────────────────────
@@ -224,15 +298,388 @@ fn rest_mini_sound_label(id: i64) -> &'static str {
     }
 }
 
-fn riot_sound_label(id: i64) -> String {
+fn riot_sound_label_with_catalog(id: i64, catalog: &[HatchSoundCatalogItem]) -> String {
     if id == NO_SOUND_ID || id == 0 {
         return "Off".to_string();
     }
-    RIOT_SOUNDS
+    if let Some(item) = catalog.iter().find(|s| s.id == id) {
+        return item.label.clone();
+    }
+    if let Some(s) = RIOT_SOUNDS.iter().find(|s| s.id == id) {
+        return s.label.to_string();
+    }
+    match id {
+        10198 => "Vacuum".to_string(),
+        10082 => "Forest Lake".to_string(),
+        10056 => "Calm Sea".to_string(),
+        10195 => "Campfire Lake".to_string(),
+        10192 => "Brahms".to_string(),
+        10193 => "Twinkle".to_string(),
+        10194 => "Rock-a-Bye".to_string(),
+        _ => format!("Track #{id}"),
+    }
+}
+
+fn normalize_hatch_pct(raw: i64) -> u8 {
+    if raw <= 0 {
+        0
+    } else if raw > 100 {
+        iot_to_pct(raw)
+    } else {
+        raw.clamp(0, 100) as u8
+    }
+}
+
+fn normalize_hatch_rgb(r: i64, g: i64, b: i64) -> [u8; 3] {
+    if r > 255 || g > 255 || b > 255 {
+        [iot_to_u8(r), iot_to_u8(g), iot_to_u8(b)]
+    } else {
+        [
+            r.clamp(0, 255) as u8,
+            g.clamp(0, 255) as u8,
+            b.clamp(0, 255) as u8,
+        ]
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+fn format_hatch_time(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Accept ISO timestamps ("2026-12-05T19:30:00"), "19:30:00", or "19:30"
+    let time_part = trimmed.rsplit('T').next().unwrap_or(trimmed);
+    let time_part = time_part.split(['Z', '+', '.']).next().unwrap_or(time_part);
+    let mut parts = time_part.split(':');
+    let hour24: u32 = parts.next()?.parse().ok()?;
+    let minute: u32 = parts.next()?.parse().ok()?;
+    if hour24 > 23 || minute > 59 {
+        return None;
+    }
+    let suffix = if hour24 >= 12 { "PM" } else { "AM" };
+    let hour12 = match hour24 % 12 {
+        0 => 12,
+        h => h,
+    };
+    Some(format!("{hour12}:{minute:02} {suffix}"))
+}
+
+fn format_hatch_days(mask: i64) -> String {
+    let m = mask.clamp(0, 127);
+    if m == 0 {
+        return "Once".to_string();
+    }
+    if m == 127 {
+        return "Every day".to_string();
+    }
+    if m == (2 | 4 | 8 | 16 | 32) {
+        return "Weekdays".to_string();
+    }
+    if m == (1 | 64) {
+        return "Weekends".to_string();
+    }
+    const DAYS: &[(i64, &str)] = &[
+        (2, "Mon"),
+        (4, "Tue"),
+        (8, "Wed"),
+        (16, "Thu"),
+        (32, "Fri"),
+        (64, "Sat"),
+        (1, "Sun"),
+    ];
+    let labels: Vec<&str> = DAYS
         .iter()
-        .find(|s| s.id == id)
-        .map(|s| s.label.to_string())
-        .unwrap_or_else(|| format!("Track #{id}"))
+        .filter(|(bit, _)| (m & bit) != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    if labels.is_empty() {
+        "Once".to_string()
+    } else {
+        labels.join(", ")
+    }
+}
+
+fn extract_step_from_json(
+    idx: usize,
+    node: &Value,
+    sound_catalog: &[HatchSoundCatalogItem],
+    color_catalog: &HashMap<i64, HatchColorCatalogItem>,
+) -> Option<HatchRoutineStep> {
+    let step_name = node
+        .get("name")
+        .or_else(|| node.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let sound_obj = node.get("sound").or_else(|| node.get("audio"));
+    let sound_id = sound_obj
+        .and_then(|s| s.get("id").or_else(|| s.get("soundId")))
+        .or_else(|| node.get("soundId"))
+        .and_then(Value::as_i64)
+        .filter(|id| *id != NO_SOUND_ID && *id != 0);
+
+    let sound_muted = sound_obj
+        .and_then(|s| s.get("mute").or_else(|| s.get("ignore")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let sound_name = if sound_muted {
+        None
+    } else {
+        sound_obj
+            .and_then(|s| s.get("title").or_else(|| s.get("name")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| sound_id.map(|id| riot_sound_label_with_catalog(id, sound_catalog)))
+    };
+
+    let volume = if sound_muted {
+        None
+    } else {
+        sound_obj
+            .and_then(|s| s.get("v").or_else(|| s.get("volume")))
+            .or_else(|| node.get("volume"))
+            .and_then(Value::as_i64)
+            .map(normalize_hatch_pct)
+    };
+
+    let color_obj = node.get("color").or_else(|| node.get("light"));
+    let color_ignored = color_obj
+        .and_then(|c| c.get("ignore"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let color_id = color_obj
+        .and_then(|c| c.get("id").or_else(|| c.get("colorId")))
+        .or_else(|| node.get("colorId"))
+        .and_then(Value::as_i64);
+    let color_off = color_ignored || matches!(color_id, Some(NO_COLOR_ID | 0));
+
+    let (rgb, color_name, brightness) = if color_off {
+        (None, None, None)
+    } else {
+        let cat = color_id.and_then(|id| color_catalog.get(&id));
+        let rgb = color_obj
+            .and_then(|c| {
+                let w_val = c
+                    .get("w")
+                    .or_else(|| c.get("white"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if let (Some(r), Some(g), Some(b)) = (
+                    c.get("r").or_else(|| c.get("red")).and_then(Value::as_i64),
+                    c.get("g")
+                        .or_else(|| c.get("green"))
+                        .and_then(Value::as_i64),
+                    c.get("b").or_else(|| c.get("blue")).and_then(Value::as_i64),
+                ) {
+                    if r == 0 && g == 0 && b == 0 {
+                        if w_val > 0 {
+                            Some([255, 228, 180])
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(normalize_hatch_rgb(r, g, b))
+                    }
+                } else {
+                    c.get("hex").and_then(Value::as_str).and_then(parse_hex_rgb)
+                }
+            })
+            .or_else(|| cat.and_then(|c| c.rgb));
+        let cname = color_obj
+            .and_then(|c| c.get("title").or_else(|| c.get("name")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| cat.map(|c| c.name.clone()));
+        let bri = color_obj
+            .and_then(|c| {
+                c.get("i")
+                    .or_else(|| c.get("intensity"))
+                    .or_else(|| c.get("brightness"))
+            })
+            .or_else(|| node.get("brightness"))
+            .and_then(Value::as_i64)
+            .map(normalize_hatch_pct);
+        (rgb, cname, bri)
+    };
+
+    let duration_secs = node
+        .get("duration")
+        .or_else(|| sound_obj.and_then(|s| s.get("duration")))
+        .or_else(|| color_obj.and_then(|c| c.get("duration")))
+        .and_then(Value::as_u64);
+    let duration_minutes = duration_secs
+        .filter(|s| *s > 0)
+        .map(|s| if s >= 60 { ((s + 30) / 60) as u32 } else { 1 });
+
+    if step_name.is_none()
+        && sound_name.is_none()
+        && rgb.is_none()
+        && color_name.is_none()
+        && brightness.is_none()
+    {
+        return None;
+    }
+
+    Some(HatchRoutineStep {
+        index: idx + 1,
+        name: step_name,
+        sound_id,
+        sound_name,
+        volume,
+        color_name,
+        rgb,
+        brightness,
+        duration_minutes,
+    })
+}
+
+fn parse_hatch_routine_item(
+    item: &Value,
+    default_type: &str,
+    sound_catalog: &[HatchSoundCatalogItem],
+    color_catalog: &HashMap<i64, HatchColorCatalogItem>,
+) -> Option<HatchRoutineDetail> {
+    let id = item.get("id").and_then(Value::as_i64)?;
+    let raw_name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Routine")
+        .to_string();
+    let routine_type = item
+        .get("type")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_type.to_string());
+    let active = item.get("active").and_then(Value::as_bool).unwrap_or(true);
+    let enabled = item
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(active);
+    let display_order = item.get("displayOrder").and_then(Value::as_i64);
+
+    let sched_obj = item.get("schedule");
+    let start_time_raw = item
+        .get("startTime")
+        .or_else(|| sched_obj.and_then(|s| s.get("startTime")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let end_time_raw = item
+        .get("endTime")
+        .or_else(|| sched_obj.and_then(|s| s.get("endTime")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let start_time = start_time_raw.as_deref().and_then(format_hatch_time);
+    let end_time = end_time_raw.as_deref().and_then(format_hatch_time);
+    let days_of_week = item
+        .get("daysOfWeek")
+        .or_else(|| sched_obj.and_then(|s| s.get("daysOfWeek")))
+        .and_then(Value::as_i64);
+    let days_label = days_of_week.map(format_hatch_days);
+
+    let mut steps = Vec::new();
+    if let Some(arr) = item.get("steps").and_then(Value::as_array) {
+        for (idx, step_val) in arr.iter().enumerate() {
+            if let Some(parsed) =
+                extract_step_from_json(idx, step_val, sound_catalog, color_catalog)
+            {
+                steps.push(parsed);
+            }
+        }
+    }
+    if steps.is_empty()
+        && let Some(top_step) = extract_step_from_json(0, item, sound_catalog, color_catalog)
+    {
+        steps.push(top_step);
+    }
+
+    let primary_sound_id = steps.iter().find_map(|s| s.sound_id);
+    let primary_sound_name = steps.iter().find_map(|s| s.sound_name.clone());
+    let primary_volume = steps.iter().find_map(|s| s.volume);
+    let primary_color_name = steps.iter().find_map(|s| s.color_name.clone());
+    let primary_rgb = steps.iter().find_map(|s| s.rgb);
+    let primary_brightness = steps.iter().find_map(|s| s.brightness);
+    let total_dur: u32 = steps.iter().filter_map(|s| s.duration_minutes).sum();
+    let duration_minutes = if total_dur > 0 { Some(total_dur) } else { None };
+
+    let has_schedule = start_time.is_some()
+        || days_of_week.is_some_and(|d| d > 0)
+        || matches!(routine_type.as_str(), "alarm" | "schedule" | "cue");
+
+    // If Hatch gave it a generic name like "Custom", synthesize a readable detail label!
+    let display_name = if raw_name.eq_ignore_ascii_case("custom") {
+        let mut hints = Vec::new();
+        if let Some(snd) = primary_sound_name.as_deref() {
+            if let Some(v) = primary_volume {
+                hints.push(format!("{snd} {v}%"));
+            } else {
+                hints.push(snd.to_string());
+            }
+        } else if let Some(cn) = primary_color_name.as_deref() {
+            hints.push(cn.to_string());
+        } else if let Some(b) = primary_brightness {
+            hints.push(format!("Nightlight {b}%"));
+        }
+        if let Some(st) = start_time.as_deref() {
+            hints.push(st.to_string());
+        }
+        if hints.is_empty() {
+            raw_name.clone()
+        } else {
+            format!("Custom · {}", hints.join(" · "))
+        }
+    } else {
+        raw_name.clone()
+    };
+
+    Some(HatchRoutineDetail {
+        id,
+        name: raw_name,
+        display_name,
+        routine_type,
+        active,
+        enabled,
+        display_order,
+        has_schedule,
+        start_time,
+        end_time,
+        start_time_raw,
+        end_time_raw,
+        days_of_week,
+        days_label,
+        sound_id: primary_sound_id,
+        sound_name: primary_sound_name,
+        volume: primary_volume,
+        color_name: primary_color_name,
+        rgb: primary_rgb,
+        brightness: primary_brightness,
+        duration_minutes,
+        steps,
+    })
 }
 
 fn normalize_sound_key(raw: &str) -> String {
@@ -406,6 +853,29 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
         .unwrap_or(false);
 
     let product = meta.product.as_str();
+    let playing_source = reported
+        .pointer("/current/playing")
+        .and_then(Value::as_str)
+        .unwrap_or("none")
+        .to_string();
+    let current_routine_id = reported
+        .pointer("/current/srId")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0);
+    let current_step = reported
+        .pointer("/current/step")
+        .and_then(Value::as_i64)
+        .filter(|s| *s > 0);
+    let clock_flags = reported
+        .pointer("/clock/flags")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let clock_brightness = reported
+        .pointer("/clock/i")
+        .and_then(Value::as_i64)
+        .map(iot_to_pct)
+        .unwrap_or(50);
+
     let (is_playing, is_light_on, sound_id, sound_name, volume, brightness, rgb, clock_on) =
         if product == "restPlus" {
             let powered = reported
@@ -454,10 +924,6 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
                 false,
             )
         } else if product == "restMini" {
-            let playing_str = reported
-                .pointer("/current/playing")
-                .and_then(Value::as_str)
-                .unwrap_or("none");
             let track_id = reported
                 .pointer("/current/sound/id")
                 .and_then(Value::as_i64)
@@ -467,7 +933,7 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
                 .and_then(Value::as_i64)
                 .map(iot_to_pct)
                 .unwrap_or(0);
-            let playing = playing_str != "none" && track_id > 0;
+            let playing = playing_source != "none" && track_id > 0;
             (
                 playing,
                 false,
@@ -480,10 +946,6 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
             )
         } else {
             // Rest 2nd Gen (riot / riotPlus), Rest Baby, Restore IoT / V4 / V5
-            let playing_str = reported
-                .pointer("/current/playing")
-                .and_then(Value::as_str)
-                .unwrap_or("none");
             let track_id = reported
                 .pointer("/current/sound/id")
                 .and_then(Value::as_i64)
@@ -517,26 +979,38 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
                 .and_then(Value::as_i64)
                 .map(iot_to_pct)
                 .unwrap_or(0);
-            let flags = reported
-                .pointer("/clock/flags")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let playing = playing_str != "none" && track_id != NO_SOUND_ID && track_id != 0;
-            let light_on = playing_str != "none" && color_id != NO_COLOR_ID && color_id != 0;
+            let playing = playing_source != "none" && track_id != NO_SOUND_ID && track_id != 0;
+            let light_on = playing_source != "none" && color_id != NO_COLOR_ID && color_id != 0;
+            let label = riot_sound_label_with_catalog(track_id, &meta.sound_catalog);
             (
                 playing,
                 light_on,
                 track_id,
-                riot_sound_label(track_id),
+                label,
                 vol,
                 bri,
                 [r, g, b],
-                (flags & RIOT_FLAG_CLOCK_ON) != 0,
+                (clock_flags & RIOT_FLAG_CLOCK_ON) != 0,
             )
         };
 
+    let active_routine = current_routine_id.and_then(|rid| {
+        meta.routines
+            .iter()
+            .chain(meta.favorites.iter())
+            .chain(meta.schedules.iter())
+            .find(|r| r.id == rid)
+    });
+    let active_routine_name = active_routine.map(|r| r.display_name.clone());
+
     let is_on = is_playing || is_light_on;
-    let program_name = if is_playing {
+    let program_name = if let Some(rname) = active_routine_name.as_deref().filter(|_| is_on) {
+        if is_playing {
+            format!("{rname} · {sound_name} {volume}%")
+        } else {
+            format!("{rname} · Light {brightness}%")
+        }
+    } else if is_playing {
         format!("{sound_name} · {volume}%")
     } else if is_light_on {
         format!("Nightlight · {brightness}%")
@@ -544,10 +1018,23 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
         "Standby".to_string()
     };
 
-    let available_sounds: Vec<Value> = RIOT_SOUNDS
-        .iter()
-        .map(|s| json!({ "key": s.key, "label": s.label }))
-        .collect();
+    let available_sounds: Vec<Value> = if !meta.sound_catalog.is_empty() {
+        meta.sound_catalog
+            .iter()
+            .map(|s| json!({ "id": s.id, "key": s.key, "label": s.label }))
+            .collect()
+    } else {
+        RIOT_SOUNDS
+            .iter()
+            .map(|s| json!({ "id": s.id, "key": s.key, "label": s.label }))
+            .collect()
+    };
+
+    let live_color_name = reported
+        .pointer("/current/color/id")
+        .and_then(Value::as_i64)
+        .and_then(|cid| meta.color_catalog.get(&cid))
+        .map(|c| c.name.clone());
 
     json!({
         "on": is_on,
@@ -556,19 +1043,27 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
         "operation_state": if is_on { "running" } else { "idle" },
         "program_name": program_name,
         "product": meta.product,
+        "playing_source": playing_source,
+        "current_routine_id": current_routine_id,
+        "current_step": current_step,
+        "active_routine_name": active_routine_name,
         "is_playing": is_playing,
         "is_light_on": is_light_on,
         "sound_id": sound_id,
         "sound_name": sound_name,
         "volume": volume,
         "brightness": brightness,
+        "color_name": live_color_name,
         "rgb": rgb,
         "battery_level": battery_level,
         "charging_status": charging_status,
         "toddler_lock": toddler_lock,
         "clock_on": clock_on,
+        "clock_brightness": clock_brightness,
         "firmware_version": firmware,
         "favorites": meta.favorites,
+        "routines": meta.routines,
+        "schedules": meta.schedules,
         "available_sounds": available_sounds,
     })
 }
@@ -821,32 +1316,213 @@ impl HatchRestProvider {
                 .unwrap_or("riot")
                 .to_string();
 
-            // Fetch saved favorites best-effort for IoT models
-            let mut favorites = Vec::new();
-            if !mac.is_empty()
-                && product != "restPlus"
-                && product != "restMini"
-                && let Ok(fav_res) = self
+            // Fetch Hatch's official sound & color catalog plus all favorites, routines, and schedules
+            let mut sound_catalog: Vec<HatchSoundCatalogItem> = Vec::new();
+            let mut color_catalog: HashMap<i64, HatchColorCatalogItem> = HashMap::new();
+            let mut favorites: Vec<HatchRoutineDetail> = Vec::new();
+            let mut routines: Vec<HatchRoutineDetail> = Vec::new();
+            let mut schedules: Vec<HatchRoutineDetail> = Vec::new();
+
+            if !mac.is_empty() && product != "restPlus" && product != "restMini" {
+                let content_product = match product.as_str() {
+                    "riot" | "riotPlus" | "restBaby" => "riot",
+                    other => other,
+                };
+                if let Ok(cat_res) = self
+                    .http
+                    .get(format!(
+                        "{HATCH_API_BASE}/service/app/content/v1/fetchByProduct"
+                    ))
+                    .header("X-HatchBaby-Auth", auth_token)
+                    .query(&[
+                        ("product", content_product),
+                        ("contentTypes", "sound"),
+                        ("contentTypes", "color"),
+                    ])
+                    .send()
+                    .await
+                    && let Ok(cat_json) = cat_res.json::<Value>().await
+                    && let Some(items) = cat_json
+                        .pointer("/payload/contentItems")
+                        .and_then(Value::as_array)
+                {
+                    let mut seen_sounds = std::collections::HashSet::new();
+                    for ci in items {
+                        let Some(id) = ci.get("id").and_then(Value::as_i64) else {
+                            continue;
+                        };
+                        let title = ci
+                            .get("title")
+                            .or_else(|| ci.get("name"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let ctype = ci
+                            .get("contentType")
+                            .or_else(|| ci.get("type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let wav_url = ci
+                            .get("wavUrl")
+                            .or_else(|| ci.get("url"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+
+                        if (ctype.contains("color")
+                            || ci.get("hex").is_some()
+                            || ci.get("r").is_some())
+                            && wav_url.is_none()
+                        {
+                            if let Some(t) = title {
+                                let rgb = ci
+                                    .get("hex")
+                                    .and_then(Value::as_str)
+                                    .and_then(parse_hex_rgb)
+                                    .or_else(|| {
+                                        if let (Some(r), Some(g), Some(b)) = (
+                                            ci.get("r").and_then(Value::as_i64),
+                                            ci.get("g").and_then(Value::as_i64),
+                                            ci.get("b").and_then(Value::as_i64),
+                                        ) {
+                                            Some(normalize_hatch_rgb(r, g, b))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                color_catalog.insert(
+                                    id,
+                                    HatchColorCatalogItem {
+                                        name: t.to_string(),
+                                        rgb,
+                                    },
+                                );
+                            }
+                        } else if id != NO_SOUND_ID
+                            && id != 0
+                            && let Some(t) = title
+                            && seen_sounds.insert(id)
+                        {
+                            let key = normalize_sound_key(t);
+                            let fallback_url = RIOT_SOUNDS
+                                .iter()
+                                .find(|s| s.id == id || s.key == key)
+                                .map(|s| s.url.to_string());
+                            sound_catalog.push(HatchSoundCatalogItem {
+                                id,
+                                key,
+                                label: t.to_string(),
+                                url: wav_url.or(fallback_url),
+                            });
+                        }
+                    }
+                }
+                // Ensure built-in RIOT_SOUNDS are always present in catalog even if Hatch omitted any
+                for def in RIOT_SOUNDS {
+                    if !sound_catalog.iter().any(|s| s.id == def.id) {
+                        sound_catalog.push(HatchSoundCatalogItem {
+                            id: def.id,
+                            key: def.key.to_string(),
+                            label: def.label.to_string(),
+                            url: Some(def.url.to_string()),
+                        });
+                    }
+                }
+
+                // 1) Fetch touch-ring favorites (v2)
+                let mut fav_raw: Vec<HatchRoutineDetail> = Vec::new();
+                if let Ok(fav_res) = self
                     .http
                     .get(format!("{HATCH_API_BASE}/service/app/routine/v2/fetch"))
                     .header("X-HatchBaby-Auth", auth_token)
                     .query(&[("macAddress", mac.as_str())])
                     .send()
                     .await
-                && let Ok(fav_json) = fav_res.json::<Value>().await
-                && let Some(fav_arr) = fav_json.get("payload").and_then(Value::as_array)
-            {
-                for f in fav_arr {
-                    if let (Some(id), Some(fname)) = (
-                        f.get("id").and_then(Value::as_i64),
-                        f.get("name").and_then(Value::as_str),
-                    ) {
-                        favorites.push(HatchFavorite {
-                            id,
-                            name: fname.to_string(),
-                            active: f.get("active").and_then(Value::as_bool).unwrap_or(true),
-                        });
+                    && let Ok(fav_json) = fav_res.json::<Value>().await
+                    && let Some(fav_arr) = fav_json.get("payload").and_then(Value::as_array)
+                {
+                    for f in fav_arr {
+                        if let Some(parsed) =
+                            parse_hatch_routine_item(f, "favorite", &sound_catalog, &color_catalog)
+                        {
+                            fav_raw.push(parsed);
+                        }
                     }
+                }
+
+                // 2) Fetch named routines (v2 types=routine)
+                let mut routine_raw: Vec<HatchRoutineDetail> = Vec::new();
+                if let Ok(rt_res) = self
+                    .http
+                    .get(format!("{HATCH_API_BASE}/service/app/routine/v2/fetch"))
+                    .header("X-HatchBaby-Auth", auth_token)
+                    .query(&[("macAddress", mac.as_str()), ("types", "routine")])
+                    .send()
+                    .await
+                    && let Ok(rt_json) = rt_res.json::<Value>().await
+                    && let Some(rt_arr) = rt_json.get("payload").and_then(Value::as_array)
+                {
+                    for r in rt_arr {
+                        if let Some(parsed) =
+                            parse_hatch_routine_item(r, "routine", &sound_catalog, &color_catalog)
+                        {
+                            routine_raw.push(parsed);
+                        }
+                    }
+                }
+
+                // 3) Fetch v3 scheduled routines (schedules, Time-to-Rise, Time-for-Bed, alarms)
+                let mut v3_raw: Vec<HatchRoutineDetail> = Vec::new();
+                if let Ok(v3_res) = self
+                    .http
+                    .get(format!("{HATCH_API_BASE}/service/app/routine/v3/fetch"))
+                    .header("X-HatchBaby-Auth", auth_token)
+                    .query(&[("macAddress", mac.as_str())])
+                    .send()
+                    .await
+                    && let Ok(v3_json) = v3_res.json::<Value>().await
+                    && let Some(v3_arr) = v3_json.get("payload").and_then(Value::as_array)
+                {
+                    for s in v3_arr {
+                        if let Some(parsed) =
+                            parse_hatch_routine_item(s, "schedule", &sound_catalog, &color_catalog)
+                        {
+                            v3_raw.push(parsed);
+                        }
+                    }
+                }
+
+                // Merge by ID, preferring the richer record (with steps / schedule metadata)
+                let mut by_id: HashMap<i64, HatchRoutineDetail> = HashMap::new();
+                let score_item = |d: &HatchRoutineDetail| -> usize {
+                    d.steps.len() * 4
+                        + usize::from(d.has_schedule) * 3
+                        + usize::from(d.sound_name.is_some()) * 2
+                        + usize::from(d.rgb.is_some())
+                };
+                for item in fav_raw.into_iter().chain(routine_raw).chain(v3_raw) {
+                    by_id
+                        .entry(item.id)
+                        .and_modify(|existing| {
+                            if score_item(&item) > score_item(existing) {
+                                *existing = item.clone();
+                            }
+                        })
+                        .or_insert(item);
+                }
+
+                let mut all_merged: Vec<HatchRoutineDetail> = by_id.into_values().collect();
+                all_merged.sort_by_key(|r| (r.display_order.unwrap_or(i64::MAX), r.id));
+
+                for item in all_merged {
+                    if item.has_schedule {
+                        schedules.push(item.clone());
+                    }
+                    if item.routine_type == "favorite" || !item.has_schedule {
+                        favorites.push(item.clone());
+                    }
+                    routines.push(item);
                 }
             }
 
@@ -856,6 +1532,10 @@ impl HatchRestProvider {
                 mac,
                 product,
                 favorites,
+                routines,
+                schedules,
+                sound_catalog,
+                color_catalog,
             });
         }
         Ok(out)
@@ -1334,13 +2014,14 @@ impl IntegrationProvider for HatchRestProvider {
                         }
                     }
                     "set_sound" => {
+                        let explicit_sound_id = input.get("sound_id").and_then(Value::as_i64);
                         let raw_sound = input
                             .get("sound")
                             .or_else(|| input.get("preset_mode"))
                             .and_then(Value::as_str)
                             .unwrap_or("white_noise");
                         let key = normalize_sound_key(raw_sound);
-                        if key == "none" {
+                        if key == "none" && explicit_sound_id.is_none() {
                             if product == "restPlus" {
                                 json!({ "a": { "t": 0 } })
                             } else if product == "restMini" {
@@ -1354,10 +2035,14 @@ impl IntegrationProvider for HatchRestProvider {
                                 })
                             }
                         } else if product == "restPlus" {
-                            let tid = rest_plus_sound_id(&key).unwrap_or(3);
+                            let tid = explicit_sound_id
+                                .or_else(|| rest_plus_sound_id(&key))
+                                .unwrap_or(3);
                             json!({ "isPowered": true, "a": { "t": tid } })
                         } else if product == "restMini" {
-                            let tid = rest_mini_sound_id(&key).unwrap_or(10126);
+                            let tid = explicit_sound_id
+                                .or_else(|| rest_mini_sound_id(&key))
+                                .unwrap_or(10126);
                             json!({
                                 "current": {
                                     "playing": "remote",
@@ -1366,16 +2051,28 @@ impl IntegrationProvider for HatchRestProvider {
                                 }
                             })
                         } else {
-                            let def = RIOT_SOUNDS
-                                .iter()
-                                .find(|s| s.key == key)
-                                .unwrap_or(&RIOT_SOUNDS[0]);
+                            let cat_match = explicit_sound_id
+                                .and_then(|sid| meta.sound_catalog.iter().find(|s| s.id == sid))
+                                .or_else(|| meta.sound_catalog.iter().find(|s| s.key == key));
+                            let (sid, surl) = if let Some(c) = cat_match {
+                                (c.id, c.url.as_deref())
+                            } else {
+                                let def = RIOT_SOUNDS
+                                    .iter()
+                                    .find(|s| s.key == key)
+                                    .unwrap_or(&RIOT_SOUNDS[0]);
+                                (def.id, Some(def.url))
+                            };
                             let mut sound_obj = json!({
-                                "id": def.id,
-                                "url": def.url,
+                                "id": sid,
                                 "mute": false,
                                 "until": "indefinite",
                             });
+                            if let Some(u) = surl
+                                && let Some(m) = sound_obj.as_object_mut()
+                            {
+                                m.insert("url".into(), json!(u));
+                            }
                             if let Some(vol) = input.get("volume").and_then(Value::as_u64)
                                 && let Some(m) = sound_obj.as_object_mut()
                             {
@@ -1390,27 +2087,36 @@ impl IntegrationProvider for HatchRestProvider {
                             })
                         }
                     }
-                    "play_favorite" => {
+                    "play_favorite" | "play_routine" => {
                         let fav_id = input
-                            .get("favorite_id")
+                            .get("routine_id")
+                            .or_else(|| input.get("favorite_id"))
                             .and_then(Value::as_i64)
                             .or_else(|| {
                                 let name_q = input
-                                    .get("favorite_name")
+                                    .get("routine_name")
+                                    .or_else(|| input.get("favorite_name"))
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_ascii_lowercase();
-                                meta.favorites
+                                meta.routines
                                     .iter()
-                                    .find(|f| f.name.to_ascii_lowercase().contains(&name_q))
+                                    .chain(meta.favorites.iter())
+                                    .chain(meta.schedules.iter())
+                                    .find(|f| {
+                                        f.name.to_ascii_lowercase().contains(&name_q)
+                                            || f.display_name.to_ascii_lowercase().contains(&name_q)
+                                    })
                                     .map(|f| f.id)
                             })
                             .ok_or_else(|| {
                                 IntegrationError::InvalidConfig(
-                                    "Specify a valid favorite_id or favorite_name".into(),
+                                    "Specify a valid routine_id, favorite_id, or routine_name"
+                                        .into(),
                                 )
                             })?;
-                        json!({ "current": { "srId": fav_id, "step": 1, "playing": "routine" } })
+                        let step = input.get("step").and_then(Value::as_i64).unwrap_or(1);
+                        json!({ "current": { "srId": fav_id, "step": step, "playing": "routine" } })
                     }
                     "set_color" => {
                         let r = input
@@ -1500,6 +2206,142 @@ impl IntegrationProvider for HatchRestProvider {
                             .unwrap_or(true);
                         json!({ "toddlerLockOn": enabled })
                     }
+                    "set_clock" => {
+                        let enabled = input
+                            .get("enabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let bri = input
+                            .get("brightness")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(50)
+                            .min(100) as u8;
+                        if enabled {
+                            json!({ "clock": { "flags": RIOT_FLAG_CLOCK_ON, "i": pct_to_iot(bri) } })
+                        } else {
+                            json!({ "clock": { "flags": 0, "i": 655 } })
+                        }
+                    }
+                    "set_routine_enabled" => {
+                        let routine_id = input
+                            .get("routine_id")
+                            .and_then(Value::as_i64)
+                            .ok_or_else(|| {
+                                IntegrationError::InvalidConfig("routine_id is required".into())
+                            })?;
+                        let enabled = input
+                            .get("enabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let target = meta
+                            .routines
+                            .iter()
+                            .chain(meta.schedules.iter())
+                            .chain(meta.favorites.iter())
+                            .find(|r| r.id == routine_id)
+                            .cloned()
+                            .ok_or_else(|| {
+                                IntegrationError::InvalidConfig(format!(
+                                    "Hatch routine {routine_id} not found"
+                                ))
+                            })?;
+                        let mrd = json!({
+                            "id": target.id,
+                            "name": target.name,
+                            "active": target.active,
+                            "enabled": enabled,
+                            "displayOrder": target.display_order,
+                            "startTime": target.start_time_raw,
+                            "endTime": target.end_time_raw,
+                        });
+                        let edit_res = self
+                            .http
+                            .post(format!(
+                                "{HATCH_API_BASE}/service/app/routine/v2/editMultiple"
+                            ))
+                            .header("X-HatchBaby-Auth", &sess.auth_token)
+                            .json(&json!({
+                                "mrds": [mrd],
+                                "type": target.routine_type,
+                            }))
+                            .send()
+                            .await
+                            .map_err(|e| {
+                                IntegrationError::ConnectionFailed(format!(
+                                    "Hatch routine update failed: {e}"
+                                ))
+                            })?;
+                        if let Ok(edit_json) = edit_res.json::<Value>().await
+                            && let Some(payload) = edit_json.get("payload")
+                            && payload
+                                .get("confirmDataVersion")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                            && let Some(dv) = payload.get("dataVersion").and_then(Value::as_str)
+                        {
+                            let _ = self
+                                .http
+                                .post(format!(
+                                    "{HATCH_API_BASE}/service/app/routine/v2/confirmDataVersion"
+                                ))
+                                .header("X-HatchBaby-Auth", &sess.auth_token)
+                                .json(&json!({
+                                    "macAddress": meta.mac,
+                                    "dataVersion": dv,
+                                    "success": true,
+                                    "returnAllRoutines": true,
+                                }))
+                                .send()
+                                .await;
+                        }
+                        // Refresh cached metadata from Hatch Cloud so schedules reflect the change immediately
+                        let refreshed_meta =
+                            match self.fetch_account_devices(&sess.auth_token).await {
+                                Ok(list) => {
+                                    let found = list
+                                        .iter()
+                                        .find(|d| d.thing_name == meta.thing_name)
+                                        .cloned();
+                                    self.devices.write().await.insert(instance_id, list);
+                                    found.unwrap_or_else(|| meta.clone())
+                                }
+                                Err(_) => meta.clone(),
+                            };
+                        let refreshed = self
+                            .get_shadow(&sess, &refreshed_meta.thing_name)
+                            .await
+                            .unwrap_or_else(|_| json!({}));
+                        let state = parse_hatch_shadow(&refreshed_meta, &refreshed);
+                        return Ok(ProviderCommandResult {
+                            confirmed: true,
+                            state_patch: Some(state.clone()),
+                            output: state,
+                        });
+                    }
+                    "refresh_routines" => {
+                        let refreshed_meta =
+                            match self.fetch_account_devices(&sess.auth_token).await {
+                                Ok(list) => {
+                                    let found = list
+                                        .iter()
+                                        .find(|d| d.thing_name == meta.thing_name)
+                                        .cloned();
+                                    self.devices.write().await.insert(instance_id, list);
+                                    found.unwrap_or_else(|| meta.clone())
+                                }
+                                Err(_) => meta.clone(),
+                            };
+                        let refreshed = self
+                            .get_shadow(&sess, &refreshed_meta.thing_name)
+                            .await
+                            .unwrap_or_else(|_| json!({}));
+                        let state = parse_hatch_shadow(&refreshed_meta, &refreshed);
+                        return Ok(ProviderCommandResult {
+                            confirmed: true,
+                            state_patch: Some(state.clone()),
+                            output: state,
+                        });
+                    }
                     other => {
                         return Err(IntegrationError::InvalidConfig(format!(
                             "Unsupported Hatch action '{other}'"
@@ -1545,16 +2387,40 @@ mod tests {
 
     #[test]
     fn parses_riot_2nd_gen_shadow_state() {
+        let fav = HatchRoutineDetail {
+            id: 42,
+            name: "Bedtime".into(),
+            display_name: "Bedtime".into(),
+            routine_type: "favorite".into(),
+            active: true,
+            enabled: true,
+            display_order: Some(0),
+            has_schedule: false,
+            start_time: None,
+            end_time: None,
+            start_time_raw: None,
+            end_time_raw: None,
+            days_of_week: None,
+            days_label: None,
+            sound_id: Some(10137),
+            sound_name: Some("White Noise".into()),
+            volume: Some(40),
+            color_name: Some("Amber".into()),
+            rgb: Some([255, 130, 20]),
+            brightness: Some(30),
+            duration_minutes: None,
+            steps: vec![],
+        };
         let meta = HatchDeviceMeta {
             name: "Freddy's Hatch".into(),
             thing_name: "riot-abc".into(),
             mac: "AA:BB:CC:DD:EE:FF".into(),
             product: "riot".into(),
-            favorites: vec![HatchFavorite {
-                id: 42,
-                name: "Bedtime".into(),
-                active: true,
-            }],
+            favorites: vec![fav.clone()],
+            routines: vec![fav],
+            schedules: vec![],
+            sound_catalog: vec![],
+            color_catalog: HashMap::new(),
         };
         let shadow = json!({
             "state": {
@@ -1563,7 +2429,9 @@ mod tests {
                     "toddlerLockOn": true,
                     "deviceInfo": { "f": "3.1.2", "b": 88 },
                     "current": {
-                        "playing": "remote",
+                        "playing": "routine",
+                        "srId": 42,
+                        "step": 1,
                         "sound": { "id": 10137, "v": 26214 },
                         "color": { "id": 9999, "r": 65535, "g": 32768, "b": 0, "i": 19661 }
                     }
@@ -1579,5 +2447,43 @@ mod tests {
         assert_eq!(st["brightness"], json!(30));
         assert_eq!(st["toddler_lock"], json!(true));
         assert_eq!(st["battery_level"], json!(88));
+        assert_eq!(st["current_routine_id"], json!(42));
+        assert_eq!(st["active_routine_name"], json!("Bedtime"));
+    }
+
+    #[test]
+    fn parses_hatch_routines_steps_schedules_and_custom_labels() {
+        let raw_custom = json!({
+            "id": 153831635,
+            "name": "Custom",
+            "type": "routine",
+            "active": true,
+            "enabled": true,
+            "startTime": "2026-12-05T19:30:00",
+            "endTime": "2026-12-06T07:00:00",
+            "daysOfWeek": 127,
+            "steps": [
+                {
+                    "name": "Sleep",
+                    "duration": 1800,
+                    "sound": { "id": 10137, "v": 29491 },
+                    "color": { "id": 9999, "r": 65535, "g": 7710, "b": 2570, "i": 16384 }
+                }
+            ]
+        });
+        let Some(parsed) = parse_hatch_routine_item(&raw_custom, "routine", &[], &HashMap::new())
+        else {
+            panic!("routine should parse");
+        };
+        assert!(parsed.has_schedule);
+        assert_eq!(parsed.start_time.as_deref(), Some("7:30 PM"));
+        assert_eq!(parsed.end_time.as_deref(), Some("7:00 AM"));
+        assert_eq!(parsed.days_label.as_deref(), Some("Every day"));
+        assert_eq!(parsed.sound_name.as_deref(), Some("White Noise"));
+        assert_eq!(parsed.volume, Some(45));
+        assert_eq!(parsed.brightness, Some(25));
+        assert_eq!(parsed.duration_minutes, Some(30));
+        assert!(parsed.display_name.contains("White Noise 45%"));
+        assert!(parsed.display_name.contains("7:30 PM"));
     }
 }

@@ -24,7 +24,6 @@ import {
     Timer,
     Trash2,
     UserCheck,
-    Volume2,
     WashingMachine,
     Zap,
 } from "lucide-react";
@@ -35,6 +34,7 @@ import {
     readAssignedUserIds,
 } from "../components/DeviceAssignmentEditor";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
+import { HatchControlPanel } from "../components/HatchControlPanel";
 import { Badge, Button, IosSwitch, ModalDialog, StatusDot } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -1694,12 +1694,8 @@ export function AppliancesPage() {
                             const isHumidifierLike = appType === "dehumidifier" || appType === "humidifier";
                             const isSoundMachine = appType === "sound_machine";
                             const hatchVolume = asNum(st.volume) ?? 0;
-                            const hatchBrightness = asNum(st.brightness) ?? 0;
                             const hatchSoundName = asStr(st.sound_name) ?? "Off";
                             const hatchBattery = asNum(st.battery_level);
-                            const hatchFavorites = Array.isArray(st.favorites)
-                                ? (st.favorites as Array<{ id: number; name: string; active?: boolean }>)
-                                : [];
                             const isOn = asBool(st.on) ?? isRunningState(opState);
                             const running =
                                 isFanLike || isHumidifierLike || isSoundMachine
@@ -1822,201 +1818,17 @@ export function AppliancesPage() {
                                         </div>
 
                                         {isSoundMachine && (
-                                            <div className="mt-4 space-y-3">
-                                                {/* Volume Presets */}
-                                                <div className="space-y-1">
-                                                    <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
-                                                        <span className="inline-flex items-center gap-1">
-                                                            <Volume2 className="h-3 w-3 text-[var(--accent)]" />
-                                                            Sound Volume
-                                                        </span>
-                                                        <span className="font-mono text-[var(--text-secondary)]">
-                                                            {Math.round(hatchVolume)}%
-                                                        </span>
-                                                    </div>
-                                                    <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-[var(--bg-subtle)]/80 p-1">
-                                                        {[20, 40, 60, 80].map((pct) => {
-                                                            const active =
-                                                                isOn && Math.abs(hatchVolume - pct) <= 8;
-                                                            return (
-                                                                <button
-                                                                    key={pct}
-                                                                    type="button"
-                                                                    disabled={busy}
-                                                                    onClick={() =>
-                                                                        cmdMut.mutate({
-                                                                            command_name: "appliance.control",
-                                                                            resource_id: a.id,
-                                                                            input: {
-                                                                                action: "set_volume",
-                                                                                volume: pct,
-                                                                            },
-                                                                        })
-                                                                    }
-                                                                    className={`h-8 cursor-pointer rounded-xl font-mono text-xs font-semibold transition ${
-                                                                        active
-                                                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                                                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                                                    }`}
-                                                                >
-                                                                    {pct}%
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-
-                                                {/* Quick Sound Tracks */}
-                                                <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto">
-                                                    {[
-                                                        { key: "white_noise", label: "White Noise" },
-                                                        { key: "brown_noise", label: "Brown Noise" },
-                                                        { key: "ocean", label: "Ocean" },
-                                                        { key: "rain", label: "Rain" },
-                                                        { key: "fan", label: "Fan" },
-                                                        { key: "dryer", label: "Dryer" },
-                                                        { key: "heartbeat", label: "Heartbeat" },
-                                                        { key: "none", label: "Mute" },
-                                                    ].map((snd) => {
-                                                        const active =
-                                                            isOn &&
-                                                            hatchSoundName.toLowerCase() ===
-                                                                snd.label.toLowerCase();
-                                                        return (
-                                                            <button
-                                                                key={snd.key}
-                                                                type="button"
-                                                                disabled={busy}
-                                                                onClick={() =>
-                                                                    cmdMut.mutate({
-                                                                        command_name: "appliance.control",
-                                                                        resource_id: a.id,
-                                                                        input: {
-                                                                            action: "set_sound",
-                                                                            sound: snd.key,
-                                                                        },
-                                                                    })
-                                                                }
-                                                                className={`h-7 shrink-0 cursor-pointer rounded-full border px-2.5 text-[11px] font-semibold transition ${
-                                                                    active
-                                                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                                                }`}
-                                                            >
-                                                                {snd.label}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-
-                                                {/* Saved Hatch Favorites */}
-                                                {hatchFavorites.length > 0 && (
-                                                    <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto">
-                                                        {hatchFavorites.slice(0, 6).map((fav) => (
-                                                            <button
-                                                                key={fav.id}
-                                                                type="button"
-                                                                disabled={busy}
-                                                                onClick={() =>
-                                                                    cmdMut.mutate({
-                                                                        command_name: "appliance.control",
-                                                                        resource_id: a.id,
-                                                                        input: {
-                                                                            action: "play_favorite",
-                                                                            favorite_id: fav.id,
-                                                                        },
-                                                                    })
-                                                                }
-                                                                className="h-7 shrink-0 cursor-pointer rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)]/35 px-2.5 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
-                                                            >
-                                                                ★ {fav.name}
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                )}
-
-                                                {/* Sleep Nightlight Colors */}
-                                                {asStr(st.product) !== "restMini" && (
-                                                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-2.5">
-                                                        <div className="flex items-center gap-1.5">
-                                                            {[
-                                                                {
-                                                                    label: "Red",
-                                                                    r: 255,
-                                                                    g: 30,
-                                                                    b: 10,
-                                                                    hex: "#ef4444",
-                                                                },
-                                                                {
-                                                                    label: "Amber",
-                                                                    r: 255,
-                                                                    g: 135,
-                                                                    b: 25,
-                                                                    hex: "#f59e0b",
-                                                                },
-                                                                {
-                                                                    label: "Warm",
-                                                                    r: 255,
-                                                                    g: 205,
-                                                                    b: 130,
-                                                                    hex: "#fde68a",
-                                                                },
-                                                                {
-                                                                    label: "Blue",
-                                                                    r: 70,
-                                                                    g: 145,
-                                                                    b: 255,
-                                                                    hex: "#3b82f6",
-                                                                },
-                                                            ].map((sw) => (
-                                                                <button
-                                                                    key={sw.label}
-                                                                    type="button"
-                                                                    disabled={busy}
-                                                                    title={`${sw.label} nightlight`}
-                                                                    onClick={() =>
-                                                                        cmdMut.mutate({
-                                                                            command_name: "appliance.control",
-                                                                            resource_id: a.id,
-                                                                            input: {
-                                                                                action: "set_color",
-                                                                                r: sw.r,
-                                                                                g: sw.g,
-                                                                                b: sw.b,
-                                                                                brightness:
-                                                                                    hatchBrightness > 0
-                                                                                        ? Math.round(
-                                                                                              hatchBrightness,
-                                                                                          )
-                                                                                        : 35,
-                                                                            },
-                                                                        })
-                                                                    }
-                                                                    style={{ backgroundColor: sw.hex }}
-                                                                    className="h-6 w-6 cursor-pointer rounded-full border border-white/25 shadow-xs transition hover:scale-110 active:scale-95"
-                                                                />
-                                                            ))}
-                                                            <button
-                                                                type="button"
-                                                                disabled={busy}
-                                                                onClick={() =>
-                                                                    cmdMut.mutate({
-                                                                        command_name: "appliance.control",
-                                                                        resource_id: a.id,
-                                                                        input: { action: "turn_light_off" },
-                                                                    })
-                                                                }
-                                                                className="h-6 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[10.5px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                                            >
-                                                                Light Off
-                                                            </button>
-                                                        </div>
-                                                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                                            Light {Math.round(hatchBrightness)}%
-                                                        </span>
-                                                    </div>
-                                                )}
-                                            </div>
+                                            <HatchControlPanel
+                                                state={st}
+                                                busy={busy}
+                                                onCommand={(command_name, input) =>
+                                                    cmdMut.mutate({
+                                                        command_name,
+                                                        resource_id: a.id,
+                                                        input,
+                                                    })
+                                                }
+                                            />
                                         )}
 
                                         {isFanLike && (
