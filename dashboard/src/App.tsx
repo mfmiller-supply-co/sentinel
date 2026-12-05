@@ -72,6 +72,9 @@ function lazyRoute<T extends ComponentType<any>>(loader: () => Promise<{ default
 const LauncherAppsPage = lazyRoute(() =>
     import("./pages/LauncherAppsPage").then((m) => ({ default: m.LauncherAppsPage })),
 );
+const AssistantPage = lazyRoute(() =>
+    import("./pages/AssistantPage").then((m) => ({ default: m.AssistantPage })),
+);
 const ReaderPage = lazyRoute(() => import("./pages/ReaderPage").then((m) => ({ default: m.ReaderPage })));
 const ThemesPage = lazyRoute(() => import("./pages/ThemesPage").then((m) => ({ default: m.ThemesPage })));
 const OverviewPage = lazyRoute(() =>
@@ -239,6 +242,11 @@ function buildRouter(onLogout: () => void) {
         path: "/apps",
         component: LauncherAppsPage,
     });
+    const assistantRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/assistant",
+        component: AssistantPage,
+    });
     const readerRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/reader",
@@ -282,6 +290,7 @@ function buildRouter(onLogout: () => void) {
             mode?: "live" | "timeline";
             ts?: number;
             event?: string;
+            push_action?: string;
         } => {
             const camera =
                 typeof search.camera === "string" && search.camera.trim().length > 0
@@ -299,11 +308,16 @@ function buildRouter(onLogout: () => void) {
                 typeof search.event === "string" && search.event.trim().length > 0
                     ? search.event.trim()
                     : undefined;
+            const push_action =
+                typeof search.push_action === "string" && search.push_action.trim().length > 0
+                    ? search.push_action.trim()
+                    : undefined;
             return {
                 ...(camera ? { camera } : {}),
                 ...(mode ? { mode } : {}),
                 ...(ts !== undefined ? { ts } : {}),
                 ...(event ? { event } : {}),
+                ...(push_action ? { push_action } : {}),
             };
         },
         component: SecurityPage,
@@ -424,6 +438,7 @@ function buildRouter(onLogout: () => void) {
     const children = [
         workspaceRoute,
         appsRoute,
+        assistantRoute,
         readerRoute,
         themesRoute,
         houseRoute,

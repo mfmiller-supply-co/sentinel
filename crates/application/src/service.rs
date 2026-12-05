@@ -38,8 +38,8 @@ use sentinel_storage::{
 
 use crate::pwa_service::{
     self, FinishPasskeyLoginRequest, FinishPasskeyRegisterRequest, PasskeyChallengeResponse,
-    PasskeySummary, PushDispatchReport, PushNotificationPayload, PushSubscriptionSummary,
-    SubscribePushRequest, VapidPublicKeyResponse, WebAuthnChallengeStore,
+    PasskeySummary, PushDispatchReport, PushNotificationAction, PushNotificationPayload,
+    PushSubscriptionSummary, SubscribePushRequest, VapidPublicKeyResponse, WebAuthnChallengeStore,
 };
 use crate::runtime_state::RuntimeHub;
 
@@ -781,12 +781,18 @@ impl AppService {
             .map_err(map_storage)?;
         let payload = PushNotificationPayload {
             title: "Sentinel Push Ready".into(),
-            body: "Background lock-screen alerts with snapshots are active on this device.".into(),
+            body: "Background lock-screen alerts with snapshots & quick actions are active.".into(),
             url: "/security".into(),
             tag: "sentinel-test".into(),
             badge_increment: 0,
             image: None,
             event_type: Some("test".into()),
+            resource_id: None,
+            actions: vec![PushNotificationAction {
+                action: "open_cameras".into(),
+                title: "Open Cameras".into(),
+                url: Some("/security".into()),
+            }],
         };
         pwa_service::dispatch_web_push(&self.store, &self.push_http, subs, &payload).await
     }
@@ -835,6 +841,11 @@ impl AppService {
 
         if !is_ring && !is_smart && !is_motion_start {
             return;
+        }
+
+        // Trigger non-blocking, rate-limited AI Vision captioning for smart detections & doorbell rings
+        if is_ring || is_smart {
+            self.spawn_auto_caption_for_event(event);
         }
 
         // Load household camera alert rules from user_preferences ("camera_alert_rules").
@@ -1048,13 +1059,15 @@ impl AppService {
         let event_ts_ms = event
             .payload
             .get("start_ms")
+            .or_else(|| event.payload.get("start"))
             .or_else(|| event.payload.pointer("/raw/start_ms"))
+            .or_else(|| event.payload.pointer("/raw/start"))
             .or_else(|| event.payload.get("last_ring"))
             .and_then(Value::as_i64)
             .filter(|&v| v > 1_000_000_000_000)
             .unwrap_or_else(|| event.timestamp.timestamp_millis());
 
-        let deep_link_url = |mode: &str, include_ts: bool| -> String {
+        let deep_link_url = |mode: &str, include_ts: bool, push_action: Option<&str>| -> String {
             let Some(rid) = event.resource_id else {
                 return "/security".to_string();
             };
@@ -1077,18 +1090,44 @@ impl AppService {
                     url.push_str(&format!("&event={encoded}"));
                 }
             }
+            if let Some(act) = push_action {
+                url.push_str(&format!("&push_action={act}"));
+            }
             url
         };
 
+        let rid_str = event.resource_id.map(|r| r.to_string());
+
         let payload = if is_ring {
+            let live_url = deep_link_url("live", false, None);
+            let porch_url = deep_link_url("live", false, Some("porch_lights"));
+            let snooze_url = deep_link_url("live", false, Some("snooze_30m"));
             PushNotificationPayload {
                 title: format!("Doorbell · {label}"),
                 body: format!("{label} is ringing. Tap to open live video and talk back."),
-                url: deep_link_url("live", false),
+                url: live_url.clone(),
                 tag: format!("sentinel-doorbell-{label}"),
                 badge_increment: 1,
                 image: signed_image,
                 event_type: Some("doorbell.ring".into()),
+                resource_id: rid_str,
+                actions: vec![
+                    PushNotificationAction {
+                        action: "watch_live".into(),
+                        title: "Watch Live".into(),
+                        url: Some(live_url),
+                    },
+                    PushNotificationAction {
+                        action: "porch_lights".into(),
+                        title: "Porch Lights".into(),
+                        url: Some(porch_url),
+                    },
+                    PushNotificationAction {
+                        action: "snooze_30m".into(),
+                        title: "Snooze 30m".into(),
+                        url: Some(snooze_url),
+                    },
+                ],
             }
         } else if is_smart {
             let primary_key = primary_smart.as_deref().unwrap_or("activity");
@@ -1104,24 +1143,66 @@ impl AppService {
                     .collect()
             };
             let detail = all_labels.join(" & ");
+            let clip_url = deep_link_url("timeline", true, None);
+            let porch_url = deep_link_url("timeline", true, Some("porch_lights"));
+            let snooze_url = deep_link_url("timeline", true, Some("snooze_30m"));
             PushNotificationPayload {
                 title: format!("{primary_label} detected · {label}"),
                 body: format!("{detail} spotted at {label}. Tap to view clip."),
-                url: deep_link_url("timeline", true),
+                url: clip_url.clone(),
                 tag: format!("sentinel-detect-{label}-{primary_key}"),
                 badge_increment: 1,
                 image: signed_image,
                 event_type: Some(format!("smart.{primary_key}")),
+                resource_id: rid_str,
+                actions: vec![
+                    PushNotificationAction {
+                        action: "view_clip".into(),
+                        title: "View Clip".into(),
+                        url: Some(clip_url),
+                    },
+                    PushNotificationAction {
+                        action: "porch_lights".into(),
+                        title: "Porch Lights".into(),
+                        url: Some(porch_url),
+                    },
+                    PushNotificationAction {
+                        action: "snooze_30m".into(),
+                        title: "Snooze 30m".into(),
+                        url: Some(snooze_url),
+                    },
+                ],
             }
         } else {
+            let clip_url = deep_link_url("timeline", true, None);
+            let porch_url = deep_link_url("timeline", true, Some("porch_lights"));
+            let snooze_url = deep_link_url("timeline", true, Some("snooze_30m"));
             PushNotificationPayload {
                 title: format!("Motion detected · {label}"),
                 body: format!("Motion activity at {label}. Tap to view clip."),
-                url: deep_link_url("timeline", true),
+                url: clip_url.clone(),
                 tag: format!("sentinel-motion-{label}"),
                 badge_increment: 1,
                 image: signed_image,
                 event_type: Some("motion.detected".into()),
+                resource_id: rid_str,
+                actions: vec![
+                    PushNotificationAction {
+                        action: "view_clip".into(),
+                        title: "View Clip".into(),
+                        url: Some(clip_url),
+                    },
+                    PushNotificationAction {
+                        action: "porch_lights".into(),
+                        title: "Porch Lights".into(),
+                        url: Some(porch_url),
+                    },
+                    PushNotificationAction {
+                        action: "snooze_30m".into(),
+                        title: "Snooze 30m".into(),
+                        url: Some(snooze_url),
+                    },
+                ],
             }
         };
 
@@ -1129,9 +1210,9 @@ impl AppService {
             pwa_service::dispatch_web_push(&self.store, &self.push_http, targets, &payload).await;
     }
 
-    /// Sends a household-wide Web Push notification (e.g. house maintenance reminders)
-    /// to every subscribed device that has push alerts enabled.
-    pub(crate) async fn dispatch_household_push(&self, payload: &PushNotificationPayload) -> usize {
+    /// Sends a household-wide Web Push notification (e.g. house maintenance reminders or
+    /// scheduled Daily Briefings) to every subscribed device that has push alerts enabled.
+    pub async fn dispatch_household_push(&self, payload: &PushNotificationPayload) -> usize {
         let Ok(all_subs) = self.store.list_push_subscriptions(None).await else {
             return 0;
         };
@@ -3415,6 +3496,18 @@ impl AppService {
             Some(rid) => Some(self.store.get_resource(rid).await.map_err(map_storage)?),
             None => None,
         };
+
+        // Pause circadian adaptive lighting on a bulb when a human explicitly overrides color/brightness
+        if !actor.label.starts_with("system:")
+            && actor.label != "adaptive-lighting"
+            && let Some(rid) = request.resource_id
+            && matches!(
+                request.command_name.as_str(),
+                "light.set_color" | "light.set_color_temp" | "light.set_brightness"
+            )
+        {
+            crate::lighting_engine::mark_adaptive_manual_override(rid);
+        }
 
         // Layer-7 Household Access Policy Firewall check (command-level + resource-level)
         let cmd_dec = self

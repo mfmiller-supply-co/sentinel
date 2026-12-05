@@ -52,8 +52,13 @@ pub fn launcher_router() -> Router<ApiState> {
         .route("/feeds/{id}/refresh", post(refresh_feed))
         .route("/feeds/refresh-all", post(refresh_all_feeds))
         .route("/feeds/articles", get(list_feed_articles))
+        .route("/feeds/clip", post(clip_url_article))
         .route("/feeds/articles/{id}", post(mark_article_state))
         .route("/feeds/articles/{id}/fetch-full", post(fetch_full_article))
+        .route(
+            "/feeds/articles/{id}/notes",
+            get(get_article_note).put(put_article_note),
+        )
         .route("/feeds/mark-all-read", post(mark_all_read))
         .route("/feeds/opml", get(export_opml).post(import_opml))
         // Portability (JSON Bundle + Browser Bookmark HTML)
@@ -569,6 +574,69 @@ async fn fetch_full_article(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(json!(article)))
+}
+
+#[derive(Deserialize)]
+struct ClipArticleBody {
+    url: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn clip_url_article(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<ClipArticleBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let article = state
+        .app
+        .clip_url_to_reading_list(&actor, &body.url, body.title, body.note)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(article)))
+}
+
+async fn get_article_note(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let rec = state
+        .app
+        .get_article_note(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(rec)))
+}
+
+#[derive(Deserialize)]
+struct SaveArticleNoteBody {
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    highlights: Vec<sentinel_storage::ArticleHighlight>,
+}
+
+async fn put_article_note(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(body): Json<SaveArticleNoteBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let rec = state
+        .app
+        .save_article_note(&actor, &id, body.note, body.highlights)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(rec)))
 }
 
 #[derive(Deserialize)]

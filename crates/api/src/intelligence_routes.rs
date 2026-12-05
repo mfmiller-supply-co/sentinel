@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
+use sentinel_application::{PushNotificationAction, PushNotificationPayload};
 use sentinel_core::{
     DomainEvent, PermissionScope, Resource, ResourceHealth, ResourceId, ResourceKind,
 };
@@ -22,6 +23,56 @@ use sentinel_storage::{CameraBookmarkRecord, NewCameraBookmarkRecord, Store};
 
 use crate::guest_routes::{GUEST_PORTAL_PREF_KEY, GuestPortalConfig};
 use crate::{ApiError, ApiState, authenticate};
+
+pub const BRIEFING_SCHEDULE_PREF_KEY: &str = "briefing.schedule_v1";
+const CAMERA_SNOOZE_PREF_KEY: &str = "camera_alert_snooze";
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BriefingScheduleConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_morning_hour")]
+    pub morning_hour: u32,
+    #[serde(default = "default_evening_hour")]
+    pub evening_hour: u32,
+    #[serde(default = "default_true_bool")]
+    pub morning_enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub evening_enabled: bool,
+    #[serde(default)]
+    pub last_sent_slot: Option<String>,
+}
+
+fn default_morning_hour() -> u32 {
+    7
+}
+
+fn default_evening_hour() -> u32 {
+    20
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+impl Default for BriefingScheduleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            morning_hour: 7,
+            evening_hour: 20,
+            morning_enabled: true,
+            evening_enabled: true,
+            last_sent_slot: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct CameraSnoozeRequest {
+    /// Minutes to snooze alerts for this camera (0 clears the snooze; max 1440 = 24h).
+    pub minutes: i64,
+}
 
 const ALLOWED_BOOKMARK_TAGS: &[&str] = &[
     "delivery",
@@ -90,7 +141,14 @@ pub fn intelligence_router() -> Router<ApiState> {
             get(list_camera_bookmarks).post(create_camera_bookmark),
         )
         .route("/cameras/bookmarks/{id}", delete(delete_camera_bookmark))
+        .route("/cameras/snoozes", get(get_camera_snoozes))
+        .route("/cameras/{id}/snooze", post(post_camera_snooze))
         .route("/briefing", get(get_daily_briefing))
+        .route(
+            "/briefing/schedule",
+            get(get_briefing_schedule).put(put_briefing_schedule),
+        )
+        .route("/briefing/send-test", post(post_send_briefing_now))
         .route("/house/binder", get(get_house_binder))
         .route("/commands/preview", post(post_command_preview))
 }
@@ -537,14 +595,128 @@ pub async fn build_daily_briefing(store: &Store, hours: i64) -> Result<Value, St
         })
         .collect();
 
+    // 5. Household Presence (recently active linked devices & users)
+    let presence_cutoff = now - Duration::minutes(45);
+    let linked_devices = store.list_linked_devices(None).await.unwrap_or_default();
+    let active_devices: Vec<Value> = linked_devices
+        .iter()
+        .filter(|d| !d.revoked && d.last_seen_at >= presence_cutoff)
+        .take(10)
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "device_name": d.device_name,
+                "device_kind": d.device_kind,
+                "last_seen_at": d.last_seen_at,
+            })
+        })
+        .collect();
+
+    // 6. Unread RSS Reading Digest
+    let unread_articles = store
+        .list_feed_articles(None, true, false, None, 200)
+        .await
+        .unwrap_or_default();
+    let unread_count = unread_articles.len();
+    let top_unread: Vec<Value> = unread_articles
+        .into_iter()
+        .take(5)
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "feed_id": a.feed_id,
+                "feed_title": a.feed_title,
+                "title": a.title,
+                "url": a.url,
+                "published_at": a.published_at,
+            })
+        })
+        .collect();
+
+    // 7. Recent AI Camera Event Captions
+    let ai_captions: Vec<Value> = store
+        .list_camera_event_captions(None, Some(cutoff.timestamp_millis()), None, 8)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| {
+            let cam_name = res_by_id
+                .get(&c.resource_id)
+                .map(|r| r.name.as_str())
+                .unwrap_or("Camera");
+            json!({
+                "id": c.id,
+                "resource_id": c.resource_id,
+                "camera_name": cam_name,
+                "event_id": c.event_id,
+                "timestamp_ms": c.timestamp_ms,
+                "detection_type": c.detection_type,
+                "caption": c.caption,
+                "tags": c.tags,
+                "model": c.model,
+            })
+        })
+        .collect();
+
+    // 8. Estimated HVAC Runtime % over window from climate events & live thermostat state
+    let climate_events_in_window = events
+        .iter()
+        .filter(|e| e.timestamp >= cutoff && e.event_type.starts_with("climate."))
+        .count();
+    let hvac_active_now = thermostats_summary.iter().any(|t| {
+        let mode = t.get("hvac_mode").and_then(Value::as_str).unwrap_or("off");
+        mode == "heat" || mode == "cool"
+    });
+    let hvac_runtime_pct = if climate_events_in_window > 0 {
+        let est_hours = ((climate_events_in_window as f64) * 0.22).min(hours as f64);
+        Some(
+            ((est_hours / (hours.max(1) as f64)) * 100.0)
+                .round()
+                .clamp(1.0, 100.0),
+        )
+    } else if hvac_active_now {
+        Some(15.0)
+    } else {
+        None
+    };
+
+    let total_detections: usize = detection_counts.values().sum();
+    let mut parts: Vec<String> = Vec::new();
+    if offline_resources.is_empty() {
+        parts.push(format!("All {} devices online", resources.len()));
+    } else {
+        parts.push(format!("{} offline", offline_resources.len()));
+    }
+    if total_detections > 0 {
+        parts.push(format!("{total_detections} detections"));
+    }
+    if doorbell_rings > 0 {
+        parts.push(format!("{doorbell_rings} doorbell"));
+    }
+    if let Some(t) = thermostats_summary
+        .first()
+        .and_then(|t| t.get("current_temp_f").and_then(Value::as_f64))
+    {
+        parts.push(format!("{t:.0}°F indoors"));
+    }
+    if !overdue_tasks.is_empty() {
+        parts.push(format!("{} overdue tasks", overdue_tasks.len()));
+    }
+    if unread_count > 0 {
+        parts.push(format!("{unread_count} unread stories"));
+    }
+    let summary_line = parts.join(" · ");
+
     Ok(json!({
         "generated_at": now,
         "window_hours": hours,
+        "summary_line": summary_line,
         "security": {
             "doorbell_rings": doorbell_rings,
             "detection_counts": detection_counts,
-            "total_detections": detection_counts.values().sum::<usize>(),
+            "total_detections": total_detections,
             "recent_highlights": recent_highlights,
+            "ai_captions": ai_captions,
             "bookmarks": recent_bookmarks,
             "total_bookmarks": bookmarks.len(),
         },
@@ -558,6 +730,7 @@ pub async fn build_daily_briefing(store: &Store, hours: i64) -> Result<Value, St
         },
         "climate": {
             "thermostats": thermostats_summary,
+            "hvac_runtime_pct": hvac_runtime_pct,
             "tips": climate_tips,
         },
         "house": {
@@ -565,7 +738,181 @@ pub async fn build_daily_briefing(store: &Store, hours: i64) -> Result<Value, St
             "upcoming_maintenance": upcoming_tasks,
             "linked_asset_alerts": linked_asset_alerts,
         },
+        "presence": {
+            "active_count": active_devices.len(),
+            "active_devices": active_devices,
+        },
+        "reading": {
+            "unread_count": unread_count,
+            "top_unread": top_unread,
+        },
     }))
+}
+
+async fn get_briefing_schedule(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<BriefingScheduleConfig>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let cfg = state
+        .app
+        .store()
+        .get_preference(BRIEFING_SCHEDULE_PREF_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value::<BriefingScheduleConfig>(v).ok())
+        .unwrap_or_default();
+    Ok(Json(cfg))
+}
+
+async fn put_briefing_schedule(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(mut cfg): Json<BriefingScheduleConfig>,
+) -> Result<Json<BriefingScheduleConfig>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Control) {
+        return Err(ApiError::forbidden(
+            "Write scope required to update briefing schedule",
+            corr,
+        ));
+    }
+    cfg.morning_hour = cfg.morning_hour.min(23);
+    cfg.evening_hour = cfg.evening_hour.min(23);
+    let val =
+        serde_json::to_value(&cfg).map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?;
+    state
+        .app
+        .store()
+        .set_preference(BRIEFING_SCHEDULE_PREF_KEY.to_string(), val)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    Ok(Json(cfg))
+}
+
+async fn post_send_briefing_now(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Control) {
+        return Err(ApiError::forbidden(
+            "Write scope required to send briefing push",
+            corr,
+        ));
+    }
+    let briefing = build_daily_briefing(state.app.store(), 12)
+        .await
+        .map_err(|e| ApiError::internal(e, corr))?;
+    let summary = briefing
+        .get("summary_line")
+        .and_then(Value::as_str)
+        .unwrap_or("Your Sentinel Daily Home Briefing is ready.");
+    let payload = PushNotificationPayload {
+        title: "Sentinel Daily Briefing".into(),
+        body: summary.to_string(),
+        url: "/".into(),
+        tag: "sentinel-daily-briefing".into(),
+        badge_increment: 0,
+        image: None,
+        event_type: Some("briefing.daily".into()),
+        resource_id: None,
+        actions: vec![
+            PushNotificationAction {
+                action: "open_home".into(),
+                title: "Open Briefing".into(),
+                url: Some("/".into()),
+            },
+            PushNotificationAction {
+                action: "open_reader".into(),
+                title: "Read RSS".into(),
+                url: Some("/reader".into()),
+            },
+        ],
+    };
+    let delivered = state.app.dispatch_household_push(&payload).await;
+    Ok(Json(json!({
+        "sent": true,
+        "delivered": delivered,
+        "summary": summary,
+    })))
+}
+
+async fn get_camera_snoozes(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let now_ms = Utc::now().timestamp_millis();
+    let mut active = serde_json::Map::new();
+    if let Ok(Some(Value::Object(map))) = state
+        .app
+        .store()
+        .get_preference(CAMERA_SNOOZE_PREF_KEY)
+        .await
+    {
+        for (k, v) in map {
+            if let Some(until) = v.as_i64()
+                && until > now_ms
+            {
+                active.insert(k, json!(until));
+            }
+        }
+    }
+    Ok(Json(Value::Object(active)))
+}
+
+async fn post_camera_snooze(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<ResourceId>,
+    Json(req): Json<CameraSnoozeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Control) {
+        return Err(ApiError::forbidden(
+            "Write scope required to snooze camera alerts",
+            corr,
+        ));
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let minutes = req.minutes.clamp(0, 1440);
+    let mut map = match state
+        .app
+        .store()
+        .get_preference(CAMERA_SNOOZE_PREF_KEY)
+        .await
+    {
+        Ok(Some(Value::Object(m))) => m,
+        _ => serde_json::Map::new(),
+    };
+    // Prune expired snoozes opportunistically
+    map.retain(|_, v| v.as_i64().is_some_and(|until| until > now_ms));
+    let snoozed_until_ms = if minutes == 0 {
+        map.remove(&id.to_string());
+        None
+    } else {
+        let until = now_ms + minutes * 60_000;
+        map.insert(id.to_string(), json!(until));
+        Some(until)
+    };
+    state
+        .app
+        .store()
+        .set_preference(CAMERA_SNOOZE_PREF_KEY.to_string(), Value::Object(map))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    Ok(Json(json!({
+        "resource_id": id,
+        "minutes": minutes,
+        "snoozed_until_ms": snoozed_until_ms,
+    })))
 }
 
 async fn get_house_binder(

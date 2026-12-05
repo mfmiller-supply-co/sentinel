@@ -1,8 +1,10 @@
+mod ai_routes;
 mod camera_hub;
 mod guest_routes;
 mod house_routes;
 mod intelligence_routes;
 mod launcher_routes;
+mod lighting_routes;
 mod policy_routes;
 mod stats_routes;
 
@@ -462,6 +464,24 @@ impl ApiError {
         Self::new(
             StatusCode::BAD_REQUEST,
             "bad_request",
+            message.into(),
+            correlation_id,
+        )
+    }
+
+    pub(crate) fn forbidden(message: impl Into<String>, correlation_id: String) -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            message.into(),
+            correlation_id,
+        )
+    }
+
+    pub(crate) fn not_found(message: impl Into<String>, correlation_id: String) -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
             message.into(),
             correlation_id,
         )
@@ -1073,6 +1093,8 @@ pub fn build_router_with_guest_info(
         .merge(launcher_routes::launcher_router())
         .merge(house_routes::house_router())
         .merge(intelligence_routes::intelligence_router())
+        .merge(ai_routes::ai_router())
+        .merge(lighting_routes::lighting_router())
         .merge(policy_routes::policy_router())
         .merge(stats_routes::stats_router())
         .merge(guest_routes::guest_public_router())

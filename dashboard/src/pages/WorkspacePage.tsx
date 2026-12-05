@@ -44,7 +44,9 @@ import {
     type Workspace,
     type WorkspaceSection,
 } from "../api/client";
+import { UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
 import { AppEditorModal, createEmptyLauncherApp } from "../components/AppEditorModal";
+import { DailyBriefingCard } from "../components/DailyBriefingCard";
 import { DecemberWrappedBanner } from "../components/DecemberWrappedBanner";
 import { RouteSkeleton } from "../components/StateScreens";
 import { WidgetSettingsModal } from "../components/WidgetSettingsModal";
@@ -1479,7 +1481,9 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {/* Compact Upcoming Maintenance Strip (only shown when tasks are due within 30d) */}
+            {/* Daily Home Briefing, Unified Scenes & Compact Upcoming Maintenance Strip */}
+            {!editMode && <DailyBriefingCard />}
+            {!editMode && <UnifiedScenesStrip compact />}
             {!editMode && <UpcomingMaintenanceCard variant="compact" />}
 
             {/* Modern @dnd-kit/react Drag-and-Drop Workspace Grid */}

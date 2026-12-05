@@ -839,6 +839,9 @@ impl AppService {
             .get_feed_subscription(feed_id)
             .await
             .map_err(map_storage)?;
+        if sub.feed_url.starts_with("sentinel://") {
+            return Ok(0);
+        }
         match safe_http_get(
             &sub.feed_url,
             false,
@@ -1037,6 +1040,195 @@ impl AppService {
 
         self.store()
             .update_feed_article_html(&article.id, &extracted, new_summary)
+            .await
+            .map_err(map_storage)
+    }
+
+    /// Read-It-Later URL Clipper: fetches any web page via SSRF-safe HTTP, extracts clean
+    /// readable article HTML, archives it into Sentinel's built-in "Reading List" feed
+    /// marked as saved, and optionally attaches an initial note.
+    pub async fn clip_url_to_reading_list(
+        &self,
+        actor: &ActorContext,
+        raw_url: &str,
+        title_override: Option<String>,
+        initial_note: Option<String>,
+    ) -> DomainResult<FeedArticle> {
+        require_scope(actor, PermissionScope::Control)?;
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty()
+            || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
+        {
+            return Err(DomainError::Validation(
+                "clip URL must start with http:// or https://".into(),
+            ));
+        }
+
+        let resp = safe_http_get(
+            trimmed,
+            false,
+            None,
+            None,
+            MAX_FEED_BYTES,
+            Duration::from_secs(14),
+        )
+        .await
+        .map_err(DomainError::IntegrationUnavailable)?;
+
+        if !(200..300).contains(&resp.status) {
+            return Err(DomainError::IntegrationUnavailable(format!(
+                "source page returned HTTP {}",
+                resp.status
+            )));
+        }
+
+        let raw_html = String::from_utf8_lossy(&resp.body);
+        let extracted =
+            crate::launcher_services::extract_readable_article_html(&resp.final_url, &raw_html);
+        let fallback_title =
+            extract_html_title(&raw_html).unwrap_or_else(|| resp.final_url.clone());
+        let resolved_title = title_override
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(fallback_title);
+
+        let plain = extracted
+            .as_deref()
+            .map(crate::launcher_services::strip_html_to_text)
+            .unwrap_or_else(|| crate::launcher_services::strip_html_to_text(&raw_html));
+        let summary = if plain.is_empty() {
+            None
+        } else {
+            Some(plain.chars().take(340).collect::<String>())
+        };
+
+        // Ensure the built-in "Reading List" subscription exists
+        const READING_LIST_ID: &str = "reading-list-saved";
+        let now = Utc::now();
+        if self
+            .store()
+            .get_feed_subscription(READING_LIST_ID)
+            .await
+            .is_err()
+        {
+            let sub = FeedSubscription {
+                id: READING_LIST_ID.to_string(),
+                title: "Reading List".to_string(),
+                feed_url: "sentinel://reading-list".to_string(),
+                site_url: None,
+                category: Some("Saved".to_string()),
+                collection: Some("Reading List".to_string()),
+                refresh_interval_secs: 86_400,
+                etag: None,
+                last_modified: None,
+                last_fetched_at: Some(now),
+                last_error: None,
+                consecutive_errors: 0,
+                unread_count: 0,
+                created_at: now,
+                updated_at: now,
+            };
+            let _ = self.store().upsert_feed_subscription(&sub).await;
+        }
+
+        let article_id = uuid::Uuid::now_v7().to_string();
+        let article = FeedArticle {
+            id: article_id.clone(),
+            feed_id: READING_LIST_ID.to_string(),
+            feed_title: Some("Reading List".to_string()),
+            guid: resp.final_url.clone(),
+            title: resolved_title,
+            url: resp.final_url,
+            author: None,
+            summary,
+            sanitized_html: extracted,
+            published_at: Some(now),
+            is_read: false,
+            is_saved: true,
+            created_at: now,
+        };
+
+        self.store()
+            .upsert_feed_articles(std::slice::from_ref(&article))
+            .await
+            .map_err(map_storage)?;
+
+        // Look up the stored article (in case same URL was clipped before and kept its original id)
+        let stored = self
+            .store()
+            .list_feed_articles(Some(READING_LIST_ID.to_string()), false, false, None, 200)
+            .await
+            .map_err(map_storage)?
+            .into_iter()
+            .find(|a| a.guid == article.guid || a.id == article_id)
+            .unwrap_or(article);
+
+        // Ensure saved flag is set even on re-clip
+        let _ = self
+            .store()
+            .mark_article_state(&stored.id, Some(false), Some(true))
+            .await;
+
+        if let Some(note_text) = initial_note
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+        {
+            let existing = self
+                .store()
+                .get_article_note(stored.id.clone())
+                .await
+                .ok()
+                .flatten();
+            let highlights = existing.map(|e| e.highlights).unwrap_or_default();
+            let _ = self
+                .store()
+                .upsert_article_note(stored.id.clone(), note_text, highlights)
+                .await;
+        }
+
+        self.emit_launcher_event(
+            "feed.articles_updated",
+            json!({"feed_id": READING_LIST_ID, "clipped": true}),
+        )
+        .await;
+
+        self.store()
+            .get_feed_article(&stored.id)
+            .await
+            .map_err(map_storage)
+    }
+
+    pub async fn get_article_note(
+        &self,
+        actor: &ActorContext,
+        article_id: &str,
+    ) -> DomainResult<sentinel_storage::ArticleNoteRecord> {
+        require_scope(actor, PermissionScope::Observe)?;
+        let found = self
+            .store()
+            .get_article_note(article_id.to_string())
+            .await
+            .map_err(map_storage)?;
+        Ok(
+            found.unwrap_or_else(|| sentinel_storage::ArticleNoteRecord {
+                article_id: article_id.to_string(),
+                note: String::new(),
+                highlights: Vec::new(),
+                updated_at: Utc::now(),
+            }),
+        )
+    }
+
+    pub async fn save_article_note(
+        &self,
+        actor: &ActorContext,
+        article_id: &str,
+        note: String,
+        highlights: Vec<sentinel_storage::ArticleHighlight>,
+    ) -> DomainResult<sentinel_storage::ArticleNoteRecord> {
+        require_scope(actor, PermissionScope::Control)?;
+        self.store()
+            .upsert_article_note(article_id.to_string(), note, highlights)
             .await
             .map_err(map_storage)
     }
@@ -1288,4 +1480,27 @@ pub fn default_preference_for_key(key: &str) -> Value {
         }),
         _ => json!({}),
     }
+}
+
+fn extract_html_title(raw_html: &str) -> Option<String> {
+    let lower = raw_html.to_ascii_lowercase();
+    if let Some(start) = lower.find("<title")
+        && let Some(gt) = raw_html[start..].find('>')
+    {
+        let content_start = start + gt + 1;
+        if let Some(end_rel) = lower[content_start..].find("</title>") {
+            let title = raw_html[content_start..content_start + end_rel]
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">");
+            let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                return Some(collapsed.chars().take(180).collect());
+            }
+        }
+    }
+    None
 }

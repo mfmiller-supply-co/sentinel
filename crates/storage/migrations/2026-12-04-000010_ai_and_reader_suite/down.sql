@@ -1,0 +1,9 @@
+DROP INDEX IF EXISTS idx_ai_chat_messages_session_created;
+DROP TABLE IF EXISTS ai_chat_messages;
+DROP INDEX IF EXISTS idx_ai_chat_sessions_actor_updated;
+DROP TABLE IF EXISTS ai_chat_sessions;
+DROP INDEX IF EXISTS idx_camera_captions_event_id;
+DROP INDEX IF EXISTS idx_camera_captions_ts;
+DROP INDEX IF EXISTS idx_camera_captions_res_ts;
+DROP TABLE IF EXISTS camera_event_captions;
+DROP TABLE IF EXISTS article_notes;

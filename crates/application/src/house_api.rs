@@ -1685,6 +1685,12 @@ impl AppService {
             badge_increment: 1,
             image: None,
             event_type: Some("house.maintenance_due".into()),
+            resource_id: None,
+            actions: vec![crate::pwa_service::PushNotificationAction {
+                action: "open_house".into(),
+                title: "View Tasks".into(),
+                url: Some("/house".into()),
+            }],
         };
 
         let delivered = self.dispatch_household_push(&payload).await;

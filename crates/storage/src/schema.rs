@@ -856,9 +856,55 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    article_notes (article_id) {
+        article_id -> Text,
+        note -> Text,
+        highlights_json -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    camera_event_captions (id) {
+        id -> Text,
+        resource_id -> Text,
+        event_id -> Nullable<Text>,
+        timestamp_ms -> BigInt,
+        detection_type -> Text,
+        caption -> Text,
+        tags_json -> Text,
+        provider -> Text,
+        model -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    ai_chat_sessions (id) {
+        id -> Text,
+        actor_id -> Text,
+        title -> Text,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    ai_chat_messages (id) {
+        id -> Text,
+        session_id -> Text,
+        role -> Text,
+        content -> Text,
+        tool_calls_json -> Text,
+        created_at -> Text,
+    }
+}
+
 diesel::joinable!(camera_bookmarks -> resources (resource_id));
 diesel::joinable!(device_enrollments -> admin_users (target_user_id));
 diesel::joinable!(access_requests -> admin_users (user_id));
+diesel::joinable!(ai_chat_messages -> ai_chat_sessions (session_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     integrations,
@@ -911,4 +957,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     house_verification_questions,
     house_observations,
     stats_daily_rollups,
+    article_notes,
+    camera_event_captions,
+    ai_chat_sessions,
+    ai_chat_messages,
 );

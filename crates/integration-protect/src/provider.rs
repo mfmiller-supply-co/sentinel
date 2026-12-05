@@ -1622,20 +1622,36 @@ fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
     let device_id = item.get("device").and_then(Value::as_str);
 
     match ev_type {
-        "ring" => ProviderEvent {
-            external_resource_id: device_id.map(|d| format!("camera:{d}")),
-            event_type: "doorbell.ring".to_string(),
-            state_patch: Some(json!({"last_ring_at": chrono::Utc::now().to_rfc3339()})),
-            health: None,
-            payload: item.clone(),
-        },
-        "motion" => ProviderEvent {
-            external_resource_id: device_id.map(|d| format!("camera:{d}")),
-            event_type: "motion.detected".to_string(),
-            state_patch: Some(json!({"motion_detected": true})),
-            health: None,
-            payload: item.clone(),
-        },
+        "ring" => {
+            let mut payload = item.clone();
+            if let Some(obj) = payload.as_object_mut()
+                && let Some(start) = item.get("start").and_then(Value::as_i64)
+            {
+                obj.entry("start_ms").or_insert_with(|| json!(start));
+            }
+            ProviderEvent {
+                external_resource_id: device_id.map(|d| format!("camera:{d}")),
+                event_type: "doorbell.ring".to_string(),
+                state_patch: Some(json!({"last_ring_at": chrono::Utc::now().to_rfc3339()})),
+                health: None,
+                payload,
+            }
+        }
+        "motion" => {
+            let mut payload = item.clone();
+            if let Some(obj) = payload.as_object_mut()
+                && let Some(start) = item.get("start").and_then(Value::as_i64)
+            {
+                obj.entry("start_ms").or_insert_with(|| json!(start));
+            }
+            ProviderEvent {
+                external_resource_id: device_id.map(|d| format!("camera:{d}")),
+                event_type: "motion.detected".to_string(),
+                state_patch: Some(json!({"motion_detected": true})),
+                health: None,
+                payload,
+            }
+        }
         "smartDetectZone" | "smartAudioDetect" => {
             let smart_types: Vec<String> = item
                 .get("smartDetectTypes")
@@ -1654,6 +1670,9 @@ fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
                 obj.insert("smart_detect_types".into(), json!(smart_types));
                 if let Some(eid) = item.get("id").and_then(Value::as_str) {
                     obj.insert("event_id".into(), json!(eid));
+                }
+                if let Some(start) = item.get("start").and_then(Value::as_i64) {
+                    obj.entry("start_ms").or_insert_with(|| json!(start));
                 }
             }
             ProviderEvent {

@@ -123,6 +123,14 @@ pub struct FinishPasskeyLoginRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushNotificationAction {
+    pub action: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushNotificationPayload {
     pub title: String,
     pub body: String,
@@ -133,6 +141,10 @@ pub struct PushNotificationPayload {
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PushNotificationAction>,
 }
 
 /// Computes a short-lived keyed MAC for fetching a camera detection snapshot/thumbnail

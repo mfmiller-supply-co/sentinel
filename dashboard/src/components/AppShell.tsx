@@ -55,7 +55,7 @@ const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     },
     {
         title: "House",
-        ids: ["house", "reader", "stats", "network", "homekit"],
+        ids: ["assistant", "house", "reader", "stats", "network", "homekit"],
     },
     {
         title: "Household",

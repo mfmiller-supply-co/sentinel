@@ -23,6 +23,7 @@ import {
     WifiOff,
 } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
+import { AdaptiveAndScenesPanel, UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import {
     COLOR_SWATCHES,
@@ -610,7 +611,7 @@ export function LightsPage() {
     const qc = useQueryClient();
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
-    const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "schedules">("rooms");
+    const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "adaptive" | "schedules">("rooms");
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
     const [lifxModalOpen, setLifxModalOpen] = useState(
@@ -820,6 +821,9 @@ export function LightsPage() {
                 </div>
             </div>
 
+            {/* 1-Tap Unified Cross-Brand Scenes Bar */}
+            <UnifiedScenesStrip />
+
             {/* Animated Sliding Segmented Control */}
             {(rooms.length > 0 || lights.length > 0) && (
                 <div className="flex items-center justify-between gap-2">
@@ -828,11 +832,12 @@ export function LightsPage() {
                         value={viewMode}
                         onChange={setViewMode}
                         tone="accent"
-                        className="w-full sm:w-auto sm:min-w-[380px]"
+                        className="w-full sm:w-auto sm:min-w-[440px]"
                         options={[
                             { value: "rooms", label: "Rooms" },
                             { value: "grid", label: "Lamps" },
                             { value: "on", label: `On (${lightsOnCount})` },
+                            { value: "adaptive", label: "Circadian & Scenes" },
                             {
                                 value: "schedules",
                                 label: lightScheduleCount > 0 ? `Timers (${lightScheduleCount})` : "Timers",
@@ -877,6 +882,8 @@ export function LightsPage() {
                         </div>
                     }
                 />
+            ) : viewMode === "adaptive" ? (
+                <AdaptiveAndScenesPanel allResources={resources} lights={lights} />
             ) : viewMode === "schedules" ? (
                 <DeviceSchedulePanel domain="lights" targets={allLightTargets} />
             ) : viewMode === "rooms" ? (

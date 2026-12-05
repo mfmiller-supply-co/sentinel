@@ -20,6 +20,7 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type DailyStatPoint, type StatsRangeKey, type StatsRankedEntity } from "../api/client";
+import { EnergyInsightsPanel } from "../components/EnergyInsightsPanel";
 import { HomePulseArt } from "../components/HomePulseArt";
 import { HomeWrappedModal } from "../components/HomeWrappedModal";
 import { Badge, Button, SegmentedControl } from "../components/ui";
@@ -765,6 +766,9 @@ export function StatsPage() {
                             </div>
                         </section>
                     </div>
+
+                    {/* ── Whole-Home Energy, Rack PoE & HVAC Cost/Anomaly Insights ── */}
+                    <EnergyInsightsPanel />
 
                     {/* ── Row 4: Household Leaderboard, Automations & Record Milestones ── */}
                     <div className="grid gap-5 lg:grid-cols-3">

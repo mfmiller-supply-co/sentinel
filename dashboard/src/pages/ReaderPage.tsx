@@ -5,6 +5,7 @@ import {
     AlertTriangle,
     ArrowLeft,
     Bookmark,
+    BookmarkPlus,
     BookOpen,
     Check,
     CheckCheck,
@@ -30,13 +31,21 @@ import {
     Trash2,
     Type,
     Upload,
+    WifiOff,
     X,
 } from "lucide-react";
 import { api, sentinelQueries, type FeedArticle, type FeedSubscription } from "../api/client";
+import {
+    ArticleNotesAndOfflinePanel,
+    UrlClipperModal,
+    loadOfflineArticles,
+    removeOfflineArticle,
+    saveOfflineArticle,
+} from "../components/ReaderExtras";
 import { Badge, Button, EmptyState, ModalDialog } from "../components/ui";
 import { toast } from "../store/toastStore";
 
-type SmartFilter = "unread" | "today" | "saved" | "all";
+type SmartFilter = "unread" | "today" | "saved" | "offline" | "all";
 type ReaderFontFamily = "sans" | "serif" | "mono";
 type ReaderFontSize = "sm" | "md" | "lg" | "xl";
 
@@ -163,7 +172,11 @@ export function ReaderPage() {
 
     // Subscriptions modals & categories
     const [addOpen, setAddOpen] = useState(false);
+    const [clipOpen, setClipOpen] = useState(false);
     const [opmlOpen, setOpmlOpen] = useState(false);
+    const [offlineArticles, setOfflineArticles] = useState<FeedArticle[]>(loadOfflineArticles);
+    const offlineIdSet = useMemo(() => new Set(offlineArticles.map((a) => a.id)), [offlineArticles]);
+    const handledClipUrlRef = useRef<string | null>(null);
     const [feedUrl, setFeedUrl] = useState("");
     const [feedCategory, setFeedCategory] = useState("Tech");
     const [opmlXml, setOpmlXml] = useState("");
@@ -206,8 +219,15 @@ export function ReaderPage() {
 
     const { data: rawArticles = [], isLoading } = useQuery(sentinelQueries.feedArticles(articleParams));
 
-    // Apply "Today" smart filter client-side (last 24h) cleanly
+    // Apply "Today" or "Offline" smart filter client-side cleanly
     const articles = useMemo(() => {
+        if (smartFilter === "offline" && selectedFeedId === null) {
+            const q = deferredSearch.trim().toLowerCase();
+            if (!q) return offlineArticles;
+            return offlineArticles.filter(
+                (a) => a.title.toLowerCase().includes(q) || (a.summary ?? "").toLowerCase().includes(q),
+            );
+        }
         if (smartFilter === "today" && selectedFeedId === null) {
             const cutoff = nowMs - 86_400_000;
             return rawArticles.filter((a) => {
@@ -216,7 +236,7 @@ export function ReaderPage() {
             });
         }
         return rawArticles;
-    }, [rawArticles, smartFilter, selectedFeedId, nowMs]);
+    }, [rawArticles, offlineArticles, smartFilter, selectedFeedId, deferredSearch, nowMs]);
 
     // Effective article shown in desktop reading pane
     const displayedArticle: FeedArticle | null = activeArticle ?? articles[0] ?? null;
@@ -245,6 +265,43 @@ export function ReaderPage() {
         void queryClient.invalidateQueries({ queryKey: ["feeds"] });
         void queryClient.invalidateQueries({ queryKey: ["feed-articles"] });
     }, [queryClient]);
+
+    // Auto-clip when arriving via Browser Bookmarklet / Share Sheet (?clip_url=...)
+    useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const clipUrl = params.get("clip_url")?.trim();
+        if (!clipUrl || !clipUrl.startsWith("http") || handledClipUrlRef.current === clipUrl) {
+            return;
+        }
+        handledClipUrlRef.current = clipUrl;
+        const clipTitle = params.get("clip_title")?.trim() || undefined;
+        window.history.replaceState({}, "", "/reader");
+        void api
+            .clipUrlToReader({ url: clipUrl, title: clipTitle })
+            .then((art) => {
+                setSelectedFeedId(null);
+                setSmartFilter("saved");
+                setActiveArticle(art);
+                invalidateFeeds();
+                toast.ok(`Clipped "${art.title}" to Reading List`);
+            })
+            .catch(() => {
+                toast.err("Could not clip URL from bookmarklet");
+            });
+    }, [invalidateFeeds]);
+
+    const toggleOfflineArticle = useCallback(
+        (article: FeedArticle) => {
+            if (offlineIdSet.has(article.id)) {
+                setOfflineArticles(removeOfflineArticle(article.id));
+                toast.info("Removed from offline cache");
+            } else {
+                setOfflineArticles(saveOfflineArticle(article));
+                toast.ok("Saved for offline reading");
+            }
+        },
+        [offlineIdSet],
+    );
 
     const subscribeMut = useMutation({
         mutationFn: (override?: { url: string; category: string }) =>
@@ -507,7 +564,9 @@ export function ReaderPage() {
             ? "Today"
             : smartFilter === "saved"
               ? "Saved"
-              : "All Articles";
+              : smartFilter === "offline"
+                ? "Offline Reading"
+                : "All Articles";
 
     const renderTypographyMenu = () => (
         <div className="sentinel-elevated-panel absolute top-full right-0 z-40 mt-2 w-64 rounded-2xl p-3.5 shadow-2xl">
@@ -654,6 +713,14 @@ export function ReaderPage() {
                     )}
                 </div>
 
+                {/* Personal Notes, Highlights & Offline Cache Controls */}
+                <ArticleNotesAndOfflinePanel
+                    key={article.id}
+                    article={article}
+                    isOffline={offlineIdSet.has(article.id)}
+                    onToggleOffline={toggleOfflineArticle}
+                />
+
                 {/* Footer Link to Original */}
                 {article.url && (
                     <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)]/75 pt-5">
@@ -704,6 +771,12 @@ export function ReaderPage() {
                         { id: "unread", label: "Unread", icon: Inbox, count: totalUnread },
                         { id: "today", label: "Today", icon: Sparkles, count: null },
                         { id: "saved", label: "Saved", icon: Bookmark, count: null },
+                        {
+                            id: "offline",
+                            label: "Offline",
+                            icon: WifiOff,
+                            count: offlineArticles.length > 0 ? offlineArticles.length : null,
+                        },
                         { id: "all", label: "All Articles", icon: BookOpen, count: null },
                     ] as const
                 ).map((f) => {
@@ -936,6 +1009,10 @@ export function ReaderPage() {
                         <CheckCheck className="h-3.5 w-3.5" />
                         <span className="hidden md:inline">Mark Read</span>
                     </Button>
+                    <Button size="sm" variant="secondary" onClick={() => setClipOpen(true)}>
+                        <BookmarkPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Save URL</span>
+                    </Button>
                     <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
                         <Plus className="h-3.5 w-3.5" />
                         <span>Subscribe</span>
@@ -951,6 +1028,13 @@ export function ReaderPage() {
                             { id: "unread", label: `Unread${totalUnread > 0 ? ` (${totalUnread})` : ""}` },
                             { id: "today", label: "Today" },
                             { id: "saved", label: "Saved" },
+                            {
+                                id: "offline",
+                                label:
+                                    offlineArticles.length > 0
+                                        ? `Offline (${offlineArticles.length})`
+                                        : "Offline",
+                            },
                             { id: "all", label: "All" },
                         ] as Array<{ id: SmartFilter; label: string }>
                     ).map((f) => {
@@ -1702,6 +1786,18 @@ export function ReaderPage() {
                     />
                 </div>
             </ModalDialog>
+
+            {/* Read-It-Later URL Clipper & Bookmarklet Modal */}
+            <UrlClipperModal
+                open={clipOpen}
+                onOpenChange={setClipOpen}
+                onClipped={(art) => {
+                    setSelectedFeedId(null);
+                    setSmartFilter("saved");
+                    setActiveArticle(art);
+                    invalidateFeeds();
+                }}
+            />
         </div>
     );
 }

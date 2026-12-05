@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
     BarChart3,
+    Bot,
     ChevronDown,
     ChevronRight,
     Compass,
@@ -42,6 +43,12 @@ const DOCK_TABS = [
 ] as const;
 
 const SHEET_LINKS = [
+    {
+        path: "/assistant",
+        label: "AI Assistant",
+        description: "Agentic home chat, camera vision & model upgrades",
+        icon: Bot,
+    },
     {
         path: "/reader",
         label: "RSS Reader",

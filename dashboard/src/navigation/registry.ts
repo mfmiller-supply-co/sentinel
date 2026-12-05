@@ -72,6 +72,16 @@ export const NAV_ITEMS: NavItem[] = [
         shortcutHint: "G A",
     },
     {
+        id: "assistant",
+        path: "/assistant",
+        label: "AI Assistant",
+        shortLabel: "Assistant",
+        group: "workspace",
+        icon: Bot,
+        description: "Agentic home chat, AI camera vision captioning, timeline search & model upgrades",
+        shortcutHint: "G I",
+    },
+    {
         id: "reader",
         path: "/reader",
         label: "RSS Reader",

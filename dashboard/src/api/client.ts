@@ -402,9 +402,231 @@ export interface GuestPassRecord {
     last_used_at?: string | null;
 }
 
+export interface AiConfigView {
+    provider: "local" | "ollama" | "openai" | "anthropic" | "gemini";
+    base_url: string;
+    chat_model: string;
+    vision_model: string;
+    has_api_key: boolean;
+    auto_caption_cameras: boolean;
+    caption_cooldown_secs: number;
+    allow_safe_auto_actions: boolean;
+    custom_instructions: string;
+}
+
+export interface UpdateAiConfigRequest {
+    provider: string;
+    base_url: string;
+    chat_model: string;
+    vision_model: string;
+    api_key?: string | null;
+    auto_caption_cameras: boolean;
+    caption_cooldown_secs: number;
+    allow_safe_auto_actions: boolean;
+    custom_instructions: string;
+}
+
+export interface AiProviderTestResult {
+    ok: boolean;
+    provider: string;
+    latency_ms: number;
+    message: string;
+    available_models: string[];
+}
+
+export interface CameraEventCaption {
+    id: string;
+    resource_id: string;
+    camera_name: string;
+    event_id?: string | null;
+    timestamp_ms: number;
+    detection_type: string;
+    caption: string;
+    tags: string[];
+    provider: string;
+    model: string;
+    created_at: string;
+}
+
+export interface AiChatSession {
+    id: string;
+    actor_id: string;
+    title: string;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface AiToolTrace {
+    tool: string;
+    status: "ok" | "warn" | "error" | "pending_approval";
+    duration_ms?: number;
+    summary?: string;
+    arguments?: Record<string, unknown>;
+    result?: Record<string, unknown>;
+}
+
+export interface AiChatMessage {
+    id: string;
+    session_id: string;
+    role: "user" | "assistant" | "tool";
+    content: string;
+    tool_calls: AiToolTrace[];
+    created_at: string;
+}
+
+export interface AgentChatTurnResponse {
+    session: AiChatSession;
+    user_message: AiChatMessage;
+    assistant_message: AiChatMessage;
+}
+
+export interface EnergySettings {
+    rate_per_kwh: number;
+    currency: string;
+    hvac_heat_kw: number;
+    hvac_cool_kw: number;
+    always_on_overhead_watts: number;
+}
+
+export interface EnergyInsightsReport {
+    generated_at: string;
+    settings: EnergySettings;
+    live: {
+        rack_poe_watts: number;
+        smart_plug_watts: number;
+        hvac_active_kw: number;
+        overhead_watts: number;
+        total_live_watts: number;
+        live_cost_per_hour: number;
+        devices: Array<{
+            resource_id?: string | null;
+            name: string;
+            category: string;
+            watts: number;
+        }>;
+    };
+    periods: {
+        today_kwh: number;
+        today_cost: number;
+        last_7d_kwh: number;
+        last_7d_cost: number;
+        last_30d_kwh: number;
+        last_30d_cost: number;
+        projected_monthly_kwh: number;
+        projected_monthly_cost: number;
+        hvac_today_hours: number;
+        hvac_7d_avg_hours: number;
+        hvac_monthly_est_cost: number;
+        rack_poe_avg_watts_7d: number;
+        rack_poe_monthly_est_cost: number;
+    };
+    daily_series: Array<{
+        day: string;
+        base_kwh: number;
+        hvac_kwh: number;
+        total_kwh: number;
+        cost: number;
+        hvac_hours: number;
+    }>;
+    anomalies: Array<{
+        severity: "ok" | "info" | "warn";
+        title: string;
+        detail: string;
+        delta_pct?: number | null;
+    }>;
+}
+
+export interface ArticleHighlight {
+    id: string;
+    text: string;
+    note: string;
+    color: string;
+    created_at: string;
+}
+
+export interface ArticleNoteRecord {
+    article_id: string;
+    note: string;
+    highlights: ArticleHighlight[];
+    updated_at: string;
+}
+
+export interface AdaptiveLightingConfig {
+    enabled: boolean;
+    bulb_ids: string[];
+    min_kelvin: number;
+    max_kelvin: number;
+    min_brightness: number;
+    max_brightness: number;
+    wake_hour: number;
+    sleep_hour: number;
+    adapt_brightness: boolean;
+    resume_on_power_cycle: boolean;
+}
+
+export interface AdaptiveLightingStatus {
+    config: AdaptiveLightingConfig;
+    current: {
+        local_hour: number;
+        kelvin: number;
+        brightness: number;
+        phase: string;
+        solar_factor: number;
+    };
+    curve_24h: Array<{ hour: number; kelvin: number; brightness: number }>;
+    overridden_ids: string[];
+    eligible_light_count: number;
+}
+
+export interface AdaptivePassReport {
+    enabled: boolean;
+    kelvin: number;
+    brightness: number;
+    updated: number;
+    skipped_off: number;
+    skipped_overridden: number;
+    skipped_unchanged: number;
+}
+
+export interface UnifiedSceneAction {
+    resource_id: string;
+    command_name: string;
+    input: Record<string, unknown>;
+    label?: string | null;
+}
+
+export interface UnifiedScene {
+    id: string;
+    name: string;
+    description: string;
+    icon: string;
+    color: string;
+    actions: UnifiedSceneAction[];
+}
+
+export interface UnifiedSceneActivationReport {
+    scene_id: string;
+    scene_name: string;
+    total_actions: number;
+    succeeded: number;
+    failed: number;
+    duration_ms: number;
+    errors: string[];
+}
+
+export interface BriefingScheduleConfig {
+    enabled: boolean;
+    morning_hour: number;
+    evening_hour: number;
+    morning_enabled: boolean;
+    evening_enabled: boolean;
+    last_sent_slot?: string | null;
+}
+
 export interface DailyHomeBriefing {
     generated_at: string;
     window_hours: number;
+    summary_line?: string;
     security: {
         doorbell_rings: number;
         detection_counts: Record<string, number>;
@@ -417,6 +639,17 @@ export interface DailyHomeBriefing {
             resource_id?: string | null;
             timestamp: string;
             timestamp_ms: number;
+        }>;
+        ai_captions?: Array<{
+            id: string;
+            resource_id: string;
+            camera_name: string;
+            event_id?: string | null;
+            timestamp_ms: number;
+            detection_type: string;
+            caption: string;
+            tags: string[];
+            model: string;
         }>;
         bookmarks: CameraBookmark[];
         total_bookmarks: number;
@@ -458,7 +691,28 @@ export interface DailyHomeBriefing {
             hvac_mode: string;
             hold_active: boolean;
         }>;
+        hvac_runtime_pct?: number | null;
         tips: string[];
+    };
+    presence?: {
+        active_count: number;
+        active_devices: Array<{
+            id: string;
+            device_name: string;
+            device_kind: string;
+            last_seen_at: string;
+        }>;
+    };
+    reading?: {
+        unread_count: number;
+        top_unread: Array<{
+            id: string;
+            feed_id: string;
+            feed_title: string;
+            title: string;
+            url: string;
+            published_at?: string | null;
+        }>;
     };
     house: {
         overdue_maintenance: Array<{
@@ -1619,6 +1873,123 @@ export const api = {
         }),
     getDailyBriefing: (hours = 24) =>
         apiFetch<DailyHomeBriefing>(`/api/v1/briefing?hours=${encodeURIComponent(String(hours))}`),
+    getBriefingSchedule: () => apiFetch<BriefingScheduleConfig>("/api/v1/briefing/schedule"),
+    updateBriefingSchedule: (body: BriefingScheduleConfig) =>
+        apiFetch<BriefingScheduleConfig>("/api/v1/briefing/schedule", {
+            method: "PUT",
+            body: JSON.stringify(body),
+        }),
+    sendBriefingNow: () =>
+        apiFetch<{ sent: boolean; delivered: number; summary: string }>("/api/v1/briefing/send-test", {
+            method: "POST",
+        }),
+    getCameraSnoozes: () => apiFetch<Record<string, number>>("/api/v1/cameras/snoozes"),
+    snoozeCamera: (id: string, minutes: number) =>
+        apiFetch<{ resource_id: string; minutes: number; snoozed_until_ms?: number | null }>(
+            `/api/v1/cameras/${encodeURIComponent(id)}/snooze`,
+            {
+                method: "POST",
+                body: JSON.stringify({ minutes }),
+            },
+        ),
+    getAdaptiveLighting: () => apiFetch<AdaptiveLightingStatus>("/api/v1/lights/adaptive"),
+    updateAdaptiveLighting: (body: AdaptiveLightingConfig) =>
+        apiFetch<AdaptiveLightingStatus>("/api/v1/lights/adaptive", {
+            method: "PUT",
+            body: JSON.stringify(body),
+        }),
+    applyAdaptiveLightingNow: () =>
+        apiFetch<AdaptivePassReport>("/api/v1/lights/adaptive/apply-now", {
+            method: "POST",
+        }),
+    resumeAdaptiveBulb: (id: string) =>
+        apiFetch<AdaptiveLightingStatus>(`/api/v1/lights/adaptive/resume/${encodeURIComponent(id)}`, {
+            method: "POST",
+        }),
+    listUnifiedScenes: () => apiFetch<UnifiedScene[]>("/api/v1/scenes/unified"),
+    saveUnifiedScene: (scene: UnifiedScene) =>
+        apiFetch<UnifiedScene>("/api/v1/scenes/unified", {
+            method: "POST",
+            body: JSON.stringify(scene),
+        }),
+    deleteUnifiedScene: (id: string) =>
+        apiFetch<void>(`/api/v1/scenes/unified/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    activateUnifiedScene: (id: string) =>
+        apiFetch<UnifiedSceneActivationReport>(`/api/v1/scenes/unified/${encodeURIComponent(id)}/activate`, {
+            method: "POST",
+        }),
+    getEnergyInsights: () => apiFetch<EnergyInsightsReport>("/api/v1/stats/energy"),
+    updateEnergySettings: (body: EnergySettings) =>
+        apiFetch<EnergySettings>("/api/v1/stats/energy/settings", {
+            method: "PUT",
+            body: JSON.stringify(body),
+        }),
+    clipUrlToReader: (body: { url: string; title?: string; note?: string }) =>
+        apiFetch<FeedArticle>("/api/v1/feeds/clip", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    getArticleNote: (articleId: string) =>
+        apiFetch<ArticleNoteRecord>(`/api/v1/feeds/articles/${encodeURIComponent(articleId)}/notes`),
+    saveArticleNote: (articleId: string, body: { note: string; highlights: ArticleHighlight[] }) =>
+        apiFetch<ArticleNoteRecord>(`/api/v1/feeds/articles/${encodeURIComponent(articleId)}/notes`, {
+            method: "PUT",
+            body: JSON.stringify(body),
+        }),
+    getAiConfig: () => apiFetch<AiConfigView>("/api/v1/ai/config"),
+    updateAiConfig: (body: UpdateAiConfigRequest) =>
+        apiFetch<AiConfigView>("/api/v1/ai/config", {
+            method: "PUT",
+            body: JSON.stringify(body),
+        }),
+    testAiProvider: () => apiFetch<AiProviderTestResult>("/api/v1/ai/test", { method: "POST" }),
+    searchCameraCaptions: (params?: { q?: string; resource_id?: string; hours?: number; limit?: number }) => {
+        const sp = new URLSearchParams();
+        if (params?.q) sp.set("q", params.q);
+        if (params?.resource_id) sp.set("resource_id", params.resource_id);
+        if (params?.hours) sp.set("hours", String(params.hours));
+        if (params?.limit) sp.set("limit", String(params.limit));
+        const qs = sp.toString();
+        return apiFetch<CameraEventCaption[]>(`/api/v1/ai/captions${qs ? `?${qs}` : ""}`);
+    },
+    analyzeCameraSnapshot: (body: {
+        resource_id: string;
+        event_id?: string | null;
+        timestamp_ms?: number;
+        detection_type?: string;
+        question?: string;
+    }) =>
+        apiFetch<CameraEventCaption>("/api/v1/ai/captions/analyze", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    listAiChatSessions: () => apiFetch<AiChatSession[]>("/api/v1/ai/chat/sessions"),
+    createAiChatSession: (title?: string) =>
+        apiFetch<AiChatSession>("/api/v1/ai/chat/sessions", {
+            method: "POST",
+            body: JSON.stringify(title ? { title } : {}),
+        }),
+    deleteAiChatSession: (id: string) =>
+        apiFetch<void>(`/api/v1/ai/chat/sessions/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    listAiChatMessages: (sessionId: string) =>
+        apiFetch<AiChatMessage[]>(`/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`),
+    sendAiChatMessage: (sessionId: string, message: string) =>
+        apiFetch<AgentChatTurnResponse>(
+            `/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+            {
+                method: "POST",
+                body: JSON.stringify({ message }),
+            },
+        ),
+    executeAgentAction: (tool_name: string, args: Record<string, unknown>) =>
+        apiFetch<Record<string, unknown>>("/api/v1/ai/chat/execute-action", {
+            method: "POST",
+            body: JSON.stringify({ tool_name, arguments: args }),
+        }),
     getHouseBinder: () => apiFetch<HouseBinderResponse>("/api/v1/house/binder"),
     previewCommandSafety: (body: {
         command_name: string;

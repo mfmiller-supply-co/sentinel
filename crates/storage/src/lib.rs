@@ -1,3 +1,4 @@
+pub mod ai_repo;
 pub mod crypto;
 pub mod house_repo;
 pub mod intelligence_repo;
@@ -8,6 +9,10 @@ pub mod repositories;
 pub mod schema;
 pub mod stats_repo;
 
+pub use ai_repo::{
+    AiChatMessageRecord, AiChatSessionRecord, ArticleHighlight, ArticleNoteRecord,
+    CameraEventCaptionRecord, NewCameraEventCaption,
+};
 pub use crypto::{CryptoError, MasterKey, SecretBox, redact_json};
 pub use intelligence_repo::{
     CameraBookmarkRecord, GuestPassRecord, NewCameraBookmarkRecord, NewGuestPassRecord,

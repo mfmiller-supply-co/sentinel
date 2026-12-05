@@ -54,6 +54,7 @@ import {
 import { api, type CameraTimelineEvent, type DomainEvent, type Resource } from "../api/client";
 import { useSession } from "../auth/useSession";
 import { CameraBookmarkModal } from "../components/CameraBookmarkModal";
+import { CameraAiSearchBar } from "../components/CameraAiSearchBar";
 import { CameraDetectionsGallery } from "../components/CameraDetectionsGallery";
 import { CameraHardwareDrawer, useCameraSnoozeMap } from "../components/CameraQuickControls";
 import {
@@ -383,18 +384,21 @@ function CameraFullscreenPlayer({
         end: number;
         label: string;
         eventId?: string;
+        targetMs?: number;
     } | null>(() => {
         if (!initialTimestampMs) return null;
         const safeNow = Date.now() - 1_000;
         const targetTs = Math.min(safeNow, initialTimestampMs);
-        // 6s pre-roll guarantees a playable clip even when tapped seconds after motion begins
-        const start = Math.floor(targetTs - 6_000);
-        const end = Math.floor(Math.min(safeNow, Math.max(targetTs + 30_000, start + 15_000)));
+        // Tight 1s pre-roll because Protect events already include pre-motion buffering and
+        // Protect's MP4 export aligns backward to the nearest GOP keyframe.
+        const start = Math.floor(targetTs - 1_000);
+        const end = Math.floor(Math.min(safeNow, Math.max(targetTs + 28_000, start + 14_000)));
         return {
             start,
             end: Math.max(start + 4_000, end),
             label: formatClock(targetTs),
             eventId: initialEventId ?? undefined,
+            targetMs: targetTs,
         };
     });
     const [clipError, setClipError] = useState<string | null>(null);
@@ -404,6 +408,7 @@ function CameraFullscreenPlayer({
     const [clipAutoRetried, setClipAutoRetried] = useState(false);
     const [preferMatchedEvent, setPreferMatchedEvent] = useState(false);
     const clipRetryTimerRef = useRef<number | null>(null);
+    const clipSeekAppliedRef = useRef<string | null>(null);
     const [timelineFilter, setTimelineFilter] = useState<
         "all" | "person" | "package" | "vehicle" | "animal" | "ring"
     >("all");
@@ -535,9 +540,9 @@ function CameraFullscreenPlayer({
     const playAroundTimestamp = useCallback(
         (ts: number, label?: string, eventId?: string, explicitEnd?: number | null) => {
             const clampedTs = Math.min(windowEnd - 5_000, Math.max(windowStart, ts));
-            const start = Math.max(windowStart, clampedTs - 4_000);
-            const rawEnd = explicitEnd && explicitEnd > clampedTs ? explicitEnd + 4_000 : clampedTs + 35_000;
-            // Snappy 15s–90s clip bounds so Protect exports native H.264 MP4 in ~200ms
+            const start = Math.max(windowStart, clampedTs - 1_500);
+            const rawEnd = explicitEnd && explicitEnd > clampedTs ? explicitEnd + 3_000 : clampedTs + 30_000;
+            // Snappy 12s–45s clip bounds so Protect exports native H.264 MP4 fast and starts right near the action
             const end = Math.min(windowEnd, Math.min(start + 45_000, Math.max(start + 12_000, rawEnd)));
             setScrubTs(clampedTs);
             setPreviewTs(clampedTs);
@@ -548,6 +553,7 @@ function CameraFullscreenPlayer({
                 end: Math.floor(end),
                 label: label ?? formatClock(clampedTs),
                 eventId,
+                targetMs: clampedTs,
             });
             setMode("timeline");
         },
@@ -636,7 +642,7 @@ function CameraFullscreenPlayer({
             }
             if (targetEv) {
                 const app = eventAppearance(targetEv);
-                const start = Math.max(windowStart, targetEv.start_ms - 3_000);
+                const start = Math.max(windowStart, targetEv.start_ms - 1_500);
                 const rawEnd =
                     targetEv.end_ms && targetEv.end_ms > targetEv.start_ms
                         ? targetEv.end_ms + 3_000
@@ -648,6 +654,7 @@ function CameraFullscreenPlayer({
                     end: Math.floor(end),
                     label: `${app.label} • ${formatClock(targetEv.start_ms)}`,
                     eventId: targetEv.id,
+                    targetMs: targetEv.start_ms,
                 };
             }
         }
@@ -1289,6 +1296,28 @@ function CameraFullscreenPlayer({
                             muted={muted}
                             playsInline
                             preload="auto"
+                            onLoadedMetadata={() => {
+                                const v = clipVideoRef.current;
+                                if (!v || !clipUrl || !effectiveClip) return;
+                                if (clipSeekAppliedRef.current === clipUrl) return;
+                                clipSeekAppliedRef.current = clipUrl;
+                                const requestedSpanSec = Math.max(
+                                    1,
+                                    (effectiveClip.end - effectiveClip.start) / 1000,
+                                );
+                                // Protect aligns exported MP4s backward to the previous GOP keyframe (often 4–10s early).
+                                // Skip past excess dead-air lead-in so motion starts ~1.5s into playback.
+                                if (Number.isFinite(v.duration) && v.duration > requestedSpanSec + 2.5) {
+                                    const extraLead = v.duration - requestedSpanSec;
+                                    const targetSeek = Math.min(
+                                        Math.max(0, v.duration - 4),
+                                        Math.max(0, extraLead - 1.2),
+                                    );
+                                    if (targetSeek > 0.8) {
+                                        v.currentTime = targetSeek;
+                                    }
+                                }
+                            }}
                             onLoadedData={() => {
                                 setClipReady(true);
                                 const v = clipVideoRef.current;
@@ -2295,6 +2324,7 @@ export function SecurityPage() {
         mode?: "live" | "timeline";
         ts?: number;
         event?: string;
+        push_action?: string;
     };
     const lastDeepLinkRef = useRef<string | null>(null);
     const [expandedCam, setExpandedCam] = useState<{
@@ -2402,9 +2432,58 @@ export function SecurityPage() {
 
         const targetMode: "live" | "timeline" =
             routeSearch.mode ?? (routeSearch.ts !== undefined ? "timeline" : "live");
-        const key = `${targetCamId}|${targetMode}|${routeSearch.ts ?? ""}|${routeSearch.event ?? ""}`;
+        const pushAction = routeSearch.push_action ?? "";
+        const key = `${targetCamId}|${targetMode}|${routeSearch.ts ?? ""}|${routeSearch.event ?? ""}|${pushAction}`;
         if (lastDeepLinkRef.current === key) return;
         lastDeepLinkRef.current = key;
+
+        if (pushAction === "snooze_30m") {
+            void api
+                .snoozeCamera(cam.id, 30)
+                .then(() => {
+                    toast.ok(`Snoozed ${cam.name} alerts for 30 minutes`);
+                })
+                .catch(() => {
+                    toast.err(`Could not snooze ${cam.name}`);
+                });
+        } else if (pushAction === "porch_lights") {
+            const porchCandidates = resources.filter((r) => {
+                if (r.kind !== "light") return false;
+                const n = r.name.toLowerCase();
+                return (
+                    n.includes("porch") ||
+                    n.includes("front") ||
+                    n.includes("entry") ||
+                    n.includes("exterior") ||
+                    n.includes("outside") ||
+                    n.includes("flood") ||
+                    n.includes("driveway") ||
+                    n.includes("garage")
+                );
+            });
+            const targets =
+                porchCandidates.length > 0
+                    ? porchCandidates
+                    : resources.filter((r) => r.kind === "light").slice(0, 2);
+            if (targets.length > 0) {
+                void Promise.allSettled(
+                    targets.map((l) =>
+                        api.executeCommand({
+                            resource_id: l.id,
+                            command_name: "switch.set_state",
+                            input: { on: true },
+                        }),
+                    ),
+                ).then(() => {
+                    toast.ok(
+                        `Turned on ${targets
+                            .map((t) => t.name)
+                            .slice(0, 2)
+                            .join(" & ")}${targets.length > 2 ? ` +${targets.length - 2}` : ""}`,
+                    );
+                });
+            }
+        }
 
         const hasPkg = resourceHasPackageCamera(cam);
         const canMsg = canUseDoorbellMessages && resourceSupportsMessages(cam);
@@ -2425,9 +2504,11 @@ export function SecurityPage() {
         camById,
         canUseDoorbellMessages,
         navigate,
+        resources,
         routeSearch.camera,
         routeSearch.event,
         routeSearch.mode,
+        routeSearch.push_action,
         routeSearch.ts,
     ]);
     const warmIdsKey = useMemo(
@@ -2496,6 +2577,26 @@ export function SecurityPage() {
                     {liveGrid ? " · Live 30fps" : ""}
                 </p>
             </div>
+
+            {/* AI Camera Semantic Timeline Search & Live Vision Analysis */}
+            {cameras.length > 0 && (
+                <CameraAiSearchBar
+                    cameras={cameras}
+                    onOpenClip={(cam, tsMs, eventId) => {
+                        setSyncOpen(false);
+                        setExpandedCam({
+                            id: cam.id,
+                            name: cam.name,
+                            mode: "timeline",
+                            lens: "main",
+                            initialTimestampMs: tsMs,
+                            initialEventId: eventId ?? null,
+                            hasPackageCamera: resourceHasPackageCamera(cam),
+                            supportsMessages: canUseDoorbellMessages && resourceSupportsMessages(cam),
+                        });
+                    }}
+                />
+            )}
 
             {/* Full-Width Unified Camera Control Bar */}
             {cameras.length > 0 && (

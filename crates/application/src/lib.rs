@@ -1,13 +1,27 @@
+pub mod ai_agent;
 pub mod devices_service;
 pub mod house_api;
 pub mod house_files;
 pub mod launcher_api;
 pub mod launcher_services;
+pub mod lighting_engine;
 pub mod nas_backup;
 pub mod policy_engine;
 pub mod pwa_service;
 pub mod runtime_state;
 pub mod service;
+
+pub use ai_agent::{
+    AI_CONFIG_PREF_KEY, AgentChatTurnResponse, AiConfigView, AiProviderTestResult,
+    ExecuteAgentActionRequest, UpdateAiConfigRequest,
+};
+
+pub use lighting_engine::{
+    ADAPTIVE_LIGHTING_PREF_KEY, AdaptiveLightingConfig, AdaptiveLightingStatus, AdaptivePassReport,
+    CircadianPoint, CircadianTarget, UNIFIED_SCENES_PREF_KEY, UnifiedScene, UnifiedSceneAction,
+    UnifiedSceneActivationReport, clear_adaptive_manual_override, compute_24h_curve,
+    compute_circadian_target, mark_adaptive_manual_override,
+};
 
 pub use devices_service::{
     DevicePresenceInput, SendDeviceCommandRequest, SendDeviceCommandResponse,
@@ -32,8 +46,9 @@ pub use policy_engine::{
 };
 pub use pwa_service::{
     FinishPasskeyLoginRequest, FinishPasskeyRegisterRequest, PasskeyChallengeResponse,
-    PasskeySummary, PushDispatchReport, PushNotificationPayload, PushSubscriptionSummary,
-    StartPasskeyLoginRequest, SubscribePushRequest, VapidPublicKeyResponse,
+    PasskeySummary, PushDispatchReport, PushNotificationAction, PushNotificationPayload,
+    PushSubscriptionSummary, StartPasskeyLoginRequest, SubscribePushRequest,
+    VapidPublicKeyResponse,
 };
 pub use runtime_state::{
     AggregatedLiveDevice, LiveDeviceSession, RuntimeHub, RuntimeSignal, TargetedDeviceCommand,

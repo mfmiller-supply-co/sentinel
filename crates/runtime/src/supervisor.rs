@@ -388,6 +388,13 @@ impl RuntimeSupervisor {
             crate::discovery::run_lan_discovery_loop(app_disc, cancel_disc).await;
         });
 
+        // 9. Spawn Circadian Adaptive Lighting (Hue + LIFX) & Scheduled Daily Briefing Push loop
+        let app_circ = self.app.clone();
+        let cancel_circ = self.cancel.clone();
+        self.tasks.spawn(async move {
+            run_adaptive_and_briefing_loop(app_circ, cancel_circ).await;
+        });
+
         Ok(())
     }
 
@@ -1171,4 +1178,192 @@ fn backoff_with_jitter(attempt: u32) -> Duration {
     let base_ms = (exp * 1000).min(60_000);
     let jitter_ms: u64 = rand::rng().random_range(0..=500);
     Duration::from_millis(base_ms + jitter_ms)
+}
+
+async fn run_adaptive_and_briefing_loop(app: AppService, cancel: CancellationToken) {
+    app.runtime()
+        .upsert_task(
+            "adaptive-lighting-and-briefing",
+            "intelligence",
+            TaskLifecycleState::Running,
+            vec!["integrations".into(), "storage".into()],
+            None,
+            false,
+        )
+        .await;
+
+    // Brief startup delay so lighting integrations hydrate initial state first
+    tokio::select! {
+        _ = cancel.cancelled() => return,
+        _ = tokio::time::sleep(Duration::from_secs(12)) => {}
+    }
+
+    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = interval.tick() => {
+                let report = app.run_adaptive_lighting_pass(false).await;
+                if report.updated > 0 {
+                    tracing::debug!(
+                        updated = report.updated,
+                        kelvin = report.kelvin,
+                        brightness = report.brightness,
+                        "Applied circadian adaptive lighting pass"
+                    );
+                }
+                maybe_dispatch_scheduled_briefing(&app).await;
+            }
+        }
+    }
+
+    app.runtime()
+        .upsert_task(
+            "adaptive-lighting-and-briefing",
+            "intelligence",
+            TaskLifecycleState::Stopped,
+            vec![],
+            None,
+            false,
+        )
+        .await;
+}
+
+async fn maybe_dispatch_scheduled_briefing(app: &AppService) {
+    let Ok(Some(mut pref)) = app.store().get_preference("briefing.schedule_v1").await else {
+        return;
+    };
+    let enabled = pref
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return;
+    }
+    let morning_enabled = pref
+        .get("morning_enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let evening_enabled = pref
+        .get("evening_enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let morning_hour = pref
+        .get("morning_hour")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(7) as u32;
+    let evening_hour = pref
+        .get("evening_hour")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(20) as u32;
+    let last_slot = pref
+        .get("last_sent_slot")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+
+    let now_local = chrono::Local::now();
+    let hour = now_local.hour();
+    let day_str = now_local.format("%Y-%m-%d").to_string();
+
+    let slot_opt = if morning_enabled && hour == morning_hour {
+        Some((format!("{day_str}-morning"), "Morning Home Briefing"))
+    } else if evening_enabled && hour == evening_hour {
+        Some((format!("{day_str}-evening"), "Evening Home Briefing"))
+    } else {
+        None
+    };
+
+    let Some((slot_key, title)) = slot_opt else {
+        return;
+    };
+    if last_slot == slot_key {
+        return;
+    }
+
+    // Compile crisp digest summary directly from store
+    let resources = app.store().list_resources().await.unwrap_or_default();
+    let offline = resources
+        .iter()
+        .filter(|r| {
+            r.health == sentinel_core::ResourceHealth::Unreachable
+                || r.state
+                    .get("reachable")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(false)
+        })
+        .count();
+    let unread_rss = app
+        .store()
+        .list_feed_articles(None, true, false, None, 200)
+        .await
+        .map(|v| v.len())
+        .unwrap_or(0);
+    let cutoff = chrono::Utc::now() - chrono::Duration::hours(12);
+    let events = app
+        .store()
+        .list_events(None, None, 200)
+        .await
+        .unwrap_or_default();
+    let detections = events
+        .iter()
+        .filter(|e| {
+            e.timestamp >= cutoff
+                && matches!(e.event_type.as_str(), "smart.detected" | "doorbell.ring")
+        })
+        .count();
+    let temp_part = resources
+        .iter()
+        .find(|r| r.kind == sentinel_core::ResourceKind::Thermostat)
+        .and_then(|r| {
+            r.state
+                .get("current_temp_f")
+                .and_then(serde_json::Value::as_f64)
+        })
+        .map(|t| format!(" · {t:.0}°F indoors"))
+        .unwrap_or_default();
+    let status_part = if offline == 0 {
+        format!("All {} devices online", resources.len())
+    } else {
+        format!("{offline} device(s) offline")
+    };
+    let body =
+        format!("{status_part} · {detections} camera alerts{temp_part} · {unread_rss} unread RSS");
+
+    let payload = sentinel_application::PushNotificationPayload {
+        title: title.to_string(),
+        body,
+        url: "/".into(),
+        tag: format!("sentinel-briefing-{slot_key}"),
+        badge_increment: 0,
+        image: None,
+        event_type: Some("briefing.daily".into()),
+        resource_id: None,
+        actions: vec![
+            sentinel_application::PushNotificationAction {
+                action: "open_home".into(),
+                title: "Open Briefing".into(),
+                url: Some("/".into()),
+            },
+            sentinel_application::PushNotificationAction {
+                action: "open_reader".into(),
+                title: "Read RSS".into(),
+                url: Some("/reader".into()),
+            },
+        ],
+    };
+    let delivered = app.dispatch_household_push(&payload).await;
+    if let Some(obj) = pref.as_object_mut() {
+        obj.insert("last_sent_slot".into(), json!(slot_key));
+    }
+    let _ = app
+        .store()
+        .set_preference("briefing.schedule_v1".to_string(), pref)
+        .await;
+    tracing::info!(
+        slot = slot_key,
+        delivered,
+        "Dispatched scheduled daily home briefing"
+    );
 }

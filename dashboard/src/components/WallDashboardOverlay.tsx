@@ -7,6 +7,7 @@ import {
     ChevronDown,
     ChevronRight,
     ChevronUp,
+    Clock,
     Droplets,
     Flame,
     Home,
@@ -25,6 +26,7 @@ import {
     Plus,
     QrCode,
     Radio,
+    Rss,
     Sparkles,
     Sun,
     Thermometer,
@@ -56,6 +58,7 @@ const WALL_LIVE_PREF_KEY = "sentinel.wall.live_streams.v1";
 const WALL_AUTODIM_PREF_KEY = "sentinel.wall.auto_dim.v1";
 const WALL_HIDE_HEADER_PREF_KEY = "sentinel.wall.hide_header.v1";
 const WALL_SPOTLIGHT_PREF_KEY = "sentinel.wall.auto_spotlight.v1";
+const WALL_STANDBY_PREF_KEY = "sentinel.wall.standby_mode.v1";
 
 function asState(r: Resource): Record<string, unknown> {
     return typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
@@ -140,6 +143,14 @@ export function WallDashboardOverlay({
             return true;
         }
     });
+    const [standbyMode, setStandbyMode] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem(WALL_STANDBY_PREF_KEY) === "1";
+        } catch {
+            return false;
+        }
+    });
+    const [tickerIdx, setTickerIdx] = useState(0);
     const [spotlight, setSpotlight] = useState<{ reason: string; expiresAtMs: number } | null>(null);
     const [spotlightSecLeft, setSpotlightSecLeft] = useState<number>(0);
     const mountedAtRef = useRef<number>(0);
@@ -152,6 +163,42 @@ export function WallDashboardOverlay({
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: recentEvents = [] } = useQuery(sentinelQueries.events(25));
     const { data: weatherData, location: weatherLoc } = useLocalWeather();
+    const { data: unifiedScenes = [] } = useQuery({
+        queryKey: ["unified-scenes"],
+        queryFn: () => api.listUnifiedScenes(),
+        staleTime: 60_000,
+    });
+    const { data: standbyHeadlines = [] } = useQuery({
+        queryKey: ["wall-standby-rss"],
+        queryFn: () => api.listFeedArticles({ unread_only: true, limit: 12 }),
+        enabled: standbyMode,
+        staleTime: 120_000,
+    });
+    const activateUnifiedMut = useMutation({
+        mutationFn: (id: string) => api.activateUnifiedScene(id),
+        onSuccess: (rep) => toast.ok(`${rep.scene_name} activated (${rep.succeeded} devices)`),
+        onError: () => toast.err("Could not activate scene"),
+    });
+
+    useEffect(() => {
+        if (!standbyMode || standbyHeadlines.length <= 1) return;
+        const id = window.setInterval(() => {
+            setTickerIdx((i) => (i + 1) % standbyHeadlines.length);
+        }, 12_000);
+        return () => window.clearInterval(id);
+    }, [standbyMode, standbyHeadlines.length]);
+
+    const toggleStandbyMode = () => {
+        setStandbyMode((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem(WALL_STANDBY_PREF_KEY, next ? "1" : "0");
+            } catch {
+                // ignore
+            }
+            return next;
+        });
+    };
 
     useEffect(() => {
         mountedAtRef.current = Date.now();
@@ -356,7 +403,7 @@ export function WallDashboardOverlay({
                 const st = String(
                     ((ev.payload ?? {}) as Record<string, unknown>).smart_type ?? "",
                 ).toLowerCase();
-                return st === "person" || st === "package";
+                return st === "person" || st === "package" || st === "vehicle";
             }
             return false;
         });
@@ -365,7 +412,13 @@ export function WallDashboardOverlay({
         const rid = latest.resource_id;
         const isRing = latest.event_type === "doorbell.ring";
         const st = String(((latest.payload ?? {}) as Record<string, unknown>).smart_type ?? "").toLowerCase();
-        const reason = isRing ? "Doorbell Ring" : st === "package" ? "Package Detected" : "Person Detected";
+        const reason = isRing
+            ? "Doorbell Ring"
+            : st === "package"
+              ? "Package Detected"
+              : st === "vehicle"
+                ? "Vehicle Detected"
+                : "Person Detected";
         const timer = window.setTimeout(() => {
             triggerSpotlight(rid, reason, isRing);
         }, 0);
@@ -635,6 +688,19 @@ export function WallDashboardOverlay({
                                 {weatherData.current.temperature}°{weatherLoc.unit}
                             </button>
                         )}
+                        <button
+                            type="button"
+                            onClick={toggleStandbyMode}
+                            title="Switch to ambient StandBy Clock & Headline Display (camera alerts still auto-popup)"
+                            className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition active:scale-95 ${
+                                standbyMode
+                                    ? "sentinel-nav-pill-active"
+                                    : "bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <Clock className="h-3.5 w-3.5" />
+                            <span className="hidden lg:inline">StandBy</span>
+                        </button>
                         <button
                             type="button"
                             onClick={toggleAutoSpotlight}
@@ -1297,13 +1363,39 @@ export function WallDashboardOverlay({
                         </div>
                         <div className="flex items-center gap-2">
                             {spotlight && (
-                                <button
-                                    type="button"
-                                    onClick={() => setSpotlight(null)}
-                                    className="inline-flex h-10 cursor-pointer items-center rounded-full border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-3.5 text-[12.5px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
-                                >
-                                    Keep Open
-                                </button>
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const porch = lights.filter((l) =>
+                                                /porch|front|entry|outside|exterior|driveway|flood|garage/i.test(
+                                                    l.name,
+                                                ),
+                                            );
+                                            const targets = porch.length > 0 ? porch : lights.slice(0, 2);
+                                            void Promise.allSettled(
+                                                targets.map((l) =>
+                                                    api.executeCommand({
+                                                        resource_id: l.id,
+                                                        command_name: "switch.set_state",
+                                                        input: { on: true },
+                                                    }),
+                                                ),
+                                            ).then(() => toast.ok("Porch lights turned on"));
+                                        }}
+                                        className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3.5 text-[12.5px] font-semibold text-amber-300 transition hover:bg-amber-500/25 active:scale-95"
+                                    >
+                                        <Lightbulb className="h-4 w-4" />
+                                        <span className="hidden sm:inline">Porch Lights</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setSpotlight(null)}
+                                        className="inline-flex h-10 cursor-pointer items-center rounded-full border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-3.5 text-[12.5px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
+                                    >
+                                        Keep Open
+                                    </button>
+                                </>
                             )}
                             {resourceSupportsMessages(expandedCam) && (
                                 <button
@@ -1408,6 +1500,130 @@ export function WallDashboardOverlay({
                             />
                         </div>
                     )}
+                </div>
+            )}
+
+            {/* Ambient StandBy Clock, Weather, RSS Ticker & Quick Scenes Overlay (auto-yields to z-80 Spotlight!) */}
+            {standbyMode && !expandedCam && !isDimmed && (
+                <div
+                    className={`fixed inset-0 z-[76] flex flex-col justify-between px-6 py-8 sm:px-12 sm:py-10 ${
+                        isNightHours(now)
+                            ? "bg-black text-rose-200/90"
+                            : "bg-[radial-gradient(ellipse_at_top,rgba(255,255,255,0.06),transparent_60%),var(--bg-canvas)] text-[var(--text-primary)]"
+                    }`}
+                >
+                    {/* Top Ambient Bar */}
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 text-[12.5px] font-medium opacity-75">
+                            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                            <span>Sentinel StandBy</span>
+                            {autoSpotlight && (
+                                <span className="hidden rounded-full border border-current/20 px-2 py-0.5 text-[10.5px] sm:inline">
+                                    Auto-Spotlight Armed
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={toggleStandbyMode}
+                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-current/20 bg-white/5 px-3.5 text-[12px] font-semibold transition hover:bg-white/10"
+                            >
+                                <Camera className="h-3.5 w-3.5" />
+                                <span>Wall Grid</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onExit}
+                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-current/20 bg-white/5 px-3.5 text-[12px] font-semibold transition hover:bg-white/10"
+                            >
+                                <Minimize2 className="h-3.5 w-3.5" />
+                                <span>Exit</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Center Oversized StandBy Clock + Weather + Indoor Climate */}
+                    <div className="mx-auto flex w-full max-w-4xl flex-col items-center justify-center gap-5 text-center">
+                        <div className="font-mono text-[84px] font-extralight leading-none tracking-tight tabular-nums sm:text-[136px] lg:text-[168px]">
+                            {clockText}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-4 text-[18px] font-medium opacity-80 sm:text-[22px]">
+                            <span>{dateText}</span>
+                            {weatherData && (
+                                <span className="inline-flex items-center gap-2">
+                                    <WeatherIcon className="h-5 w-5 text-[var(--accent)]" />
+                                    {weatherData.current.temperature}°{weatherLoc.unit}
+                                </span>
+                            )}
+                            {thermostats[0] && asNum(asState(thermostats[0]).current_temp_f) !== null && (
+                                <span className="inline-flex items-center gap-1.5">
+                                    <Thermometer className="h-5 w-5 text-amber-400" />
+                                    {Math.round(asNum(asState(thermostats[0]).current_temp_f) ?? 0)}°F inside
+                                </span>
+                            )}
+                        </div>
+
+                        {/* 1-Tap Unified Cross-Brand Scene Pills */}
+                        {unifiedScenes.length > 0 && (
+                            <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
+                                {unifiedScenes.slice(0, 5).map((sc) => (
+                                    <button
+                                        key={sc.id}
+                                        type="button"
+                                        disabled={activateUnifiedMut.isPending}
+                                        onClick={() => activateUnifiedMut.mutate(sc.id)}
+                                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-current/20 bg-white/8 px-4 py-2 text-[13px] font-semibold backdrop-blur-md transition hover:bg-white/15 active:scale-95"
+                                    >
+                                        <span
+                                            className="h-2.5 w-2.5 rounded-full"
+                                            style={{ backgroundColor: sc.color }}
+                                        />
+                                        <span>{sc.name}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Bottom Subtle Rotating RSS Headline Ticker */}
+                    <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 rounded-2xl border border-current/15 bg-white/5 px-4 py-2.5 backdrop-blur-md">
+                        {standbyHeadlines.length > 0 ? (
+                            <button
+                                type="button"
+                                onClick={() => jumpTo("/reader")}
+                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                            >
+                                <Rss className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                                <div className="min-w-0">
+                                    <div className="truncate text-[13px] font-semibold">
+                                        {standbyHeadlines[tickerIdx % standbyHeadlines.length]?.title}
+                                    </div>
+                                    <div className="truncate text-[11px] opacity-65">
+                                        {standbyHeadlines[tickerIdx % standbyHeadlines.length]?.feed_title ??
+                                            "RSS Reader"}{" "}
+                                        · {(tickerIdx % standbyHeadlines.length) + 1} /{" "}
+                                        {standbyHeadlines.length}
+                                    </div>
+                                </div>
+                            </button>
+                        ) : (
+                            <div className="flex items-center gap-2 text-[12px] opacity-65">
+                                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span>
+                                    {orderedCameras.length} cameras watching · {lightsOnCount} lights on
+                                </span>
+                            </div>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setManualDim(true)}
+                            title="Night Dim"
+                            className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-current/15 bg-white/5 opacity-80 hover:opacity-100"
+                        >
+                            <Moon className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
                 </div>
             )}
 

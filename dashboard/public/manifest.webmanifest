@@ -79,6 +79,13 @@
             "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
         },
         {
+            "name": "RSS Reader",
+            "short_name": "Reader",
+            "description": "Read feeds, saved articles, and offline notes",
+            "url": "/reader",
+            "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+        },
+        {
             "name": "Electrical Panel & Manuals",
             "short_name": "Breakers",
             "description": "Offline-ready electrical panel and manuals vault",

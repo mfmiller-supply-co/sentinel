@@ -1,4 +1,4 @@
-const CACHE_NAME = "sentinel-shell-v88";
+const CACHE_NAME = "sentinel-shell-v89";
 const RUNTIME_ASSET_CACHE = "sentinel-assets-v35";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
@@ -158,6 +158,18 @@ self.addEventListener("push", (event) => {
                 await self.navigator.setAppBadge(unreadBadgeCount).catch(() => undefined);
             }
         }
+        const actionUrls = {};
+        const notifActions = [];
+        if (Array.isArray(payload.actions)) {
+            for (const act of payload.actions.slice(0, 3)) {
+                if (act && typeof act.action === "string" && typeof act.title === "string") {
+                    notifActions.push({ action: act.action, title: act.title });
+                    if (typeof act.url === "string" && act.url.length > 0) {
+                        actionUrls[act.action] = act.url;
+                    }
+                }
+            }
+        }
         const notifOptions = {
             body: payload.body,
             icon: "/icon-192.png",
@@ -167,8 +179,13 @@ self.addEventListener("push", (event) => {
             data: {
                 url: payload.url || "/security",
                 event_type: payload.event_type || null,
+                resource_id: payload.resource_id || null,
+                action_urls: actionUrls,
             },
         };
+        if (notifActions.length > 0) {
+            notifOptions.actions = notifActions;
+        }
         if (typeof payload.image === "string" && payload.image.length > 0) {
             try {
                 notifOptions.image = new URL(payload.image, self.location.origin).href;
@@ -188,8 +205,12 @@ self.addEventListener("notificationclick", (event) => {
     if (self.navigator && typeof self.navigator.clearAppBadge === "function") {
         void self.navigator.clearAppBadge().catch(() => undefined);
     }
+    const notifData = (event.notification && event.notification.data) || {};
+    const clickedAction = typeof event.action === "string" && event.action.length > 0 ? event.action : null;
     const rawTarget =
-        (event.notification && event.notification.data && event.notification.data.url) || "/security";
+        (clickedAction && notifData.action_urls && notifData.action_urls[clickedAction]) ||
+        notifData.url ||
+        "/security";
     let resolvedUrl;
     try {
         resolvedUrl = new URL(rawTarget, self.location.origin);
