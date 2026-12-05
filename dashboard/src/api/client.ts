@@ -1236,6 +1236,31 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     return parsed as T;
 }
 
+export interface AudioTranscriptionResult {
+    ok: boolean;
+    text: string;
+    provider: string;
+    latency_ms: number;
+    message?: string;
+}
+
+export interface ShortcutAskResult {
+    ok: boolean;
+    reply: string;
+    spoken_reply: string;
+    session_id: string;
+    actions_count: number;
+}
+
+export interface ShortcutActionResult {
+    ok: boolean;
+    summary: string;
+    spoken_reply: string;
+    affected_count?: number;
+    state?: boolean;
+    execution_id?: string;
+}
+
 export const api = {
     authStatus: () => apiFetch<AuthStatusResponse>("/api/v1/auth/status"),
     authSetup: (username: string, password: string) =>
@@ -2272,6 +2297,33 @@ export const api = {
         apiFetch<Record<string, unknown>>("/api/v1/ai/chat/execute-action", {
             method: "POST",
             body: JSON.stringify({ tool_name, arguments: args }),
+        }),
+    transcribeAudio: (body: { audio_base64: string; mime_type: string; profile_id?: string | null }) =>
+        apiFetch<AudioTranscriptionResult>("/api/v1/ai/transcribe", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    shortcutAsk: (body: {
+        prompt: string;
+        task_mode?: boolean;
+        profile_id?: string | null;
+        session_title?: string;
+    }) =>
+        apiFetch<ShortcutAskResult>("/api/v1/shortcuts/ask", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    shortcutAction: (body: {
+        action: "run_scene" | "all_lights_off" | "toggle_resource" | "command";
+        scene_id?: string;
+        resource_id?: string;
+        command?: string;
+        input?: Record<string, unknown>;
+        include_exterior?: boolean;
+    }) =>
+        apiFetch<ShortcutActionResult>("/api/v1/shortcuts/action", {
+            method: "POST",
+            body: JSON.stringify(body),
         }),
     getHouseBinder: () => apiFetch<HouseBinderResponse>("/api/v1/house/binder"),
     previewCommandSafety: (body: {

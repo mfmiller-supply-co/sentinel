@@ -30,6 +30,11 @@ import { BootLoadingScreen, ErrorSurface, NotFoundScreen, RouteSkeleton } from "
 import { AuthPage } from "./pages/AuthPage";
 import { WorkspacePage } from "./pages/WorkspacePage";
 import { saveOfflineAssets, saveOfflineCircuits, saveOfflineDocuments } from "./pwa/offlineVault";
+import {
+    attachQueryVaultPersistence,
+    clearQueryCacheVault,
+    hydrateQueryClientFromVault,
+} from "./pwa/queryCacheVault";
 import { usePwa } from "./pwa/usePwa";
 import { ThemeProvider } from "./theme/useTheme";
 
@@ -184,6 +189,12 @@ const queryClient = new QueryClient({
 
 const wsClient = new SentinelWsClient(queryClient);
 
+// Hydrate non-sensitive household snapshots immediately from IndexedDB for 0ms iOS PWA cold resume
+if (typeof window !== "undefined") {
+    void hydrateQueryClientFromVault(queryClient);
+    attachQueryVaultPersistence(queryClient);
+}
+
 function AuthenticatedShell({ onLogout }: { onLogout: () => void }) {
     const { session, canAccessPath } = useSession();
     const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -200,7 +211,28 @@ function AuthenticatedShell({ onLogout }: { onLogout: () => void }) {
             include_command_progress: true,
             include_automations: true,
         });
+
+        // Silent foreground re-sync on iPhone PWA resume (visibilitychange + bfcache pageshow)
+        let lastResumeSync = 0;
+        const onForegroundResume = () => {
+            if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+            const now = Date.now();
+            if (now - lastResumeSync < 2500) return;
+            lastResumeSync = now;
+            if (wsClient.getStatus().state !== "connected") {
+                wsClient.reconnectNow();
+            }
+            void queryClient.invalidateQueries({ refetchType: "active" });
+        };
+        const onPageShow = (ev: PageTransitionEvent) => {
+            if (ev.persisted) onForegroundResume();
+        };
+        document.addEventListener("visibilitychange", onForegroundResume);
+        window.addEventListener("pageshow", onPageShow);
+
         return () => {
+            document.removeEventListener("visibilitychange", onForegroundResume);
+            window.removeEventListener("pageshow", onPageShow);
             unsub();
             wsClient.disconnect();
         };
@@ -245,6 +277,10 @@ function buildRouter(onLogout: () => void) {
     const assistantRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/assistant",
+        validateSearch: (search: Record<string, unknown>): { voice?: string; task?: string } => ({
+            ...(search.voice === "1" || search.voice === 1 ? { voice: "1" } : {}),
+            ...(search.task === "1" || search.task === 1 ? { task: "1" } : {}),
+        }),
         component: AssistantPage,
     });
     const readerRoute = createRoute({
@@ -380,6 +416,25 @@ function buildRouter(onLogout: () => void) {
     const systemRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/system",
+        validateSearch: (
+            search: Record<string, unknown>,
+        ): {
+            tab?: "household" | "firewall" | "mobile" | "notifications" | "guest" | "backups" | "system";
+        } => {
+            const t = search.tab;
+            if (
+                t === "household" ||
+                t === "firewall" ||
+                t === "mobile" ||
+                t === "notifications" ||
+                t === "guest" ||
+                t === "backups" ||
+                t === "system"
+            ) {
+                return { tab: t };
+            }
+            return {};
+        },
         component: SystemPage,
     });
     const houseRoute = createRoute({
@@ -556,6 +611,7 @@ function SentinelBootstrap() {
             setCsrfToken("");
             setManualSession(null);
             queryClient.clear();
+            void clearQueryCacheVault();
             if ("caches" in window) {
                 void caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))));
             }

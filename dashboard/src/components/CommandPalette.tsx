@@ -755,6 +755,7 @@ export function CommandPalette({
                                     value={query}
                                     onChange={(e) => handleInputChange(e.target.value)}
                                     onKeyDown={handleKeyDown}
+                                    enterKeyHint="search"
                                     placeholder={inputPlaceholder}
                                     className="sentinel-bare-input min-w-0 flex-1 bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] sm:text-[14px]"
                                 />

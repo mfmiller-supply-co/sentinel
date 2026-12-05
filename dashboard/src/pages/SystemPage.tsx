@@ -24,6 +24,7 @@ import { Badge, Button, MetricStrip, ModalDialog, Section, formatBytes } from ".
 import { GuestPortalAdminCard } from "../components/GuestPortalAdminCard";
 import { HouseholdPresenceCard } from "../components/HouseholdPresenceCard";
 import { HouseholdUsersCard } from "../components/HouseholdUsersCard";
+import { IosShortcutsHub } from "../components/IosShortcutsHub";
 import { LinkedDevicesPanel } from "../components/LinkedDevicesPanel";
 import { OnboardingWizard } from "../components/OnboardingWizard";
 import { PwaAppCard } from "../components/PwaManager";
@@ -66,8 +67,23 @@ export function SystemPage() {
     const pendingAccessCount =
         (pendingMatrix?.pending_requests_count ?? 0) + (pendingMatrix?.pending_devices_count ?? 0);
     const [activeTab, setActiveTab] = useState<
-        "household" | "firewall" | "notifications" | "guest" | "backups" | "system"
-    >("household");
+        "household" | "firewall" | "mobile" | "notifications" | "guest" | "backups" | "system"
+    >(() => {
+        if (typeof window === "undefined") return "household";
+        const t = new URLSearchParams(window.location.search).get("tab");
+        if (
+            t === "household" ||
+            t === "firewall" ||
+            t === "mobile" ||
+            t === "notifications" ||
+            t === "guest" ||
+            t === "backups" ||
+            t === "system"
+        ) {
+            return t;
+        }
+        return "household";
+    });
     const [rolesOpen, setRolesOpen] = useState(false);
     const [serverDetailsOpen, setServerDetailsOpen] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
@@ -223,6 +239,7 @@ export function SystemPage() {
                         [
                             { id: "household", label: "Household" },
                             { id: "firewall", label: "Access & Firewall" },
+                            { id: "mobile", label: "Mobile & iOS" },
                             { id: "notifications", label: "Alerts & App" },
                             { id: "guest", label: "Guest Portal" },
                             { id: "backups", label: "Backups & NAS" },
@@ -257,6 +274,8 @@ export function SystemPage() {
             )}
 
             {activeTab === "firewall" && <AccessFirewallPanel />}
+
+            {activeTab === "mobile" && <IosShortcutsHub />}
 
             {activeTab === "household" && (
                 <div className="space-y-5">

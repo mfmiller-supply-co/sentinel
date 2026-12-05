@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useHotkey } from "@tanstack/react-hotkeys";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
     Check,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     Download,
     Eye,
@@ -18,6 +19,7 @@ import {
     PanelLeftOpen,
     Pencil,
     QrCode,
+    RefreshCw,
     Rss,
     Search,
     Sparkles,
@@ -26,10 +28,14 @@ import {
 import { api, sentinelQueries, type AuthSessionInfo, type DeviceCommandWsMessage } from "../api/client";
 import type { SentinelWsClient, WsStatusSnapshot } from "../api/wsClient";
 import { useSession } from "../auth/useSession";
+import { useEdgeSwipeBack } from "../hooks/useEdgeSwipeBack";
+import { usePullToRefresh } from "../hooks/usePullToRefresh";
+import { useVisualViewportKeyboard } from "../hooks/useVisualViewportKeyboard";
 import { formatShortcutParts, resolveShortcutKey, type ShortcutOverrides } from "../hotkeys/registry";
 import { getVisibleNavItems, recordRecentDestination, type NavItem } from "../navigation/registry";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { formatRouteLabel, getLocalDeviceIdentity } from "../pwa/deviceIdentity";
+import { hydrateMobilePrefsFromServer, useMobilePrefs } from "../pwa/mobilePreferences";
 import { promptNativeInstall, usePwa } from "../pwa/usePwa";
 import { toast } from "../store/toastStore";
 import { useUiStore } from "../store/uiStore";
@@ -435,6 +441,62 @@ export function AppShell({
         item.path === "/" ? pathname === "/" : pathname === item.path || pathname.startsWith(`${item.path}/`);
 
     const isAssistantRoute = pathname === "/assistant" || pathname.startsWith("/assistant/");
+    const mainRef = useRef<HTMLElement | null>(null);
+    const mobilePrefs = useMobilePrefs();
+    const { keyboardOpen } = useVisualViewportKeyboard();
+
+    // Hydrate user's saved mobile preferences (custom dock tabs, haptics, gestures) from server
+    const { data: mobilePrefsServer } = useQuery({
+        queryKey: ["preference", "mobile_experience", session.user_id],
+        queryFn: () => api.getPreference("mobile_experience"),
+        staleTime: 10 * 60_000,
+        retry: false,
+    });
+    useEffect(() => {
+        if (mobilePrefsServer) {
+            hydrateMobilePrefsFromServer(mobilePrefsServer);
+        }
+    }, [mobilePrefsServer]);
+
+    const handlePullRefresh = useCallback(async () => {
+        if (wsClient.getStatus().state !== "connected") {
+            wsClient.reconnectNow();
+        }
+        await queryClient.invalidateQueries({ refetchType: "active" });
+    }, [queryClient, wsClient]);
+
+    const ptr = usePullToRefresh({
+        scrollRef: mainRef,
+        enabled: mobilePrefs.pullToRefreshEnabled && !isAssistantRoute && !kioskMode && !mobileMenuOpen,
+        onRefresh: handlePullRefresh,
+    });
+
+    const handleEdgeBack = useCallback(() => {
+        if (window.history.length > 1) {
+            window.history.back();
+        } else {
+            void navigate({ to: "/" });
+        }
+    }, [navigate]);
+
+    const edgeBack = useEdgeSwipeBack({
+        enabled:
+            mobilePrefs.edgeSwipeBackEnabled &&
+            pathname !== "/" &&
+            !kioskMode &&
+            !mobileMenuOpen &&
+            !paletteOpen,
+        onBack: handleEdgeBack,
+    });
+
+    const scrollMainToTop = useCallback(() => {
+        const el = mainRef.current;
+        if (el) {
+            el.scrollTo({ top: 0, behavior: "smooth" });
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+    }, []);
+
     const effectiveRail = kioskMode || sidebarRail;
     const shellLayout = activeSkin.layout.shell;
     const headerStyle = activeSkin.layout.header;
@@ -1395,21 +1457,82 @@ export function AppShell({
                 <PwaBanners />
 
                 <main
+                    ref={mainRef}
                     data-skin-slot="main"
-                    className={`min-h-0 min-w-0 flex-1 overflow-x-hidden ${
+                    className={`relative min-h-0 min-w-0 flex-1 overflow-x-hidden ${
                         isAssistantRoute
-                            ? `flex flex-col overflow-hidden px-0 pt-0 pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pt-3 ${
-                                  showDesktopDock ? "md:pb-24" : "md:pb-4"
-                              }`
-                            : `overflow-y-auto overscroll-y-contain px-4 pt-3 pb-28 sm:px-6 md:pt-4 ${
-                                  showDesktopDock ? "md:pb-24" : "md:pb-8"
-                              }`
+                            ? `flex flex-col overflow-hidden px-0 pt-0 ${
+                                  keyboardOpen ? "pb-1" : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
+                              } md:px-6 md:pt-3 ${showDesktopDock ? "md:pb-24" : "md:pb-4"}`
+                            : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
+                                  keyboardOpen ? "pb-6" : "pb-28"
+                              } sm:px-6 md:pt-4 ${showDesktopDock ? "md:pb-24" : "md:pb-8"}`
                     } ${
                         !showTopNavBar && headerStyle !== "minimal"
                             ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
                             : "lg:px-8"
                     }`}
                 >
+                    {/* Rubber-band Pull-to-Refresh Pill (Mobile PWA) */}
+                    {(ptr.pullPx > 4 || ptr.refreshing) && (
+                        <div
+                            aria-live="polite"
+                            className="pointer-events-none sticky top-1 z-30 -mb-10 flex justify-center md:hidden"
+                            style={{
+                                transform: `translate3d(0, ${Math.max(0, ptr.pullPx - 46)}px, 0)`,
+                                opacity: ptr.refreshing ? 1 : Math.min(1, ptr.progress * 1.15),
+                            }}
+                        >
+                            <div
+                                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11.5px] font-semibold shadow-lg backdrop-blur-xl transition-colors ${
+                                    ptr.armed || ptr.refreshing
+                                        ? "border-[var(--accent)]/50 bg-[var(--bg-elevated)]/95 text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 text-[var(--text-secondary)]"
+                                }`}
+                            >
+                                <RefreshCw
+                                    className={`h-3.5 w-3.5 ${ptr.refreshing ? "animate-spin" : ""}`}
+                                    style={
+                                        ptr.refreshing
+                                            ? undefined
+                                            : { transform: `rotate(${Math.round(ptr.progress * 270)}deg)` }
+                                    }
+                                />
+                                <span>
+                                    {ptr.refreshing
+                                        ? "Refreshing…"
+                                        : ptr.armed
+                                          ? "Release to sync"
+                                          : "Pull to sync"}
+                                </span>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Left-Edge Swipe-Back Floating Chevron Pill (Mobile PWA) */}
+                    {edgeBack.active && (
+                        <div
+                            aria-hidden="true"
+                            className="pointer-events-none fixed top-1/2 left-0 z-50 -translate-y-1/2 md:hidden"
+                            style={{
+                                transform: `translate3d(${Math.min(34, edgeBack.offsetX * 0.35) - 18}px, -50%, 0) scale(${
+                                    0.85 + edgeBack.progress * 0.2
+                                })`,
+                                opacity: Math.min(1, edgeBack.progress * 1.3),
+                            }}
+                        >
+                            <div
+                                className={`flex h-12 w-10 items-center justify-center rounded-r-full border border-l-0 shadow-xl backdrop-blur-xl transition-colors ${
+                                    edgeBack.armed
+                                        ? "border-[var(--accent)]/60 bg-[var(--accent)] text-[var(--accent-fg)]"
+                                        : "border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <ChevronLeft className="h-5 w-5" />
+                            </div>
+                        </div>
+                    )}
+
                     <div
                         data-skin-slot="main-inner"
                         className={`mx-auto w-full max-w-[1600px] ${
@@ -1681,6 +1804,8 @@ export function AppShell({
                 pathname={pathname}
                 open={mobileMenuOpen}
                 onOpenChange={setMobileMenuOpen}
+                keyboardOpen={keyboardOpen}
+                onScrollToTop={scrollMainToTop}
                 session={session}
                 secondaryItems={secondaryItems}
                 showInstallButton={!pwa.isStandalone}

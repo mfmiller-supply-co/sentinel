@@ -48,6 +48,7 @@ import { UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
 import { AppEditorModal, createEmptyLauncherApp } from "../components/AppEditorModal";
 import { DailyBriefingCard } from "../components/DailyBriefingCard";
 import { DecemberWrappedBanner } from "../components/DecemberWrappedBanner";
+import { MobileQuickControlStrip } from "../components/MobileQuickControlStrip";
 import { RouteSkeleton } from "../components/StateScreens";
 import { WidgetSettingsModal } from "../components/WidgetSettingsModal";
 import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
@@ -1278,6 +1279,9 @@ export function WorkspacePage() {
 
             {/* Seasonal December Annual Home Wrapped Spotlight */}
             {!editMode && <DecemberWrappedBanner />}
+
+            {/* Thumb-First Mobile Control Center Strip (Home mobile quick half-sheets) */}
+            {!editMode && <MobileQuickControlStrip />}
 
             {/* Live Household Telemetry Strip + 1-Tap Whole-Home Modes */}
             {!editMode &&

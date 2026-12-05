@@ -46,6 +46,7 @@ import {
     type PolicyTargetType,
 } from "../api/client";
 import { toast } from "../store/toastStore";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import {
     AI_AGENT_SUBJECT_OPTIONS,
     AI_PROVIDER_FILTER_PILLS,
@@ -248,6 +249,7 @@ export function AccessFirewallPanel() {
     // UniFi Console Navigation & Filters
     const [activeTab, setActiveTab] = useState<FirewallTab>("matrix");
     const [selectedPair, setSelectedPair] = useState<{ src: SourceZoneId; dst: DestZoneId } | null>(null);
+    const [mobileSourceZone, setMobileSourceZone] = useState<SourceZoneId>("ai_agents");
     const [ruleSearch, setRuleSearch] = useState("");
     const [effectFilter, setEffectFilter] = useState<"all" | PolicyEffect | "ai">("all");
 
@@ -1072,8 +1074,142 @@ export function AccessFirewallPanel() {
                                 </span>
                             </div>
 
-                            {/* Horizontally scrollable 6x6 UniFi Matrix */}
-                            <div className="overflow-x-auto pb-1">
+                            {/* Mobile-Native Zone Picker + 2-Col Destination Cards (zero cramped horizontal grid) */}
+                            <div className="space-y-3 md:hidden">
+                                <div className="space-y-1.5">
+                                    <div className="text-[10.5px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+                                        1. Source Zone (From)
+                                    </div>
+                                    <div className="no-scrollbar flex flex-nowrap gap-1.5 overflow-x-auto pb-0.5">
+                                        {SOURCE_ZONES.map((src) => {
+                                            const active = mobileSourceZone === src.id;
+                                            const srcRuleCount = DEST_ZONES.reduce(
+                                                (sum, d) =>
+                                                    sum + (zoneMatrix.get(`${src.id}::${d.id}`)?.length ?? 0),
+                                                0,
+                                            );
+                                            return (
+                                                <button
+                                                    key={src.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        hapticTap("light");
+                                                        setMobileSourceZone(src.id);
+                                                    }}
+                                                    className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
+                                                        active
+                                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]"
+                                                    }`}
+                                                >
+                                                    <span
+                                                        className="h-2 w-2 rounded-full"
+                                                        style={{ backgroundColor: src.dotColor }}
+                                                    />
+                                                    <span>{src.shortLabel}</span>
+                                                    {srcRuleCount > 0 && (
+                                                        <span className="rounded-full bg-[var(--bg-surface)] px-1.5 font-mono text-[10px] text-[var(--text-primary)]">
+                                                            {srcRuleCount}
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                    <div className="text-[10.5px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+                                        2. Destination Zone (Tap to inspect or add rule)
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {DEST_ZONES.map((dst) => {
+                                            const cellRules =
+                                                zoneMatrix.get(`${mobileSourceZone}::${dst.id}`) ?? [];
+                                            const enabledRules = cellRules.filter((r) => r.enabled);
+                                            const isSelected =
+                                                selectedPair?.src === mobileSourceZone &&
+                                                selectedPair?.dst === dst.id;
+                                            const def = defaultZonePosture(mobileSourceZone, dst.id);
+                                            const hasDeny = enabledRules.some(
+                                                (r) => r.effect === "deny" && !r.conditions?.dry_run,
+                                            );
+                                            const hasApprove = enabledRules.some(
+                                                (r) => r.effect === "require_approval",
+                                            );
+                                            const hasAudit = enabledRules.some((r) => r.effect === "audit");
+                                            const hasAllow = enabledRules.some((r) => r.effect === "allow");
+                                            let badgeLabel = def.label;
+                                            let toneCls =
+                                                "border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]";
+                                            if (enabledRules.length > 0) {
+                                                if (hasDeny && (hasAllow || hasApprove)) {
+                                                    badgeLabel = "Mixed";
+                                                    toneCls =
+                                                        "border-amber-500/45 bg-amber-500/12 text-amber-300";
+                                                } else if (hasDeny) {
+                                                    badgeLabel = "Block";
+                                                    toneCls =
+                                                        "border-rose-500/45 bg-rose-500/12 text-rose-300";
+                                                } else if (hasApprove) {
+                                                    badgeLabel = "Approve";
+                                                    toneCls =
+                                                        "border-amber-500/45 bg-amber-500/12 text-amber-300";
+                                                } else if (hasAudit) {
+                                                    badgeLabel = "Audit";
+                                                    toneCls = "border-sky-500/45 bg-sky-500/12 text-sky-300";
+                                                } else {
+                                                    badgeLabel = "Allow";
+                                                    toneCls =
+                                                        "border-emerald-500/45 bg-emerald-500/12 text-emerald-300";
+                                                }
+                                            }
+                                            return (
+                                                <button
+                                                    key={dst.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        hapticTap("light");
+                                                        setSelectedPair({
+                                                            src: mobileSourceZone,
+                                                            dst: dst.id,
+                                                        });
+                                                    }}
+                                                    className={`flex flex-col gap-1 rounded-2xl border p-3 text-left transition active:scale-[0.98] ${toneCls} ${
+                                                        isSelected
+                                                            ? "ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-surface)]"
+                                                            : ""
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-1">
+                                                        <span className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] font-bold text-[var(--text-primary)]">
+                                                            <span
+                                                                className="h-2 w-2 shrink-0 rounded-full"
+                                                                style={{ backgroundColor: dst.dotColor }}
+                                                            />
+                                                            <span className="truncate">{dst.shortLabel}</span>
+                                                        </span>
+                                                        <span className="font-mono text-[10.5px] font-bold">
+                                                            {cellRules.length > 0
+                                                                ? `${cellRules.length}r`
+                                                                : "—"}
+                                                        </span>
+                                                    </div>
+                                                    <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                                        {dst.subtitle}
+                                                    </div>
+                                                    <div className="mt-0.5 text-[11px] font-semibold">
+                                                        {badgeLabel}
+                                                    </div>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Horizontally scrollable 6x6 UniFi Matrix (Tablet & Desktop) */}
+                            <div className="hidden overflow-x-auto pb-1 md:block">
                                 <div className="min-w-[680px]">
                                     {/* Column Headers (Destination Zones) */}
                                     <div className="mb-1.5 grid grid-cols-[150px_repeat(6,minmax(84px,1fr))] gap-1.5">

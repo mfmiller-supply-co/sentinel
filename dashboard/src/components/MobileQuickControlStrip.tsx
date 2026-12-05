@@ -1,0 +1,701 @@
+import { useCallback, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import {
+    ArrowRight,
+    Lightbulb,
+    Minus,
+    Moon,
+    Play,
+    Plus,
+    Power,
+    Sparkles,
+    Square,
+    Thermometer,
+    Video,
+    Volume2,
+    VolumeX,
+    X,
+} from "lucide-react";
+import { api, sentinelQueries, type Resource } from "../api/client";
+import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+import { hapticTap } from "../pwa/nativeCapabilities";
+import { toast } from "../store/toastStore";
+import { IosSwitch } from "./ui";
+
+type QuickSheetKind = "lights" | "climate" | "hatch" | "cameras" | "scenes" | null;
+
+function asBool(v: unknown): boolean {
+    return v === true;
+}
+
+function asNum(v: unknown): number | null {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    if (typeof v === "string" && v.trim() !== "") {
+        const n = Number(v);
+        if (Number.isFinite(n)) return n;
+    }
+    return null;
+}
+
+function asStr(v: unknown): string | null {
+    return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+}
+
+function stateOf(r: Resource | null | undefined): Record<string, unknown> {
+    if (!r || typeof r.state !== "object" || r.state === null) return {};
+    return r.state as Record<string, unknown>;
+}
+
+function isHatchDevice(r: Resource): boolean {
+    const provider = String(r.metadata?.provider ?? "").toLowerCase();
+    const name = r.name.toLowerCase();
+    return provider.includes("hatch") || name.includes("hatch");
+}
+
+/**
+ * Thumb-First Mobile Control Center Strip (Home page, mobile only):
+ * Live status pills at the top of Home that pop compact half-sheets right under your thumb
+ * for 3-second actions (kill lights, nudge thermostat ±1°, control Hatch, peek cameras, run scenes).
+ */
+export function MobileQuickControlStrip() {
+    const navigate = useNavigate();
+    const qc = useQueryClient();
+    const [sheet, setSheet] = useState<QuickSheetKind>(null);
+
+    const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: scenes = [] } = useQuery({
+        queryKey: ["unified-scenes"],
+        queryFn: api.listUnifiedScenes,
+        staleTime: 30_000,
+    });
+
+    const closeSheet = useCallback(() => setSheet(null), []);
+    const swipe = useSwipeToDismiss({
+        onDismiss: closeSheet,
+        enabled: sheet !== null,
+    });
+
+    const cmdMut = useMutation({
+        mutationFn: ({
+            resourceId,
+            command,
+            input,
+        }: {
+            resourceId: string;
+            command: string;
+            input: Record<string, unknown>;
+        }) =>
+            api.executeCommand({
+                resource_id: resourceId,
+                command_name: command,
+                input,
+            }),
+        onSuccess: () => {
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Command failed");
+        },
+    });
+
+    const lights = useMemo(
+        () => resources.filter((r) => r.kind === "light" || r.kind === "switch"),
+        [resources],
+    );
+    const lightsOn = useMemo(() => lights.filter((l) => asBool(stateOf(l).on)), [lights]);
+    const thermostats = useMemo(() => resources.filter((r) => r.kind === "thermostat"), [resources]);
+    const cameras = useMemo(
+        () => resources.filter((r) => r.kind === "camera" || r.kind === "doorbell"),
+        [resources],
+    );
+    const hatches = useMemo(() => resources.filter(isHatchDevice), [resources]);
+
+    const primaryThermostat = thermostats[0] ?? null;
+    const primaryThermostatState = stateOf(primaryThermostat);
+    const currentTemp = primaryThermostat
+        ? (asNum(primaryThermostatState.temperature_f) ??
+          asNum(primaryThermostatState.current_temperature_f) ??
+          asNum(primaryThermostatState.temperature))
+        : null;
+    const targetTemp = primaryThermostat
+        ? (asNum(primaryThermostatState.target_temperature_f) ??
+          asNum(primaryThermostatState.heat_setpoint_f) ??
+          asNum(primaryThermostatState.cool_setpoint_f) ??
+          currentTemp)
+        : null;
+
+    const primaryHatch = hatches[0] ?? null;
+    const primaryHatchState = stateOf(primaryHatch);
+    const hatchOn = primaryHatch ? asBool(primaryHatchState.on) : false;
+    const hatchPlaying = primaryHatch ? asBool(primaryHatchState.is_playing) : false;
+    const hatchSound = primaryHatch ? (asStr(primaryHatchState.sound_name) ?? "Off") : "Off";
+    const hatchVol = primaryHatch ? Math.round(asNum(primaryHatchState.volume) ?? 0) : 0;
+
+    if (lights.length === 0 && thermostats.length === 0 && cameras.length === 0 && hatches.length === 0) {
+        return null;
+    }
+
+    const openSheet = (next: QuickSheetKind) => {
+        hapticTap("light");
+        setSheet(next);
+    };
+
+    const runAllLightsOff = async () => {
+        hapticTap("medium");
+        try {
+            const res = await api.shortcutAction({ action: "all_lights_off" });
+            hapticTap("success");
+            toast.ok(res.summary);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Failed to turn off lights");
+        }
+    };
+
+    const runScene = async (sceneId: string) => {
+        hapticTap("medium");
+        try {
+            const res = await api.shortcutAction({ action: "run_scene", scene_id: sceneId });
+            hapticTap("success");
+            toast.ok(res.summary);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            closeSheet();
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Failed to activate scene");
+        }
+    };
+
+    return (
+        <>
+            <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-0.5 md:hidden">
+                {lights.length > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => openSheet("lights")}
+                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
+                            lightsOn.length > 0
+                                ? "border-amber-400/45 bg-amber-500/15 text-amber-200"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 text-[var(--text-secondary)]"
+                        }`}
+                    >
+                        <Lightbulb
+                            className={`h-3.5 w-3.5 ${lightsOn.length > 0 ? "text-amber-300" : "text-[var(--text-muted)]"}`}
+                        />
+                        <span>{lightsOn.length > 0 ? `${lightsOn.length} Lights On` : "Lights Off"}</span>
+                    </button>
+                )}
+
+                {primaryThermostat && (
+                    <button
+                        type="button"
+                        onClick={() => openSheet("climate")}
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                    >
+                        <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span className="font-mono tabular-nums">
+                            {currentTemp !== null ? `${Math.round(currentTemp)}°` : "Climate"}
+                        </span>
+                        {targetTemp !== null && (
+                            <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                                → {Math.round(targetTemp)}°
+                            </span>
+                        )}
+                    </button>
+                )}
+
+                {primaryHatch && (
+                    <button
+                        type="button"
+                        onClick={() => openSheet("hatch")}
+                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
+                            hatchOn
+                                ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 text-[var(--text-secondary)]"
+                        }`}
+                    >
+                        <Moon className="h-3.5 w-3.5" />
+                        <span className="max-w-[120px] truncate">
+                            {hatchPlaying ? `${hatchSound} · ${hatchVol}%` : hatchOn ? "Hatch On" : "Hatch"}
+                        </span>
+                    </button>
+                )}
+
+                {cameras.length > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => openSheet("cameras")}
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                    >
+                        <Video className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>{cameras.length} Cams</span>
+                    </button>
+                )}
+
+                {scenes.length > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => openSheet("scenes")}
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                    >
+                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Scenes</span>
+                    </button>
+                )}
+            </div>
+
+            {/* Compact Half-Sheet under your thumb */}
+            {sheet && (
+                <div
+                    className="fixed inset-0 z-[76] md:hidden"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Quick Control"
+                >
+                    <div
+                        ref={swipe.overlayRef}
+                        className="sentinel-backdrop-in fixed inset-0 bg-black/55"
+                        onClick={swipe.dismissAnimated}
+                        aria-hidden="true"
+                    />
+                    <div
+                        ref={swipe.sheetRef}
+                        className="sentinel-sheet-in sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[76dvh] flex-col rounded-t-[26px] pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+                    >
+                        <div
+                            ref={swipe.handleRef}
+                            style={{ touchAction: "none" }}
+                            className="shrink-0 cursor-grab select-none"
+                        >
+                            <div className="flex justify-center pt-2.5 pb-1" aria-hidden="true">
+                                <span className="h-1.5 w-10 rounded-full bg-[var(--border-strong)]" />
+                            </div>
+                            <div className="flex items-center justify-between border-b border-[var(--border-subtle)]/70 px-5 py-2.5">
+                                <div className="text-[16px] font-semibold text-[var(--text-primary)]">
+                                    {sheet === "lights"
+                                        ? "Quick Lights"
+                                        : sheet === "climate"
+                                          ? "Quick Climate"
+                                          : sheet === "hatch"
+                                            ? (primaryHatch?.name ?? "Hatch Sleep Machine")
+                                            : sheet === "cameras"
+                                              ? "Camera Peek"
+                                              : "Quick Scenes"}
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={swipe.dismissAnimated}
+                                    aria-label="Close quick control"
+                                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                >
+                                    <X className="h-4.5 w-4.5" />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div
+                            ref={swipe.bodyRef}
+                            className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4"
+                        >
+                            {sheet === "lights" && (
+                                <>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[12.5px] text-[var(--text-muted)]">
+                                            {lightsOn.length} of {lights.length} active
+                                        </span>
+                                        <div className="flex items-center gap-2">
+                                            {lightsOn.length > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void runAllLightsOff()}
+                                                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/15 px-3 text-[12px] font-semibold text-rose-300 active:scale-95"
+                                                >
+                                                    <Power className="h-3.5 w-3.5" />
+                                                    All Indoor Off
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    closeSheet();
+                                                    void navigate({ to: "/lights" });
+                                                }}
+                                                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-3 text-[12px] font-semibold text-[var(--accent)]"
+                                            >
+                                                Full Page <ArrowRight className="h-3 w-3" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="space-y-2">
+                                        {[...lightsOn, ...lights.filter((l) => !asBool(stateOf(l).on))]
+                                            .slice(0, 12)
+                                            .map((light) => {
+                                                const st = stateOf(light);
+                                                const isOn = asBool(st.on);
+                                                const bri = asNum(st.brightness);
+                                                return (
+                                                    <div
+                                                        key={light.id}
+                                                        className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3.5 py-2.5"
+                                                    >
+                                                        <div className="min-w-0">
+                                                            <div className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+                                                                {light.name}
+                                                            </div>
+                                                            <div className="text-[11px] text-[var(--text-muted)]">
+                                                                {isOn
+                                                                    ? bri !== null
+                                                                        ? `On · ${Math.round(bri)}%`
+                                                                        : "On"
+                                                                    : "Off"}
+                                                            </div>
+                                                        </div>
+                                                        <IosSwitch
+                                                            size="sm"
+                                                            checked={isOn}
+                                                            ariaLabel={`Toggle ${light.name}`}
+                                                            onChange={(next) => {
+                                                                cmdMut.mutate({
+                                                                    resourceId: light.id,
+                                                                    command: "switch.set_state",
+                                                                    input: { on: next },
+                                                                });
+                                                            }}
+                                                        />
+                                                    </div>
+                                                );
+                                            })}
+                                    </div>
+                                </>
+                            )}
+
+                            {sheet === "climate" && (
+                                <div className="space-y-3">
+                                    {thermostats.map((th) => {
+                                        const st = stateOf(th);
+                                        const cur =
+                                            asNum(st.temperature_f) ??
+                                            asNum(st.current_temperature_f) ??
+                                            asNum(st.temperature);
+                                        const tgt =
+                                            asNum(st.target_temperature_f) ??
+                                            asNum(st.heat_setpoint_f) ??
+                                            asNum(st.cool_setpoint_f) ??
+                                            cur ??
+                                            70;
+                                        const mode = asStr(st.hvac_mode) ?? asStr(st.mode) ?? "auto";
+                                        const roundedTgt = Math.round(tgt);
+                                        return (
+                                            <div
+                                                key={th.id}
+                                                className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-4"
+                                            >
+                                                <div className="flex items-center justify-between">
+                                                    <div>
+                                                        <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                                                            {th.name}
+                                                        </div>
+                                                        <div className="text-[11.5px] text-[var(--text-muted)]">
+                                                            Current{" "}
+                                                            {cur !== null ? `${Math.round(cur)}°F` : "—"} ·
+                                                            Mode {mode}
+                                                        </div>
+                                                    </div>
+                                                    <div className="font-mono text-[26px] font-bold tabular-nums text-[var(--accent)]">
+                                                        {roundedTgt}°
+                                                    </div>
+                                                </div>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <button
+                                                        type="button"
+                                                        disabled={cmdMut.isPending}
+                                                        onClick={() => {
+                                                            hapticTap("medium");
+                                                            cmdMut.mutate({
+                                                                resourceId: th.id,
+                                                                command: "climate.set_temperature",
+                                                                input: {
+                                                                    temperature_f: Math.max(
+                                                                        55,
+                                                                        roundedTgt - 1,
+                                                                    ),
+                                                                },
+                                                            });
+                                                        }}
+                                                        className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[14px] font-semibold text-[var(--text-primary)] active:scale-95"
+                                                    >
+                                                        <Minus className="h-4.5 w-4.5 text-sky-400" />
+                                                        Cooler (-1°)
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={cmdMut.isPending}
+                                                        onClick={() => {
+                                                            hapticTap("medium");
+                                                            cmdMut.mutate({
+                                                                resourceId: th.id,
+                                                                command: "climate.set_temperature",
+                                                                input: {
+                                                                    temperature_f: Math.min(
+                                                                        82,
+                                                                        roundedTgt + 1,
+                                                                    ),
+                                                                },
+                                                            });
+                                                        }}
+                                                        className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[14px] font-semibold text-[var(--text-primary)] active:scale-95"
+                                                    >
+                                                        <Plus className="h-4.5 w-4.5 text-amber-400" />
+                                                        Warmer (+1°)
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            closeSheet();
+                                            void navigate({ to: "/climate" });
+                                        }}
+                                        className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[var(--bg-subtle)] text-[13px] font-semibold text-[var(--accent)]"
+                                    >
+                                        Open Full Climate &amp; Room Sensors{" "}
+                                        <ArrowRight className="h-3.5 w-3.5" />
+                                    </button>
+                                </div>
+                            )}
+
+                            {sheet === "hatch" && primaryHatch && (
+                                <div className="space-y-3">
+                                    <div className="flex items-center justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-4 py-3">
+                                        <div>
+                                            <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                                                {hatchPlaying
+                                                    ? hatchSound
+                                                    : hatchOn
+                                                      ? "Nightlight On"
+                                                      : "Standby"}
+                                            </div>
+                                            <div className="text-[11.5px] text-[var(--text-muted)]">
+                                                Volume {hatchVol}%
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            {hatchPlaying && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        hapticTap("light");
+                                                        cmdMut.mutate({
+                                                            resourceId: primaryHatch.id,
+                                                            command: "appliance.control",
+                                                            input: { action: "stop_sound" },
+                                                        });
+                                                    }}
+                                                    className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-secondary)] active:scale-95"
+                                                >
+                                                    <VolumeX className="h-3.5 w-3.5" />
+                                                    Mute
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    hapticTap("medium");
+                                                    cmdMut.mutate({
+                                                        resourceId: primaryHatch.id,
+                                                        command: "appliance.control",
+                                                        input: { action: hatchOn ? "off" : "on" },
+                                                    });
+                                                }}
+                                                className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold active:scale-95 ${
+                                                    hatchOn
+                                                        ? "bg-rose-500/20 text-rose-300"
+                                                        : "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                }`}
+                                            >
+                                                {hatchOn ? (
+                                                    <>
+                                                        <Square className="h-3 w-3 fill-current" />
+                                                        Stop
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Play className="h-3 w-3 fill-current" />
+                                                        Start
+                                                    </>
+                                                )}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                cmdMut.mutate({
+                                                    resourceId: primaryHatch.id,
+                                                    command: "appliance.control",
+                                                    input: {
+                                                        action: "set_volume",
+                                                        volume: Math.max(0, hatchVol - 5),
+                                                    },
+                                                });
+                                            }}
+                                            className="flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] font-semibold text-[var(--text-primary)] active:scale-95"
+                                        >
+                                            <Volume2 className="h-4 w-4 text-[var(--text-muted)]" />
+                                            Vol -5%
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                cmdMut.mutate({
+                                                    resourceId: primaryHatch.id,
+                                                    command: "appliance.control",
+                                                    input: {
+                                                        action: "set_volume",
+                                                        volume: Math.min(100, hatchVol + 5),
+                                                    },
+                                                });
+                                            }}
+                                            className="flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] font-semibold text-[var(--text-primary)] active:scale-95"
+                                        >
+                                            <Volume2 className="h-4 w-4 text-[var(--accent)]" />
+                                            Vol +5%
+                                        </button>
+                                    </div>
+
+                                    {Array.isArray(primaryHatchState.favorites) &&
+                                        primaryHatchState.favorites.length > 0 && (
+                                            <div className="space-y-1.5">
+                                                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                                    Routines &amp; Favorites
+                                                </div>
+                                                <div className="grid grid-cols-2 gap-1.5">
+                                                    {(
+                                                        primaryHatchState.favorites as Array<{
+                                                            id?: number;
+                                                            name?: string;
+                                                        }>
+                                                    )
+                                                        .slice(0, 6)
+                                                        .map((fav, i) => (
+                                                            <button
+                                                                key={fav.id ?? i}
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    hapticTap("medium");
+                                                                    cmdMut.mutate({
+                                                                        resourceId: primaryHatch.id,
+                                                                        command: "appliance.control",
+                                                                        input: {
+                                                                            action: "play_favorite",
+                                                                            favorite_id: fav.id,
+                                                                        },
+                                                                    });
+                                                                }}
+                                                                className="flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 text-left text-[12px] font-semibold text-[var(--text-primary)] active:scale-95"
+                                                            >
+                                                                <Play className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                                                <span className="truncate">
+                                                                    {fav.name || `Routine ${i + 1}`}
+                                                                </span>
+                                                            </button>
+                                                        ))}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            closeSheet();
+                                            void navigate({ to: "/appliances" });
+                                        }}
+                                        className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[var(--bg-subtle)] text-[13px] font-semibold text-[var(--accent)]"
+                                    >
+                                        Full Hatch Controls &amp; Schedules{" "}
+                                        <ArrowRight className="h-3.5 w-3.5" />
+                                    </button>
+                                </div>
+                            )}
+
+                            {sheet === "cameras" && (
+                                <div className="space-y-3">
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {cameras.slice(0, 6).map((cam) => (
+                                            <button
+                                                key={cam.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    hapticTap("light");
+                                                    closeSheet();
+                                                    void navigate({
+                                                        to: "/security",
+                                                        search: { camera: cam.id, mode: "live" },
+                                                    });
+                                                }}
+                                                className="group overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left active:scale-[0.98]"
+                                            >
+                                                <div className="relative aspect-video w-full bg-black/50">
+                                                    <img
+                                                        src={`/api/v1/resources/${encodeURIComponent(cam.id)}/snapshot`}
+                                                        alt={cam.name}
+                                                        loading="lazy"
+                                                        className="h-full w-full object-cover"
+                                                    />
+                                                    <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/65 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300 backdrop-blur-sm">
+                                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                                                        LIVE
+                                                    </span>
+                                                </div>
+                                                <div className="truncate px-2.5 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                                                    {cam.name}
+                                                </div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            closeSheet();
+                                            void navigate({ to: "/security" });
+                                        }}
+                                        className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[var(--bg-subtle)] text-[13px] font-semibold text-[var(--accent)]"
+                                    >
+                                        Open Security Cameras <ArrowRight className="h-3.5 w-3.5" />
+                                    </button>
+                                </div>
+                            )}
+
+                            {sheet === "scenes" && (
+                                <div className="grid grid-cols-2 gap-2">
+                                    {scenes.map((sc) => (
+                                        <button
+                                            key={sc.id}
+                                            type="button"
+                                            onClick={() => void runScene(sc.id)}
+                                            className="flex min-h-[58px] cursor-pointer flex-col justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-3.5 py-2.5 text-left transition active:scale-95 hover:border-[var(--accent)]/50"
+                                        >
+                                            <span className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--text-primary)]">
+                                                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                <span className="truncate">{sc.name}</span>
+                                            </span>
+                                            <span className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                                                {sc.actions.length} actions
+                                            </span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+        </>
+    );
+}

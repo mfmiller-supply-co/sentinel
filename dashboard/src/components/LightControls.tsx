@@ -2,6 +2,7 @@ import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { Palette, SunDim } from "lucide-react";
 import type { Resource } from "../api/client";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
+import { hapticTap } from "../pwa/nativeCapabilities";
 
 export interface HueScene {
     id: string;
@@ -234,6 +235,14 @@ export function LuminousBrightnessBar({
 }) {
     const trackRef = useRef<HTMLDivElement | null>(null);
     const rectRef = useRef<{ left: number; width: number } | null>(null);
+    const gestureRef = useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        engaged: boolean;
+        aborted: boolean;
+        lastDetent: number;
+    } | null>(null);
     const [dragPct, setDragPct] = useState<number | null>(null);
 
     const effective = isOn ? (value > 0 ? Math.min(100, Math.round(value)) : 100) : 0;
@@ -249,6 +258,8 @@ export function LuminousBrightnessBar({
         return Math.max(0, Math.min(100, Math.round(raw)));
     };
 
+    const detentBucket = (pct: number) => Math.round(pct / 25);
+
     const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
         e.stopPropagation();
         const el = trackRef.current;
@@ -256,25 +267,83 @@ export function LuminousBrightnessBar({
             const rect = el.getBoundingClientRect();
             rectRef.current = { left: rect.left, width: rect.width };
         }
-        e.currentTarget.setPointerCapture(e.pointerId);
-        setDragPct(calcPct(e.clientX));
+        const isTouch = e.pointerType === "touch";
+        gestureRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            engaged: !isTouch,
+            aborted: false,
+            lastDetent: detentBucket(effective),
+        };
+        if (!isTouch) {
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
+            setDragPct(calcPct(e.clientX));
+        }
     };
 
     const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-        if (dragPct === null) return;
+        const gest = gestureRef.current;
+        if (!gest || gest.aborted || e.pointerId !== gest.pointerId) return;
+        if (!gest.engaged) {
+            const dx = e.clientX - gest.startX;
+            const dy = e.clientY - gest.startY;
+            if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+                gest.aborted = true;
+                rectRef.current = null;
+                setDragPct(null);
+                return;
+            }
+            if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.15) return;
+            gest.engaged = true;
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
+            hapticTap("light");
+        }
         const pct = calcPct(e.clientX);
+        const bucket = detentBucket(pct);
+        if (bucket !== gest.lastDetent) {
+            gest.lastDetent = bucket;
+            hapticTap("light");
+        }
         if (pct !== dragPct) {
             setDragPct(pct);
         }
     };
 
-    const onUp = () => {
-        if (dragPct === null) return;
-        const finalVal = dragPct;
+    const onUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+        const gest = gestureRef.current;
+        gestureRef.current = null;
+        if (!gest || gest.aborted || e.pointerId !== gest.pointerId) {
+            setDragPct(null);
+            rectRef.current = null;
+            return;
+        }
+        const totalMove = Math.hypot(e.clientX - gest.startX, e.clientY - gest.startY);
+        const finalVal = gest.engaged
+            ? (dragPct ?? calcPct(e.clientX))
+            : totalMove < 8
+              ? calcPct(e.clientX)
+              : null;
         setDragPct(null);
         rectRef.current = null;
+        if (finalVal === null) return;
+        hapticTap("light");
         setOptShown(finalVal);
         onCommit(finalVal);
+    };
+
+    const onCancel = () => {
+        gestureRef.current = null;
+        rectRef.current = null;
+        setDragPct(null);
     };
 
     return (
@@ -283,13 +352,13 @@ export function LuminousBrightnessBar({
             onPointerDown={onDown}
             onPointerMove={onMove}
             onPointerUp={onUp}
-            onPointerCancel={onUp}
+            onPointerCancel={onCancel}
             role="slider"
             aria-label={`${label} brightness`}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={shown}
-            style={{ touchAction: "none" }}
+            style={{ touchAction: "pan-y" }}
             className={`relative w-full cursor-pointer select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 ${
                 compact ? "h-9" : "h-11"
             }`}
@@ -330,6 +399,13 @@ export function SpectrumColorBar({
     const barRef = useRef<HTMLDivElement | null>(null);
     const rectRef = useRef<{ left: number; width: number } | null>(null);
     const dragHueRef = useRef<number | null>(null);
+    const gestureRef = useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        engaged: boolean;
+        aborted: boolean;
+    } | null>(null);
     const [dragHue, setDragHue] = useState<number | null>(null);
 
     const calcHue = (clientX: number) => {
@@ -346,14 +422,48 @@ export function SpectrumColorBar({
             const r = el.getBoundingClientRect();
             rectRef.current = { left: r.left, width: r.width };
         }
-        e.currentTarget.setPointerCapture(e.pointerId);
-        const h = calcHue(e.clientX);
-        dragHueRef.current = h;
-        setDragHue(h);
+        const isTouch = e.pointerType === "touch";
+        gestureRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            engaged: !isTouch,
+            aborted: false,
+        };
+        if (!isTouch) {
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
+            const h = calcHue(e.clientX);
+            dragHueRef.current = h;
+            setDragHue(h);
+        }
     };
 
     const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-        if (dragHueRef.current === null) return;
+        const g = gestureRef.current;
+        if (!g || g.aborted || e.pointerId !== g.pointerId) return;
+        if (!g.engaged) {
+            const dx = e.clientX - g.startX;
+            const dy = e.clientY - g.startY;
+            if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+                g.aborted = true;
+                dragHueRef.current = null;
+                rectRef.current = null;
+                setDragHue(null);
+                return;
+            }
+            if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.15) return;
+            g.engaged = true;
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
+            hapticTap("light");
+        }
         const h = calcHue(e.clientX);
         if (h !== dragHueRef.current) {
             dragHueRef.current = h;
@@ -361,13 +471,34 @@ export function SpectrumColorBar({
         }
     };
 
-    const onUp = () => {
-        if (dragHueRef.current === null) return;
-        const h = dragHueRef.current;
+    const onUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+        const g = gestureRef.current;
+        gestureRef.current = null;
+        if (!g || g.aborted || e.pointerId !== g.pointerId) {
+            dragHueRef.current = null;
+            rectRef.current = null;
+            setDragHue(null);
+            return;
+        }
+        const totalMove = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+        const h = g.engaged
+            ? (dragHueRef.current ?? calcHue(e.clientX))
+            : totalMove < 8
+              ? calcHue(e.clientX)
+              : null;
         dragHueRef.current = null;
         rectRef.current = null;
         setDragHue(null);
+        if (h === null) return;
+        hapticTap("light");
         onCommitHue(h);
+    };
+
+    const onCancel = () => {
+        gestureRef.current = null;
+        dragHueRef.current = null;
+        rectRef.current = null;
+        setDragHue(null);
     };
 
     return (
@@ -384,14 +515,14 @@ export function SpectrumColorBar({
                 onPointerDown={onDown}
                 onPointerMove={onMove}
                 onPointerUp={onUp}
-                onPointerCancel={onUp}
+                onPointerCancel={onCancel}
                 role="slider"
                 aria-label={`${label} color spectrum`}
                 aria-valuemin={0}
                 aria-valuemax={359}
                 aria-valuenow={dragHue ?? 0}
                 style={{
-                    touchAction: "none",
+                    touchAction: "pan-y",
                     background:
                         "linear-gradient(90deg, #ff3b30 0%, #ff9500 16%, #ffcc00 30%, #34c759 46%, #00c7be 60%, #007aff 74%, #af52de 88%, #ff2d55 100%)",
                 }}
@@ -424,6 +555,13 @@ export function KelvinTempBar({
     const barRef = useRef<HTMLDivElement | null>(null);
     const rectRef = useRef<{ left: number; width: number } | null>(null);
     const dragKRef = useRef<number | null>(null);
+    const gestureRef = useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        engaged: boolean;
+        aborted: boolean;
+    } | null>(null);
     const [dragK, setDragK] = useState<number | null>(null);
     const shownK = dragK ?? (currentK !== null ? Math.round(currentK) : 2700);
 
@@ -441,14 +579,48 @@ export function KelvinTempBar({
             const r = el.getBoundingClientRect();
             rectRef.current = { left: r.left, width: r.width };
         }
-        e.currentTarget.setPointerCapture(e.pointerId);
-        const k = calcK(e.clientX);
-        dragKRef.current = k;
-        setDragK(k);
+        const isTouch = e.pointerType === "touch";
+        gestureRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            engaged: !isTouch,
+            aborted: false,
+        };
+        if (!isTouch) {
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
+            const k = calcK(e.clientX);
+            dragKRef.current = k;
+            setDragK(k);
+        }
     };
 
     const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-        if (dragKRef.current === null) return;
+        const g = gestureRef.current;
+        if (!g || g.aborted || e.pointerId !== g.pointerId) return;
+        if (!g.engaged) {
+            const dx = e.clientX - g.startX;
+            const dy = e.clientY - g.startY;
+            if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+                g.aborted = true;
+                dragKRef.current = null;
+                rectRef.current = null;
+                setDragK(null);
+                return;
+            }
+            if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.15) return;
+            g.engaged = true;
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+                // ignore
+            }
+            hapticTap("light");
+        }
         const k = calcK(e.clientX);
         if (k !== dragKRef.current) {
             dragKRef.current = k;
@@ -456,13 +628,34 @@ export function KelvinTempBar({
         }
     };
 
-    const onUp = () => {
-        if (dragKRef.current === null) return;
-        const k = dragKRef.current;
+    const onUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+        const g = gestureRef.current;
+        gestureRef.current = null;
+        if (!g || g.aborted || e.pointerId !== g.pointerId) {
+            dragKRef.current = null;
+            rectRef.current = null;
+            setDragK(null);
+            return;
+        }
+        const totalMove = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+        const k = g.engaged
+            ? (dragKRef.current ?? calcK(e.clientX))
+            : totalMove < 8
+              ? calcK(e.clientX)
+              : null;
         dragKRef.current = null;
         rectRef.current = null;
         setDragK(null);
+        if (k === null) return;
+        hapticTap("light");
         onCommitK(k);
+    };
+
+    const onCancel = () => {
+        gestureRef.current = null;
+        dragKRef.current = null;
+        rectRef.current = null;
+        setDragK(null);
     };
 
     const thumbPct = Math.max(0, Math.min(100, ((shownK - 2000) / 4500) * 100));
@@ -478,14 +671,14 @@ export function KelvinTempBar({
                 onPointerDown={onDown}
                 onPointerMove={onMove}
                 onPointerUp={onUp}
-                onPointerCancel={onUp}
+                onPointerCancel={onCancel}
                 role="slider"
                 aria-label={`${label} color temperature`}
                 aria-valuemin={2000}
                 aria-valuemax={6500}
                 aria-valuenow={shownK}
                 style={{
-                    touchAction: "none",
+                    touchAction: "pan-y",
                     background: "linear-gradient(90deg, #ff9638 0%, #ffd296 42%, #fff6e5 68%, #cbe4ff 100%)",
                 }}
                 className="relative h-6 w-full cursor-pointer select-none rounded-full border border-white/15"

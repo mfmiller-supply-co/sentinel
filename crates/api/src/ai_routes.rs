@@ -27,10 +27,11 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use sentinel_application::{
     AgentChatTurnResponse, AiConfigView, AiModelProfileView, AiProviderTestResult,
-    ExecuteAgentActionRequest, ImportMarkdownModuleRequest, SaveAiMemoryRequest,
-    SaveAiModelProfileRequest, SaveMemoryModuleRequest, UpdateAiConfigRequest,
+    AudioTranscriptionResult, ExecuteAgentActionRequest, ImportMarkdownModuleRequest,
+    SaveAiMemoryRequest, SaveAiModelProfileRequest, SaveMemoryModuleRequest, UpdateAiConfigRequest,
+    strip_markdown_for_speech,
 };
-use sentinel_core::ResourceId;
+use sentinel_core::{CommandRequest, CorrelationId, ResourceId, ResourceKind};
 use sentinel_storage::{
     AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,
 };
@@ -70,6 +71,9 @@ pub fn ai_router() -> Router<ApiState> {
             post(post_chat_message_stream),
         )
         .route("/ai/chat/execute-action", post(post_execute_agent_action))
+        .route("/ai/transcribe", post(post_transcribe_audio))
+        .route("/shortcuts/ask", post(post_shortcut_ask))
+        .route("/shortcuts/action", post(post_shortcut_action))
 }
 
 async fn get_ai_config(
@@ -640,4 +644,322 @@ async fn post_execute_agent_action(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(res))
+}
+
+// ── Mobile Voice Transcription (iOS PWA MediaRecorder → OpenAI / Gemini) ─────
+
+#[derive(Debug, Deserialize)]
+struct TranscribeAudioBody {
+    audio_base64: String,
+    #[serde(default = "default_audio_mime")]
+    mime_type: String,
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+fn default_audio_mime() -> String {
+    "audio/mp4".to_string()
+}
+
+async fn post_transcribe_audio(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<TranscribeAudioBody>,
+) -> Result<Json<AudioTranscriptionResult>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let res = state
+        .app
+        .transcribe_audio(
+            &actor,
+            &body.audio_base64,
+            &body.mime_type,
+            body.profile_id.as_deref(),
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
+}
+
+// ── iOS Shortcuts, Siri & Action Button Endpoints ────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct ShortcutAskBody {
+    prompt: String,
+    #[serde(default)]
+    task_mode: bool,
+    #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
+    session_title: Option<String>,
+}
+
+async fn post_shortcut_ask(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<ShortcutAskBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let prompt = body.prompt.trim();
+    if prompt.is_empty() {
+        return Err(ApiError::bad_request("prompt cannot be empty", corr));
+    }
+
+    let desired_title = body
+        .session_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("iPhone Shortcuts");
+
+    let sessions = state
+        .app
+        .store()
+        .list_ai_chat_sessions(actor.actor_id, 40)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?;
+
+    let session_id = if let Some(existing) = sessions
+        .into_iter()
+        .find(|s| s.title.eq_ignore_ascii_case(desired_title))
+    {
+        existing.id
+    } else {
+        state
+            .app
+            .store()
+            .create_ai_chat_session(actor.actor_id, desired_title.to_string())
+            .await
+            .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+            .id
+    };
+
+    let turn = state
+        .app
+        .run_agent_chat_turn(
+            &actor,
+            &session_id,
+            prompt,
+            body.profile_id.as_deref(),
+            &[],
+            body.task_mode,
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+
+    let reply = turn.assistant_message.content.clone();
+    let spoken_reply = strip_markdown_for_speech(&reply);
+    let actions_count = turn.assistant_message.tool_calls.len();
+
+    Ok(Json(json!({
+        "ok": true,
+        "reply": reply,
+        "spoken_reply": spoken_reply,
+        "session_id": session_id,
+        "actions_count": actions_count,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ShortcutActionBody {
+    action: String,
+    #[serde(default)]
+    scene_id: Option<String>,
+    #[serde(default)]
+    resource_id: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    input: Option<Value>,
+    #[serde(default)]
+    include_exterior: bool,
+}
+
+async fn post_shortcut_action(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<ShortcutActionBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let action_key = body.action.trim().to_ascii_lowercase();
+
+    match action_key.as_str() {
+        "run_scene" | "scene" => {
+            let scene_ref = body
+                .scene_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::bad_request("scene_id is required", corr.clone()))?;
+            let report = state
+                .app
+                .activate_unified_scene(&actor, scene_ref)
+                .await
+                .map_err(|e| ApiError::from_domain(e, corr))?;
+            let summary = format!(
+                "Activated {} ({}/{} actions succeeded).",
+                report.scene_name, report.succeeded, report.total_actions
+            );
+            Ok(Json(json!({
+                "ok": report.failed == 0,
+                "summary": summary,
+                "spoken_reply": format!("Activated {}.", report.scene_name),
+                "affected_count": report.succeeded,
+            })))
+        }
+        "all_lights_off" | "lights_off" => {
+            let resources = state
+                .app
+                .list_resources(&actor)
+                .await
+                .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+            let mut count = 0usize;
+            for res in resources {
+                if !matches!(res.kind, ResourceKind::Light | ResourceKind::Switch) {
+                    continue;
+                }
+                let lower = res.name.to_ascii_lowercase();
+                if !body.include_exterior
+                    && (lower.contains("porch")
+                        || lower.contains("exterior")
+                        || lower.contains("outside")
+                        || lower.contains("driveway")
+                        || lower.contains("patio")
+                        || lower.contains("deck")
+                        || lower.contains("yard"))
+                {
+                    continue;
+                }
+                let is_on = res
+                    .state
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !is_on {
+                    continue;
+                }
+                let req = CommandRequest {
+                    resource_id: Some(res.id),
+                    command_name: "switch.set_state".into(),
+                    input: json!({ "on": false }),
+                    idempotency_key: None,
+                    correlation_id: CorrelationId::default(),
+                    deadline_ms: None,
+                    confirmation_token: None,
+                };
+                if state.app.execute_command(&actor, req).await.is_ok() {
+                    count += 1;
+                }
+            }
+            let summary = if count == 0 {
+                "All indoor lights are already off.".to_string()
+            } else {
+                format!(
+                    "Turned off {count} indoor light{}.",
+                    if count == 1 { "" } else { "s" }
+                )
+            };
+            Ok(Json(json!({
+                "ok": true,
+                "summary": summary,
+                "spoken_reply": summary,
+                "affected_count": count,
+            })))
+        }
+        "toggle_resource" | "toggle" => {
+            let raw_id = body
+                .resource_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::bad_request("resource_id is required", corr.clone()))?;
+            let res_id = raw_id
+                .parse::<ResourceId>()
+                .map_err(|_| ApiError::bad_request("invalid resource_id", corr.clone()))?;
+            let resources = state
+                .app
+                .list_resources(&actor)
+                .await
+                .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+            let res = resources
+                .into_iter()
+                .find(|r| r.id == res_id)
+                .ok_or_else(|| ApiError::not_found("resource not found", corr.clone()))?;
+            let currently_on = res
+                .state
+                .get("on")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let next_on = !currently_on;
+            let req = CommandRequest {
+                resource_id: Some(res_id),
+                command_name: "switch.set_state".into(),
+                input: json!({ "on": next_on }),
+                idempotency_key: None,
+                correlation_id: CorrelationId::default(),
+                deadline_ms: None,
+                confirmation_token: None,
+            };
+            state
+                .app
+                .execute_command(&actor, req)
+                .await
+                .map_err(|e| ApiError::from_domain(e, corr))?;
+            let verb = if next_on { "on" } else { "off" };
+            let summary = format!("Turned {} {}.", res.name, verb);
+            Ok(Json(json!({
+                "ok": true,
+                "summary": summary,
+                "spoken_reply": summary,
+                "affected_count": 1,
+                "state": next_on,
+            })))
+        }
+        "command" => {
+            let raw_id = body
+                .resource_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::bad_request("resource_id is required", corr.clone()))?;
+            let res_id = raw_id
+                .parse::<ResourceId>()
+                .map_err(|_| ApiError::bad_request("invalid resource_id", corr.clone()))?;
+            let cmd = body
+                .command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::bad_request("command is required", corr.clone()))?;
+            let req = CommandRequest {
+                resource_id: Some(res_id),
+                command_name: cmd.to_string(),
+                input: body.input.unwrap_or_else(|| json!({})),
+                idempotency_key: None,
+                correlation_id: CorrelationId::default(),
+                deadline_ms: None,
+                confirmation_token: None,
+            };
+            let exec = state
+                .app
+                .execute_command(&actor, req)
+                .await
+                .map_err(|e| ApiError::from_domain(e, corr))?;
+            let summary = format!("Executed {cmd} successfully.");
+            Ok(Json(json!({
+                "ok": true,
+                "summary": summary,
+                "spoken_reply": summary,
+                "execution_id": exec.id,
+            })))
+        }
+        _ => Err(ApiError::bad_request(
+            format!(
+                "unsupported shortcut action '{action_key}'. Expected run_scene, all_lights_off, toggle_resource, or command."
+            ),
+            corr,
+        )),
+    }
 }

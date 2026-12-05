@@ -27,6 +27,8 @@ import {
     Square,
     SquarePen,
     Trash2,
+    Volume2,
+    VolumeX,
     Wrench,
     X,
     Zap,
@@ -46,6 +48,9 @@ import {
 } from "../components/AssistantMemoryAndProfiles";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { Badge, Button } from "../components/ui";
+import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
+import { updateMobilePrefs, useMobilePrefs } from "../pwa/mobilePreferences";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 
 interface QuickPromptItem {
@@ -462,6 +467,7 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
 
 export function AssistantPage() {
     const qc = useQueryClient();
+    const mobilePrefs = useMobilePrefs();
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
     const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
     const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -471,17 +477,33 @@ export function AssistantPage() {
     const [settingsKey, setSettingsKey] = useState(0);
     const [memoryOpen, setMemoryOpen] = useState(false);
     const [pinnedModules, setPinnedModules] = useState<string[]>([]);
-    const [taskMode, setTaskMode] = useState(false);
+    const [taskMode, setTaskMode] = useState<boolean>(() => {
+        if (typeof window === "undefined") return false;
+        return new URLSearchParams(window.location.search).get("task") === "1";
+    });
     const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
     const [isListening, setIsListening] = useState(false);
+    const [isTranscribing, setIsTranscribing] = useState(false);
+    const [recordingSecs, setRecordingSecs] = useState(0);
 
     const scrollBottomRef = useRef<HTMLDivElement | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const sendingRef = useRef(false);
     const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
+    const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+    const mediaStreamRef = useRef<MediaStream | null>(null);
+    const audioChunksRef = useRef<Blob[]>([]);
+    const recTimerRef = useRef<number | null>(null);
+    const holdStartRef = useRef<number>(0);
+    const holdAutoSendRef = useRef<boolean>(false);
+    const chatSwipeRef = useRef<{ startY: number } | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-    const speechSupported = Boolean(getSpeechRecognitionCtor());
+    const mediaRecordSupported =
+        typeof navigator !== "undefined" &&
+        typeof navigator.mediaDevices?.getUserMedia === "function" &&
+        typeof MediaRecorder !== "undefined";
+    const speechSupported = mediaRecordSupported || Boolean(getSpeechRecognitionCtor());
 
     const { data: aiConfig } = useQuery({
         queryKey: ["ai-config"],
@@ -649,6 +671,29 @@ export function AssistantPage() {
                                     dedupeMessages([...prev, res.user_message, res.assistant_message]),
                             );
                             setLiveStream(null);
+                            if (
+                                mobilePrefs.voiceReadbackEnabled &&
+                                typeof window !== "undefined" &&
+                                "speechSynthesis" in window &&
+                                res.assistant_message.content.trim().length > 0
+                            ) {
+                                try {
+                                    window.speechSynthesis.cancel();
+                                    const plain = res.assistant_message.content
+                                        .replace(/```[\s\S]*?```/g, "")
+                                        .replace(/[#*_`]/g, "")
+                                        .replace(/\s+/g, " ")
+                                        .trim()
+                                        .slice(0, 320);
+                                    if (plain) {
+                                        const utter = new SpeechSynthesisUtterance(plain);
+                                        utter.rate = 1.05;
+                                        window.speechSynthesis.speak(utter);
+                                    }
+                                } catch {
+                                    // ignore speech synthesis restrictions
+                                }
+                            }
                             void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
                             void qc.invalidateQueries({ queryKey: ["resources"] });
                             void qc.invalidateQueries({ queryKey: ["household-members"] });
@@ -672,37 +717,224 @@ export function AssistantPage() {
                 sendingRef.current = false;
             }
         },
-        [effectiveSessionId, inputText, pinnedModules, qc, selectedProfileId, taskMode],
+        [
+            effectiveSessionId,
+            inputText,
+            mobilePrefs.voiceReadbackEnabled,
+            pinnedModules,
+            qc,
+            selectedProfileId,
+            taskMode,
+        ],
+    );
+
+    const stopRecTimer = useCallback(() => {
+        if (recTimerRef.current !== null) {
+            window.clearInterval(recTimerRef.current);
+            recTimerRef.current = null;
+        }
+        setRecordingSecs(0);
+    }, []);
+
+    const startBrowserSpeechFallback = useCallback(
+        (autoSend: boolean) => {
+            const Ctor = getSpeechRecognitionCtor();
+            if (!Ctor) {
+                toast.info(
+                    "Configure an OpenAI or Gemini profile in Models for server-side voice transcription on iOS PWA.",
+                );
+                return;
+            }
+            const rec = new Ctor();
+            rec.lang = "en-US";
+            rec.interimResults = false;
+            rec.continuous = false;
+            rec.onresult = (ev) => {
+                const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+                if (transcript) {
+                    hapticTap("success");
+                    if (autoSend) {
+                        void handleSend(transcript);
+                    } else {
+                        setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+                    }
+                }
+            };
+            rec.onerror = () => setIsListening(false);
+            rec.onend = () => setIsListening(false);
+            recognitionRef.current = rec;
+            setIsListening(true);
+            try {
+                rec.start();
+            } catch {
+                setIsListening(false);
+            }
+        },
+        [handleSend],
+    );
+
+    const stopVoiceRecording = useCallback(() => {
+        stopRecTimer();
+        if (recognitionRef.current) {
+            try {
+                recognitionRef.current.stop();
+            } catch {
+                // ignore
+            }
+            recognitionRef.current = null;
+        }
+        const mr = mediaRecorderRef.current;
+        if (mr && mr.state !== "inactive") {
+            try {
+                mr.stop();
+            } catch {
+                // ignore
+            }
+        }
+        setIsListening(false);
+    }, [stopRecTimer]);
+
+    const startVoiceRecording = useCallback(
+        async (autoSendOnStop: boolean) => {
+            if (isListening || isTranscribing) return;
+            holdAutoSendRef.current = autoSendOnStop;
+            hapticTap("medium");
+
+            if (!mediaRecordSupported) {
+                startBrowserSpeechFallback(autoSendOnStop);
+                return;
+            }
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaStreamRef.current = stream;
+                const mimeType = MediaRecorder.isTypeSupported("audio/mp4")
+                    ? "audio/mp4"
+                    : MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+                      ? "audio/webm;codecs=opus"
+                      : MediaRecorder.isTypeSupported("audio/webm")
+                        ? "audio/webm"
+                        : "";
+                const recorder = mimeType
+                    ? new MediaRecorder(stream, { mimeType })
+                    : new MediaRecorder(stream);
+                audioChunksRef.current = [];
+                recorder.ondataavailable = (ev) => {
+                    if (ev.data && ev.data.size > 0) {
+                        audioChunksRef.current.push(ev.data);
+                    }
+                };
+                recorder.onstop = () => {
+                    stopRecTimer();
+                    for (const track of stream.getTracks()) {
+                        track.stop();
+                    }
+                    mediaStreamRef.current = null;
+                    mediaRecorderRef.current = null;
+                    setIsListening(false);
+
+                    const actualMime = recorder.mimeType || mimeType || "audio/mp4";
+                    const blob = new Blob(audioChunksRef.current, { type: actualMime });
+                    audioChunksRef.current = [];
+                    if (blob.size < 256) return;
+
+                    setIsTranscribing(true);
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                        const dataUrl = typeof reader.result === "string" ? reader.result : "";
+                        void api
+                            .transcribeAudio({
+                                audio_base64: dataUrl,
+                                mime_type: actualMime,
+                                profile_id: selectedProfileId,
+                            })
+                            .then((res) => {
+                                if (res.ok && res.text.trim().length > 0) {
+                                    hapticTap("success");
+                                    const spoken = res.text.trim();
+                                    if (holdAutoSendRef.current) {
+                                        void handleSend(spoken);
+                                    } else {
+                                        setInputText((prev) => (prev ? `${prev} ${spoken}` : spoken));
+                                    }
+                                } else if (res.provider === "none") {
+                                    if (getSpeechRecognitionCtor()) {
+                                        toast.info("Using on-device speech recognition…");
+                                        startBrowserSpeechFallback(holdAutoSendRef.current);
+                                    } else {
+                                        toast.info(
+                                            res.message ||
+                                                "Add an OpenAI or Gemini profile in Models to enable iOS voice transcription.",
+                                        );
+                                    }
+                                } else {
+                                    toast.err(res.message || "Could not transcribe voice recording.");
+                                }
+                            })
+                            .catch((err) => {
+                                toast.err(
+                                    err instanceof Error ? err.message : "Voice transcription request failed",
+                                );
+                            })
+                            .finally(() => {
+                                setIsTranscribing(false);
+                            });
+                    };
+                    reader.readAsDataURL(blob);
+                };
+
+                mediaRecorderRef.current = recorder;
+                recorder.start();
+                setIsListening(true);
+                setRecordingSecs(0);
+                recTimerRef.current = window.setInterval(() => {
+                    setRecordingSecs((s) => s + 1);
+                }, 1000);
+            } catch {
+                // Microphone denied or unavailable: fallback to browser SpeechRecognition if present
+                startBrowserSpeechFallback(autoSendOnStop);
+            }
+        },
+        [
+            handleSend,
+            isListening,
+            isTranscribing,
+            mediaRecordSupported,
+            selectedProfileId,
+            startBrowserSpeechFallback,
+            stopRecTimer,
+        ],
     );
 
     const toggleVoiceInput = () => {
         if (isListening) {
-            recognitionRef.current?.stop();
-            setIsListening(false);
+            stopVoiceRecording();
             return;
         }
-        const Ctor = getSpeechRecognitionCtor();
-        if (!Ctor) return;
-        const rec = new Ctor();
-        rec.lang = "en-US";
-        rec.interimResults = false;
-        rec.continuous = false;
-        rec.onresult = (ev) => {
-            const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
-            if (transcript) {
-                setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript));
-            }
-        };
-        rec.onerror = () => setIsListening(false);
-        rec.onend = () => setIsListening(false);
-        recognitionRef.current = rec;
-        setIsListening(true);
-        try {
-            rec.start();
-        } catch {
-            setIsListening(false);
-        }
+        void startVoiceRecording(true);
     };
+
+    // Clean up audio streams on unmount
+    useEffect(() => {
+        return () => {
+            stopRecTimer();
+            mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+        };
+    }, [stopRecTimer]);
+
+    // Auto-start voice listening when navigated with /assistant?voice=1 (e.g. dock long-press)
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("voice") !== "1") return;
+        params.delete("voice");
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+        window.history.replaceState({}, "", nextUrl);
+        const timer = window.setTimeout(() => {
+            void startVoiceRecording(true);
+        }, 250);
+        return () => window.clearTimeout(timer);
+    }, [startVoiceRecording]);
 
     const activeProfile = selectedProfileId
         ? profiles.find((p) => p.id === selectedProfileId)
@@ -872,7 +1104,10 @@ export function AssistantPage() {
                     </div>
                     <button
                         type="button"
-                        onClick={() => setTaskMode((v) => !v)}
+                        onClick={() => {
+                            hapticTap("light");
+                            setTaskMode((v) => !v);
+                        }}
                         title="Task Mode: deterministic multi-step workflow loop"
                         aria-pressed={taskMode}
                         className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:px-3 sm:text-[12px] ${
@@ -883,6 +1118,38 @@ export function AssistantPage() {
                     >
                         <ListChecks className="h-3.5 w-3.5 shrink-0" />
                         <span>Task</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            const next = !mobilePrefs.voiceReadbackEnabled;
+                            updateMobilePrefs({ voiceReadbackEnabled: next });
+                            if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                                window.speechSynthesis.cancel();
+                            }
+                            toast.info(
+                                next ? "Spoken AI voice replies enabled" : "Spoken AI voice replies muted",
+                            );
+                        }}
+                        title={
+                            mobilePrefs.voiceReadbackEnabled
+                                ? "Spoken replies ON (tap to mute)"
+                                : "Spoken replies OFF (tap to speak answers aloud)"
+                        }
+                        aria-label="Toggle spoken AI replies"
+                        aria-pressed={mobilePrefs.voiceReadbackEnabled}
+                        className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 sm:h-9 sm:w-9 ${
+                            mobilePrefs.voiceReadbackEnabled
+                                ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        {mobilePrefs.voiceReadbackEnabled ? (
+                            <Volume2 className="h-3.5 w-3.5" />
+                        ) : (
+                            <VolumeX className="h-3.5 w-3.5" />
+                        )}
                     </button>
                 </div>
 
@@ -936,7 +1203,26 @@ export function AssistantPage() {
 
                 {/* Active Conversation Canvas */}
                 <section className="flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)]/80 lg:shadow-[var(--shadow-sm)] lg:backdrop-blur-md">
-                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 sm:px-5 sm:py-5">
+                    <div
+                        onTouchStart={(e) => {
+                            if (e.touches.length === 1 && e.touches[0]) {
+                                chatSwipeRef.current = { startY: e.touches[0].clientY };
+                            }
+                        }}
+                        onTouchMove={(e) => {
+                            const s = chatSwipeRef.current;
+                            if (!s || e.touches.length !== 1 || !e.touches[0]) return;
+                            // iMessage-style swipe-down dismisses mobile keyboard effortlessly
+                            if (e.touches[0].clientY - s.startY > 42) {
+                                chatSwipeRef.current = null;
+                                dismissMobileKeyboard();
+                            }
+                        }}
+                        onTouchEnd={() => {
+                            chatSwipeRef.current = null;
+                        }}
+                        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 sm:px-5 sm:py-5"
+                    >
                         {loadingMessages && messages.length === 0 && !liveStream ? (
                             <div className="flex min-h-full items-center justify-center text-xs text-[var(--text-muted)]">
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1112,6 +1398,31 @@ export function AssistantPage() {
                                 ))}
                             </div>
                         )}
+                        {(isListening || isTranscribing) && (
+                            <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center justify-between gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2 text-[12px] font-semibold text-rose-200">
+                                <span className="inline-flex items-center gap-2">
+                                    {isTranscribing ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                                    ) : (
+                                        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-400" />
+                                    )}
+                                    <span>
+                                        {isTranscribing
+                                            ? "Transcribing voice command…"
+                                            : `Listening · 0:${String(recordingSecs).padStart(2, "0")} · Release or tap Stop to send`}
+                                    </span>
+                                </span>
+                                {isListening && (
+                                    <button
+                                        type="button"
+                                        onClick={stopVoiceRecording}
+                                        className="rounded-full bg-rose-500/25 px-2.5 py-0.5 text-[11px] font-bold text-rose-100"
+                                    >
+                                        Send
+                                    </button>
+                                )}
+                            </div>
+                        )}
                         <form
                             onSubmit={(e) => {
                                 e.preventDefault();
@@ -1125,6 +1436,7 @@ export function AssistantPage() {
                                 ref={textareaRef}
                                 rows={1}
                                 value={inputText}
+                                enterKeyHint="send"
                                 onChange={(e) => {
                                     setInputText(e.target.value);
                                     e.target.style.height = "auto";
@@ -1148,15 +1460,30 @@ export function AssistantPage() {
                                 {speechSupported && (
                                     <button
                                         type="button"
+                                        disabled={isTranscribing}
+                                        onPointerDown={(e) => {
+                                            if (e.pointerType !== "touch" || isListening) return;
+                                            holdStartRef.current = Date.now();
+                                        }}
+                                        onPointerUp={(e) => {
+                                            if (e.pointerType !== "touch") return;
+                                            const heldMs = Date.now() - holdStartRef.current;
+                                            if (isListening && heldMs > 380) {
+                                                stopVoiceRecording();
+                                            }
+                                        }}
                                         onClick={toggleVoiceInput}
+                                        title="Tap or hold to speak (iOS PWA MediaRecorder + Whisper/Gemini STT)"
                                         aria-label={isListening ? "Stop voice input" : "Voice input"}
-                                        className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
+                                        className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 disabled:opacity-50 ${
                                             isListening
-                                                ? "animate-pulse bg-rose-500/20 text-rose-400"
+                                                ? "animate-pulse bg-rose-500/25 text-rose-300 ring-2 ring-rose-400/40"
                                                 : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
-                                        {isListening ? (
+                                        {isTranscribing ? (
+                                            <Loader2 className="h-[17px] w-[17px] animate-spin text-[var(--accent)]" />
+                                        ) : isListening ? (
                                             <MicOff className="h-[18px] w-[18px]" />
                                         ) : (
                                             <Mic className="h-[18px] w-[18px]" />

@@ -1,4 +1,5 @@
 import { api, type AuthSessionInfo, type PasskeySummary } from "../api/client";
+import { getMobilePrefs } from "./mobilePreferences";
 
 // ── Base64URL helpers for WebAuthn & Web Push VAPID keys ─────────────────────
 
@@ -96,15 +97,102 @@ export async function shareNativeOrCopy(payload: {
     return "cancelled";
 }
 
-// ── Subtle Haptic Feedback (Android / Chrome; safe no-op on iOS) ─────────────
+// ── Real Cross-Platform Haptics (Android vibrate + iOS 17.4+ Safari Taptic Switch) ──
 
-export function hapticTap(ms = 12): void {
-    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+export type HapticStyle = "light" | "medium" | "heavy" | "success" | "warning" | "error";
+
+let iosHapticLabel: HTMLLabelElement | null = null;
+let lastIosHapticTs = 0;
+
+function isLikelyIosTouchDevice(): boolean {
+    if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+    const ua = navigator.userAgent || "";
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+
+function ensureIosTapticSwitch(): HTMLLabelElement | null {
+    if (typeof document === "undefined" || !document.body) return null;
+    if (iosHapticLabel && document.body.contains(iosHapticLabel)) {
+        return iosHapticLabel;
+    }
+    const existing = document.getElementById("sentinel-ios-taptic-label");
+    if (existing instanceof HTMLLabelElement) {
+        iosHapticLabel = existing;
+        return iosHapticLabel;
+    }
+
+    const label = document.createElement("label");
+    label.id = "sentinel-ios-taptic-label";
+    label.setAttribute("aria-hidden", "true");
+    // Fixed inside viewport at 1x1 invisible pixel so Safari NEVER scrolls on click
+    label.style.cssText =
+        "position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0.0001;pointer-events:none;overflow:hidden;z-index:-1;contain:strict;";
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.setAttribute("switch", "");
+    input.tabIndex = -1;
+    input.setAttribute("aria-hidden", "true");
+    input.style.cssText = "width:1px;height:1px;margin:0;padding:0;pointer-events:none;";
+
+    label.appendChild(input);
+    document.body.appendChild(label);
+    iosHapticLabel = label;
+    return label;
+}
+
+function fireIosTapticPulse(): void {
+    const label = ensureIosTapticSwitch();
+    if (!label) return;
+    try {
+        label.click();
+    } catch {
+        // ignore unsupported browser errors
+    }
+}
+
+export function hapticTap(styleOrMs: HapticStyle | number = "light"): void {
+    if (!getMobilePrefs().hapticsEnabled) return;
+    if (typeof navigator === "undefined") return;
+
+    // 1. Android / Chrome Vibration API
+    if (typeof navigator.vibrate === "function") {
         try {
-            navigator.vibrate(ms);
+            if (typeof styleOrMs === "number") {
+                navigator.vibrate(styleOrMs);
+                return;
+            }
+            const pattern: number | number[] =
+                styleOrMs === "light"
+                    ? 10
+                    : styleOrMs === "medium"
+                      ? 18
+                      : styleOrMs === "heavy"
+                        ? 26
+                        : styleOrMs === "success"
+                          ? [10, 42, 16]
+                          : styleOrMs === "warning"
+                            ? [16, 48, 16]
+                            : [24, 40, 24, 40, 24];
+            navigator.vibrate(pattern);
+            return;
         } catch {
-            // ignore
+            // fall through to iOS check
         }
+    }
+
+    // 2. Real iPhone Taptic Engine via Safari 17.4+ native `<input type="checkbox" switch>`
+    if (!isLikelyIosTouchDevice()) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - lastIosHapticTs < 24) return;
+    lastIosHapticTs = now;
+
+    fireIosTapticPulse();
+    if (styleOrMs === "success" || styleOrMs === "warning" || styleOrMs === "error") {
+        window.setTimeout(() => {
+            fireIosTapticPulse();
+        }, 60);
     }
 }
 
