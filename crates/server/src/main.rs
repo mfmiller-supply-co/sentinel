@@ -23,7 +23,7 @@ use sentinel_homekit::HomeKitBridge;
 use sentinel_integration_protect::UniFiProtectProvider;
 use sentinel_integrations::{
     BlueairProvider, BoschHomeConnectProvider, EcobeeProvider, FrigidaireProvider,
-    HomeAssistantProvider, IntegrationRegistry, LgThinQProvider, LifxProvider,
+    HatchRestProvider, HomeAssistantProvider, IntegrationRegistry, LgThinQProvider, LifxProvider,
     MockHouseholdProvider, PhilipsHueProvider, RtspCamerasProvider, SmartOutletsProvider,
     TuyaSmartLifeProvider, UniFiNetworkProvider,
 };
@@ -408,6 +408,7 @@ fn compose_app(cfg: &SentinelConfig) -> anyhow::Result<AppService> {
     registry.register(Arc::new(HomeAssistantProvider::new()));
     registry.register(Arc::new(BlueairProvider::new()));
     registry.register(Arc::new(FrigidaireProvider::new()));
+    registry.register(Arc::new(HatchRestProvider::new()));
     registry.register(Arc::new(BoschHomeConnectProvider::new()));
     registry.register(Arc::new(LgThinQProvider::new()));
     registry.register(Arc::new(MockHouseholdProvider::new()));

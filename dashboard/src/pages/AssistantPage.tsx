@@ -11,6 +11,7 @@ import {
     ChevronDown,
     ChevronRight,
     Lightbulb,
+    ListChecks,
     Loader2,
     Menu,
     Mic,
@@ -93,6 +94,33 @@ const QUICK_PROMPTS: QuickPromptItem[] = [
         prompt: "Summarize my top unread RSS stories",
         icon: Rss,
         desktopOnly: true,
+    },
+];
+
+const TASK_QUICK_PROMPTS: QuickPromptItem[] = [
+    {
+        title: "List all sensors",
+        subtitle: "Temps & owners",
+        prompt: "List all sensors",
+        icon: ListChecks,
+    },
+    {
+        title: "Family & owners",
+        subtitle: "Accounts & kids",
+        prompt: "List family members and assigned devices",
+        icon: Sparkles,
+    },
+    {
+        title: "Chained check",
+        subtitle: "Sensors + lights",
+        prompt: "List all sensors and list all lights",
+        icon: Lightbulb,
+    },
+    {
+        title: "Bedtime audit",
+        subtitle: "Lights & offline gear",
+        prompt: "What lights are on and what is offline?",
+        icon: Moon,
     },
 ];
 
@@ -342,7 +370,9 @@ function LoadedModulesStrip({
 
 function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApproved: () => void }) {
     const guardrailAudit = traces.find((t) => t.tool === "guardrail_audit");
-    const actionTraces = traces.filter((t) => t.tool !== "memory_modules" && t.tool !== "guardrail_audit");
+    const actionTraces = traces.filter(
+        (t) => t.tool !== "memory_modules" && t.tool !== "guardrail_audit" && t.tool !== "task_loop_summary",
+    );
     const needsAttention = actionTraces.some((t) => t.status === "pending_approval" || t.status === "error");
     const [expanded, setExpanded] = useState(needsAttention);
 
@@ -441,6 +471,7 @@ export function AssistantPage() {
     const [settingsKey, setSettingsKey] = useState(0);
     const [memoryOpen, setMemoryOpen] = useState(false);
     const [pinnedModules, setPinnedModules] = useState<string[]>([]);
+    const [taskMode, setTaskMode] = useState(false);
     const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
     const [isListening, setIsListening] = useState(false);
 
@@ -620,6 +651,7 @@ export function AssistantPage() {
                             setLiveStream(null);
                             void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
                             void qc.invalidateQueries({ queryKey: ["resources"] });
+                            void qc.invalidateQueries({ queryKey: ["household-members"] });
                             void qc.invalidateQueries({ queryKey: ["ai-memories"] });
                         } else if (ev.type === "error") {
                             toast.err(ev.message);
@@ -628,6 +660,7 @@ export function AssistantPage() {
                     },
                     ctrl.signal,
                     pinnedModules,
+                    taskMode,
                 );
             } catch (err) {
                 if (!ctrl.signal.aborted) {
@@ -639,7 +672,7 @@ export function AssistantPage() {
                 sendingRef.current = false;
             }
         },
-        [effectiveSessionId, inputText, pinnedModules, qc, selectedProfileId],
+        [effectiveSessionId, inputText, pinnedModules, qc, selectedProfileId, taskMode],
     );
 
     const toggleVoiceInput = () => {
@@ -837,6 +870,20 @@ export function AssistantPage() {
                             </>
                         )}
                     </div>
+                    <button
+                        type="button"
+                        onClick={() => setTaskMode((v) => !v)}
+                        title="Task Mode: deterministic multi-step workflow loop"
+                        aria-pressed={taskMode}
+                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:px-3 sm:text-[12px] ${
+                            taskMode
+                                ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)] shadow-xs"
+                                : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <ListChecks className="h-3.5 w-3.5 shrink-0" />
+                        <span>Task</span>
+                    </button>
                 </div>
 
                 {/* Right: Clean Ghost Icon Buttons on Mobile, Labeled Pills on Desktop */}
@@ -903,16 +950,17 @@ export function AssistantPage() {
                                     </div>
                                     <div className="space-y-1 px-2">
                                         <h2 className="text-[19px] font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-                                            How can I help?
+                                            {taskMode ? "Deterministic Task Mode" : "How can I help?"}
                                         </h2>
                                         <p className="mx-auto max-w-md text-[13px] leading-snug text-[var(--text-muted)]">
-                                            Control lights, climate &amp; cameras—Sentinel learns your habits
-                                            automatically.
+                                            {taskMode
+                                                ? "Chain multi-step commands like adding family members, assigning rooms, checking sensors, or controlling Hatch—every step runs deterministically."
+                                                : "Control lights, climate & cameras—Sentinel learns your habits automatically."}
                                         </p>
                                     </div>
 
                                     <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
-                                        {QUICK_PROMPTS.map((item) => {
+                                        {(taskMode ? TASK_QUICK_PROMPTS : QUICK_PROMPTS).map((item) => {
                                             const Icon = item.icon;
                                             return (
                                                 <button
@@ -1069,7 +1117,9 @@ export function AssistantPage() {
                                 e.preventDefault();
                                 void handleSend();
                             }}
-                            className="mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-[24px] border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)]/95 py-1.5 pr-1.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.18)] backdrop-blur-xl transition-colors focus-within:border-[var(--accent)]/65"
+                            className={`mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-[24px] border bg-[var(--bg-surface)]/95 py-1.5 pr-1.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.18)] backdrop-blur-xl transition-colors focus-within:border-[var(--accent)]/65 ${
+                                taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]/90"
+                            }`}
                         >
                             <textarea
                                 ref={textareaRef}
@@ -1086,7 +1136,11 @@ export function AssistantPage() {
                                         void handleSend();
                                     }
                                 }}
-                                placeholder="Ask Sentinel…"
+                                placeholder={
+                                    taskMode
+                                        ? "Run a multi-step task (e.g. add child & assign sensor)…"
+                                        : "Ask Sentinel…"
+                                }
                                 className="max-h-30 min-h-[36px] flex-1 resize-none bg-transparent py-[7px] text-[16px] leading-[22px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:text-[14px]"
                             />
 

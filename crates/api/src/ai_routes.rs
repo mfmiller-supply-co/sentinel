@@ -439,6 +439,8 @@ struct SendChatMessageBody {
     profile_id: Option<String>,
     #[serde(default)]
     pinned_modules: Vec<String>,
+    #[serde(default)]
+    task_mode: bool,
 }
 
 async fn post_chat_message(
@@ -457,6 +459,7 @@ async fn post_chat_message(
             &body.message,
             body.profile_id.as_deref(),
             &body.pinned_modules,
+            body.task_mode,
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
@@ -480,6 +483,7 @@ async fn post_chat_message_stream(
             &body.message,
             body.profile_id.as_deref(),
             &body.pinned_modules,
+            body.task_mode,
             tx,
         )
         .await;

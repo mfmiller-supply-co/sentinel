@@ -2,6 +2,7 @@ pub mod blueair;
 pub mod bosch_home_connect;
 pub mod ecobee;
 pub mod frigidaire;
+pub mod hatch_rest;
 pub mod home_assistant;
 pub mod lg_thinq;
 pub mod lifx;
@@ -15,6 +16,7 @@ pub use blueair::BlueairProvider;
 pub use bosch_home_connect::BoschHomeConnectProvider;
 pub use ecobee::EcobeeProvider;
 pub use frigidaire::FrigidaireProvider;
+pub use hatch_rest::HatchRestProvider;
 pub use home_assistant::HomeAssistantProvider;
 pub use lg_thinq::LgThinQProvider;
 pub use lifx::{

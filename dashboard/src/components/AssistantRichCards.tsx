@@ -8,27 +8,35 @@ import {
     Brain,
     Camera,
     Check,
+    CheckCircle2,
     Copy,
+    Cpu,
     ExternalLink,
     Eye,
     EyeOff,
     Flame,
     Lightbulb,
+    ListChecks,
     Loader2,
     Minus,
+    Moon,
     Newspaper,
     Play,
     Plug,
     Plus,
     Power,
     QrCode,
+    ShieldAlert,
     Snowflake,
     Sparkles,
     Sun,
     Thermometer,
+    Users,
     Video,
+    Volume2,
     Wifi,
     X,
+    XCircle,
     Zap,
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
@@ -1027,6 +1035,428 @@ function RecentActivityCard({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+interface TaskWorkflowStep {
+    step?: number;
+    tool?: string;
+    label?: string;
+    status?: string;
+    duration_ms?: number;
+    summary?: string;
+}
+
+function TaskWorkflowCard({ data }: { data: Record<string, unknown> }) {
+    const steps = Array.isArray(data.steps) ? (data.steps as TaskWorkflowStep[]) : [];
+    const mode = typeof data.mode === "string" ? data.mode : "local_workflow";
+    const taskMode = Boolean(data.task_mode);
+    if (steps.length === 0) return null;
+
+    const totalMs = steps.reduce(
+        (acc, s) => acc + (typeof s.duration_ms === "number" ? s.duration_ms : 0),
+        0,
+    );
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <ListChecks className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>{taskMode ? "Task Workflow" : "Chained Workflow"}</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                        {mode === "local_workflow" ? "Deterministic" : "Tool-Router"}
+                    </span>
+                    <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                        {steps.length} {steps.length === 1 ? "step" : "steps"}
+                        {totalMs > 0 ? ` · ${totalMs}ms` : ""}
+                    </span>
+                </div>
+            </div>
+            <div className="space-y-1.5">
+                {steps.map((s, idx) => {
+                    const st = s.status ?? "ok";
+                    const isErr = st === "error";
+                    const isWarn = st === "pending_approval" || st === "warn";
+                    return (
+                        <div
+                            key={`${s.tool ?? "step"}-${idx}`}
+                            className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]/70 px-2.5 py-2"
+                        >
+                            <div className="flex min-w-0 items-start gap-2">
+                                <span className="mt-0.5 shrink-0">
+                                    {isErr ? (
+                                        <XCircle className="h-3.5 w-3.5 text-rose-400" />
+                                    ) : isWarn ? (
+                                        <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+                                    ) : (
+                                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                                    )}
+                                </span>
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                            {s.step ?? idx + 1}.
+                                        </span>
+                                        <span className="truncate">{s.label || s.tool || "Step"}</span>
+                                    </div>
+                                    {s.summary && (
+                                        <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
+                                            {s.summary}
+                                        </p>
+                                    )}
+                                </div>
+                            </div>
+                            {typeof s.duration_ms === "number" && s.duration_ms > 0 && (
+                                <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                                    {s.duration_ms}ms
+                                </span>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+interface InventoryDeviceRow {
+    id: string;
+    name: string;
+    kind?: string;
+    health?: string;
+    on?: boolean | null;
+    brightness?: number | null;
+    current_temp_f?: number | null;
+    occupied?: boolean | null;
+    appliance_type?: string | null;
+    sound?: string | null;
+    volume?: number | null;
+    assigned_to?: string[];
+}
+
+function DeviceInventoryCard({ data }: { data: Record<string, unknown> }) {
+    const [showAll, setShowAll] = useState(false);
+    const devices = Array.isArray(data.devices) ? (data.devices as InventoryDeviceRow[]) : [];
+    const kindFilter = typeof data.kind_filter === "string" ? data.kind_filter.toLowerCase() : "";
+    if (devices.length === 0) return null;
+
+    const headerTitle = kindFilter.includes("sensor")
+        ? "Sensors"
+        : kindFilter.includes("light")
+          ? "Lights"
+          : kindFilter.includes("camera")
+            ? "Cameras"
+            : kindFilter.includes("hatch")
+              ? "Hatch Sound Machines"
+              : kindFilter.includes("outlet") || kindFilter.includes("plug")
+                ? "Plugs & Switches"
+                : kindFilter.includes("appliance")
+                  ? "Appliances"
+                  : "Devices";
+
+    const destination: "/climate" | "/lights" | "/security" | "/appliances" | "/resources" =
+        kindFilter.includes("sensor")
+            ? "/climate"
+            : kindFilter.includes("light")
+              ? "/lights"
+              : kindFilter.includes("camera")
+                ? "/security"
+                : kindFilter.includes("appliance") || kindFilter.includes("hatch")
+                  ? "/appliances"
+                  : "/resources";
+
+    const visible = showAll ? devices : devices.slice(0, 10);
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>{headerTitle}</span>
+                    <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        {devices.length}
+                    </span>
+                </span>
+                <Link
+                    to={destination}
+                    className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    Open Page →
+                </Link>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {visible.map((d) => {
+                    const kind = (d.kind ?? "").toLowerCase();
+                    const isSoundMachine = d.appliance_type === "sound_machine";
+                    const isOffline =
+                        d.health === "offline" || d.health === "error" || d.health === "unreachable";
+                    const owners = Array.isArray(d.assigned_to) ? d.assigned_to : [];
+
+                    let statusBadge: React.ReactNode = null;
+                    if (isOffline) {
+                        statusBadge = (
+                            <span className="shrink-0 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                                Offline
+                            </span>
+                        );
+                    } else if (typeof d.current_temp_f === "number") {
+                        statusBadge = (
+                            <span className="shrink-0 font-mono text-[12.5px] font-bold text-[var(--text-primary)] tabular-nums">
+                                {d.current_temp_f.toFixed(1)}°
+                            </span>
+                        );
+                    } else if (isSoundMachine) {
+                        statusBadge = (
+                            <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                    d.on
+                                        ? "bg-indigo-500/15 text-indigo-300"
+                                        : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                }`}
+                            >
+                                {d.on ? (typeof d.volume === "number" ? `On · ${d.volume}%` : "On") : "Off"}
+                            </span>
+                        );
+                    } else if (typeof d.on === "boolean") {
+                        statusBadge = (
+                            <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                    d.on
+                                        ? "bg-amber-500/15 text-amber-300"
+                                        : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                }`}
+                            >
+                                {d.on
+                                    ? typeof d.brightness === "number"
+                                        ? `On · ${d.brightness}%`
+                                        : "On"
+                                    : "Off"}
+                            </span>
+                        );
+                    }
+
+                    const Icon =
+                        kind.includes("sensor") || kind.includes("thermostat")
+                            ? Thermometer
+                            : kind.includes("light") || kind.includes("floodlight")
+                              ? Lightbulb
+                              : kind.includes("camera") || kind.includes("doorbell")
+                                ? Camera
+                                : isSoundMachine
+                                  ? Volume2
+                                  : Plug;
+
+                    return (
+                        <Link
+                            key={d.id}
+                            to="/resources/$resourceId"
+                            params={{ resourceId: d.id }}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]/75 px-2.5 py-2 transition hover:border-[var(--accent)]/55"
+                        >
+                            <div className="flex min-w-0 items-center gap-2">
+                                <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                <div className="min-w-0">
+                                    <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                        {d.name}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+                                        {owners.length > 0 ? (
+                                            <span className="truncate font-medium text-[var(--accent)]">
+                                                {owners.join(", ")}
+                                            </span>
+                                        ) : (
+                                            <span className="capitalize">{kind.replace(/_/g, " ")}</span>
+                                        )}
+                                        {d.occupied === true && <span>· Occupied</span>}
+                                        {isSoundMachine && d.sound && <span>· {d.sound}</span>}
+                                    </div>
+                                </div>
+                            </div>
+                            {statusBadge}
+                        </Link>
+                    );
+                })}
+            </div>
+            {devices.length > 10 && (
+                <button
+                    type="button"
+                    onClick={() => setShowAll((v) => !v)}
+                    className="w-full cursor-pointer rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/60 py-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+                >
+                    {showAll ? "Show fewer" : `Show all ${devices.length} items`}
+                </button>
+            )}
+        </div>
+    );
+}
+
+interface HouseholdMemberRow {
+    id: string;
+    name: string;
+    member_kind?: string;
+    has_account?: boolean;
+    avatar_emoji?: string | null;
+    nicknames?: string[];
+    assigned_devices?: string[];
+}
+
+function HouseholdMembersCard({ data }: { data: Record<string, unknown> }) {
+    const members = Array.isArray(data.members) ? (data.members as HouseholdMemberRow[]) : [];
+    if (members.length === 0) return null;
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Users className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Household Members</span>
+                    <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        {members.length}
+                    </span>
+                </span>
+                <Link to="/system" className="text-[11px] font-semibold text-[var(--accent)] hover:underline">
+                    Manage Family →
+                </Link>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {members.map((m) => {
+                    const devices = Array.isArray(m.assigned_devices) ? m.assigned_devices : [];
+                    const kindLabel = m.has_account
+                        ? "Account"
+                        : m.member_kind
+                          ? m.member_kind.charAt(0).toUpperCase() + m.member_kind.slice(1)
+                          : "Member";
+                    return (
+                        <div
+                            key={m.id}
+                            className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/65 bg-[var(--bg-canvas)]/75 p-2.5"
+                        >
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[13px] font-semibold text-[var(--accent)]">
+                                        {m.avatar_emoji || m.name.slice(0, 1).toUpperCase()}
+                                    </span>
+                                    <div className="min-w-0">
+                                        <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                            {m.name}
+                                        </div>
+                                        {Array.isArray(m.nicknames) && m.nicknames.length > 0 && (
+                                            <div className="truncate text-[10px] text-[var(--text-muted)]">
+                                                aka {m.nicknames.join(", ")}
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                                <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                                    {kindLabel}
+                                </span>
+                            </div>
+                            {devices.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                    {devices.slice(0, 4).map((dev) => (
+                                        <span
+                                            key={dev}
+                                            className="rounded-full bg-[var(--accent-soft)]/50 px-2 py-0.5 text-[10px] font-medium text-[var(--accent)]"
+                                        >
+                                            {dev}
+                                        </span>
+                                    ))}
+                                    {devices.length > 4 && (
+                                        <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                            +{devices.length - 4}
+                                        </span>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="text-[10.5px] text-[var(--text-muted)]">
+                                    No assigned rooms or devices yet
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function HatchActionCard({ data }: { data: Record<string, unknown> }) {
+    const qc = useQueryClient();
+    const id = typeof data.resource_id === "string" ? data.resource_id : null;
+    const name = typeof data.name === "string" ? data.name : "Hatch Rest";
+    const summary = typeof data.summary === "string" ? data.summary : "Updated Hatch";
+    const action = typeof data.action === "string" ? data.action : "";
+    const initialOn = !action.includes("off") && action !== "stop_sound";
+    const [isOn, setIsOn] = useState(initialOn);
+
+    const toggleMut = useMutation({
+        mutationFn: async (nextOn: boolean) => {
+            if (!id) return nextOn;
+            await api.executeCommand({
+                resource_id: id,
+                command_name: "switch.set_state",
+                input: { on: nextOn },
+            });
+            return nextOn;
+        },
+        onSuccess: (nextOn) => {
+            setIsOn(nextOn);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`Turned ${nextOn ? "on" : "off"} ${name}`);
+        },
+        onError: () => toast.err("Could not toggle Hatch"),
+    });
+
+    return (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex min-w-0 items-center gap-2.5">
+                <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                        isOn
+                            ? "bg-indigo-500/20 text-indigo-300 shadow-[0_0_16px_rgba(99,102,241,0.25)]"
+                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                    }`}
+                >
+                    {isOn ? <Volume2 className="h-4.5 w-4.5" /> : <Moon className="h-4.5 w-4.5" />}
+                </div>
+                <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                        <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                            {name}
+                        </span>
+                        <Link
+                            to="/appliances"
+                            className="shrink-0 text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
+                        >
+                            Controls →
+                        </Link>
+                    </div>
+                    <div className="truncate text-[11.5px] text-[var(--text-muted)]">{summary}</div>
+                </div>
+            </div>
+            {id && (
+                <button
+                    type="button"
+                    disabled={toggleMut.isPending}
+                    onClick={() => toggleMut.mutate(!isOn)}
+                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
+                        isOn
+                            ? "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                            : "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                    }`}
+                >
+                    {toggleMut.isPending ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                        <Power className="h-3 w-3" />
+                    )}
+                    <span>{isOn ? "Turn off" : "Turn on"}</span>
+                </button>
+            )}
+        </div>
+    );
+}
+
 export function AssistantRichCards({
     traces,
     onOpenMemory,
@@ -1042,7 +1472,15 @@ export function AssistantRichCards({
         if (tr.status === "error" || tr.status === "pending_approval" || !tr.result) return;
         const r = tr.result;
 
-        if (tr.tool === "search_camera_events") {
+        if (tr.tool === "task_loop_summary") {
+            cards.push(<TaskWorkflowCard key={`task-loop-${idx}`} data={r} />);
+        } else if (tr.tool === "list_devices") {
+            cards.push(<DeviceInventoryCard key={`inv-${idx}`} data={r} />);
+        } else if (tr.tool === "list_household_members") {
+            cards.push(<HouseholdMembersCard key={`members-${idx}`} data={r} />);
+        } else if (tr.tool === "control_hatch" && r.ok) {
+            cards.push(<HatchActionCard key={`hatch-${idx}`} data={r} />);
+        } else if (tr.tool === "search_camera_events") {
             const events = Array.isArray(r.events) ? (r.events as CameraEventCardData[]) : [];
             if (events.length > 0) {
                 cards.push(

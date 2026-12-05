@@ -1157,107 +1157,470 @@ impl AppService {
             }
 
             "assign_device_to_member" => {
-                let device_q = args
+                let raw_dev = args
                     .get("device_name")
                     .or_else(|| args.get("device"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                let member_q = args
+                    .trim();
+                let raw_mem = args
                     .get("member_name")
                     .or_else(|| args.get("member"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
+                    .trim();
                 let unassign = args
                     .get("unassign")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
 
-                if device_q.is_empty() || member_q.is_empty() {
+                let extra_members: Vec<String> = args
+                    .get("member_names")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let extra_devices: Vec<String> = args
+                    .get("device_names")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let mut side_dev_parts = split_name_list(raw_dev);
+                side_dev_parts.extend(extra_devices);
+                let mut side_mem_parts = split_name_list(raw_mem);
+                side_mem_parts.extend(extra_members);
+
+                if side_dev_parts.is_empty() || side_mem_parts.is_empty() {
                     return Some(json!({
-                        "error": "Specify both device_name and member_name (e.g. device_name=\"Kels' Lamp\", member_name=\"Kelsie\")."
+                        "error": "Specify both device_name and member_name (e.g. device_name=\"Nursery\", member_name=\"Freddy\" or member_name=\"Matt and Kelsie\")."
                     }));
                 }
 
                 let members = self.list_household_members_internal().await;
-                let member_tokens = crate::ai_memory::split_normalized_words(&member_q);
-                let matched_member = members.into_iter().find(|m| {
-                    let mut names = vec![m.name.clone()];
-                    if let Some(ref u) = m.username {
-                        names.push(u.clone());
-                    }
-                    names.extend(m.nicknames.clone());
-                    names.iter().any(|n| {
-                        let words = crate::ai_memory::split_normalized_words(n);
-                        member_tokens.iter().any(|t| {
-                            words
-                                .iter()
-                                .any(|w| crate::ai_memory::word_matches_token(w, t))
-                        })
-                    })
-                });
-                let Some(member) = matched_member else {
-                    return Some(json!({
-                        "error": format!("No household member matched '{member_q}'. Call list_household_members or add_family_member first.")
-                    }));
-                };
-
                 let resources = self.store().list_resources().await.unwrap_or_default();
-                let dev_tokens = crate::ai_memory::split_normalized_words(&device_q);
-                let matched_dev = resources
-                    .iter()
-                    .find(|r| r.name.eq_ignore_ascii_case(&device_q))
-                    .or_else(|| {
-                        resources.iter().find(|r| {
-                            let words = crate::ai_memory::split_normalized_words(&r.name);
-                            !dev_tokens.is_empty()
-                                && dev_tokens.iter().all(|t| {
+
+                let resolve_members = |parts: &[String]| {
+                    let mut out = Vec::new();
+                    for part in parts {
+                        let tokens = crate::ai_memory::split_normalized_words(part);
+                        if tokens.is_empty() {
+                            continue;
+                        }
+                        if let Some(m) = members.iter().find(|m| {
+                            let mut names = vec![m.name.clone()];
+                            if let Some(ref u) = m.username {
+                                names.push(u.clone());
+                            }
+                            names.extend(m.nicknames.clone());
+                            names.iter().any(|n| {
+                                let words = crate::ai_memory::split_normalized_words(n);
+                                tokens.iter().any(|t| {
                                     words
                                         .iter()
                                         .any(|w| crate::ai_memory::word_matches_token(w, t))
                                 })
-                        })
-                    })
-                    .or_else(|| {
-                        resources
+                            })
+                        }) && !out
                             .iter()
-                            .find(|r| r.name.to_ascii_lowercase().contains(&device_q))
-                    });
-                let Some(dev) = matched_dev else {
+                            .any(|e: &crate::service::HouseholdMemberSummary| e.id == m.id)
+                        {
+                            out.push(m.clone());
+                        }
+                    }
+                    out
+                };
+
+                let resolve_devices = |parts: &[String]| {
+                    const DEV_FILLER: &[&str] = &[
+                        "the", "this", "that", "my", "our", "sensor", "sensors", "room", "light",
+                        "lights", "lamp", "lamps", "device", "devices", "sound", "machine",
+                    ];
+                    let mut out: Vec<sentinel_core::Resource> = Vec::new();
+                    for part in parts {
+                        let lower_p = part.to_ascii_lowercase();
+                        let all_tokens = crate::ai_memory::split_normalized_words(&lower_p);
+                        let core_tokens: Vec<String> = all_tokens
+                            .iter()
+                            .filter(|w| !DEV_FILLER.contains(&w.as_str()))
+                            .cloned()
+                            .collect();
+                        let wants_sensor = lower_p.contains("sensor");
+                        let wants_hatch =
+                            lower_p.contains("hatch") || lower_p.contains("sound machine");
+                        let wants_light = lower_p.contains("light") || lower_p.contains("lamp");
+
+                        let candidate_pool: Vec<&sentinel_core::Resource> = resources
+                            .iter()
+                            .filter(|r| {
+                                if wants_sensor {
+                                    r.kind == ResourceKind::Sensor
+                                } else if wants_hatch {
+                                    r.state.get("appliance_type").and_then(Value::as_str)
+                                        == Some("sound_machine")
+                                        || r.name.to_ascii_lowercase().contains("hatch")
+                                } else if wants_light {
+                                    matches!(
+                                        r.kind,
+                                        ResourceKind::Light
+                                            | ResourceKind::LightGroup
+                                            | ResourceKind::Floodlight
+                                    )
+                                } else {
+                                    true
+                                }
+                            })
+                            .collect();
+                        let pool = if candidate_pool.is_empty() {
+                            resources.iter().collect::<Vec<_>>()
+                        } else {
+                            candidate_pool
+                        };
+
+                        let found = pool
+                            .iter()
+                            .find(|r| r.name.eq_ignore_ascii_case(part))
+                            .or_else(|| {
+                                pool.iter().find(|r| {
+                                    let words = crate::ai_memory::split_normalized_words(&r.name);
+                                    !core_tokens.is_empty()
+                                        && core_tokens.iter().all(|t| {
+                                            words
+                                                .iter()
+                                                .any(|w| crate::ai_memory::word_matches_token(w, t))
+                                        })
+                                })
+                            })
+                            .or_else(|| {
+                                pool.iter().find(|r| {
+                                    let words = crate::ai_memory::split_normalized_words(&r.name);
+                                    !core_tokens.is_empty()
+                                        && core_tokens.iter().any(|t| {
+                                            words
+                                                .iter()
+                                                .any(|w| crate::ai_memory::word_matches_token(w, t))
+                                        })
+                                })
+                            })
+                            .or_else(|| {
+                                if core_tokens.is_empty() && pool.len() == 1 {
+                                    pool.first()
+                                } else {
+                                    None
+                                }
+                            });
+                        if let Some(dev) = found
+                            && !out.iter().any(|e| e.id == dev.id)
+                        {
+                            out.push((*dev).clone());
+                        }
+                    }
+                    out
+                };
+
+                // Try normal order first (device -> member), then swapped order ("add Freddy to Nursery")!
+                let mut matched_members = resolve_members(&side_mem_parts);
+                let mut matched_devs = resolve_devices(&side_dev_parts);
+                if matched_members.is_empty() || matched_devs.is_empty() {
+                    let swap_members = resolve_members(&side_dev_parts);
+                    let swap_devs = resolve_devices(&side_mem_parts);
+                    if !swap_members.is_empty() && !swap_devs.is_empty() {
+                        matched_members = swap_members;
+                        matched_devs = swap_devs;
+                    }
+                }
+
+                if matched_members.is_empty() {
+                    let avail_m: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
                     return Some(json!({
-                        "error": format!("No device matched '{device_q}'. Call list_devices to inspect exact device names.")
+                        "error": format!("No household member matched '{raw_mem}'. Available members: {}.", avail_m.join(", "))
+                    }));
+                }
+                if matched_devs.is_empty() {
+                    let avail_d: Vec<String> =
+                        resources.iter().take(12).map(|r| r.name.clone()).collect();
+                    return Some(json!({
+                        "error": format!("No device or room matched '{raw_dev}'. Available devices: {}.", avail_d.join(", "))
+                    }));
+                }
+
+                let mut updated_devices: Vec<String> = Vec::new();
+                for dev in &matched_devs {
+                    let mut assigned_ids = crate::ai_memory::resource_assigned_user_ids(dev);
+                    let aliases = crate::ai_memory::resource_custom_aliases(dev);
+                    for m in &matched_members {
+                        if unassign {
+                            assigned_ids.retain(|id| id != &m.id);
+                        } else if !assigned_ids.contains(&m.id) {
+                            assigned_ids.push(m.id.clone());
+                        }
+                    }
+                    if let Ok(updated) = self
+                        .update_resource_assignment(
+                            actor,
+                            dev.id,
+                            UpdateResourceAssignmentRequest {
+                                assigned_user_ids: assigned_ids,
+                                custom_aliases: aliases,
+                            },
+                        )
+                        .await
+                    {
+                        updated_devices.push(updated.name);
+                    }
+                }
+
+                let member_names: Vec<String> =
+                    matched_members.iter().map(|m| m.name.clone()).collect();
+                json!({
+                    "ok": !updated_devices.is_empty(),
+                    "action": if unassign { "unassigned" } else { "assigned" },
+                    "device_name": updated_devices.join(", "),
+                    "device_names": updated_devices,
+                    "member_name": member_names.join(", "),
+                    "member_names": member_names,
+                })
+            }
+
+            "control_hatch" => {
+                let query = args
+                    .get("query")
+                    .or_else(|| args.get("device_name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("on")
+                    .trim()
+                    .to_ascii_lowercase();
+
+                let resources = self.store().list_resources().await.unwrap_or_default();
+                let hatches: Vec<sentinel_core::Resource> = resources
+                    .into_iter()
+                    .filter(|r| {
+                        r.state.get("appliance_type").and_then(Value::as_str)
+                            == Some("sound_machine")
+                            || r.manufacturer
+                                .as_deref()
+                                .is_some_and(|m| m.eq_ignore_ascii_case("hatch"))
+                            || r.name.to_ascii_lowercase().contains("hatch")
+                    })
+                    .collect();
+
+                if hatches.is_empty() {
+                    return Some(json!({
+                        "error": "No Hatch Rest device connected yet. Open Devices → Add → Hatch and sign in with your Hatch account."
+                    }));
+                }
+
+                // Resolve Hatch deterministically: member ownership first, then device name/alias,
+                // then single-device convenience if query didn't name a different person!
+                let members = self.list_household_members_internal().await;
+                let q_tokens = crate::ai_memory::split_normalized_words(query);
+                let matched_member = members.iter().find(|m| {
+                    let mut m_words = crate::ai_memory::split_normalized_words(&m.name);
+                    for n in &m.nicknames {
+                        m_words.extend(crate::ai_memory::split_normalized_words(n));
+                    }
+                    q_tokens.iter().any(|t| {
+                        m_words
+                            .iter()
+                            .any(|w| crate::ai_memory::word_matches_token(w, t))
+                    })
+                });
+
+                let target = if let Some(m) = matched_member {
+                    hatches
+                        .iter()
+                        .find(|h| {
+                            crate::ai_memory::resource_assigned_user_ids(h)
+                                .iter()
+                                .any(|id| id == &m.id)
+                        })
+                        .or_else(|| {
+                            let mw = crate::ai_memory::split_normalized_words(&m.name);
+                            hatches.iter().find(|h| {
+                                let hw = crate::ai_memory::split_normalized_words(&h.name);
+                                mw.iter().any(|t| {
+                                    hw.iter()
+                                        .any(|w| crate::ai_memory::word_matches_token(w, t))
+                                })
+                            })
+                        })
+                        .or_else(|| {
+                            if hatches.len() == 1 {
+                                hatches.first()
+                            } else {
+                                None
+                            }
+                        })
+                } else {
+                    hatches
+                        .iter()
+                        .find(|h| {
+                            let hw = crate::ai_memory::split_normalized_words(&h.name);
+                            !q_tokens.is_empty()
+                                && q_tokens.iter().any(|t| {
+                                    t != "hatch"
+                                        && t != "sound"
+                                        && t != "machine"
+                                        && hw
+                                            .iter()
+                                            .any(|w| crate::ai_memory::word_matches_token(w, t))
+                                })
+                        })
+                        .or_else(|| {
+                            if hatches.len() == 1 {
+                                hatches.first()
+                            } else {
+                                None
+                            }
+                        })
+                };
+
+                let Some(dev) = target else {
+                    let names: Vec<String> = hatches.iter().map(|h| h.name.clone()).collect();
+                    return Some(json!({
+                        "error": format!("Multiple Hatch devices found ({}). Specify which one or assign one to a child profile.", names.join(", "))
                     }));
                 };
 
-                let mut assigned_ids = crate::ai_memory::resource_assigned_user_ids(dev);
-                let aliases = crate::ai_memory::resource_custom_aliases(dev);
-                if unassign {
-                    assigned_ids.retain(|id| id != &member.id);
-                } else if !assigned_ids.contains(&member.id) {
-                    assigned_ids.push(member.id.clone());
+                let (cmd_name, cmd_input, summary) = match action.as_str() {
+                    "on" => (
+                        "switch.set_state",
+                        json!({ "on": true }),
+                        format!("Turned on {}", dev.name),
+                    ),
+                    "off" | "turn_off" => (
+                        "switch.set_state",
+                        json!({ "on": false }),
+                        format!("Turned off {}", dev.name),
+                    ),
+                    "set_volume" => {
+                        let vol = args
+                            .get("volume")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(40)
+                            .min(100);
+                        (
+                            "appliance.control",
+                            json!({ "action": "set_volume", "volume": vol }),
+                            format!("Set {} volume to {vol}%", dev.name),
+                        )
+                    }
+                    "set_sound" => {
+                        let sound = args
+                            .get("sound")
+                            .and_then(Value::as_str)
+                            .unwrap_or("white_noise");
+                        let mut inp = json!({ "action": "set_sound", "sound": sound });
+                        if let Some(vol) = args.get("volume").and_then(Value::as_u64)
+                            && let Some(m) = inp.as_object_mut()
+                        {
+                            m.insert("volume".into(), json!(vol.min(100)));
+                        }
+                        (
+                            "appliance.control",
+                            inp,
+                            format!("Set {} sound to {}", dev.name, sound.replace('_', " ")),
+                        )
+                    }
+                    "play_favorite" => {
+                        let fav = args
+                            .get("favorite_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let mut inp = json!({ "action": "play_favorite", "favorite_name": fav });
+                        if let Some(fid) = args.get("favorite_id").and_then(Value::as_i64)
+                            && let Some(m) = inp.as_object_mut()
+                        {
+                            m.insert("favorite_id".into(), json!(fid));
+                        }
+                        (
+                            "appliance.control",
+                            inp,
+                            format!("Started Hatch favorite on {}", dev.name),
+                        )
+                    }
+                    "set_color" => {
+                        let r = args
+                            .get("r")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(255)
+                            .min(255);
+                        let g = args
+                            .get("g")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(140)
+                            .min(255);
+                        let b = args.get("b").and_then(Value::as_u64).unwrap_or(60).min(255);
+                        let bri = args
+                            .get("brightness")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(35)
+                            .min(100);
+                        (
+                            "appliance.control",
+                            json!({ "action": "set_color", "r": r, "g": g, "b": b, "brightness": bri }),
+                            format!("Updated {} nightlight ({bri}%)", dev.name),
+                        )
+                    }
+                    "turn_light_off" => (
+                        "appliance.control",
+                        json!({ "action": "turn_light_off" }),
+                        format!("Turned off {} nightlight", dev.name),
+                    ),
+                    "stop_sound" => (
+                        "appliance.control",
+                        json!({ "action": "stop_sound" }),
+                        format!("Stopped sound on {}", dev.name),
+                    ),
+                    _ => (
+                        "switch.set_state",
+                        json!({ "on": true }),
+                        format!("Updated {}", dev.name),
+                    ),
+                };
+
+                if !allow_auto_mutate || !actor.has_scope(PermissionScope::Control) {
+                    return Some(json!({
+                        "pending_approval": true,
+                        "tool_name": "control_hatch",
+                        "arguments": args,
+                        "summary": summary,
+                    }));
                 }
 
-                match self
-                    .update_resource_assignment(
-                        actor,
-                        dev.id,
-                        UpdateResourceAssignmentRequest {
-                            assigned_user_ids: assigned_ids,
-                            custom_aliases: aliases,
-                        },
-                    )
-                    .await
-                {
-                    Ok(updated) => json!({
+                let req = CommandRequest {
+                    resource_id: Some(dev.id),
+                    command_name: cmd_name.into(),
+                    input: cmd_input,
+                    idempotency_key: None,
+                    correlation_id: CorrelationId::new(),
+                    deadline_ms: Some(12_000),
+                    confirmation_token: None,
+                };
+                match self.execute_command(actor, req).await {
+                    Ok(exec) => json!({
                         "ok": true,
-                        "action": if unassign { "unassigned" } else { "assigned" },
-                        "device_id": updated.id,
-                        "device_name": updated.name,
-                        "member_id": member.id,
-                        "member_name": member.name,
+                        "resource_id": dev.id,
+                        "name": dev.name,
+                        "action": action,
+                        "summary": summary,
+                        "state": exec.output,
                     }),
                     Err(e) => json!({ "error": e.to_string() }),
                 }
@@ -1471,18 +1834,56 @@ pub fn extended_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "assign_device_to_member",
-            "description": "Assign (or unassign) any light, room temperature sensor, thermostat, camera, or appliance to a Sentinel household member (account or child/family profile).",
+            "description": "Assign (or unassign) one or multiple lights, room sensors, thermostats, Hatch sound machines, cameras, or rooms to one or multiple household members (accounts or child/family profiles).",
             "parameters": {
                 "type": "object",
                 "required": ["device_name", "member_name"],
                 "properties": {
-                    "device_name": { "type": "string", "description": "Exact or partial device name, e.g. \"Kels' Lamp\" or 'Nursery'" },
-                    "member_name": { "type": "string", "description": "Family member name, e.g. 'Kelsie' or 'Freddy'" },
+                    "device_name": { "type": "string", "description": "Device or room name(s), e.g. \"Nursery\", \"Master\", or \"Nursery sensor and Hatch\"" },
+                    "member_name": { "type": "string", "description": "Member name(s), e.g. 'Freddy' or 'Matt and Kelsie'" },
+                    "device_names": { "type": "array", "items": { "type": "string" } },
+                    "member_names": { "type": "array", "items": { "type": "string" } },
                     "unassign": { "type": "boolean" }
                 }
             }
         }),
+        json!({
+            "name": "control_hatch",
+            "description": "Control a connected Hatch Rest / Rest+ / Rest Mini / Restore baby sound machine & nightlight: power on/off, volume %, sound track (white_noise, brown_noise, ocean, rain, thunderstorm, wind, fan, dryer, heartbeat, crickets, birds), Hatch favorites, or sleep nightlight color/brightness.",
+            "parameters": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "query": { "type": "string", "description": "Hatch device or child name, e.g. \"Freddy's Hatch\"" },
+                    "action": { "type": "string", "enum": ["on", "off", "set_volume", "set_sound", "play_favorite", "set_color", "turn_light_off", "stop_sound"] },
+                    "volume": { "type": "integer", "description": "0-100" },
+                    "sound": { "type": "string" },
+                    "favorite_name": { "type": "string" },
+                    "r": { "type": "integer" },
+                    "g": { "type": "integer" },
+                    "b": { "type": "integer" },
+                    "brightness": { "type": "integer" }
+                }
+            }
+        }),
     ]
+}
+
+fn split_name_list(raw: &str) -> Vec<String> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    let normalized = raw.replace(" & ", ",").replace(" and ", ",");
+    normalized
+        .split(',')
+        .map(|s| {
+            s.trim()
+                .trim_matches(['"', '\'', '“', '”'])
+                .trim()
+                .to_string()
+        })
+        .filter(|s| s.len() >= 2)
+        .collect()
 }
 
 fn escape_wifi_qr(s: &str) -> String {

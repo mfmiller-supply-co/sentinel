@@ -280,6 +280,7 @@ fn human_tool_label(name: &str) -> &'static str {
         "list_household_members" => "Checking household members & assignments",
         "add_family_member" => "Adding household family profile",
         "assign_device_to_member" => "Assigning device to family member",
+        "control_hatch" => "Controlling Hatch sound machine",
         _ => "Running Sentinel tool",
     }
 }
@@ -994,6 +995,7 @@ impl AppService {
         user_text: &str,
         profile_id: Option<&str>,
         pinned_modules: &[String],
+        task_mode: bool,
     ) -> DomainResult<AgentChatTurnResponse> {
         self.run_agent_chat_turn_internal(
             actor,
@@ -1001,11 +1003,13 @@ impl AppService {
             user_text,
             profile_id,
             pinned_modules,
+            task_mode,
             None,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_agent_chat_turn_streaming(
         &self,
         actor: &ActorContext,
@@ -1013,6 +1017,7 @@ impl AppService {
         user_text: &str,
         profile_id: Option<&str>,
         pinned_modules: &[String],
+        task_mode: bool,
         stream_tx: mpsc::UnboundedSender<AgentStreamEvent>,
     ) {
         match self
@@ -1022,6 +1027,7 @@ impl AppService {
                 user_text,
                 profile_id,
                 pinned_modules,
+                task_mode,
                 Some(stream_tx.clone()),
             )
             .await
@@ -1037,6 +1043,7 @@ impl AppService {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_agent_chat_turn_internal(
         &self,
         actor: &ActorContext,
@@ -1044,6 +1051,7 @@ impl AppService {
         user_text: &str,
         profile_id: Option<&str>,
         pinned_modules: &[String],
+        task_mode: bool,
         stream_tx: Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> DomainResult<AgentChatTurnResponse> {
         let trimmed = user_text.trim();
@@ -1121,8 +1129,15 @@ impl AppService {
         let rt = self.resolve_runtime(profile_id).await;
 
         let (reply_text, mut tool_traces) = if rt.provider == "local" {
-            self.run_local_zero_key_agent(actor, &rt, trimmed, &resolved_modules, &stream_tx)
-                .await
+            self.run_local_zero_key_agent(
+                actor,
+                &rt,
+                trimmed,
+                task_mode,
+                &resolved_modules,
+                &stream_tx,
+            )
+            .await
         } else {
             match self
                 .run_llm_agent_loop(
@@ -1132,6 +1147,7 @@ impl AppService {
                     &resolved_modules.prompt_block,
                     &history,
                     trimmed,
+                    task_mode,
                     &stream_tx,
                 )
                 .await
@@ -1148,6 +1164,7 @@ impl AppService {
                             actor,
                             &rt,
                             trimmed,
+                            task_mode,
                             &resolved_modules,
                             &stream_tx,
                         )
@@ -1164,6 +1181,52 @@ impl AppService {
                 }
             }
         };
+
+        // Attach a deterministic Task Workflow Summary card whenever Task Mode is active
+        // or multiple tool steps ran in sequence!
+        let has_task_summary = tool_traces
+            .iter()
+            .any(|t| t.get("tool").and_then(Value::as_str) == Some("task_loop_summary"));
+        if !has_task_summary {
+            let real_steps: Vec<Value> = tool_traces
+                .iter()
+                .filter(|t| {
+                    let tn = t.get("tool").and_then(Value::as_str).unwrap_or("");
+                    !matches!(
+                        tn,
+                        "memory_modules"
+                            | "provider_fallback"
+                            | "guardrail_audit"
+                            | "task_loop_summary"
+                    )
+                })
+                .enumerate()
+                .map(|(idx, t)| {
+                    let tn = t.get("tool").and_then(Value::as_str).unwrap_or("tool");
+                    json!({
+                        "step": idx + 1,
+                        "tool": tn,
+                        "label": human_tool_label(tn),
+                        "status": t.get("status").and_then(Value::as_str).unwrap_or("ok"),
+                        "duration_ms": t.get("duration_ms").and_then(Value::as_u64).unwrap_or(0),
+                        "summary": t.get("summary").and_then(Value::as_str).unwrap_or(""),
+                    })
+                })
+                .collect();
+            if task_mode || real_steps.len() > 1 {
+                tool_traces.push(json!({
+                    "tool": "task_loop_summary",
+                    "status": "ok",
+                    "summary": format!("Deterministic workflow · {} step{}", real_steps.len(), if real_steps.len() == 1 { "" } else { "s" }),
+                    "result": {
+                        "mode": if rt.provider == "local" { "local_workflow" } else { "llm_tool_router" },
+                        "task_mode": task_mode,
+                        "step_count": real_steps.len(),
+                        "steps": real_steps,
+                    }
+                }));
+            }
+        }
 
         // Deterministic post-turn anti-hallucination grounding audit
         let audit = crate::ai_guardrails::audit_reply_against_traces(&reply_text, &tool_traces);
@@ -1270,16 +1333,41 @@ impl AppService {
         modules_prompt_block: &str,
         history: &[AiChatMessageRecord],
         user_text: &str,
+        task_mode: bool,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Result<(String, Vec<Value>), String> {
         let client = ai_http_client();
-        let system_prompt =
+        let mut system_prompt =
             build_agent_system_prompt(&rt.system_prompt_extra, memories, modules_prompt_block);
+        // Deterministic Tool-Router Discipline: LLM purely selects tools; Rust owns execution & grounding!
+        let grounding = self.build_deterministic_task_grounding_snapshot().await;
+        system_prompt.push_str("\n\n=== DETERMINISTIC WORKFLOW ENGINE ===\n");
+        system_prompt.push_str(
+            "Your role is PURELY to decide which Sentinel tools to call and in what order using ONLY exact names from the grounding table below or tool outputs. Never guess, invent device names, or claim an action happened unless the tool returned ok=true. If a request is multi-step (e.g. add a child then assign a sensor then check its temperature), execute every step sequentially in order and stop immediately if a step errors or returns pending_approval.\n",
+        );
+        if task_mode {
+            system_prompt.push_str(
+                "TASK MODE IS ACTIVE: Plan the exact ordered tool sequence, run each step deterministically, verify state after mutations when helpful, and end with a concise checklist of verified outcomes.\n",
+            );
+        }
+        system_prompt.push_str(&grounding);
+
         let tool_defs = build_agent_tool_definitions();
-        let max_rounds = rt.max_tool_rounds.clamp(1, 12);
+        let max_rounds = if task_mode {
+            rt.max_tool_rounds.clamp(8, 12)
+        } else {
+            rt.max_tool_rounds.clamp(1, 10)
+        };
 
         let mut traces: Vec<Value> = Vec::new();
-        let mut guard = crate::ai_guardrails::TurnExecutionGuard::new(user_text);
+        let mut guard = crate::ai_guardrails::TurnExecutionGuard::with_limit(
+            user_text,
+            if task_mode {
+                10
+            } else {
+                crate::ai_guardrails::MAX_MUTATIONS_PER_TURN
+            },
+        );
 
         match rt.provider.as_str() {
             "openai" | "ollama" => {
@@ -1775,20 +1863,158 @@ impl AppService {
         }
     }
 
-    /// Smart Zero-Key Local Agent v2 — directly handles natural light commands ("turn off my
-    /// bedroom lights", "turn off my lights" via learned habits & aliases!), memory teaching,
-    /// thermostat adjustments, manuals RAG, unified scenes, cameras, energy & RSS!
+    /// Builds a compact deterministic grounding snapshot of exact Sentinel Household Members
+    /// and Devices so LLMs act purely as tool selectors and NEVER guess device or person names.
+    async fn build_deterministic_task_grounding_snapshot(&self) -> String {
+        let members = self.list_household_members_internal().await;
+        let resources = self.store().list_resources().await.unwrap_or_default();
+        let res_names: std::collections::HashMap<String, String> = resources
+            .iter()
+            .map(|r| (r.id.to_string(), r.name.clone()))
+            .collect();
+
+        let mut out = String::from("\nExact Household Members:\n");
+        if members.is_empty() {
+            out.push_str("- (none)\n");
+        } else {
+            for m in &members {
+                let assigned: Vec<String> = m
+                    .assigned_resource_ids
+                    .iter()
+                    .filter_map(|id| res_names.get(id).cloned())
+                    .collect();
+                let nicks = if m.nicknames.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [aka: {}]", m.nicknames.join(", "))
+                };
+                let devs = if assigned.is_empty() {
+                    String::new()
+                } else {
+                    format!(" -> owns: {}", assigned.join(", "))
+                };
+                out.push_str(&format!("- {} ({}){nicks}{devs}\n", m.name, m.member_kind));
+            }
+        }
+
+        out.push_str("\nExact Devices & Sensors:\n");
+        for r in resources.iter().take(65) {
+            let k = serde_json::to_value(r.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "device".into());
+            let extra = if let Some(tf) = r.state.get("current_temp_f").and_then(Value::as_f64) {
+                format!(" ({tf:.1}°F)")
+            } else if r.state.get("appliance_type").and_then(Value::as_str) == Some("sound_machine")
+            {
+                " (Hatch sound machine)".to_string()
+            } else if let Some(on) = r.state.get("on").and_then(Value::as_bool) {
+                format!(" ({})", if on { "on" } else { "off" })
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("- {} [{k}]{extra}\n", r.name));
+        }
+        out
+    }
+
+    /// Deterministic Zero-Key Local Workflow Engine v3 — supports chained multi-step Task Mode
+    /// ("Add Freddy as a child and then assign him to the Nursery sensor"), full inventory listing
+    /// (sensors, lights, cameras, family, automations, devices), Hatch sound machine control,
+    /// room temperatures, Guest Wi-Fi QR codes, and zero-guess fail-closed execution!
     async fn run_local_zero_key_agent(
         &self,
         actor: &ActorContext,
         rt: &EffectiveModelRuntime,
         user_text: &str,
+        task_mode: bool,
         resolved_modules: &crate::ai_memory_modules::ResolvedMemoryModules,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> (String, Vec<Value>) {
-        let lower = user_text.to_ascii_lowercase();
+        let clauses = split_chained_clauses(user_text);
+        let total_steps = clauses.len();
         let mut traces = Vec::new();
         let mut sections: Vec<String> = Vec::new();
+        let mut chain_ctx = LocalChainContext::default();
+
+        for (idx, raw_clause) in clauses.iter().enumerate() {
+            if total_steps > 1 || task_mode {
+                emit_stream(
+                    stream_tx,
+                    AgentStreamEvent::Status {
+                        message: format!(
+                            "Step {}/{}: {}",
+                            idx + 1,
+                            total_steps,
+                            raw_clause.chars().take(60).collect::<String>()
+                        ),
+                    },
+                );
+            }
+
+            // Deterministic conditional gate ("if it's over 72° ...", "if under 68 ...")
+            let clause_owned = raw_clause.trim().to_string();
+            let (should_run, effective_clause) =
+                evaluate_conditional_clause(&clause_owned, &chain_ctx);
+            if !should_run {
+                sections.push(format!(
+                    "*Skipped step {}: condition not met (`{}`).*",
+                    idx + 1,
+                    clause_owned
+                ));
+                continue;
+            }
+
+            let step_before_len = sections.len();
+            let halted = self
+                .run_local_single_clause(
+                    actor,
+                    rt,
+                    &effective_clause,
+                    user_text,
+                    resolved_modules,
+                    stream_tx,
+                    &mut chain_ctx,
+                    &mut traces,
+                    &mut sections,
+                )
+                .await;
+
+            if total_steps > 1 && sections.len() == step_before_len {
+                sections.push(format!(
+                    "Step {} (`{effective_clause}`): no deterministic local command matched — skipped without guessing.",
+                    idx + 1
+                ));
+            }
+            if halted {
+                break;
+            }
+        }
+
+        if sections.is_empty() {
+            sections.push(
+                "I didn't match a deterministic local command for that request, so I didn't guess or touch any devices.\n\nTry commands like:\n- *“List sensors”*, *“List lights”*, *“List family”*, or *“List cameras”*\n- *“Add Freddy as a child and then assign him to the Nursery sensor”*\n- *“Turn off Kelsie's light”*, *“How hot is Freddy's room?”*, or *“Play white noise on Hatch at 40%”*\n- *“Show me the guest Wi-Fi QR code”*\n- Or switch to **Ollama, OpenAI, Claude, or Gemini** in the model menu above (they still run through Sentinel's deterministic tools & guardrails!).".into(),
+            );
+        }
+
+        (sections.join("\n\n"), traces)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_local_single_clause(
+        &self,
+        actor: &ActorContext,
+        rt: &EffectiveModelRuntime,
+        clause_text: &str,
+        original_user_text: &str,
+        resolved_modules: &crate::ai_memory_modules::ResolvedMemoryModules,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+        chain_ctx: &mut LocalChainContext,
+        traces: &mut Vec<Value>,
+        sections: &mut Vec<String>,
+    ) -> bool {
+        let lower = clause_text.to_ascii_lowercase();
+        let before_count = sections.len();
 
         let run_tool = |name: &'static str, args: Value| async move {
             emit_stream(
@@ -1806,7 +2032,7 @@ impl AppService {
                     &args,
                     rt.allow_safe_auto_actions,
                     false,
-                    Some(user_text),
+                    Some(original_user_text),
                     stream_tx,
                 )
                 .await;
@@ -1829,7 +2055,7 @@ impl AppService {
             (res, trace)
         };
 
-        // 1. Explicit Memory Teaching ("remember that ...", "when I say my lights I mean bedroom")
+        // 1. Explicit Memory Teaching
         if lower.starts_with("remember ")
             || lower.contains("remember that ")
             || lower.contains("when i say ")
@@ -1862,29 +2088,30 @@ impl AppService {
                 json!({
                     "category": category,
                     "memory_key": key,
-                    "content": user_text.trim(),
+                    "content": clause_text.trim(),
                 }),
             )
             .await;
             traces.push(trace);
             if res.get("ok").and_then(Value::as_bool) == Some(true) {
                 sections.push(format!(
-                    "Got it — saved to Sentinel Memory (`{key}`): *“{}”*. I'll apply this automatically going forward.",
-                    user_text.trim()
+                    "Saved to Sentinel Memory (`{key}`): *“{}”*.",
+                    clause_text.trim()
                 ));
-                return (sections.join("\n\n"), traces);
+                return false;
             }
         }
 
         // 1.5 Add Child / Family Member ("add Freddy as a child", "add my son Freddy")
-        if (lower.starts_with("add ") || lower.contains("create "))
+        if (lower.starts_with("add ") || lower.starts_with("create "))
             && (lower.contains(" as a child")
                 || lower.contains(" as child")
                 || lower.contains(" as a kid")
                 || lower.contains(" as family")
                 || lower.contains(" as a pet")
                 || lower.contains("my son ")
-                || lower.contains("my daughter "))
+                || lower.contains("my daughter ")
+                || lower.contains("child named "))
         {
             let kind = if lower.contains("pet") {
                 "pet"
@@ -1893,31 +2120,39 @@ impl AppService {
             } else {
                 "child"
             };
-            let candidate_name = extract_added_member_name(user_text);
-            if let Some(name) = candidate_name {
+            if let Some(name) = extract_added_member_name(clause_text) {
                 let (res, trace) = run_tool(
                     "add_family_member",
                     json!({ "name": name, "member_kind": kind }),
                 )
                 .await;
                 traces.push(trace);
+                chain_ctx.last_member = Some(name.clone());
                 if res.get("ok").and_then(Value::as_bool) == Some(true) {
                     sections.push(format!(
-                        "Added **{name}** ({kind}, no login account) to your Household Members! You can now assign lights, room sensors, or cameras to {name}."
+                        "Added **{name}** ({kind}, no login account) to your Household Members."
                     ));
-                    return (sections.join("\n\n"), traces);
+                    return false;
                 } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                    // If already exists, keep `last_member` so chained "then assign Nursery to him" STILL works!
+                    if err.to_ascii_lowercase().contains("already exists") {
+                        sections.push(format!(
+                            "**{name}** is already in Household Members — continuing."
+                        ));
+                        return false;
+                    }
                     sections.push(err.to_string());
-                    return (sections.join("\n\n"), traces);
+                    return true;
                 }
             }
         }
 
-        // 1.6 Assign Device to Household Member ("assign Kels' Lamp to Kelsie", "assign Nursery to Freddy")
-        if let Some((dev_name, member_name)) = extract_assign_device_intent(user_text) {
+        // 1.6 Bidirectional & Multi-Member Device Assignment
+        // Handles: "assign Nursery sensor to Freddy", "add him to the Nursery sensor", "assign Matt and Kelsie to Master"
+        if let Some((side_a, side_b)) = extract_assign_device_intent(clause_text, chain_ctx) {
             let (res, trace) = run_tool(
                 "assign_device_to_member",
-                json!({ "device_name": dev_name, "member_name": member_name }),
+                json!({ "device_name": side_a, "member_name": side_b }),
             )
             .await;
             traces.push(trace);
@@ -1925,22 +2160,22 @@ impl AppService {
                 let dn = res
                     .get("device_name")
                     .and_then(Value::as_str)
-                    .unwrap_or(&dev_name);
+                    .unwrap_or(&side_a);
                 let mn = res
                     .get("member_name")
                     .and_then(Value::as_str)
-                    .unwrap_or(&member_name);
-                sections.push(format!(
-                    "Assigned **{dn}** to **{mn}**. Next time you ask about {mn}'s device or room, Sentinel will resolve it deterministically."
-                ));
-                return (sections.join("\n\n"), traces);
+                    .unwrap_or(&side_b);
+                chain_ctx.last_device = Some(dn.to_string());
+                chain_ctx.last_member = Some(mn.to_string());
+                sections.push(format!("Assigned **{dn}** to **{mn}**."));
+                return false;
             } else if let Some(err) = res.get("error").and_then(Value::as_str) {
                 sections.push(err.to_string());
-                return (sections.join("\n\n"), traces);
+                return true;
             }
         }
 
-        // 1.7 Guest Wi-Fi & Scannable QR Code (MUST check BEFORE generic UniFi Network stats!)
+        // 1.7 Guest Wi-Fi & Scannable QR Code (MUST run BEFORE generic UniFi Network stats!)
         let is_guest_wifi = (lower.contains("guest")
             && (lower.contains("wifi")
                 || lower.contains("wi-fi")
@@ -1971,7 +2206,266 @@ impl AppService {
                     "Guest Wi-Fi isn't configured on your UniFi gateway or Guest Portal yet — configure it under **Network** or **Guest Portal**.".into(),
                 );
             }
-            return (sections.join("\n\n"), traces);
+            return false;
+        }
+
+        // 1.8 Complete Inventory Listing ("list sensors", "list lights", "list family", "list cameras", "list devices", "what's offline")
+        let is_list_intent = lower.starts_with("list ")
+            || lower.starts_with("show ")
+            || lower.starts_with("what ")
+            || lower.starts_with("which ")
+            || lower.starts_with("who is in")
+            || lower.contains("do i have")
+            || lower.contains("are on")
+            || lower.contains("are offline")
+            || lower.contains("is offline")
+            || lower.contains("all sensors")
+            || lower.contains("my sensors")
+            || lower.contains("room sensors");
+
+        if is_list_intent {
+            // Family / Household Members
+            if lower.contains("family")
+                || lower.contains("member")
+                || lower.contains("user")
+                || lower.contains("child")
+                || lower.contains("kid")
+                || lower.contains("who is in")
+            {
+                let (res, trace) = run_tool("list_household_members", json!({})).await;
+                traces.push(trace);
+                let count = res.get("count").and_then(Value::as_u64).unwrap_or(0);
+                sections.push(format!(
+                    "**Household Members ({count}):** Showing login accounts, child/family profiles, and their assigned devices below."
+                ));
+                return false;
+            }
+            // Offline devices check
+            if lower.contains("offline") || lower.contains("unreachable") {
+                let (ov, trace) = run_tool("get_home_overview", json!({})).await;
+                traces.push(trace);
+                let offline: Vec<&str> = ov
+                    .get("offline_devices")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if offline.is_empty() {
+                    sections.push("All household devices are currently **online**.".into());
+                } else {
+                    sections.push(format!(
+                        "**{} offline device{}:** {}.",
+                        offline.len(),
+                        if offline.len() == 1 { "" } else { "s" },
+                        offline.join(", ")
+                    ));
+                }
+                return false;
+            }
+            // Automations
+            if lower.contains("automation") || lower.contains("schedule") {
+                let (res, trace) = run_tool("list_automations", json!({})).await;
+                traces.push(trace);
+                let arr = res
+                    .get("automations")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if arr.is_empty() {
+                    sections.push("No automations configured yet.".into());
+                } else {
+                    let mut lines = vec![format!("**Automations ({}):**", arr.len())];
+                    for a in arr.iter().take(12) {
+                        let nm = a
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Automation");
+                        let en = a.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                        lines.push(format!(
+                            "- **{nm}** ({})",
+                            if en { "Enabled" } else { "Paused" }
+                        ));
+                    }
+                    sections.push(lines.join("\n"));
+                }
+                return false;
+            }
+            // Linked Devices / Tablets
+            if lower.contains("linked device")
+                || lower.contains("tablet")
+                || lower.contains("wall mode")
+            {
+                let (res, trace) = run_tool("list_linked_devices", json!({})).await;
+                traces.push(trace);
+                let cnt = res.get("count").and_then(Value::as_u64).unwrap_or(0);
+                sections.push(format!(
+                    "Found **{cnt}** linked Sentinel display/device{}.",
+                    if cnt == 1 { "" } else { "s" }
+                ));
+                return false;
+            }
+            // Sensors
+            if lower.contains("sensor") {
+                let (res, trace) = run_tool("list_devices", json!({ "kind": "sensor" })).await;
+                traces.push(trace);
+                let cnt = res.get("count").and_then(Value::as_u64).unwrap_or(0);
+                if cnt == 0 {
+                    sections.push("No sensors discovered yet.".into());
+                } else {
+                    sections.push(format!(
+                        "Found **{cnt}** sensor{}. Tap any sensor below to view details or assign it to a family member.",
+                        if cnt == 1 { "" } else { "s" }
+                    ));
+                }
+                return false;
+            }
+            // Cameras listing (distinct from "what happened at the front door" event search!)
+            if (lower.contains("camera") || lower.contains("doorbell"))
+                && !lower.contains("event")
+                && !lower.contains("clip")
+                && !lower.contains("motion")
+                && !lower.contains("happened")
+                && !lower.contains("recent")
+                && !lower.contains("activity")
+            {
+                let (res, trace) = run_tool("list_devices", json!({ "kind": "camera" })).await;
+                traces.push(trace);
+                let cnt = res.get("count").and_then(Value::as_u64).unwrap_or(0);
+                sections.push(format!(
+                    "Found **{cnt}** camera{}.",
+                    if cnt == 1 { "" } else { "s" }
+                ));
+                return false;
+            }
+            // Lights listing ("list lights", "what lights are on", "show rooms")
+            if (lower.contains("light") || lower.contains("lamp") || lower.contains("room"))
+                && !lower.contains("turn ")
+                && !lower.contains("dim")
+                && !lower.contains("set ")
+                && !lower.contains("hot")
+                && !lower.contains("cold")
+                && !lower.contains("temp")
+            {
+                let (res, trace) = run_tool("list_devices", json!({ "kind": "light" })).await;
+                traces.push(trace);
+                let arr = res
+                    .get("devices")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let on_names: Vec<&str> = arr
+                    .iter()
+                    .filter(|d| d.get("on").and_then(Value::as_bool) == Some(true))
+                    .filter_map(|d| d.get("name").and_then(Value::as_str))
+                    .collect();
+                if lower.contains("are on") || lower.contains("is on") {
+                    sections.push(if on_names.is_empty() {
+                        "All lights are currently **off**.".into()
+                    } else {
+                        format!(
+                            "**Lights currently on ({}):** {}.",
+                            on_names.len(),
+                            on_names.join(", ")
+                        )
+                    });
+                } else {
+                    sections.push(format!(
+                        "Found **{}** light & room entries ({} currently on).",
+                        arr.len(),
+                        on_names.len()
+                    ));
+                }
+                return false;
+            }
+            // Appliances / Plugs / Hatch listing
+            if lower.contains("appliance")
+                || lower.contains("plug")
+                || lower.contains("outlet")
+                || (lower.contains("hatch")
+                    && !lower.contains("turn ")
+                    && !lower.contains("play ")
+                    && !lower.contains("set ")
+                    && !lower.contains("off")
+                    && !lower.contains("on"))
+            {
+                let kind = if lower.contains("plug") || lower.contains("outlet") {
+                    "outlet"
+                } else {
+                    "appliance"
+                };
+                let (res, trace) = run_tool("list_devices", json!({ "kind": kind })).await;
+                traces.push(trace);
+                let cnt = res.get("count").and_then(Value::as_u64).unwrap_or(0);
+                sections.push(format!(
+                    "Found **{cnt}** {}{}.",
+                    kind,
+                    if cnt == 1 { "" } else { "s" }
+                ));
+                return false;
+            }
+            // All devices
+            if lower.contains("device") || lower.contains("everything") {
+                let (res, trace) = run_tool("list_devices", json!({})).await;
+                traces.push(trace);
+                let cnt = res.get("count").and_then(Value::as_u64).unwrap_or(0);
+                sections.push(format!("Found **{cnt}** devices across Sentinel."));
+                return false;
+            }
+        }
+
+        // 1.9 Hatch Sound Machine & Nightlight Control ("turn on Freddy's hatch", "play white noise at 40%", "set hatch light to red")
+        if lower.contains("hatch")
+            || lower.contains("sound machine")
+            || lower.contains("white noise")
+            || lower.contains("brown noise")
+            || lower.contains("nightlight")
+        {
+            let hatch_args = build_hatch_tool_args(clause_text, chain_ctx);
+            let (res, trace) = run_tool("control_hatch", hatch_args).await;
+            traces.push(trace);
+            if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                let summary = res
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Updated Hatch");
+                if let Some(dn) = res.get("name").and_then(Value::as_str) {
+                    chain_ctx.last_device = Some(dn.to_string());
+                }
+                sections.push(format!("**{summary}**."));
+                return false;
+            } else if res.get("pending_approval").and_then(Value::as_bool) == Some(true) {
+                sections.push(format!(
+                    "Ready to {}. Tap **Approve & Run** below.",
+                    res.get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("update Hatch")
+                ));
+                return true;
+            } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                sections.push(err.to_string());
+                return true;
+            }
+        }
+
+        // 1.10 Camera Alert Snooze ("snooze front door for 30 minutes")
+        if lower.contains("snooze") {
+            let mins = extract_snooze_minutes(&lower).unwrap_or(30);
+            let (res, trace) = run_tool(
+                "snooze_camera_alerts",
+                json!({ "camera_name": clause_text, "minutes": mins }),
+            )
+            .await;
+            traces.push(trace);
+            if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                sections.push(if mins == 0 {
+                    "Cleared camera alert snooze.".into()
+                } else {
+                    format!("Snoozed camera alerts for **{mins} minutes**.")
+                });
+                return false;
+            } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                sections.push(err.to_string());
+                return false;
+            }
         }
 
         // 2. Natural Lighting Control ("turn off my bedroom lights", "turn off Kelsie's light", "dim office to 30%")
@@ -1989,8 +2483,9 @@ impl AppService {
                     || lower.contains("off")
                     || lower.contains("on"));
         if is_light_action {
+            let resolved_q = resolve_pronouns_in_clause(clause_text, chain_ctx);
             let mut args = serde_json::Map::new();
-            args.insert("query".into(), json!(user_text));
+            args.insert("query".into(), json!(resolved_q));
             if let Some(pct) = extract_percentage(&lower) {
                 args.insert("brightness".into(), json!(pct));
             }
@@ -2011,13 +2506,17 @@ impl AppService {
             traces.push(trace);
             if res.get("pending_approval").and_then(Value::as_bool) == Some(true) {
                 sections.push(format!(
-                    "Ready to {}. Tap **Approve & Run** above to confirm.",
+                    "Ready to {}. Tap **Approve & Run** below to confirm.",
                     res.get("summary")
                         .and_then(Value::as_str)
                         .unwrap_or("adjust lights")
                 ));
+                return true;
             } else if let Some(names) = res.get("targets").and_then(Value::as_array) {
                 let list: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+                if let Some(first) = list.first() {
+                    chain_ctx.last_device = Some((*first).to_string());
+                }
                 let reason = res
                     .get("resolution_reason")
                     .and_then(Value::as_str)
@@ -2036,6 +2535,7 @@ impl AppService {
                 sections.push(format!("{action_desc} **{}**.{note}", list.join("**, **")));
             } else if let Some(err) = res.get("error").and_then(Value::as_str) {
                 sections.push(format!("Couldn't adjust lights: {err}"));
+                return true;
             }
         }
 
@@ -2063,6 +2563,7 @@ impl AppService {
                         matched.name,
                         matched.actions.len()
                     ));
+                    return true;
                 } else {
                     sections.push(format!(
                         "Activated **{}** across {} device(s).",
@@ -2115,8 +2616,9 @@ impl AppService {
                     sections.push(format!("Set thermostat target to **{target_f:.0}°F**."));
                 } else if res.get("pending_approval").and_then(Value::as_bool) == Some(true) {
                     sections.push(format!(
-                        "Ready to set thermostat to **{target_f:.0}°F** — tap **Approve & Run** above."
+                        "Ready to set thermostat to **{target_f:.0}°F** — tap **Approve & Run** below."
                     ));
+                    return true;
                 }
             } else if lower.contains("resume") && lower.contains("schedule") {
                 let (res, trace) =
@@ -2126,8 +2628,9 @@ impl AppService {
                     sections.push("Resumed thermostat schedule.".into());
                 }
             } else {
+                let resolved_q = resolve_pronouns_in_clause(clause_text, chain_ctx);
                 let (res, trace) =
-                    run_tool("get_climate_status", json!({ "query": user_text })).await;
+                    run_tool("get_climate_status", json!({ "query": resolved_q })).await;
                 traces.push(trace);
                 if let Some(unmatched) = res.get("unmatched_message").and_then(Value::as_str) {
                     sections.push(unmatched.to_string());
@@ -2136,6 +2639,9 @@ impl AppService {
                     .and_then(Value::as_array)
                     .filter(|a| !a.is_empty())
                 {
+                    if let Some(tf) = focused[0].get("current_temp_f").and_then(Value::as_f64) {
+                        chain_ctx.last_temp_f = Some(tf);
+                    }
                     let member_prefix = res
                         .get("matched_member")
                         .and_then(Value::as_str)
@@ -2161,6 +2667,10 @@ impl AppService {
                     let mut lines = vec!["**Climate Status:**".to_string()];
                     if let Some(arr) = res.get("thermostats").and_then(Value::as_array) {
                         for t in arr {
+                            if chain_ctx.last_temp_f.is_none() {
+                                chain_ctx.last_temp_f =
+                                    t.get("current_temp_f").and_then(Value::as_f64);
+                            }
                             lines.push(format!(
                                 "- **{}**: {:.1}°F (mode: {}, humidity: {:.0}%)",
                                 t.get("name")
@@ -2214,7 +2724,7 @@ impl AppService {
         {
             let (res, trace) = run_tool(
                 "search_camera_events",
-                json!({ "query": user_text, "hours": 24 }),
+                json!({ "query": clause_text, "hours": 24 }),
             )
             .await;
             traces.push(trace);
@@ -2269,7 +2779,7 @@ impl AppService {
         {
             let (mres, mtrace) = run_tool(
                 "search_house_manuals",
-                json!({ "query": user_text, "limit": 4 }),
+                json!({ "query": clause_text, "limit": 4 }),
             )
             .await;
             traces.push(mtrace);
@@ -2424,7 +2934,7 @@ impl AppService {
             }
         }
 
-        // 9.5 Daily Briefing, Network/Wi-Fi, Appliances, Security Posture & Activity Audit
+        // 9.5 Daily Briefing, Network, Appliances, Activity Audit, Security Posture & Bookmarks
         if lower.contains("briefing")
             || lower.contains("morning report")
             || lower.contains("home summary")
@@ -2505,8 +3015,11 @@ impl AppService {
             || lower.contains("fan")
         {
             let on = !lower.contains("off");
-            let (res, trace) =
-                run_tool("control_appliance", json!({ "query": user_text, "on": on })).await;
+            let (res, trace) = run_tool(
+                "control_appliance",
+                json!({ "query": clause_text, "on": on }),
+            )
+            .await;
             traces.push(trace);
             if res.get("ok").and_then(Value::as_bool) == Some(true) {
                 let name = res.get("name").and_then(Value::as_str).unwrap_or("Device");
@@ -2555,7 +3068,7 @@ impl AppService {
             ));
         }
 
-        if sections.is_empty() {
+        if sections.len() == before_count {
             let wants_overview = lower.contains("overview")
                 || lower.contains("status")
                 || lower.contains("how is the house")
@@ -2576,15 +3089,10 @@ impl AppService {
                 sections.push(format!(
                     "**Household Overview:** {total} devices ({offline} offline) · {cams} cameras · {lights_on} lights on."
                 ));
-            } else {
-                // ZERO-GUESS POLICY: Never run unrelated tools or fabricate an answer in Local mode!
-                sections.push(
-                    "I didn't match a deterministic local command for that request, so I didn't guess or touch any devices.\n\nTry specific commands like:\n- *“Turn off Kelsie's light”* or *“How hot is Freddy's room?”*\n- *“Show me the guest Wi-Fi QR code”*\n- *“Add Freddy as a child”* or *“Assign Kels' Lamp to Kelsie”*\n- Or switch to **Ollama, OpenAI, Claude, or Gemini** in the model menu above for full conversational reasoning.".into()
-                );
             }
         }
 
-        (sections.join("\n\n"), traces)
+        false
     }
 
     // ── Deterministic 42-Tool Execution Engine ───────────────────────────────
@@ -2670,7 +3178,18 @@ impl AppService {
                             .ok()
                             .and_then(|v| v.as_str().map(str::to_string))
                             .unwrap_or_default();
-                        let ok_kind = kind_filter.as_deref().is_none_or(|kf| k.contains(kf));
+                        let ok_kind = kind_filter.as_deref().is_none_or(|kf| match kf {
+                            "camera" | "cameras" => k.contains("camera") || k.contains("doorbell"),
+                            "plug" | "plugs" | "outlet" | "outlets" => {
+                                k.contains("outlet") || k.contains("switch")
+                            }
+                            "hatch" => {
+                                r.state.get("appliance_type").and_then(Value::as_str)
+                                    == Some("sound_machine")
+                                    || r.name.to_ascii_lowercase().contains("hatch")
+                            }
+                            _ => k.contains(kf),
+                        });
                         let ok_q = q
                             .as_deref()
                             .is_none_or(|qs| r.name.to_ascii_lowercase().contains(qs));
@@ -2694,13 +3213,20 @@ impl AppService {
                             "color_temp_k": r.state.get("color_temp_k"),
                             "current_temp_f": r.state.get("current_temp_f"),
                             "occupied": r.state.get("occupied"),
+                            "appliance_type": r.state.get("appliance_type"),
+                            "sound": r.state.get("sound"),
+                            "volume": r.state.get("volume"),
                             "assigned_to": assigned_to,
                             "custom_aliases": aliases,
                             "scenes": r.metadata.get("scenes"),
                         })
                     })
                     .collect();
-                json!({ "count": items.len(), "devices": items })
+                json!({
+                    "kind_filter": kind_filter,
+                    "count": items.len(),
+                    "devices": items,
+                })
             }
             "control_lights" | "control_light" => {
                 let mut explicit_ids: Vec<ResourceId> = Vec::new();
@@ -4695,11 +5221,191 @@ fn build_agent_tool_definitions() -> Vec<Value> {
     defs
 }
 
+#[derive(Debug, Default)]
+struct LocalChainContext {
+    last_member: Option<String>,
+    last_device: Option<String>,
+    last_temp_f: Option<f64>,
+}
+
+const CHAIN_ACTION_STARTERS: &[&str] = &[
+    "add ",
+    "create ",
+    "assign ",
+    "link ",
+    "attach ",
+    "put ",
+    "connect ",
+    "turn ",
+    "switch ",
+    "set ",
+    "dim ",
+    "brighten ",
+    "toggle ",
+    "play ",
+    "stop ",
+    "mute ",
+    "show ",
+    "list ",
+    "get ",
+    "check ",
+    "what ",
+    "what's ",
+    "whats ",
+    "who ",
+    "how ",
+    "remember ",
+    "snooze ",
+    "run ",
+    "activate ",
+    "enable ",
+    "disable ",
+    "pause ",
+    "resume ",
+    "if ",
+];
+
+/// Deterministically splits chained user instructions into sequential task clauses while
+/// keeping multi-target names intact (e.g. "Assign Matt and Kelsie to Master" stays 1 clause,
+/// while "Add Freddy as a child and then assign him to the Nursery sensor" splits into 2).
+fn split_chained_clauses(input: &str) -> Vec<String> {
+    let mut primary: Vec<String> = Vec::new();
+    // 1. Hard delimiters: newline, semicolon, "and then", ", then ", " then "
+    let normalized = input
+        .replace("\r\n", "\n")
+        .replace('\n', "; ")
+        .replace(" and then ", "; ")
+        .replace(" AND THEN ", "; ")
+        .replace(", then ", "; ")
+        .replace(" then ", "; ");
+    for part in normalized.split(';') {
+        let p = part.trim();
+        if !p.is_empty() {
+            primary.push(p.to_string());
+        }
+    }
+
+    // 2. Split on ", and " or " and " ONLY when the right side starts with a command verb!
+    let mut final_clauses: Vec<String> = Vec::new();
+    for segment in primary {
+        let mut remaining = segment.as_str();
+        loop {
+            let lower = remaining.to_ascii_lowercase();
+            let mut split_pos: Option<(usize, usize)> = None;
+            for sep in [", and ", " and "] {
+                let mut search_from = 0;
+                while let Some(rel) = lower[search_from..].find(sep) {
+                    let abs = search_from + rel;
+                    let after = &lower[abs + sep.len()..].trim_start();
+                    let starts_cmd = CHAIN_ACTION_STARTERS.iter().any(|st| after.starts_with(st));
+                    if starts_cmd && abs > 2 {
+                        split_pos = Some((abs, sep.len()));
+                        break;
+                    }
+                    search_from = abs + sep.len();
+                }
+                if split_pos.is_some() {
+                    break;
+                }
+            }
+            if let Some((pos, sep_len)) = split_pos {
+                let left = remaining[..pos].trim();
+                if !left.is_empty() {
+                    final_clauses.push(left.to_string());
+                }
+                remaining = remaining[pos + sep_len..].trim();
+            } else {
+                let tail = remaining.trim();
+                if !tail.is_empty() {
+                    final_clauses.push(tail.to_string());
+                }
+                break;
+            }
+        }
+    }
+    if final_clauses.is_empty() {
+        vec![input.trim().to_string()]
+    } else {
+        final_clauses
+    }
+}
+
+fn evaluate_conditional_clause(clause: &str, ctx: &LocalChainContext) -> (bool, String) {
+    let lower = clause.to_ascii_lowercase();
+    if !lower.starts_with("if ") {
+        return (true, clause.to_string());
+    }
+    // Support deterministic temp checks like "if it's over 72 turn on the fan" or "if under 68 set thermostat to 70"
+    let Some(observed) = ctx.last_temp_f else {
+        return (true, clause.to_string());
+    };
+    let is_over = lower.contains("over ") || lower.contains("above ") || lower.contains("> ");
+    let is_under = lower.contains("under ") || lower.contains("below ") || lower.contains("< ");
+    if !is_over && !is_under {
+        return (true, clause.to_string());
+    }
+    let threshold = extract_first_number(&lower);
+    let Some(th) = threshold else {
+        return (true, clause.to_string());
+    };
+    let passed = if is_over {
+        observed > th
+    } else {
+        observed < th
+    };
+    if !passed {
+        return (false, clause.to_string());
+    }
+    // Strip the leading "if ... <num> [degrees/f]" prefix to leave the executable action
+    for starter in CHAIN_ACTION_STARTERS {
+        if *starter == "if " {
+            continue;
+        }
+        if let Some(idx) = lower.find(starter) {
+            return (true, clause[idx..].trim().to_string());
+        }
+    }
+    (true, clause.to_string())
+}
+
+fn extract_first_number(s: &str) -> Option<f64> {
+    for tok in s.split(|c: char| !c.is_ascii_digit() && c != '.') {
+        if !tok.is_empty()
+            && let Ok(v) = tok.parse::<f64>()
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn resolve_pronouns_in_clause(clause: &str, ctx: &LocalChainContext) -> String {
+    let mut out = clause.to_string();
+    if let Some(ref member) = ctx.last_member {
+        for (pat, rep) in [
+            (" his ", format!(" {member}'s ")),
+            (" her ", format!(" {member}'s ")),
+            (" their ", format!(" {member}'s ")),
+            (" him", format!(" {member}")),
+            (" them", format!(" {member}")),
+        ] {
+            if out.to_ascii_lowercase().contains(pat) {
+                let lower = out.to_ascii_lowercase();
+                if let Some(pos) = lower.find(pat) {
+                    out.replace_range(pos..pos + pat.len(), &rep);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn extract_added_member_name(text: &str) -> Option<String> {
     let trimmed = text.trim().trim_end_matches(['.', '!', '?']);
     let lower = trimmed.to_ascii_lowercase();
-    // Patterns: "add Freddy as a child", "add my son Freddy", "add my daughter Mia as a child"
-    let after_prefix = if let Some(idx) = lower.find("my son ") {
+    let after_prefix = if let Some(idx) = lower.find("child named ") {
+        &trimmed[idx + 12..]
+    } else if let Some(idx) = lower.find("my son ") {
         &trimmed[idx + 7..]
     } else if let Some(idx) = lower.find("my daughter ") {
         &trimmed[idx + 12..]
@@ -4725,32 +5431,196 @@ fn extract_added_member_name(text: &str) -> Option<String> {
     }
 }
 
-fn extract_assign_device_intent(text: &str) -> Option<(String, String)> {
+fn extract_assign_device_intent(text: &str, ctx: &LocalChainContext) -> Option<(String, String)> {
     let trimmed = text.trim().trim_end_matches(['.', '!', '?']);
     let lower = trimmed.to_ascii_lowercase();
-    if !lower.starts_with("assign ") && !lower.contains(" assign ") {
-        return None;
-    }
-    let start = if lower.starts_with("assign ") {
-        7
-    } else {
-        lower.find(" assign ")? + 8
-    };
-    let rest = &trimmed[start..];
+    let prefix_pos = ["assign ", "add ", "link ", "attach ", "connect ", "put "]
+        .iter()
+        .find_map(|p| {
+            if lower.starts_with(p) {
+                Some(p.len())
+            } else {
+                lower.find(&format!(" {p}")).map(|i| i + p.len() + 1)
+            }
+        })?;
+    let rest = &trimmed[prefix_pos..];
     let rest_lower = rest.to_ascii_lowercase();
-    let to_idx = rest_lower.rfind(" to ")?;
-    let dev = rest[..to_idx]
+    let (sep_idx, sep_len) = rest_lower
+        .rfind(" to ")
+        .map(|i| (i, 4))
+        .or_else(|| rest_lower.rfind(" on ").map(|i| (i, 4)))?;
+
+    let mut left = rest[..sep_idx]
         .trim()
-        .trim_start_matches("the ")
         .trim_matches(['"', '\'', '“', '”'])
-        .trim();
-    let member = rest[to_idx + 4..]
+        .trim()
+        .to_string();
+    let mut right = rest[sep_idx + sep_len..]
         .trim()
         .trim_matches(['"', '\'', '“', '”'])
-        .trim();
-    if dev.len() >= 2 && member.len() >= 2 {
-        Some((dev.to_string(), member.to_string()))
+        .trim()
+        .to_string();
+
+    // Resolve pronouns from chained context ("assign him to Nursery", "assign Nursery to them")
+    let is_pronoun = |s: &str| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "him" | "her" | "them" | "himself" | "herself" | "child" | "the child"
+        )
+    };
+    if is_pronoun(&left)
+        && let Some(ref m) = ctx.last_member
+    {
+        left = m.clone();
+    }
+    if is_pronoun(&right)
+        && let Some(ref m) = ctx.last_member
+    {
+        right = m.clone();
+    }
+    if left.eq_ignore_ascii_case("it")
+        && let Some(ref d) = ctx.last_device
+    {
+        left = d.clone();
+    }
+    if right.eq_ignore_ascii_case("it")
+        && let Some(ref d) = ctx.last_device
+    {
+        right = d.clone();
+    }
+
+    if left.len() >= 2 && right.len() >= 2 {
+        Some((left, right))
     } else {
         None
+    }
+}
+
+fn build_hatch_tool_args(clause_text: &str, ctx: &LocalChainContext) -> Value {
+    let resolved = resolve_pronouns_in_clause(clause_text, ctx);
+    let lower = resolved.to_ascii_lowercase();
+    let mut map = serde_json::Map::new();
+    map.insert("query".into(), json!(resolved));
+
+    if let Some(pct) = extract_percentage(&lower) {
+        if lower.contains("light") || lower.contains("bright") {
+            map.insert("brightness".into(), json!(pct));
+        } else {
+            map.insert("volume".into(), json!(pct));
+        }
+    }
+
+    let sound_match = [
+        ("white noise", "white_noise"),
+        ("brown noise", "brown_noise"),
+        ("pink noise", "white_noise"),
+        ("thunderstorm", "thunderstorm"),
+        ("thunder", "thunderstorm"),
+        ("ocean", "ocean"),
+        ("waves", "ocean"),
+        ("rain", "rain"),
+        ("heartbeat", "heartbeat"),
+        ("dryer", "dryer"),
+        ("crickets", "crickets"),
+        ("birds", "birds"),
+        ("wind", "wind"),
+        ("water", "water"),
+        ("fan", "fan"),
+    ]
+    .iter()
+    .find(|(kw, _)| lower.contains(kw))
+    .map(|(_, key)| *key);
+
+    if lower.contains("light off") || lower.contains("turn off nightlight") {
+        map.insert("action".into(), json!("turn_light_off"));
+    } else if lower.contains("mute") || lower.contains("stop sound") {
+        map.insert("action".into(), json!("stop_sound"));
+    } else if let Some(snd) = sound_match {
+        map.insert("action".into(), json!("set_sound"));
+        map.insert("sound".into(), json!(snd));
+    } else if lower.contains("red") {
+        map.insert("action".into(), json!("set_color"));
+        map.insert("r".into(), json!(255));
+        map.insert("g".into(), json!(30));
+        map.insert("b".into(), json!(10));
+    } else if lower.contains("amber") || lower.contains("orange") {
+        map.insert("action".into(), json!("set_color"));
+        map.insert("r".into(), json!(255));
+        map.insert("g".into(), json!(135));
+        map.insert("b".into(), json!(25));
+    } else if lower.contains("blue") {
+        map.insert("action".into(), json!("set_color"));
+        map.insert("r".into(), json!(70));
+        map.insert("g".into(), json!(145));
+        map.insert("b".into(), json!(255));
+    } else if lower.contains("warm") || lower.contains("yellow") {
+        map.insert("action".into(), json!("set_color"));
+        map.insert("r".into(), json!(255));
+        map.insert("g".into(), json!(205));
+        map.insert("b".into(), json!(130));
+    } else if lower.contains("volume") && map.contains_key("volume") {
+        map.insert("action".into(), json!("set_volume"));
+    } else if lower.contains("off") || lower.contains("stop") {
+        map.insert("action".into(), json!("off"));
+    } else {
+        map.insert("action".into(), json!("on"));
+    }
+
+    Value::Object(map)
+}
+
+fn extract_snooze_minutes(lower: &str) -> Option<i64> {
+    if lower.contains("clear") || lower.contains("unsnooze") || lower.contains("cancel") {
+        return Some(0);
+    }
+    for (idx, word) in lower.split_whitespace().enumerate() {
+        let digits: String = word.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<i64>() {
+            let next = lower.split_whitespace().nth(idx + 1).unwrap_or("");
+            if word.ends_with('h') || next.starts_with("hour") || next.starts_with("hr") {
+                return Some((n * 60).clamp(0, 720));
+            }
+            return Some(n.clamp(0, 720));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod task_chain_tests {
+    use super::*;
+
+    #[test]
+    fn splits_chained_commands_without_breaking_multi_member_lists() {
+        let chained = split_chained_clauses(
+            "Add Freddy as a child and then assign him to the Nursery sensor",
+        );
+        assert_eq!(
+            chained,
+            vec!["Add Freddy as a child", "assign him to the Nursery sensor"]
+        );
+
+        let multi_member = split_chained_clauses("Assign Matt and Kelsie to Master");
+        assert_eq!(multi_member, vec!["Assign Matt and Kelsie to Master"]);
+
+        let two_actions = split_chained_clauses("Turn off Kelsie's light and set thermostat to 68");
+        assert_eq!(
+            two_actions,
+            vec!["Turn off Kelsie's light", "set thermostat to 68"]
+        );
+    }
+
+    #[test]
+    fn resolves_chained_pronouns_in_bidirectional_assignments() {
+        let ctx = LocalChainContext {
+            last_member: Some("Freddy".into()),
+            last_device: None,
+            last_temp_f: None,
+        };
+        let parsed = extract_assign_device_intent("add him to the Nursery sensor", &ctx);
+        assert_eq!(
+            parsed,
+            Some(("Freddy".to_string(), "the Nursery sensor".to_string()))
+        );
     }
 }

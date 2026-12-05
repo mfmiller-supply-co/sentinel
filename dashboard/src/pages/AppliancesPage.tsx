@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
     AlertTriangle,
+    Battery,
     ChevronDown,
     ChevronRight,
     Clock,
@@ -11,6 +12,7 @@ import {
     Fan,
     Home,
     Minus,
+    Moon,
     Pause,
     Play,
     Plug,
@@ -21,10 +23,17 @@ import {
     Square,
     Timer,
     Trash2,
+    UserCheck,
+    Volume2,
     WashingMachine,
     Zap,
 } from "lucide-react";
 import { api, sentinelQueries, type IntegrationInstance, type Resource } from "../api/client";
+import {
+    AssignedMembersPills,
+    DeviceAssignmentModal,
+    readAssignedUserIds,
+} from "../components/DeviceAssignmentEditor";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import { Badge, Button, IosSwitch, ModalDialog, StatusDot } from "../components/ui";
 import { toast } from "../store/toastStore";
@@ -1187,9 +1196,143 @@ function HomeAssistantSetupCard({
     );
 }
 
+// ── Hatch Rest Setup Card ────────────────────────────────────────────────────
+
+function HatchSetupCard({
+    instance,
+    resourceCount,
+    onConnected,
+    onRestart,
+    onDelete,
+    restarting,
+    deleting,
+}: {
+    instance: IntegrationInstance | null;
+    resourceCount: number;
+    onConnected: () => void;
+    onRestart: (id: string) => void;
+    onDelete: (id: string) => void;
+    restarting: boolean;
+    deleting: boolean;
+}) {
+    const [email, setEmail] = useState("");
+    const [password, setPassword] = useState("");
+    const [error, setError] = useState<string | null>(null);
+
+    const createMut = useMutation({
+        mutationFn: api.createIntegration,
+        onSuccess: () => {
+            setPassword("");
+            setError(null);
+            toast.ok("Connected Hatch Rest & Restore");
+            onConnected();
+        },
+        onError: (err) => {
+            setError(err instanceof Error ? err.message : "Failed to connect Hatch");
+        },
+    });
+
+    const handleSubmit = (e: FormEvent) => {
+        e.preventDefault();
+        if (!email.trim() || !password) {
+            setError("Enter your Hatch Sleep account email and password.");
+            return;
+        }
+        setError(null);
+        createMut.mutate({
+            provider_key: "hatch_rest",
+            name: "Hatch Rest",
+            enabled: true,
+            config: {
+                email: email.trim(),
+                password,
+            },
+        });
+    };
+
+    return (
+        <div className="flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-sm)]">
+            <div>
+                <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--accent)]">
+                            <Moon className="h-5 w-5" />
+                        </div>
+                        <div>
+                            <h3 className="text-[14.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+                                Hatch Rest &amp; Restore
+                            </h3>
+                            <p className="text-[11.5px] text-[var(--text-muted)]">
+                                Sound machines &amp; nightlights · Rest 2nd Gen, Rest+, Rest Mini, Restore
+                            </p>
+                        </div>
+                    </div>
+                    <Badge tone={instance ? "ok" : "accent"}>{instance ? "Connected" : "Sign in"}</Badge>
+                </div>
+
+                {instance ? (
+                    <div className="mt-4">
+                        <ConnectedIntegrationBanner
+                            instance={instance}
+                            resourceCount={resourceCount}
+                            onRestart={onRestart}
+                            onDelete={onDelete}
+                            restarting={restarting}
+                            deleting={deleting}
+                        />
+                    </div>
+                ) : (
+                    <form onSubmit={handleSubmit} className="mt-3.5 space-y-2.5">
+                        <div>
+                            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                                Hatch Email
+                            </label>
+                            <input
+                                type="email"
+                                autoComplete="username"
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder="you@example.com"
+                                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[16px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+                            />
+                        </div>
+                        <div>
+                            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                                Hatch Password
+                            </label>
+                            <input
+                                type="password"
+                                autoComplete="current-password"
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                placeholder="••••••••"
+                                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[16px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+                            />
+                        </div>
+                        {error && (
+                            <div className="rounded-xl bg-[var(--status-err-bg)] px-3 py-2 text-xs text-[var(--status-err)]">
+                                {error}
+                            </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                                Native Rust AWS IoT shadow · encrypted vault
+                            </span>
+                            <Button type="submit" size="sm" variant="primary" disabled={createMut.isPending}>
+                                {createMut.isPending ? "Connecting…" : "Connect Hatch"}
+                            </Button>
+                        </div>
+                    </form>
+                )}
+            </div>
+        </div>
+    );
+}
+
 // ── Main Devices Page ─────────────────────────────────────────────────────────
 
 type BrandKey =
+    | "hatch_rest"
     | "blueair"
     | "frigidaire"
     | "tuya_smart_life"
@@ -1198,6 +1341,7 @@ type BrandKey =
     | "home_assistant";
 
 const BRAND_CATALOG: Array<{ key: BrandKey; label: string; subtitle: string }> = [
+    { key: "hatch_rest", label: "Hatch", subtitle: "Sound machines & nightlights" },
     { key: "blueair", label: "Blueair", subtitle: "Air purifiers" },
     { key: "frigidaire", label: "Frigidaire", subtitle: "Dehumidifiers & ACs" },
     { key: "tuya_smart_life", label: "Smart Life", subtitle: "Smart plugs" },
@@ -1214,10 +1358,16 @@ export function AppliancesPage() {
         queryFn: api.listIntegrations,
     });
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
+    const { data: householdMembers = [] } = useQuery({
+        queryKey: ["household-members"],
+        queryFn: api.listHouseholdMembers,
+        staleTime: 30_000,
+    });
     const [pendingCmdId, setPendingCmdId] = useState<string | null>(null);
     const [showSchedules, setShowSchedules] = useState(false);
     const [addSheetOpen, setAddSheetOpen] = useState(false);
-    const [selectedBrand, setSelectedBrand] = useState<BrandKey>("blueair");
+    const [selectedBrand, setSelectedBrand] = useState<BrandKey>("hatch_rest");
+    const [assigningDevice, setAssigningDevice] = useState<Resource | null>(null);
 
     const outlets = resources.filter(
         (r) => (r.kind as string) === "outlet" || (r.kind as string) === "switch",
@@ -1239,6 +1389,7 @@ export function AppliancesPage() {
     const onOutlets = outlets.filter((o) => asBool(asState(o).on) === true);
     const totalWatts = outlets.reduce((sum, o) => sum + (asNum(asState(o).power_watts) ?? 0), 0);
 
+    const hatchInstance = integrations.find((i) => i.provider_key === "hatch_rest") ?? null;
     const lgInstance = integrations.find((i) => i.provider_key === "lg_thinq") ?? null;
     const boschInstance = integrations.find((i) => i.provider_key === "bosch_home_connect") ?? null;
     const tuyaInstance = integrations.find((i) => i.provider_key === "tuya_smart_life") ?? null;
@@ -1247,6 +1398,7 @@ export function AppliancesPage() {
     const frigidaireInstance = integrations.find((i) => i.provider_key === "frigidaire") ?? null;
 
     const instanceByBrand: Record<BrandKey, IntegrationInstance | null> = {
+        hatch_rest: hatchInstance,
         blueair: blueairInstance,
         frigidaire: frigidaireInstance,
         tuya_smart_life: tuyaInstance,
@@ -1540,29 +1692,44 @@ export function AppliancesPage() {
                             const maxHumidity = asNum(st.max_humidity) ?? 80;
                             const isFanLike = appType === "air_purifier" || appType === "fan";
                             const isHumidifierLike = appType === "dehumidifier" || appType === "humidifier";
+                            const isSoundMachine = appType === "sound_machine";
+                            const hatchVolume = asNum(st.volume) ?? 0;
+                            const hatchBrightness = asNum(st.brightness) ?? 0;
+                            const hatchSoundName = asStr(st.sound_name) ?? "Off";
+                            const hatchBattery = asNum(st.battery_level);
+                            const hatchFavorites = Array.isArray(st.favorites)
+                                ? (st.favorites as Array<{ id: number; name: string; active?: boolean }>)
+                                : [];
                             const isOn = asBool(st.on) ?? isRunningState(opState);
-                            const running = isFanLike || isHumidifierLike ? isOn : isRunningState(opState);
+                            const running =
+                                isFanLike || isHumidifierLike || isSoundMachine
+                                    ? isOn
+                                    : isRunningState(opState);
                             const busy = pendingCmdId === a.id && cmdMut.isPending;
 
-                            const statusLine = isFanLike
+                            const statusLine = isSoundMachine
                                 ? isOn
+                                    ? program || `${hatchSoundName} · ${Math.round(hatchVolume)}%`
+                                    : "Standby"
+                                : isFanLike
+                                  ? isOn
+                                      ? [
+                                            presetMode
+                                                ? `${presetMode.charAt(0).toUpperCase()}${presetMode.slice(1)}`
+                                                : null,
+                                            fanPct !== null ? `${Math.round(fanPct)}%` : null,
+                                        ]
+                                            .filter(Boolean)
+                                            .join(" · ") || "Running"
+                                      : "Off"
+                                  : isHumidifierLike
                                     ? [
-                                          presetMode
-                                              ? `${presetMode.charAt(0).toUpperCase()}${presetMode.slice(1)}`
-                                              : null,
-                                          fanPct !== null ? `${Math.round(fanPct)}%` : null,
+                                          currentHumidity !== null ? `${currentHumidity}% RH` : null,
+                                          isOn ? "Running" : "Off",
                                       ]
                                           .filter(Boolean)
-                                          .join(" · ") || "Running"
-                                    : "Off"
-                                : isHumidifierLike
-                                  ? [
-                                        currentHumidity !== null ? `${currentHumidity}% RH` : null,
-                                        isOn ? "Running" : "Off",
-                                    ]
-                                        .filter(Boolean)
-                                        .join(" · ")
-                                  : [program, opState].filter(Boolean).join(" · ");
+                                          .join(" · ")
+                                    : [program, opState].filter(Boolean).join(" · ");
 
                             return (
                                 <div
@@ -1585,7 +1752,9 @@ export function AppliancesPage() {
                                                             : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                                     }`}
                                                 >
-                                                    {isFanLike ? (
+                                                    {isSoundMachine ? (
+                                                        <Moon className="h-5 w-5" />
+                                                    ) : isFanLike ? (
                                                         <Fan className="h-5 w-5" />
                                                     ) : isHumidifierLike ? (
                                                         <Droplets className="h-5 w-5" />
@@ -1603,12 +1772,37 @@ export function AppliancesPage() {
                                                     <div className="mt-0.5 truncate text-[12.5px] text-[var(--text-muted)]">
                                                         {statusLine}
                                                     </div>
+                                                    <div className="mt-1">
+                                                        <AssignedMembersPills
+                                                            resource={a}
+                                                            members={householdMembers}
+                                                        />
+                                                    </div>
                                                 </div>
                                             </Link>
 
-                                            <div className="flex shrink-0 items-center gap-2">
+                                            <div className="flex shrink-0 items-center gap-1.5">
+                                                {hatchBattery !== null && (
+                                                    <Badge tone="neutral">
+                                                        <Battery className="mr-1 inline h-3 w-3" />
+                                                        {Math.round(hatchBattery)}%
+                                                    </Badge>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setAssigningDevice(a)}
+                                                    title={`Assign ${a.name} to a family member`}
+                                                    aria-label={`Assign ${a.name} to a family member`}
+                                                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border transition ${
+                                                        readAssignedUserIds(a).length > 0
+                                                            ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                                    }`}
+                                                >
+                                                    <UserCheck className="h-3.5 w-3.5" />
+                                                </button>
                                                 {doorOpen && <Badge tone="warn">Door Open</Badge>}
-                                                {isFanLike || isHumidifierLike ? (
+                                                {isFanLike || isHumidifierLike || isSoundMachine ? (
                                                     <IosSwitch
                                                         checked={isOn}
                                                         disabled={busy}
@@ -1626,6 +1820,204 @@ export function AppliancesPage() {
                                                 )}
                                             </div>
                                         </div>
+
+                                        {isSoundMachine && (
+                                            <div className="mt-4 space-y-3">
+                                                {/* Volume Presets */}
+                                                <div className="space-y-1">
+                                                    <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
+                                                        <span className="inline-flex items-center gap-1">
+                                                            <Volume2 className="h-3 w-3 text-[var(--accent)]" />
+                                                            Sound Volume
+                                                        </span>
+                                                        <span className="font-mono text-[var(--text-secondary)]">
+                                                            {Math.round(hatchVolume)}%
+                                                        </span>
+                                                    </div>
+                                                    <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-[var(--bg-subtle)]/80 p-1">
+                                                        {[20, 40, 60, 80].map((pct) => {
+                                                            const active =
+                                                                isOn && Math.abs(hatchVolume - pct) <= 8;
+                                                            return (
+                                                                <button
+                                                                    key={pct}
+                                                                    type="button"
+                                                                    disabled={busy}
+                                                                    onClick={() =>
+                                                                        cmdMut.mutate({
+                                                                            command_name: "appliance.control",
+                                                                            resource_id: a.id,
+                                                                            input: {
+                                                                                action: "set_volume",
+                                                                                volume: pct,
+                                                                            },
+                                                                        })
+                                                                    }
+                                                                    className={`h-8 cursor-pointer rounded-xl font-mono text-xs font-semibold transition ${
+                                                                        active
+                                                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                                    }`}
+                                                                >
+                                                                    {pct}%
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+
+                                                {/* Quick Sound Tracks */}
+                                                <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+                                                    {[
+                                                        { key: "white_noise", label: "White Noise" },
+                                                        { key: "brown_noise", label: "Brown Noise" },
+                                                        { key: "ocean", label: "Ocean" },
+                                                        { key: "rain", label: "Rain" },
+                                                        { key: "fan", label: "Fan" },
+                                                        { key: "dryer", label: "Dryer" },
+                                                        { key: "heartbeat", label: "Heartbeat" },
+                                                        { key: "none", label: "Mute" },
+                                                    ].map((snd) => {
+                                                        const active =
+                                                            isOn &&
+                                                            hatchSoundName.toLowerCase() ===
+                                                                snd.label.toLowerCase();
+                                                        return (
+                                                            <button
+                                                                key={snd.key}
+                                                                type="button"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    cmdMut.mutate({
+                                                                        command_name: "appliance.control",
+                                                                        resource_id: a.id,
+                                                                        input: {
+                                                                            action: "set_sound",
+                                                                            sound: snd.key,
+                                                                        },
+                                                                    })
+                                                                }
+                                                                className={`h-7 shrink-0 cursor-pointer rounded-full border px-2.5 text-[11px] font-semibold transition ${
+                                                                    active
+                                                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                                }`}
+                                                            >
+                                                                {snd.label}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+
+                                                {/* Saved Hatch Favorites */}
+                                                {hatchFavorites.length > 0 && (
+                                                    <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+                                                        {hatchFavorites.slice(0, 6).map((fav) => (
+                                                            <button
+                                                                key={fav.id}
+                                                                type="button"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    cmdMut.mutate({
+                                                                        command_name: "appliance.control",
+                                                                        resource_id: a.id,
+                                                                        input: {
+                                                                            action: "play_favorite",
+                                                                            favorite_id: fav.id,
+                                                                        },
+                                                                    })
+                                                                }
+                                                                className="h-7 shrink-0 cursor-pointer rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)]/35 px-2.5 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                                                            >
+                                                                ★ {fav.name}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                )}
+
+                                                {/* Sleep Nightlight Colors */}
+                                                {asStr(st.product) !== "restMini" && (
+                                                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-2.5">
+                                                        <div className="flex items-center gap-1.5">
+                                                            {[
+                                                                {
+                                                                    label: "Red",
+                                                                    r: 255,
+                                                                    g: 30,
+                                                                    b: 10,
+                                                                    hex: "#ef4444",
+                                                                },
+                                                                {
+                                                                    label: "Amber",
+                                                                    r: 255,
+                                                                    g: 135,
+                                                                    b: 25,
+                                                                    hex: "#f59e0b",
+                                                                },
+                                                                {
+                                                                    label: "Warm",
+                                                                    r: 255,
+                                                                    g: 205,
+                                                                    b: 130,
+                                                                    hex: "#fde68a",
+                                                                },
+                                                                {
+                                                                    label: "Blue",
+                                                                    r: 70,
+                                                                    g: 145,
+                                                                    b: 255,
+                                                                    hex: "#3b82f6",
+                                                                },
+                                                            ].map((sw) => (
+                                                                <button
+                                                                    key={sw.label}
+                                                                    type="button"
+                                                                    disabled={busy}
+                                                                    title={`${sw.label} nightlight`}
+                                                                    onClick={() =>
+                                                                        cmdMut.mutate({
+                                                                            command_name: "appliance.control",
+                                                                            resource_id: a.id,
+                                                                            input: {
+                                                                                action: "set_color",
+                                                                                r: sw.r,
+                                                                                g: sw.g,
+                                                                                b: sw.b,
+                                                                                brightness:
+                                                                                    hatchBrightness > 0
+                                                                                        ? Math.round(
+                                                                                              hatchBrightness,
+                                                                                          )
+                                                                                        : 35,
+                                                                            },
+                                                                        })
+                                                                    }
+                                                                    style={{ backgroundColor: sw.hex }}
+                                                                    className="h-6 w-6 cursor-pointer rounded-full border border-white/25 shadow-xs transition hover:scale-110 active:scale-95"
+                                                                />
+                                                            ))}
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    cmdMut.mutate({
+                                                                        command_name: "appliance.control",
+                                                                        resource_id: a.id,
+                                                                        input: { action: "turn_light_off" },
+                                                                    })
+                                                                }
+                                                                className="h-6 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[10.5px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                                            >
+                                                                Light Off
+                                                            </button>
+                                                        </div>
+                                                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                                            Light {Math.round(hatchBrightness)}%
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
 
                                         {isFanLike && (
                                             <div className="mt-4 space-y-2.5">
@@ -1926,6 +2318,17 @@ export function AppliancesPage() {
                         })}
                     </div>
 
+                    {selectedBrand === "hatch_rest" && (
+                        <HatchSetupCard
+                            instance={hatchInstance}
+                            resourceCount={countForInstance(hatchInstance)}
+                            onConnected={handleConnected}
+                            onRestart={(id) => restartMut.mutate(id)}
+                            onDelete={(id) => deleteMut.mutate(id)}
+                            restarting={restartMut.isPending}
+                            deleting={deleteMut.isPending}
+                        />
+                    )}
                     {selectedBrand === "blueair" && (
                         <BlueairSetupCard
                             instance={blueairInstance}
@@ -1994,6 +2397,8 @@ export function AppliancesPage() {
                     )}
                 </div>
             </ModalDialog>
+
+            <DeviceAssignmentModal resource={assigningDevice} onClose={() => setAssigningDevice(null)} />
         </div>
     );
 }

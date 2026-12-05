@@ -71,7 +71,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "log_house_maintenance"
         | "toggle_or_sync_memory_module"
         | "add_family_member"
-        | "assign_device_to_member" => Some(ToolRiskClass::SafeReversibleMutation),
+        | "assign_device_to_member"
+        | "control_hatch" => Some(ToolRiskClass::SafeReversibleMutation),
 
         // ── High-Impact / Always-Confirmed Mutations ──
         "create_unified_scene"
@@ -174,15 +175,22 @@ pub struct TurnExecutionGuard {
     pub original_user_text: String,
     seen_mutation_fingerprints: HashSet<String>,
     mutations_executed: usize,
+    max_mutations: usize,
 }
 
 impl TurnExecutionGuard {
     #[must_use]
     pub fn new(user_text: &str) -> Self {
+        Self::with_limit(user_text, MAX_MUTATIONS_PER_TURN)
+    }
+
+    #[must_use]
+    pub fn with_limit(user_text: &str, max_mutations: usize) -> Self {
         Self {
             original_user_text: user_text.to_string(),
             seen_mutation_fingerprints: HashSet::new(),
             mutations_executed: 0,
+            max_mutations: max_mutations.max(1),
         }
     }
 
@@ -207,9 +215,9 @@ impl TurnExecutionGuard {
                     "summary": format!("Skipped duplicate {tool_name} call already executed in this turn."),
                 }));
             }
-            if self.mutations_executed >= MAX_MUTATIONS_PER_TURN {
+            if self.mutations_executed >= self.max_mutations {
                 return Some(json!({
-                    "error": format!("Safety guardrail cap reached ({MAX_MUTATIONS_PER_TURN} mutations per turn). Ask in a follow-up to continue."),
+                    "error": format!("Safety guardrail cap reached ({} mutations per turn). Ask in a follow-up to continue.", self.max_mutations),
                     "guardrail_blocked": true,
                 }));
             }
@@ -254,7 +262,11 @@ pub fn audit_reply_against_traces(reply_text: &str, traces: &[Value]) -> Groundi
 
     for tr in traces {
         let tool = tr.get("tool").and_then(Value::as_str).unwrap_or("");
-        if tool == "memory_modules" || tool == "provider_fallback" || tool == "guardrail_audit" {
+        if tool == "memory_modules"
+            || tool == "provider_fallback"
+            || tool == "guardrail_audit"
+            || tool == "task_loop_summary"
+        {
             continue;
         }
         let status = tr.get("status").and_then(Value::as_str).unwrap_or("ok");

@@ -2139,7 +2139,7 @@ export const api = {
         }),
     listAiChatMessages: (sessionId: string) =>
         apiFetch<AiChatMessage[]>(`/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`),
-    sendAiChatMessage: (sessionId: string, message: string, profileId?: string | null) =>
+    sendAiChatMessage: (sessionId: string, message: string, profileId?: string | null, taskMode?: boolean) =>
         apiFetch<AgentChatTurnResponse>(
             `/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
             {
@@ -2147,6 +2147,7 @@ export const api = {
                 body: JSON.stringify({
                     message,
                     ...(profileId ? { profile_id: profileId } : {}),
+                    ...(taskMode ? { task_mode: true } : {}),
                 }),
             },
         ),
@@ -2157,6 +2158,7 @@ export const api = {
         onEvent: (event: AgentStreamEvent) => void,
         signal?: AbortSignal,
         pinnedModules?: string[],
+        taskMode?: boolean,
     ): Promise<void> => {
         const headers = new Headers({
             "Content-Type": "application/json",
@@ -2174,6 +2176,7 @@ export const api = {
                 message,
                 ...(profileId ? { profile_id: profileId } : {}),
                 ...(pinnedModules && pinnedModules.length > 0 ? { pinned_modules: pinnedModules } : {}),
+                ...(taskMode ? { task_mode: true } : {}),
             }),
         });
         if (!resp.ok || !resp.body) {

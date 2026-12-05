@@ -467,6 +467,9 @@ function RoomContainerCard({
                                 ) : null}
                                 {scenes.length > 0 ? ` · ${scenes.length} scenes` : ""}
                             </div>
+                            <div className="mt-1">
+                                <AssignedMembersPills resource={room} members={householdMembers} />
+                            </div>
                         </div>
                     </Link>
                 </div>
@@ -476,17 +479,32 @@ function RoomContainerCard({
                         {index + 1}
                     </span>
                 ) : (
-                    <IosSwitch
-                        checked={effectiveRoomOn}
-                        disabled={allMembersOffline}
-                        ariaLabel={`Toggle ${room.name}`}
-                        onChange={(next) => {
-                            if (allMembersOffline) return;
-                            setOptOn(next);
-                            if (next && brightness === 0) setOptBri(100);
-                            onCommand(room.id, "switch.set_state", { on: next });
-                        }}
-                    />
+                    <div className="flex shrink-0 items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => onAssignLight(room)}
+                            title={`Assign ${room.name} to family members`}
+                            aria-label={`Assign ${room.name} to family members`}
+                            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition ${
+                                readAssignedUserIds(room).length > 0
+                                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <UserCheck className="h-4 w-4" />
+                        </button>
+                        <IosSwitch
+                            checked={effectiveRoomOn}
+                            disabled={allMembersOffline}
+                            ariaLabel={`Toggle ${room.name}`}
+                            onChange={(next) => {
+                                if (allMembersOffline) return;
+                                setOptOn(next);
+                                if (next && brightness === 0) setOptBri(100);
+                                onCommand(room.id, "switch.set_state", { on: next });
+                            }}
+                        />
+                    </div>
                 )}
             </div>
 
