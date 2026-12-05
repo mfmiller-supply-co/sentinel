@@ -21,7 +21,7 @@ import { api, sentinelQueries, type Resource } from "../api/client";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
-import { IosSwitch } from "./ui";
+import { HapticTapButton, IosSwitch } from "./ui";
 
 type QuickSheetKind = "lights" | "climate" | "hatch" | "cameras" | "scenes" | null;
 
@@ -170,8 +170,7 @@ export function MobileQuickControlStrip() {
         <>
             <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-0.5 md:hidden">
                 {lights.length > 0 && (
-                    <button
-                        type="button"
+                    <HapticTapButton
                         onClick={() => openSheet("lights")}
                         className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
                             lightsOn.length > 0
@@ -183,12 +182,11 @@ export function MobileQuickControlStrip() {
                             className={`h-3.5 w-3.5 ${lightsOn.length > 0 ? "text-amber-300" : "text-[var(--text-muted)]"}`}
                         />
                         <span>{lightsOn.length > 0 ? `${lightsOn.length} Lights On` : "Lights Off"}</span>
-                    </button>
+                    </HapticTapButton>
                 )}
 
                 {primaryThermostat && (
-                    <button
-                        type="button"
+                    <HapticTapButton
                         onClick={() => openSheet("climate")}
                         className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
@@ -201,12 +199,11 @@ export function MobileQuickControlStrip() {
                                 → {Math.round(targetTemp)}°
                             </span>
                         )}
-                    </button>
+                    </HapticTapButton>
                 )}
 
                 {primaryHatch && (
-                    <button
-                        type="button"
+                    <HapticTapButton
                         onClick={() => openSheet("hatch")}
                         className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
                             hatchOn
@@ -218,29 +215,27 @@ export function MobileQuickControlStrip() {
                         <span className="max-w-[120px] truncate">
                             {hatchPlaying ? `${hatchSound} · ${hatchVol}%` : hatchOn ? "Hatch On" : "Hatch"}
                         </span>
-                    </button>
+                    </HapticTapButton>
                 )}
 
                 {cameras.length > 0 && (
-                    <button
-                        type="button"
+                    <HapticTapButton
                         onClick={() => openSheet("cameras")}
                         className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
                         <Video className="h-3.5 w-3.5 text-emerald-400" />
                         <span>{cameras.length} Cams</span>
-                    </button>
+                    </HapticTapButton>
                 )}
 
                 {scenes.length > 0 && (
-                    <button
-                        type="button"
+                    <HapticTapButton
                         onClick={() => openSheet("scenes")}
                         className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
                         <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                         <span>Scenes</span>
-                    </button>
+                    </HapticTapButton>
                 )}
             </div>
 
@@ -406,11 +401,10 @@ export function MobileQuickControlStrip() {
                                                     </div>
                                                 </div>
                                                 <div className="grid grid-cols-2 gap-2">
-                                                    <button
-                                                        type="button"
+                                                    <HapticTapButton
                                                         disabled={cmdMut.isPending}
+                                                        hapticStyle="medium"
                                                         onClick={() => {
-                                                            hapticTap("medium");
                                                             cmdMut.mutate({
                                                                 resourceId: th.id,
                                                                 command: "climate.set_temperature",
@@ -426,12 +420,11 @@ export function MobileQuickControlStrip() {
                                                     >
                                                         <Minus className="h-4.5 w-4.5 text-sky-400" />
                                                         Cooler (-1°)
-                                                    </button>
-                                                    <button
-                                                        type="button"
+                                                    </HapticTapButton>
+                                                    <HapticTapButton
                                                         disabled={cmdMut.isPending}
+                                                        hapticStyle="medium"
                                                         onClick={() => {
-                                                            hapticTap("medium");
                                                             cmdMut.mutate({
                                                                 resourceId: th.id,
                                                                 command: "climate.set_temperature",
@@ -447,7 +440,7 @@ export function MobileQuickControlStrip() {
                                                     >
                                                         <Plus className="h-4.5 w-4.5 text-amber-400" />
                                                         Warmer (+1°)
-                                                    </button>
+                                                    </HapticTapButton>
                                                 </div>
                                             </div>
                                         );

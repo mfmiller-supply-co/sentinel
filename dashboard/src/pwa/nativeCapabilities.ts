@@ -97,14 +97,16 @@ export async function shareNativeOrCopy(payload: {
     return "cancelled";
 }
 
-// ── Real Cross-Platform Haptics (Android vibrate + iOS 17.4+ Safari Taptic Switch) ──
+// ── Real Cross-Platform Haptics (Android vibrate + iOS 17.4+ / iOS 26+ Native Switch) ──
 
 export type HapticStyle = "light" | "medium" | "heavy" | "success" | "warning" | "error";
 
+const IOS_HAPTIC_INPUT_ID = "sentinel-ios-taptic-switch-input";
+const IOS_HAPTIC_LABEL_ID = "sentinel-ios-taptic-switch-label";
 let iosHapticLabel: HTMLLabelElement | null = null;
 let lastIosHapticTs = 0;
 
-function isLikelyIosTouchDevice(): boolean {
+export function isLikelyIosTouchDevice(): boolean {
     if (typeof window === "undefined" || typeof navigator === "undefined") return false;
     const ua = navigator.userAgent || "";
     if (/iPhone|iPad|iPod/i.test(ua)) return true;
@@ -116,27 +118,32 @@ function ensureIosTapticSwitch(): HTMLLabelElement | null {
     if (iosHapticLabel && document.body.contains(iosHapticLabel)) {
         return iosHapticLabel;
     }
-    const existing = document.getElementById("sentinel-ios-taptic-label");
-    if (existing instanceof HTMLLabelElement) {
-        iosHapticLabel = existing;
+    const existingLabel = document.getElementById(IOS_HAPTIC_LABEL_ID);
+    const existingInput = document.getElementById(IOS_HAPTIC_INPUT_ID);
+    if (existingLabel instanceof HTMLLabelElement && existingInput instanceof HTMLInputElement) {
+        iosHapticLabel = existingLabel;
         return iosHapticLabel;
     }
 
-    const label = document.createElement("label");
-    label.id = "sentinel-ios-taptic-label";
-    label.setAttribute("aria-hidden", "true");
-    // Fixed inside viewport at 1x1 invisible pixel so Safari NEVER scrolls on click
-    label.style.cssText =
-        "position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0.0001;pointer-events:none;overflow:hidden;z-index:-1;contain:strict;";
-
+    // Verified Safari 17.4–26.1 pattern: separate `<input id type="checkbox" switch>` + `<label htmlFor>`
+    // with `display: none` (no `pointer-events: none` or `contain: strict` which suppresses WebKit activation).
+    // Note: iOS 26.2+ also requires direct user taps on native `<input type="checkbox" switch>` overlays
+    // (handled by `IosSwitch` and `HapticTapButton` in `ui.tsx`).
     const input = document.createElement("input");
+    input.id = IOS_HAPTIC_INPUT_ID;
     input.type = "checkbox";
     input.setAttribute("switch", "");
-    input.tabIndex = -1;
     input.setAttribute("aria-hidden", "true");
-    input.style.cssText = "width:1px;height:1px;margin:0;padding:0;pointer-events:none;";
+    input.tabIndex = -1;
+    input.style.display = "none";
 
-    label.appendChild(input);
+    const label = document.createElement("label");
+    label.id = IOS_HAPTIC_LABEL_ID;
+    label.htmlFor = IOS_HAPTIC_INPUT_ID;
+    label.setAttribute("aria-hidden", "true");
+    label.style.display = "none";
+
+    document.body.appendChild(input);
     document.body.appendChild(label);
     iosHapticLabel = label;
     return label;
@@ -182,7 +189,7 @@ export function hapticTap(styleOrMs: HapticStyle | number = "light"): void {
         }
     }
 
-    // 2. Real iPhone Taptic Engine via Safari 17.4+ native `<input type="checkbox" switch>`
+    // 2. Programmatic iOS Safari 17.4–26.1 fallback via hidden `<label htmlFor>` + `<input type="checkbox" switch>`
     if (!isLikelyIosTouchDevice()) return;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (now - lastIosHapticTs < 24) return;
@@ -192,7 +199,7 @@ export function hapticTap(styleOrMs: HapticStyle | number = "light"): void {
     if (styleOrMs === "success" || styleOrMs === "warning" || styleOrMs === "error") {
         window.setTimeout(() => {
             fireIosTapticPulse();
-        }, 60);
+        }, 65);
     }
 }
 

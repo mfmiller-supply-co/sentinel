@@ -1,9 +1,17 @@
-import { useCallback, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import {
+    useCallback,
+    useRef,
+    useState,
+    type ButtonHTMLAttributes,
+    type CSSProperties,
+    type ReactNode,
+} from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Link } from "@tanstack/react-router";
 import { ChevronLeft, X } from "lucide-react";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
-import { hapticTap } from "../pwa/nativeCapabilities";
+import { useMobilePrefs } from "../pwa/mobilePreferences";
+import { hapticTap, isLikelyIosTouchDevice, type HapticStyle } from "../pwa/nativeCapabilities";
 
 type Tone = "neutral" | "ok" | "warn" | "err" | "info" | "accent";
 type ModalSize = "sm" | "md" | "lg" | "xl";
@@ -89,6 +97,67 @@ export function IosSwitch({
 
     const thumbW = pressed ? stretchedThumb : baseThumb;
     const thumbLeft = checked ? trackW - pad - thumbW : pad;
+    const mobilePrefs = useMobilePrefs();
+    const useNativeIosSwitch = mobilePrefs.hapticsEnabled && isLikelyIosTouchDevice();
+
+    // On iPhone/iPad (iOS 17.4–26.5+), back the visual spring switch with a real direct-touch
+    // `<input type="checkbox" switch>` so every physical tap or slide natively fires the Taptic Engine!
+    if (useNativeIosSwitch) {
+        return (
+            <label
+                data-checked={checked ? "true" : "false"}
+                data-pressed={pressed ? "true" : "false"}
+                style={{ width: `${trackW}px`, height: `${trackH}px` }}
+                onClick={(e) => e.stopPropagation()}
+                className={`sentinel-switch relative inline-flex shrink-0 ${
+                    disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer"
+                }`}
+            >
+                <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={disabled}
+                    aria-label={ariaLabel}
+                    ref={(el) => {
+                        if (el) el.setAttribute("switch", "");
+                    }}
+                    onPointerDown={(e) => {
+                        if (disabled) return;
+                        e.stopPropagation();
+                        setPressed(true);
+                    }}
+                    onPointerUp={() => setPressed(false)}
+                    onPointerCancel={() => setPressed(false)}
+                    onChange={(e) => {
+                        e.stopPropagation();
+                        onChange(e.target.checked);
+                    }}
+                    style={{
+                        position: "absolute",
+                        inset: 0,
+                        width: "100%",
+                        height: "100%",
+                        margin: 0,
+                        padding: 0,
+                        opacity: 0.001,
+                        appearance: "auto",
+                        cursor: disabled ? "not-allowed" : "pointer",
+                        WebkitTapHighlightColor: "transparent",
+                        zIndex: 2,
+                    }}
+                />
+                <span
+                    aria-hidden="true"
+                    style={{
+                        width: `${thumbW}px`,
+                        height: `${baseThumb}px`,
+                        left: `${thumbLeft}px`,
+                    }}
+                    className="sentinel-switch-thumb pointer-events-none"
+                />
+            </label>
+        );
+    }
 
     return (
         <button
@@ -176,6 +245,110 @@ export function IosSwitch({
                 }}
                 className="sentinel-switch-thumb"
             />
+        </button>
+    );
+}
+
+/**
+ * Direct-tap tactile button that guarantees real iPhone Taptic Engine feedback on iOS 17.4–26.5+:
+ * - On iOS touch devices (with haptics enabled), renders as a `<label>` containing an invisible
+ *   native `<input type="checkbox" switch>` so physical user taps natively fire WebKit's UISwitch haptic
+ *   (working even on iOS 26.2+ where programmatic `label.click()` is restricted).
+ * - On Android / desktop, renders a standard `<button>` with `navigator.vibrate()`.
+ */
+export function HapticTapButton({
+    onClick,
+    disabled = false,
+    className = "",
+    style,
+    ariaLabel,
+    ariaCurrent,
+    ariaExpanded,
+    ariaHaspopup,
+    title,
+    hapticStyle = "light",
+    children,
+}: {
+    onClick: () => void;
+    disabled?: boolean;
+    className?: string;
+    style?: CSSProperties;
+    ariaLabel?: string;
+    ariaCurrent?: "page" | undefined;
+    ariaExpanded?: boolean;
+    ariaHaspopup?: "dialog" | "menu" | "listbox" | "tree" | "grid" | boolean;
+    title?: string;
+    hapticStyle?: HapticStyle;
+    children: ReactNode;
+}) {
+    const mobilePrefs = useMobilePrefs();
+    const useNativeIosSwitch = mobilePrefs.hapticsEnabled && isLikelyIosTouchDevice() && !disabled;
+
+    if (useNativeIosSwitch) {
+        return (
+            <label
+                role="button"
+                tabIndex={0}
+                aria-label={ariaLabel}
+                aria-current={ariaCurrent}
+                aria-expanded={ariaExpanded}
+                aria-haspopup={ariaHaspopup}
+                title={title}
+                style={style}
+                onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onClick();
+                    }
+                }}
+                className={`relative select-none ${className}`}
+            >
+                <input
+                    type="checkbox"
+                    aria-hidden="true"
+                    tabIndex={-1}
+                    ref={(el) => {
+                        if (el) el.setAttribute("switch", "");
+                    }}
+                    onChange={() => {
+                        onClick();
+                    }}
+                    style={{
+                        position: "absolute",
+                        inset: 0,
+                        width: "100%",
+                        height: "100%",
+                        margin: 0,
+                        padding: 0,
+                        opacity: 0.001,
+                        appearance: "auto",
+                        cursor: "pointer",
+                        WebkitTapHighlightColor: "transparent",
+                        zIndex: 1,
+                    }}
+                />
+                {children}
+            </label>
+        );
+    }
+
+    return (
+        <button
+            type="button"
+            disabled={disabled}
+            aria-label={ariaLabel}
+            aria-current={ariaCurrent}
+            aria-expanded={ariaExpanded}
+            aria-haspopup={ariaHaspopup}
+            title={title}
+            style={style}
+            onClick={() => {
+                hapticTap(hapticStyle);
+                onClick();
+            }}
+            className={className}
+        >
+            {children}
         </button>
     );
 }

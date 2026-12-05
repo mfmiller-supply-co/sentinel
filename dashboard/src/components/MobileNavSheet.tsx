@@ -51,6 +51,7 @@ import { toast } from "../store/toastStore";
 import { useTheme } from "../theme/useTheme";
 import { SentinelLogo } from "./SentinelLogo";
 import { UserAvatar } from "./UserAvatar";
+import { HapticTapButton } from "./ui";
 
 const DOCK_ICON_MAP: Record<string, LucideIcon> = {
     "/": Compass,
@@ -720,25 +721,20 @@ export function MobileNavSheet({
                         const active = isPathActive(tab.path, tab.exact);
                         const highlighted = highlightedSlotIndex === idx;
                         return (
-                            <Link
+                            <HapticTapButton
                                 key={tab.path}
-                                to={tab.path}
-                                draggable={false}
-                                aria-current={active ? "page" : undefined}
-                                onClick={(e) => {
-                                    if (active) {
-                                        // Tap active tab: pop back to section root or scroll smoothly to top
-                                        hapticTap("light");
-                                        if (pathname === tab.path) {
-                                            e.preventDefault();
-                                            onScrollToTop?.();
-                                        }
+                                ariaLabel={tab.label}
+                                ariaCurrent={active ? "page" : undefined}
+                                onClick={() => {
+                                    if (open) onOpenChange(false);
+                                    if (active && pathname === tab.path) {
+                                        onScrollToTop?.();
                                     } else {
-                                        hapticTap("light");
+                                        void navigate({ to: tab.path });
                                     }
                                 }}
                                 style={getOpticalSlotStyle(idx)}
-                                className={`relative z-10 flex min-h-[52px] min-w-0 flex-col items-center justify-center gap-1 rounded-full px-1 py-1.5 text-[11px] transition-all duration-200 ${
+                                className={`relative z-10 flex min-h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-full px-1 py-1.5 text-[11px] transition-all duration-200 ${
                                     highlighted
                                         ? "font-semibold text-[var(--text-primary)]"
                                         : "font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -751,18 +747,17 @@ export function MobileNavSheet({
                                     aria-hidden="true"
                                 />
                                 <span className="truncate leading-none">{tab.label}</span>
-                            </Link>
+                            </HapticTapButton>
                         );
                     })}
 
-                    <button
-                        type="button"
+                    <HapticTapButton
                         onClick={() => {
-                            hapticTap("light");
                             onOpenChange(!open);
                         }}
-                        aria-expanded={open}
-                        aria-haspopup="dialog"
+                        ariaLabel="More"
+                        ariaExpanded={open}
+                        ariaHaspopup="dialog"
                         style={getOpticalSlotStyle(moreSlotIndex)}
                         className={`relative z-10 flex min-h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-full px-1 py-1.5 text-[11px] transition-all duration-200 ${
                             highlightedSlotIndex === moreSlotIndex
@@ -781,7 +776,7 @@ export function MobileNavSheet({
                             aria-hidden="true"
                         />
                         <span className="truncate leading-none">More</span>
-                    </button>
+                    </HapticTapButton>
 
                     {/* Foreground clear refractive glass lens cap passing OVER icons & text while touch-dragging */}
                     <div

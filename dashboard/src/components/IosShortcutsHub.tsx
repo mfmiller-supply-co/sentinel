@@ -23,7 +23,7 @@ import {
 } from "../pwa/mobilePreferences";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
-import { Badge, Button, IosSwitch, Section } from "./ui";
+import { Badge, Button, HapticTapButton, IosSwitch, Section } from "./ui";
 
 function copyToClipboard(label: string, text: string) {
     hapticTap("light");
@@ -172,19 +172,18 @@ export function IosShortcutsHub() {
             {/* 1. Native Mobile Feel Controls */}
             <Section
                 title="Mobile PWA Feel & Gestures"
-                subtitle="Tune real iPhone Taptic Engine feedback, gestures, spoken voice replies, and your pinned bottom bar."
+                subtitle="Tune real iPhone Taptic Engine feedback (requires iOS Settings → Sounds & Haptics → System Haptics ON), gestures, spoken voice replies, and your pinned bottom bar."
                 actions={
-                    <Button
-                        size="sm"
-                        variant="secondary"
+                    <HapticTapButton
+                        hapticStyle="success"
                         onClick={() => {
-                            hapticTap("success");
-                            toast.info("Fired iPhone Taptic / haptic pulse");
+                            toast.info("Fired native iPhone switch Taptic click");
                         }}
+                        className="sentinel-btn inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-primary)] active:scale-95"
                     >
                         <Vibrate className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        Test Haptic
-                    </Button>
+                        <span>Test Haptic</span>
+                    </HapticTapButton>
                 }
             >
                 <div className="grid gap-2.5 sm:grid-cols-2">

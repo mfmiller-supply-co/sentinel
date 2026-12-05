@@ -1,4 +1,4 @@
-const CACHE_NAME = "sentinel-shell-v102";
+const CACHE_NAME = "sentinel-shell-v103";
 const RUNTIME_ASSET_CACHE = "sentinel-assets-v35";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
