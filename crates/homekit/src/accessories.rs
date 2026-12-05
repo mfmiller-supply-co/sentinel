@@ -36,8 +36,117 @@ pub fn recommended_category(resource: &Resource) -> Option<i32> {
         ResourceKind::Switch => Some(category::SWITCH),
         ResourceKind::Thermostat => Some(category::THERMOSTAT),
         ResourceKind::Sensor => Some(category::SENSOR),
+        ResourceKind::Appliance => {
+            if resource.has_capability(CapabilityKind::Dimmable)
+                || resource.has_capability(CapabilityKind::ColorControl)
+                || resource.has_capability(CapabilityKind::ColorTempControl)
+            {
+                Some(category::LIGHTBULB)
+            } else if resource.has_capability(CapabilityKind::Switchable) {
+                Some(category::SWITCH)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
+}
+
+/// Sanitizes an accessory or service name to strictly comply with Apple HomeKit (`homed`)
+/// naming rules (HAP R2 Section 9.62): names must start and end with an alphanumeric character
+/// and only contain letters, numbers, spaces, apostrophes, hyphens, and periods.
+/// Trailing punctuation like `"Freddy'"` causes iOS Home to silently reject (`HMError 53`)
+/// bridged accessories.
+#[must_use]
+pub fn sanitize_hap_name(raw: &str) -> String {
+    let filtered: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, ' ' | '\'' | '-' | '.') {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|ch: char| !ch.is_alphanumeric());
+    if trimmed.is_empty() {
+        "Accessory".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+/// Returns a clear, HAP-compliant display name for a bridged resource.
+#[must_use]
+pub fn hap_display_name(resource: &Resource) -> String {
+    let clean = sanitize_hap_name(&resource.name);
+    let is_hatch = resource
+        .manufacturer
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("hatch"))
+        || resource
+            .state
+            .get("appliance_type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t == "sound_machine");
+    if is_hatch && !clean.to_ascii_lowercase().contains("hatch") {
+        sanitize_hap_name(&format!("{clean} Hatch"))
+    } else {
+        clean
+    }
+}
+
+/// Converts an `[r, g, b]` (`0..=255`) triplet into `(hue 0..=360, saturation 0..=100)`.
+#[must_use]
+pub fn rgb_to_hs(r: f64, g: f64, b: f64) -> (f64, f64) {
+    let rn = (r / 255.0).clamp(0.0, 1.0);
+    let gn = (g / 255.0).clamp(0.0, 1.0);
+    let bn = (b / 255.0).clamp(0.0, 1.0);
+    let max = rn.max(gn).max(bn);
+    let min = rn.min(gn).min(bn);
+    let delta = max - min;
+    let hue = if delta <= f64::EPSILON {
+        0.0
+    } else if (max - rn).abs() <= f64::EPSILON {
+        60.0 * (((gn - bn) / delta).rem_euclid(6.0))
+    } else if (max - gn).abs() <= f64::EPSILON {
+        60.0 * (((bn - rn) / delta) + 2.0)
+    } else {
+        60.0 * (((rn - gn) / delta) + 4.0)
+    };
+    let sat = if max <= f64::EPSILON {
+        0.0
+    } else {
+        (delta / max) * 100.0
+    };
+    (hue.clamp(0.0, 360.0), sat.clamp(0.0, 100.0))
+}
+
+/// Extracts `(hue, saturation)` from resource state, falling back to `state.rgb` (`[r, g, b]`)
+/// when providers like Hatch Rest store RGB rather than HSV.
+#[must_use]
+pub fn extract_state_hs(state: &Value) -> (f64, f64) {
+    let direct_hue = state.get("hue").and_then(Value::as_f64);
+    let direct_sat = state.get("saturation").and_then(Value::as_f64);
+    if let (Some(h), Some(s)) = (direct_hue, direct_sat) {
+        return (h.clamp(0.0, 360.0), s.clamp(0.0, 100.0));
+    }
+    if let Some(arr) = state.get("rgb").and_then(Value::as_array)
+        && arr.len() >= 3
+        && let (Some(r), Some(g), Some(b)) = (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64())
+    {
+        let (h, s) = rgb_to_hs(r, g, b);
+        return (
+            direct_hue.unwrap_or(h).clamp(0.0, 360.0),
+            direct_sat.unwrap_or(s).clamp(0.0, 100.0),
+        );
+    }
+    (
+        direct_hue.unwrap_or(0.0).clamp(0.0, 360.0),
+        direct_sat.unwrap_or(0.0).clamp(0.0, 100.0),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -109,6 +218,7 @@ pub fn build_resource_accessory(
     resource: &Resource,
     pub_rec: &HomeKitPublishedAccessory,
 ) -> HapAccessory {
+    let display_name = hap_display_name(resource);
     let mut services = vec![HapService {
         iid: 1,
         service_type: "3E".into(), // AccessoryInformation
@@ -131,7 +241,7 @@ pub fn build_resource_accessory(
                     resource.model.as_deref().unwrap_or("Bridged Resource")
                 )),
             ),
-            char_ro(5, "23", "string", Some(json!(resource.name))),
+            char_ro(5, "23", "string", Some(json!(display_name))),
             char_ro(6, "30", "string", Some(json!(resource.id.to_string()))),
             char_ro(
                 7,
@@ -262,25 +372,14 @@ pub fn build_resource_accessory(
             chars.push(br); // Brightness
         }
         if is_color {
-            let hue = resource
-                .state
-                .get("hue")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                .clamp(0.0, 360.0);
-            let mut h = char_rw_ev(next_iid + 3, "13", "float", Some(json!(hue)));
+            let (hue, sat) = extract_state_hs(&resource.state);
+            let mut h = char_rw_ev(next_iid + 3, "13", "float", Some(json!(hue.round())));
             h.min_value = Some(0);
             h.max_value = Some(360);
             h.min_step = Some(1);
             chars.push(h); // Hue
 
-            let sat = resource
-                .state
-                .get("saturation")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                .clamp(0.0, 100.0);
-            let mut s = char_rw_ev(next_iid + 4, "2F", "float", Some(json!(sat)));
+            let mut s = char_rw_ev(next_iid + 4, "2F", "float", Some(json!(sat.round())));
             s.min_value = Some(0);
             s.max_value = Some(100);
             s.min_step = Some(1);
@@ -300,6 +399,12 @@ pub fn build_resource_accessory(
             ct.min_step = Some(1);
             chars.push(ct); // ColorTemperature (mireds)
         }
+        chars.push(char_ro(
+            next_iid + 6,
+            "23",
+            "string",
+            Some(json!(display_name)),
+        )); // Name
         let has_media_primary = resource.has_capability(CapabilityKind::Streamable)
             || resource.has_capability(CapabilityKind::Doorbell);
         services.push(HapService {
@@ -327,7 +432,7 @@ pub fn build_resource_accessory(
                     next_iid + 2,
                     "23",
                     "string",
-                    Some(json!(format!("{} Motion", resource.name))),
+                    Some(json!(sanitize_hap_name(&format!("{display_name} Motion")))),
                 ),
             ],
         });
@@ -529,5 +634,117 @@ fn char_rw_ev(iid: u64, t: &str, fmt: &str, val: Option<Value>) -> HapCharacteri
         max_value: None,
         min_step: None,
         valid_values: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use sentinel_core::{
+        Capability, IntegrationInstanceId, ResourceHealth, ResourceId, TrustState,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn sanitize_hap_name_strips_trailing_apostrophe() {
+        assert_eq!(sanitize_hap_name("Nursery'"), "Nursery");
+        assert_eq!(sanitize_hap_name("Kid's Lamp"), "Kid's Lamp");
+        assert_eq!(sanitize_hap_name("  ---  "), "Accessory");
+        assert_eq!(sanitize_hap_name("Front Doorbell!"), "Front Doorbell");
+    }
+
+    #[test]
+    fn hatch_sound_machine_builds_valid_hap_lightbulb_accessory() {
+        let now = Utc::now();
+        let res = Resource {
+            id: ResourceId::new(),
+            integration_instance_id: IntegrationInstanceId::new(),
+            external_id: "08:A6:F7:00:11:22-riot".into(),
+            kind: ResourceKind::Appliance,
+            name: "Nursery'".into(),
+            manufacturer: Some("Hatch".into()),
+            model: Some("Hatch Rest (2nd Gen)".into()),
+            firmware_version: None,
+            trust_state: TrustState::Authorized,
+            apple_home_mode: AppleHomeMode::BridgedBySentinel,
+            capabilities: vec![
+                Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
+                Capability::new(CapabilityKind::Dimmable).with_commands(["light.set_brightness"]),
+                Capability::new(CapabilityKind::ColorControl).with_commands(["light.set_color"]),
+            ],
+            state: json!({
+                "appliance_type": "sound_machine",
+                "on": true,
+                "brightness": 35,
+                "rgb": [255, 170, 90]
+            }),
+            metadata: BTreeMap::new(),
+            health: ResourceHealth::Healthy,
+            last_seen_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        };
+        assert_eq!(recommended_category(&res), Some(category::LIGHTBULB));
+
+        let pub_rec = HomeKitPublishedAccessory {
+            resource_id: res.id,
+            aid: 10,
+            category: category::LIGHTBULB,
+            published: true,
+            metadata: json!({}),
+            created_at: now,
+        };
+        let acc = build_resource_accessory(&res, &pub_rec);
+        assert_eq!(acc.aid, 10);
+        // AccessoryInformation name must be HAP-valid (no trailing apostrophe) & clear
+        let Some(info) = acc.services.iter().find(|s| s.service_type == "3E") else {
+            panic!("missing AccessoryInformation service");
+        };
+        let Some(name_char) = info.characteristics.iter().find(|c| c.char_type == "23") else {
+            panic!("missing Name characteristic");
+        };
+        assert_eq!(name_char.value, Some(json!("Nursery Hatch")));
+
+        // Primary Lightbulb service has On, Brightness, Hue, Saturation, Name with unique IIDs
+        let Some(bulb) = acc.services.iter().find(|s| s.service_type == "43") else {
+            panic!("missing Lightbulb service");
+        };
+        assert_eq!(bulb.primary, Some(true));
+        let mut seen_iids = std::collections::HashSet::new();
+        for svc in &acc.services {
+            assert!(
+                seen_iids.insert(svc.iid),
+                "duplicate service iid {}",
+                svc.iid
+            );
+            for ch in &svc.characteristics {
+                assert!(seen_iids.insert(ch.iid), "duplicate char iid {}", ch.iid);
+            }
+        }
+        let Some(hue) = bulb
+            .characteristics
+            .iter()
+            .find(|c| c.char_type == "13")
+            .and_then(|c| c.value.as_ref()?.as_f64())
+        else {
+            panic!("missing Hue characteristic");
+        };
+        let Some(sat) = bulb
+            .characteristics
+            .iter()
+            .find(|c| c.char_type == "2F")
+            .and_then(|c| c.value.as_ref()?.as_f64())
+        else {
+            panic!("missing Saturation characteristic");
+        };
+        assert!(
+            hue > 20.0 && hue < 40.0,
+            "expected warm orange hue, got {hue}"
+        );
+        assert!(
+            sat > 50.0 && sat < 80.0,
+            "expected warm orange sat, got {sat}"
+        );
     }
 }

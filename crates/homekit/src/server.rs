@@ -26,7 +26,9 @@ use utoipa::ToSchema;
 use sentinel_core::{Resource, ResourceId};
 use sentinel_storage::{HomeKitBridgeRecord, HomeKitPairingRecord, Store};
 
-use crate::accessories::{build_bridge_accessory, build_resource_accessory, category};
+use crate::accessories::{
+    build_bridge_accessory, build_resource_accessory, category, extract_state_hs,
+};
 use crate::crypto::{
     HapSessionCipher, PairVerifySession, SrpServerSession, aead_decrypt, aead_encrypt, hkdf_sha512,
 };
@@ -256,6 +258,8 @@ impl HomeKitBridge {
             | "resource.state_changed"
             | "state.changed"
             | "lifx.state_changed"
+            | "hatch.state.updated"
+            | "appliance.updated"
             | "switch.updated" => {
                 let svc = if find_iid("43", "25").is_some() {
                     "43"
@@ -280,23 +284,25 @@ impl HomeKitBridge {
                         value: json!(bri.round().clamp(0.0, 100.0) as i64),
                     });
                 }
-                if let Some(hue) = state.get("hue").and_then(Value::as_f64)
-                    && let Some(iid) = find_iid("43", "13")
-                {
-                    let _ = self.event_tx.send(HapEventNotification {
-                        aid: pub_rec.aid,
-                        iid,
-                        value: json!(hue.clamp(0.0, 360.0)),
-                    });
-                }
-                if let Some(sat) = state.get("saturation").and_then(Value::as_f64)
-                    && let Some(iid) = find_iid("43", "2F")
-                {
-                    let _ = self.event_tx.send(HapEventNotification {
-                        aid: pub_rec.aid,
-                        iid,
-                        value: json!(sat.clamp(0.0, 100.0)),
-                    });
+                let has_color = state.get("hue").is_some()
+                    || state.get("saturation").is_some()
+                    || state.get("rgb").is_some();
+                if has_color {
+                    let (hue, sat) = extract_state_hs(state);
+                    if let Some(iid) = find_iid("43", "13") {
+                        let _ = self.event_tx.send(HapEventNotification {
+                            aid: pub_rec.aid,
+                            iid,
+                            value: json!(hue.round()),
+                        });
+                    }
+                    if let Some(iid) = find_iid("43", "2F") {
+                        let _ = self.event_tx.send(HapEventNotification {
+                            aid: pub_rec.aid,
+                            iid,
+                            value: json!(sat.round()),
+                        });
+                    }
                 }
                 if let Some(kelvin) = state.get("color_temp_k").and_then(Value::as_f64)
                     && let Some(iid) = find_iid("43", "CE")
@@ -880,17 +886,12 @@ async fn handle_put_characteristics(
 
                 let mut implicit_on = false;
                 if pending.hue.is_some() || pending.saturation.is_some() {
-                    let hue = pending.hue.unwrap_or_else(|| {
-                        existing_state
-                            .get("hue")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0)
-                    });
-                    let sat = pending.saturation.unwrap_or_else(|| {
-                        existing_state
-                            .get("saturation")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(100.0)
+                    let (existing_hue, existing_sat) = extract_state_hs(&existing_state);
+                    let hue = pending.hue.unwrap_or(existing_hue);
+                    let sat = pending.saturation.unwrap_or(if existing_sat > 0.0 {
+                        existing_sat
+                    } else {
+                        100.0
                     });
                     let mut input = json!({ "hue": hue.round(), "saturation": sat.round() });
                     if let Some(bri) = pending.brightness {

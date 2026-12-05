@@ -583,6 +583,25 @@ export function WidgetSettingsModal({
                     </label>
                 )}
 
+                {/* Quick Controls Settings */}
+                {widget.widget_type === "quick_controls" && (
+                    <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3.5">
+                        <div className="font-semibold text-[var(--text-primary)]">Quick Controls Options</div>
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                            <input
+                                type="checkbox"
+                                checked={config.show_sliders !== false}
+                                onChange={(e) => patchConfig({ show_sliders: e.target.checked })}
+                            />
+                            Show inline brightness sliders on dimmable lights &amp; rooms
+                        </label>
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                            Tip: Tap &ldquo;Edit Devices&rdquo; directly on the widget anytime to pin, remove,
+                            or reorder devices without entering Edit Mode.
+                        </p>
+                    </div>
+                )}
+
                 {/* Cameras Settings */}
                 {widget.widget_type === "camera_previews" && (
                     <label className="block">

@@ -25,6 +25,7 @@ import {
     Server,
     Settings2,
     Shield,
+    SlidersHorizontal,
     Star,
     Terminal,
     Thermometer,
@@ -36,6 +37,7 @@ import {
 import { api, sentinelQueries, type LauncherApp, type WidgetInstance } from "../api/client";
 import { DailyBriefingWidget } from "./DailyBriefingWidget";
 import { FlipCalendarWidget, WorkspaceBrandWidget } from "./HeroWidgets";
+import { QuickControlsWidget } from "./QuickControlsWidget";
 import {
     AppliancesStatusWidget,
     ClimateControlWidget,
@@ -68,6 +70,18 @@ export interface WidgetMeta {
 }
 
 export const WIDGET_CATALOG: WidgetMeta[] = [
+    {
+        type: "quick_controls",
+        name: "Quick Controls",
+        category: "Sentinel",
+        description:
+            "Pin your favorite lights, rooms, Hatch sound machine, thermostats, and plugs for 1-tap Home Screen control",
+        icon: SlidersHorizontal,
+        defaultColSpan: 6,
+        minColSpan: 3,
+        maxColSpan: 12,
+        defaultConfig: { device_ids: [], show_sliders: true },
+    },
     {
         type: "daily_briefing",
         name: "Daily Home Briefing",
@@ -1470,6 +1484,8 @@ export function renderWidgetBody(
     onRequestAddApp?: () => void,
 ): ReactNode {
     switch (widget.widget_type) {
+        case "quick_controls":
+            return <QuickControlsWidget widget={widget} onUpdateConfig={onUpdateConfig} />;
         case "daily_briefing":
             return <DailyBriefingWidget />;
         case "workspace_brand":

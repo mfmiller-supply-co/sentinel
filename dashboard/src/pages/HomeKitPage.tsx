@@ -136,7 +136,7 @@ export function HomeKitPage() {
         onSuccess: (_data, vars) => {
             toast.ok(
                 vars.published
-                    ? `Added "${vars.resource.name}" to Apple Home`
+                    ? `Added "${vars.resource.name}" to Apple Home — look in Sentinel Bridge's room to move it.`
                     : `Removed "${vars.resource.name}" from Apple Home`,
             );
             void qc.invalidateQueries({ queryKey: ["homekit-status"] });
@@ -275,6 +275,18 @@ export function HomeKitPage() {
                             </div>
                         )}
                     </div>
+
+                    {tab === "published" && publishedDevices.length > 0 && (
+                        <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+                            <Home className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            <span>
+                                Newly bridged devices first appear in{" "}
+                                <strong>{status?.bridge_name ?? "Sentinel Bridge"}&rsquo;s room</strong>{" "}
+                                inside Apple Home (or under Home Settings → Home Hubs &amp; Bridges →{" "}
+                                {status?.bridge_name ?? "Sentinel Bridge"}). Move them to any room from there.
+                            </span>
+                        </div>
+                    )}
 
                     {tab === "native" && (
                         <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
