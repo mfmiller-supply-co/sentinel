@@ -1296,8 +1296,34 @@ export function LifxSetupModal({
     const [editName, setEditName] = useState(initialBulb?.name ?? "");
     const [editRoom, setEditRoom] = useState(initialRoom);
     const [editMatterCode, setEditMatterCode] = useState(initialSavedMatter);
+    const [editVlanIdOverride, setEditVlanIdOverride] = useState<string | null>(null);
     const [showEditWifiMove, setShowEditWifiMove] = useState(initialExpandWifi);
     const [showEditQrScanner, setShowEditQrScanner] = useState(false);
+
+    const currentEditNet = useMemo(() => {
+        if (!editWifiInfo || unifiNetworks.length === 0) return null;
+        if (editWifiInfo.overrideEnabled && editWifiInfo.overrideId) {
+            const byId = unifiNetworks.find((n) => n.id === editWifiInfo.overrideId);
+            if (byId) return byId;
+        }
+        if (editWifiInfo.vlan !== null) {
+            const byVlan = unifiNetworks.find((n) => n.vlan === editWifiInfo.vlan);
+            if (byVlan) return byVlan;
+        }
+        if (editWifiInfo.network) {
+            const byName = unifiNetworks.find(
+                (n) => n.name.toLowerCase() === editWifiInfo.network.toLowerCase(),
+            );
+            if (byName) return byName;
+        }
+        return unifiNetworks.find((n) => n.isDefault) ?? null;
+    }, [editWifiInfo, unifiNetworks]);
+
+    const selectedEditNetId = editVlanIdOverride ?? currentEditNet?.id ?? "";
+    const selectedEditNet = useMemo(
+        () => unifiNetworks.find((n) => n.id === selectedEditNetId) ?? null,
+        [selectedEditNetId, unifiNetworks],
+    );
     const [savingEdit, setSavingEdit] = useState(false);
     const [blinkingEdit, setBlinkingEdit] = useState(false);
     const [togglingHomeKit, setTogglingHomeKit] = useState(false);
@@ -1517,35 +1543,77 @@ export function LifxSetupModal({
         const wantsClearRoom = cleanRoom.length === 0 && initialRoom.length > 0;
         const roomChanged = cleanRoom.length > 0 && cleanRoom.toLowerCase() !== initialRoom.toLowerCase();
         const matterChanged = cleanMatter !== initialSavedMatter.trim();
-        if (!nameChanged && !roomChanged && !wantsClearRoom && !matterChanged) {
+        const vlanChanged = Boolean(selectedEditNet) && selectedEditNet?.id !== (currentEditNet?.id ?? "");
+        const needsBulbConfig = nameChanged || roomChanged || wantsClearRoom || matterChanged;
+
+        if (!needsBulbConfig && !vlanChanged) {
             onOpenChange(false);
             return;
         }
         setSavingEdit(true);
         hapticTap("medium");
         try {
-            await api.configureLifxBulb({
-                resource_id: initialBulb.id,
-                serial: initialSerial || null,
-                ip: initialIp || null,
-                name: nameChanged ? cleanName : null,
-                room_name: roomChanged ? cleanRoom : null,
-                clear_room: wantsClearRoom,
-                matter_code: matterChanged ? cleanMatter || null : null,
-            });
+            if (needsBulbConfig) {
+                await api.configureLifxBulb({
+                    resource_id: initialBulb.id,
+                    serial: initialSerial || null,
+                    ip: initialIp || null,
+                    name: nameChanged ? cleanName : null,
+                    room_name: roomChanged ? cleanRoom : null,
+                    clear_room: wantsClearRoom,
+                    matter_code: matterChanged ? cleanMatter || null : null,
+                });
+            }
+            if (vlanChanged && selectedEditNet) {
+                // Optimistically patch the bulb's VLAN in TanStack Query cache right away
+                qc.setQueryData<Resource[]>(["resources"], (old) =>
+                    old?.map((r) =>
+                        r.id === initialBulb.id
+                            ? {
+                                  ...r,
+                                  metadata: {
+                                      ...(r.metadata ?? {}),
+                                      wifi_network: selectedEditNet.name,
+                                      wifi_vlan: selectedEditNet.vlan,
+                                  },
+                              }
+                            : r,
+                    ),
+                );
+                await api.moveLifxBulbVlan({
+                    resource_id: initialBulb.id,
+                    serial: initialSerial || null,
+                    network_id: selectedEditNet.id,
+                    network_name: selectedEditNet.name,
+                    clear: selectedEditNet.isDefault,
+                });
+                // Follow-up refresh after background DHCP reconciliation completes
+                window.setTimeout(() => {
+                    void qc.invalidateQueries({ queryKey: ["resources"] });
+                    void qc.invalidateQueries({ queryKey: ["resource", initialBulb.id] });
+                }, 5000);
+                window.setTimeout(() => {
+                    void qc.invalidateQueries({ queryKey: ["resources"] });
+                    void qc.invalidateQueries({ queryKey: ["resource", initialBulb.id] });
+                }, 10000);
+            }
             hapticTap("success");
+            const summaryParts: string[] = [];
+            if (nameChanged) summaryParts.push(`renamed to "${cleanName}"`);
+            if (wantsClearRoom) summaryParts.push(`removed from ${initialRoom}`);
+            else if (roomChanged) summaryParts.push(`moved to ${cleanRoom}`);
+            if (vlanChanged && selectedEditNet) {
+                summaryParts.push(
+                    `network → ${selectedEditNet.name}${selectedEditNet.vlan ? ` (VLAN ${selectedEditNet.vlan})` : ""}`,
+                );
+            }
             toast.ok(
-                wantsClearRoom
-                    ? `Removed "${cleanName}" from ${initialRoom}`
-                    : roomChanged
-                      ? `Updated "${cleanName}" → ${cleanRoom}`
-                      : nameChanged
-                        ? `Renamed bulb to "${cleanName}"`
-                        : "Saved LIFX bulb changes",
+                summaryParts.length > 0 ? `Saved: ${summaryParts.join(" · ")}` : "Saved LIFX bulb changes",
             );
             invalidateLighting();
             onOpenChange(false);
         } catch (err) {
+            void qc.invalidateQueries({ queryKey: ["resources"] });
             toast.err(err instanceof Error ? err.message : "Failed to update LIFX bulb");
         } finally {
             setSavingEdit(false);
@@ -1661,16 +1729,70 @@ export function LifxSetupModal({
                             </div>
                         </div>
 
-                        {/* Move to IoT / New Wi-Fi inside Edit Sheet */}
+                        {/* First-Class UniFi Network / VLAN Picker — saves with the single Save Changes button! */}
+                        {unifiNetworks.length > 0 && (
+                            <div>
+                                <div className="mb-1.5 flex items-center justify-between gap-2">
+                                    <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                                        <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                        Network / VLAN (via UniFi — no reset)
+                                    </label>
+                                    {selectedEditNet && selectedEditNet.id !== (currentEditNet?.id ?? "") && (
+                                        <Badge tone="accent">Will move on Save</Badge>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {unifiNetworks.map((net) => {
+                                        const selected = selectedEditNet?.id === net.id;
+                                        const isCurrent = currentEditNet?.id === net.id;
+                                        return (
+                                            <button
+                                                key={net.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    hapticTap("light");
+                                                    setEditVlanIdOverride(net.id);
+                                                }}
+                                                className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                                                    selected
+                                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                }`}
+                                            >
+                                                <span>{net.name}</span>
+                                                {net.vlan !== null && (
+                                                    <span className="font-mono text-[10px] opacity-75">
+                                                        VLAN {net.vlan}
+                                                    </span>
+                                                )}
+                                                {isCurrent && (
+                                                    <span
+                                                        className={`rounded px-1 py-0.5 text-[9.5px] font-bold ${
+                                                            selected
+                                                                ? "bg-black/20 text-current"
+                                                                : "bg-emerald-500/20 text-emerald-400"
+                                                        }`}
+                                                    >
+                                                        Current
+                                                    </span>
+                                                )}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Advanced Physical Wi-Fi SSID / Saved Password (collapsed unless opened) */}
                         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 p-3">
                             <button
                                 type="button"
                                 onClick={() => setShowEditWifiMove((v) => !v)}
-                                className="flex w-full cursor-pointer items-center justify-between text-xs font-semibold text-[var(--text-primary)]"
+                                className="flex w-full cursor-pointer items-center justify-between text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
                                 <span className="flex items-center gap-1.5">
-                                    <ArrowRightLeft className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    Move to IoT / New Wi-Fi Network
+                                    <Wifi className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    Advanced: Physical Wi-Fi SSID &amp; Saved Password
                                 </span>
                                 {showEditWifiMove ? (
                                     <ChevronUp className="h-4 w-4 text-[var(--text-muted)]" />

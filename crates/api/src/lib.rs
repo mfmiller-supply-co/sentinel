@@ -3043,6 +3043,33 @@ async fn move_lifx_bulb_vlan_api(
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
+
+    // Kick off non-blocking background DHCP + IP reconciliation so the button returns in ~1.5s
+    if let Some(unifi_id) = out
+        .get("unifi_instance_id")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse().ok())
+    {
+        let lifx_id = out
+            .get("lifx_instance_id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok());
+        let target_ext = out
+            .get("target_light_ext")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let prev_ip = out
+            .get("previous_ip")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let app = state.app.clone();
+        tokio::spawn(async move {
+            app.reconcile_lifx_vlan_move(unifi_id, lifx_id, target_ext, prev_ip)
+                .await;
+        });
+    }
+
     Ok(Json(out))
 }
 

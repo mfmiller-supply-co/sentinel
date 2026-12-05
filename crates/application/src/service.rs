@@ -3402,50 +3402,87 @@ impl AppService {
             }
         }
 
-        // Poll UniFi + LIFX for up to ~10s until the bulb answers on its new VLAN IP
-        // so it never flashes "No Power" while DHCP renews on the new VLAN!
-        let reconnected = cmd_res
+        // Immediately persist the target VLAN network & ID on the bulb's SQLite metadata
+        // so refreshes never flicker back to the old VLAN while DHCP renews!
+        let resolved_net_name = cmd_res
             .output
-            .get("reconnected")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .get("network_name")
+            .and_then(Value::as_str)
+            .unwrap_or("Default")
+            .to_string();
+        let resolved_vlan = cmd_res.output.get("vlan").and_then(Value::as_i64);
+        if let Some(rid) = resource_id {
+            let _ = self
+                .store
+                .set_resource_metadata_key(
+                    rid,
+                    "wifi_network".into(),
+                    Some(json!(resolved_net_name)),
+                )
+                .await;
+            let _ = self
+                .store
+                .set_resource_metadata_key(rid, "wifi_vlan".into(), resolved_vlan.map(|v| json!(v)))
+                .await;
+        }
+        if let Some(ref lifx) = lifx_inst
+            && lifx_cfg_updated
+        {
+            self.runtime.request_integration_restart(lifx.id);
+        }
+
+        let mut out = cmd_res.output;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("unifi_instance_id".into(), json!(unifi_inst.id));
+            if let Some(ref lifx) = lifx_inst {
+                obj.insert("lifx_instance_id".into(), json!(lifx.id));
+            }
+            obj.insert("target_light_ext".into(), json!(target_light_ext));
+            if let Some(ref prev) = previous_ip {
+                obj.insert("previous_ip".into(), json!(prev));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Background reconciliation helper called asynchronously after `move_bulb_to_unifi_vlan`
+    /// returns to the client: waits for the bulb to renew DHCP on the new VLAN, discovers its
+    /// new IP, updates `lifx.target_ips`, and resyncs UniFi + LIFX without blocking the UI.
+    pub async fn reconcile_lifx_vlan_move(
+        &self,
+        unifi_instance_id: IntegrationInstanceId,
+        lifx_instance_id: Option<IntegrationInstanceId>,
+        target_light_ext: String,
+        previous_ip: Option<String>,
+    ) {
         let mut discovered_ip: Option<String> = None;
-        if reconnected {
-            for attempt in 0..4 {
-                let wait_ms = if attempt == 0 { 3000 } else { 2200 };
-                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-                let _ = self.sync_integration_instance(unifi_inst.id).await;
-                if let Some(ref lifx) = lifx_inst
-                    && let Ok(synced) = self.sync_integration_instance(lifx.id).await
-                    && let Some(found) = synced.iter().find(|r| r.external_id == target_light_ext)
-                {
-                    let cur_ip = found
-                        .metadata
-                        .get("lifx_ip")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    if let Some(ref ip) = cur_ip {
-                        discovered_ip = Some(ip.clone());
-                        if previous_ip.as_deref() != Some(ip.as_str()) {
-                            break;
-                        }
+        for attempt in 0..3 {
+            let wait_ms = if attempt == 0 { 3500 } else { 3000 };
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            let _ = self.sync_integration_instance(unifi_instance_id).await;
+            if let Some(lifx_id) = lifx_instance_id
+                && let Ok(synced) = self.sync_integration_instance(lifx_id).await
+                && let Some(found) = synced.iter().find(|r| r.external_id == target_light_ext)
+            {
+                let cur_ip = found
+                    .metadata
+                    .get("lifx_ip")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(ref ip) = cur_ip {
+                    discovered_ip = Some(ip.clone());
+                    if previous_ip.as_deref() != Some(ip.as_str()) {
+                        break;
                     }
                 }
             }
-        } else {
-            let _ = self.sync_integration_instance(unifi_inst.id).await;
-            if let Some(ref lifx) = lifx_inst {
-                let _ = self.sync_integration_instance(lifx.id).await;
-            }
         }
-
-        // Replace stale old IP in LIFX target_ips with the new VLAN IP so background polling stays fast
-        if let Some(ref lifx) = lifx_inst
+        if let Some(lifx_id) = lifx_instance_id
             && let Some(ref new_ip) = discovered_ip
             && previous_ip.as_deref() != Some(new_ip.as_str())
-            && let Ok((_, cur_cfg)) = self.store.get_integration_decrypted_config(lifx.id).await
+            && let Ok((_, cur_cfg)) = self.store.get_integration_decrypted_config(lifx_id).await
         {
             let mut lifx_cfg: sentinel_integrations::providers::lifx::LifxConfig =
                 serde_json::from_value(cur_cfg).unwrap_or_default();
@@ -3456,23 +3493,10 @@ impl AppService {
                 lifx_cfg.target_ips.push(new_ip.clone());
             }
             if let Ok(cfg_val) = serde_json::to_value(&lifx_cfg) {
-                let _ = self.store.update_integration_config(lifx.id, cfg_val).await;
-                lifx_cfg_updated = true;
+                let _ = self.store.update_integration_config(lifx_id, cfg_val).await;
+                self.runtime.request_integration_restart(lifx_id);
             }
         }
-        if let Some(ref lifx) = lifx_inst
-            && lifx_cfg_updated
-        {
-            self.runtime.request_integration_restart(lifx.id);
-        }
-
-        let mut out = cmd_res.output;
-        if let Some(obj) = out.as_object_mut()
-            && let Some(ip) = discovered_ip
-        {
-            obj.insert("bulb_ip".into(), json!(ip));
-        }
-        Ok(out)
     }
 
     /// Renames, moves to another room (creating it on the Bridge if needed), removes from room,
@@ -4059,7 +4083,43 @@ impl AppService {
                         });
                     }
 
-                    // Ensure restored unconfirmed bulbs remain listed inside any matching emitted LightGroup
+                    // Preserve offline / mid-VLAN-move LIFX bulbs inside their existing LightGroup
+                    // so moving a bulb to IoT or flipping a switch NEVER drops it out of its room!
+                    let discovered_light_exts: HashSet<String> = discovered
+                        .iter()
+                        .filter(|i| i.kind == ResourceKind::Light)
+                        .map(|i| i.external_id.clone())
+                        .collect();
+                    for (prev_ext, prev_res) in &existing_for_inst {
+                        if prev_res.kind != ResourceKind::Light
+                            || discovered_light_exts.contains(prev_ext)
+                        {
+                            continue;
+                        }
+                        if prev_res
+                            .metadata
+                            .get("sentinel_room_cleared")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        let prev_gid = prev_res
+                            .metadata
+                            .get("lifx_group_id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if !prev_gid.is_empty() {
+                            restored_room_members
+                                .entry(format!("group:{prev_gid}"))
+                                .or_default()
+                                .push(prev_ext.clone());
+                        }
+                    }
+
+                    // Ensure restored unconfirmed OR temporarily offline bulbs remain listed inside
+                    // any matching emitted LightGroup so rooms never flicker empty!
                     if !restored_room_members.is_empty() {
                         for item in &mut discovered {
                             if item.kind != ResourceKind::LightGroup {

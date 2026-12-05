@@ -925,6 +925,15 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 ))
             })
             .collect();
+        let net_vlan_by_id: HashMap<&str, i64> = networks_public
+            .iter()
+            .filter_map(|n| {
+                Some((
+                    n.get("id").and_then(Value::as_str)?,
+                    n.get("vlan").and_then(Value::as_i64)?,
+                ))
+            })
+            .collect();
         let net_name_by_vlan: HashMap<i64, &str> = networks_public
             .iter()
             .filter_map(|n| {
@@ -971,16 +980,21 @@ impl IntegrationProvider for UniFiNetworkProvider {
                             .unwrap_or(false);
                         let override_id =
                             c.get("virtual_network_override_id").and_then(Value::as_str);
-                        let vlan = c.get("vlan").and_then(Value::as_i64);
-                        // UniFi `stat/sta` often leaves `network` set to the SSID's base network
-                        // ("Default") even after a Virtual Network Override moves the client onto
-                        // VLAN 20 ("IoT"). Resolve the true active VLAN network name first!
+                        let raw_vlan = c.get("vlan").and_then(Value::as_i64);
+                        let effective_vlan = if override_enabled
+                            && let Some(oid) = override_id
+                            && let Some(&v) = net_vlan_by_id.get(oid)
+                        {
+                            Some(v)
+                        } else {
+                            raw_vlan
+                        };
                         let effective_network = if override_enabled
                             && let Some(oid) = override_id
                             && let Some(resolved) = net_name_by_id.get(oid)
                         {
                             Some(*resolved)
-                        } else if let Some(v) = vlan
+                        } else if let Some(v) = effective_vlan
                             && let Some(resolved) = net_name_by_vlan.get(&v)
                         {
                             Some(*resolved)
@@ -996,7 +1010,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                             "signal": c.get("signal").and_then(Value::as_i64),
                             "essid": c.get("essid").and_then(Value::as_str),
                             "network": effective_network,
-                            "vlan": vlan,
+                            "vlan": effective_vlan,
                             "virtual_network_override_enabled": override_enabled,
                             "virtual_network_override_id": override_id,
                             "last_seen": c.get("last_seen").and_then(Value::as_i64),
