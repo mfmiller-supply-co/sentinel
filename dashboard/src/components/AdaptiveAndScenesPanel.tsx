@@ -81,8 +81,8 @@ export function UnifiedScenesStrip({ compact = false }: { compact?: boolean }) {
 
     return (
         <div
-            className={`no-scrollbar flex flex-nowrap items-center gap-2 overflow-x-auto ${
-                compact ? "" : "-mx-4 px-4 py-1 sm:mx-0 sm:px-0"
+            className={`no-scrollbar flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto ${
+                compact ? "" : "w-full py-1"
             }`}
         >
             {scenes.map((scene) => {

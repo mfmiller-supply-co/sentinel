@@ -25,8 +25,8 @@ pub use hatch_rest::HatchRestProvider;
 pub use home_assistant::HomeAssistantProvider;
 pub use lg_thinq::LgThinQProvider;
 pub use lifx::{
-    DiscoveredLifxBulb, LifxConfig, LifxProvider, ParsedMatterQr, discover_lifx_bulbs,
-    parse_matter_qr_payload,
+    DiscoveredLifxBulb, LifxConfig, LifxProvider, ParsedMatterQr, build_set_access_point_packet,
+    discover_lifx_bulbs, parse_matter_qr_payload, provision_lifx_softap_wifi,
 };
 pub use locks_garage::LocksGarageProvider;
 pub use media_hub::MediaHubProvider;

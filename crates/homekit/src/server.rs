@@ -34,12 +34,20 @@ use crate::media::{RtspStreamProbe, probe_rtsp_stream};
 use crate::setup_uri::{build_setup_uri, compute_setup_hash};
 use crate::tlv8;
 
-/// Host-supplied media delegate connecting the HomeKit bridge to integration providers
-/// for live camera JPEG snapshots and RTSP stream provisioning.
+/// Host-supplied delegate connecting the HomeKit bridge to integration providers
+/// for live camera media and two-way accessory control (lights, switches, outlets).
 #[async_trait]
 pub trait HomeKitMediaDelegate: Send + Sync {
     async fn fetch_snapshot(&self, resource_id: ResourceId) -> anyhow::Result<Vec<u8>>;
     async fn resolve_stream_url(&self, resource_id: ResourceId) -> anyhow::Result<String>;
+    async fn execute_characteristic_command(
+        &self,
+        _resource_id: ResourceId,
+        _command_name: &str,
+        _input: Value,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -241,6 +249,65 @@ impl HomeKitBridge {
                         aid: pub_rec.aid,
                         iid,
                         value: json!(u8::from(open)),
+                    });
+                }
+            }
+            "light.updated"
+            | "resource.state_changed"
+            | "state.changed"
+            | "lifx.state_changed"
+            | "switch.updated" => {
+                let svc = if find_iid("43", "25").is_some() {
+                    "43"
+                } else {
+                    "49"
+                };
+                if let Some(on) = state.get("on").and_then(Value::as_bool)
+                    && let Some(iid) = find_iid(svc, "25")
+                {
+                    let _ = self.event_tx.send(HapEventNotification {
+                        aid: pub_rec.aid,
+                        iid,
+                        value: json!(on),
+                    });
+                }
+                if let Some(bri) = state.get("brightness").and_then(Value::as_f64)
+                    && let Some(iid) = find_iid("43", "8")
+                {
+                    let _ = self.event_tx.send(HapEventNotification {
+                        aid: pub_rec.aid,
+                        iid,
+                        value: json!(bri.round().clamp(0.0, 100.0) as i64),
+                    });
+                }
+                if let Some(hue) = state.get("hue").and_then(Value::as_f64)
+                    && let Some(iid) = find_iid("43", "13")
+                {
+                    let _ = self.event_tx.send(HapEventNotification {
+                        aid: pub_rec.aid,
+                        iid,
+                        value: json!(hue.clamp(0.0, 360.0)),
+                    });
+                }
+                if let Some(sat) = state.get("saturation").and_then(Value::as_f64)
+                    && let Some(iid) = find_iid("43", "2F")
+                {
+                    let _ = self.event_tx.send(HapEventNotification {
+                        aid: pub_rec.aid,
+                        iid,
+                        value: json!(sat.clamp(0.0, 100.0)),
+                    });
+                }
+                if let Some(kelvin) = state.get("color_temp_k").and_then(Value::as_f64)
+                    && let Some(iid) = find_iid("43", "CE")
+                {
+                    let mireds = (1_000_000.0 / kelvin.clamp(2000.0, 7142.0))
+                        .round()
+                        .clamp(140.0, 500.0) as i64;
+                    let _ = self.event_tx.send(HapEventNotification {
+                        aid: pub_rec.aid,
+                        iid,
+                        value: json!(mireds),
                     });
                 }
             }
@@ -714,6 +781,19 @@ async fn handle_put_characteristics(
     };
     let accessories = bridge.build_accessories_payload().await?;
 
+    #[derive(Default)]
+    struct PendingLightWrite {
+        on: Option<bool>,
+        brightness: Option<i64>,
+        hue: Option<f64>,
+        saturation: Option<f64>,
+        color_temp_mireds: Option<f64>,
+        events: Vec<(u64, Value)>,
+    }
+
+    let mut light_writes: std::collections::BTreeMap<i32, PendingLightWrite> =
+        std::collections::BTreeMap::new();
+
     for item in items {
         let aid = item.get("aid").and_then(Value::as_i64).unwrap_or(0) as i32;
         let iid = item.get("iid").and_then(Value::as_u64).unwrap_or(0);
@@ -739,7 +819,141 @@ async fn handle_put_characteristics(
                     handle_selected_rtp_config(bridge, aid, iid, b64).await?;
                 }
             }
+            Some("25") => {
+                let on = val
+                    .as_bool()
+                    .or_else(|| val.as_i64().map(|n| n != 0))
+                    .unwrap_or(false);
+                let entry = light_writes.entry(aid).or_default();
+                entry.on = Some(on);
+                entry.events.push((iid, json!(on)));
+            }
+            Some("8") => {
+                if let Some(bri) = val.as_f64() {
+                    let b = bri.round().clamp(0.0, 100.0) as i64;
+                    let entry = light_writes.entry(aid).or_default();
+                    entry.brightness = Some(b);
+                    entry.events.push((iid, json!(b)));
+                }
+            }
+            Some("13") => {
+                if let Some(h) = val.as_f64() {
+                    let entry = light_writes.entry(aid).or_default();
+                    entry.hue = Some(h.clamp(0.0, 360.0));
+                    entry.events.push((iid, json!(h.clamp(0.0, 360.0))));
+                }
+            }
+            Some("2F") => {
+                if let Some(s) = val.as_f64() {
+                    let entry = light_writes.entry(aid).or_default();
+                    entry.saturation = Some(s.clamp(0.0, 100.0));
+                    entry.events.push((iid, json!(s.clamp(0.0, 100.0))));
+                }
+            }
+            Some("CE") => {
+                if let Some(mireds) = val.as_f64() {
+                    let clamped = mireds.clamp(140.0, 500.0);
+                    let entry = light_writes.entry(aid).or_default();
+                    entry.color_temp_mireds = Some(clamped);
+                    entry.events.push((iid, json!(clamped.round() as i64)));
+                }
+            }
             _ => {}
+        }
+    }
+
+    if !light_writes.is_empty() {
+        let published = bridge.store.list_homekit_published().await?;
+        let delegate = bridge.media_delegate.read().await.clone();
+        if let Some(delegate) = delegate {
+            for (aid, pending) in light_writes {
+                let Some(pub_rec) = published.iter().find(|p| p.published && p.aid == aid) else {
+                    continue;
+                };
+                let resource_id = pub_rec.resource_id;
+                let existing_state = bridge
+                    .store
+                    .get_resource(resource_id)
+                    .await
+                    .map(|r| r.state)
+                    .unwrap_or_else(|_| json!({}));
+
+                let mut implicit_on = false;
+                if pending.hue.is_some() || pending.saturation.is_some() {
+                    let hue = pending.hue.unwrap_or_else(|| {
+                        existing_state
+                            .get("hue")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0)
+                    });
+                    let sat = pending.saturation.unwrap_or_else(|| {
+                        existing_state
+                            .get("saturation")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(100.0)
+                    });
+                    let mut input = json!({ "hue": hue.round(), "saturation": sat.round() });
+                    if let Some(bri) = pending.brightness {
+                        input["brightness"] = json!(bri);
+                    }
+                    if let Err(err) = delegate
+                        .execute_characteristic_command(resource_id, "light.set_color", input)
+                        .await
+                    {
+                        tracing::warn!(aid, error = %err, "HomeKit light.set_color failed");
+                    } else {
+                        implicit_on = true;
+                    }
+                } else if let Some(mireds) = pending.color_temp_mireds {
+                    let kelvin = (1_000_000.0 / mireds).round().clamp(1500.0, 9000.0) as i64;
+                    let mut input = json!({ "color_temp_k": kelvin });
+                    if let Some(bri) = pending.brightness {
+                        input["brightness"] = json!(bri);
+                    }
+                    if let Err(err) = delegate
+                        .execute_characteristic_command(resource_id, "light.set_color_temp", input)
+                        .await
+                    {
+                        tracing::warn!(aid, error = %err, "HomeKit light.set_color_temp failed");
+                    } else {
+                        implicit_on = true;
+                    }
+                } else if let Some(bri) = pending.brightness {
+                    if let Err(err) = delegate
+                        .execute_characteristic_command(
+                            resource_id,
+                            "light.set_brightness",
+                            json!({ "brightness": bri }),
+                        )
+                        .await
+                    {
+                        tracing::warn!(aid, error = %err, "HomeKit light.set_brightness failed");
+                    } else if bri > 0 {
+                        implicit_on = true;
+                    }
+                }
+
+                if let Some(on) = pending.on
+                    && (!on || !implicit_on)
+                    && let Err(err) = delegate
+                        .execute_characteristic_command(
+                            resource_id,
+                            "switch.set_state",
+                            json!({ "on": on }),
+                        )
+                        .await
+                {
+                    tracing::warn!(aid, error = %err, "HomeKit switch.set_state failed");
+                }
+
+                for (iid, ev_val) in pending.events {
+                    let _ = bridge.event_tx.send(HapEventNotification {
+                        aid,
+                        iid,
+                        value: ev_val,
+                    });
+                }
+            }
         }
     }
     Ok(())

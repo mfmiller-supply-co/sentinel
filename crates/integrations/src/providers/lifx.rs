@@ -49,6 +49,8 @@ const MSG_GET_COLOR: u16 = 101;
 const MSG_SET_COLOR: u16 = 102;
 const MSG_LIGHT_STATE: u16 = 107;
 const MSG_SET_LIGHT_POWER: u16 = 117;
+/// LIFX SoftAP Wi-Fi onboarding packet (`SetAccessPoint`) sent to `172.16.0.1:56700`.
+const MSG_SET_ACCESS_POINT: u16 = 305;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -874,7 +876,7 @@ impl IntegrationProvider for LifxProvider {
                 "LIFX Matter bulbs pair natively with Apple Home (no duplicate bridge needed)".into(),
             ],
             vendor_app_dependencies: vec![
-                "None after joining Wi-Fi (pair to Wi-Fi once via Apple Home Matter QR or LIFX app, then 100% local LAN UDP).".into(),
+                "None required. Onboard directly via LIFX SoftAP Wi-Fi (or LIFX app Wi-Fi join without Apple Home) — Sentinel discovers bulbs locally over UDP 56700 and automatically bridges them into Apple Home.".into(),
             ],
             execution_locality: ExecutionLocality::FullyLocal,
             parity_and_limitations: vec![
@@ -997,7 +999,7 @@ impl IntegrationProvider for LifxProvider {
                 model: Some("LIFX Room".into()),
                 firmware_version: None,
                 health: ResourceHealth::Healthy,
-                default_apple_home_mode: AppleHomeMode::NativeDirect,
+                default_apple_home_mode: AppleHomeMode::NotApplicable,
                 capabilities: caps,
                 state: json!({
                     "on": any_on,
@@ -1047,7 +1049,7 @@ impl IntegrationProvider for LifxProvider {
                 model: Some(b.model),
                 firmware_version: b.firmware_version,
                 health: ResourceHealth::Healthy,
-                default_apple_home_mode: AppleHomeMode::NativeDirect,
+                default_apple_home_mode: AppleHomeMode::BridgedBySentinel,
                 capabilities: caps,
                 state: build_light_state_json(
                     b.on,
@@ -1722,6 +1724,97 @@ impl IntegrationProvider for LifxProvider {
     }
 }
 
+/// Builds a binary LIFX `SetAccessPoint` (type 305) packet for SoftAP Wi-Fi onboarding
+/// directly against a factory-new LIFX bulb broadcasting `LIFX-XXXXXX` at `172.16.0.1:56700`.
+///
+/// Security values: `1` = Open, `2` = WEP, `3` = WPA_TKIP, `4` = WPA_AES, `5` = WPA2_AES (default), `6` = WPA2_TKIP.
+#[must_use]
+pub fn build_set_access_point_packet(ssid: &str, password: &str, security: u8) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(98);
+    // Interface: 2 = Station (connect bulb to home Wi-Fi AP)
+    payload.push(2u8);
+    // 32-byte null-padded SSID
+    let mut ssid_buf = [0u8; 32];
+    let ssid_bytes = ssid.as_bytes();
+    let ssid_len = ssid_bytes.len().min(32);
+    ssid_buf[..ssid_len].copy_from_slice(&ssid_bytes[..ssid_len]);
+    payload.extend_from_slice(&ssid_buf);
+    // 64-byte null-padded Wi-Fi passphrase
+    let mut pass_buf = [0u8; 64];
+    let pass_bytes = password.as_bytes();
+    let pass_len = pass_bytes.len().min(64);
+    pass_buf[..pass_len].copy_from_slice(&pass_bytes[..pass_len]);
+    payload.extend_from_slice(&pass_buf);
+    // 1-byte security protocol (5 = WPA2_AES)
+    payload.push(if security == 0 { 5 } else { security });
+
+    build_lifx_packet(
+        MSG_SET_ACCESS_POINT,
+        true,
+        [0u8; 8],
+        0x5345_4e54,
+        1,
+        true,
+        false,
+        &payload,
+    )
+}
+
+/// Sends a LIFX `SetAccessPoint` packet directly to a bulb in SoftAP mode (`172.16.0.1:56700`)
+/// when the Sentinel host is connected to the bulb's temporary `LIFX-XXXXXX` Wi-Fi network.
+pub async fn provision_lifx_softap_wifi(
+    ssid: &str,
+    password: &str,
+    security: u8,
+    bulb_ap_ip: Option<&str>,
+) -> IntegrationResult<Value> {
+    let clean_ssid = ssid.trim();
+    if clean_ssid.is_empty() || clean_ssid.len() > 32 {
+        return Err(IntegrationError::InvalidConfig(
+            "Wi-Fi SSID must be 1–32 bytes".into(),
+        ));
+    }
+    if password.len() > 64 {
+        return Err(IntegrationError::InvalidConfig(
+            "Wi-Fi passphrase must be at most 64 bytes".into(),
+        ));
+    }
+    let ip_str = bulb_ap_ip
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("172.16.0.1");
+    let ip: Ipv4Addr = ip_str
+        .parse()
+        .map_err(|_| IntegrationError::InvalidConfig(format!("invalid bulb AP IP '{ip_str}'")))?;
+    let addr = SocketAddr::V4(SocketAddrV4::new(ip, LIFX_PORT));
+    let pkt = build_set_access_point_packet(clean_ssid, password, security);
+
+    // Try direct TCP 56700 first (SoftAP onboarding listener), falling back to UDP 56700.
+    let mut transport = "tcp";
+    match tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(addr)).await {
+        Ok(Ok(mut stream)) => {
+            use tokio::io::AsyncWriteExt;
+            stream
+                .write_all(&pkt)
+                .await
+                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+            let _ = stream.flush().await;
+        }
+        _ => {
+            transport = "udp";
+            send_lifx_udp(addr, &pkt, None).await?;
+        }
+    }
+
+    Ok(json!({
+        "provisioned": true,
+        "ssid": clean_ssid,
+        "bulb_ap_ip": ip.to_string(),
+        "transport": transport,
+        "note": "Wi-Fi credentials transmitted to LIFX SoftAP. The bulb will reboot onto your Wi-Fi network in ~10 seconds and appear in Sentinel Discovery.",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1776,5 +1869,20 @@ mod tests {
             room_name_to_group_bytes("Master"),
             room_name_to_group_bytes("  master ")
         );
+    }
+
+    #[test]
+    fn set_access_point_packet_has_exact_lifx_softap_layout() {
+        let pkt = build_set_access_point_packet("HomeIoT", "supersecret", 5);
+        assert_eq!(pkt.len(), LIFX_HEADER_LEN + 98);
+        let Some(parsed) = parse_lifx_packet(&pkt) else {
+            panic!("SetAccessPoint packet must parse");
+        };
+        assert_eq!(parsed.pkt_type, MSG_SET_ACCESS_POINT);
+        assert_eq!(parsed.payload[0], 2); // Station interface
+        assert_eq!(&parsed.payload[1..8], b"HomeIoT");
+        assert_eq!(parsed.payload[8], 0);
+        assert_eq!(&parsed.payload[33..44], b"supersecret");
+        assert_eq!(parsed.payload[97], 5); // WPA2_AES
     }
 }

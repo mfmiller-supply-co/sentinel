@@ -31,9 +31,7 @@ pub fn recommended_category(resource: &Resource) -> Option<i32> {
     match resource.kind {
         ResourceKind::Doorbell => Some(category::VIDEO_DOORBELL),
         ResourceKind::Camera => Some(category::IP_CAMERA),
-        ResourceKind::Floodlight | ResourceKind::Light | ResourceKind::LightGroup => {
-            Some(category::LIGHTBULB)
-        }
+        ResourceKind::Floodlight | ResourceKind::Light => Some(category::LIGHTBULB),
         ResourceKind::Outlet => Some(category::OUTLET),
         ResourceKind::Switch => Some(category::SWITCH),
         ResourceKind::Thermostat => Some(category::THERMOSTAT),
@@ -235,6 +233,15 @@ pub fn build_resource_accessory(
         || resource.has_capability(CapabilityKind::Floodlight)
     {
         let is_dimmable = resource.has_capability(CapabilityKind::Dimmable);
+        let is_color = resource.has_capability(CapabilityKind::ColorControl);
+        let is_color_temp = resource.has_capability(CapabilityKind::ColorTempControl);
+        let is_light = is_dimmable
+            || is_color
+            || is_color_temp
+            || matches!(
+                resource.kind,
+                ResourceKind::Light | ResourceKind::Floodlight
+            );
         let on = resource
             .state
             .get("on")
@@ -245,7 +252,8 @@ pub fn build_resource_accessory(
             let brightness = resource
                 .state
                 .get("brightness")
-                .and_then(Value::as_u64)
+                .and_then(Value::as_f64)
+                .map(|v| v.round().clamp(0.0, 100.0) as i64)
                 .unwrap_or(100);
             let mut br = char_rw_ev(next_iid + 2, "8", "int", Some(json!(brightness)));
             br.min_value = Some(0);
@@ -253,10 +261,51 @@ pub fn build_resource_accessory(
             br.min_step = Some(1);
             chars.push(br); // Brightness
         }
+        if is_color {
+            let hue = resource
+                .state
+                .get("hue")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 360.0);
+            let mut h = char_rw_ev(next_iid + 3, "13", "float", Some(json!(hue)));
+            h.min_value = Some(0);
+            h.max_value = Some(360);
+            h.min_step = Some(1);
+            chars.push(h); // Hue
+
+            let sat = resource
+                .state
+                .get("saturation")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0);
+            let mut s = char_rw_ev(next_iid + 4, "2F", "float", Some(json!(sat)));
+            s.min_value = Some(0);
+            s.max_value = Some(100);
+            s.min_step = Some(1);
+            chars.push(s); // Saturation
+        }
+        if is_color_temp {
+            let kelvin = resource
+                .state
+                .get("color_temp_k")
+                .and_then(Value::as_f64)
+                .unwrap_or(3000.0)
+                .clamp(2000.0, 7142.0);
+            let mireds = (1_000_000.0 / kelvin).round().clamp(140.0, 500.0) as i64;
+            let mut ct = char_rw_ev(next_iid + 5, "CE", "uint32", Some(json!(mireds)));
+            ct.min_value = Some(140);
+            ct.max_value = Some(500);
+            ct.min_step = Some(1);
+            chars.push(ct); // ColorTemperature (mireds)
+        }
+        let has_media_primary = resource.has_capability(CapabilityKind::Streamable)
+            || resource.has_capability(CapabilityKind::Doorbell);
         services.push(HapService {
             iid: next_iid,
-            service_type: if is_dimmable { "43" } else { "49" }.into(), // Lightbulb vs Switch
-            primary: None,
+            service_type: if is_light { "43" } else { "49" }.into(), // Lightbulb vs Switch
+            primary: if !has_media_primary { Some(true) } else { None },
             characteristics: chars,
         });
         next_iid += 10;

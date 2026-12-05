@@ -2824,15 +2824,39 @@ impl AppService {
                 .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
         }
 
-        // Resync LIFX immediately so renamed bulb & new/updated LightGroup rooms appear live!
+        // Resync LIFX immediately so renamed bulb, updated LightGroup rooms, and auto Apple HomeKit publishing apply live!
         let synced = self.sync_integration_instance(inst.id).await?;
+        let homekit_published = synced
+            .iter()
+            .find(|r| r.external_id == external_id)
+            .is_some_and(|r| r.apple_home_mode == AppleHomeMode::BridgedBySentinel);
         Ok(json!({
             "integration_id": inst.id,
             "serial": bulb_serial,
             "name": name,
             "room_name": room_name,
             "synced_resources": synced.len(),
+            "homekit_published": homekit_published,
         }))
+    }
+
+    pub async fn provision_lifx_softap_wifi(
+        &self,
+        actor: &ActorContext,
+        ssid: String,
+        password: String,
+        security: u8,
+        bulb_ap_ip: Option<String>,
+    ) -> DomainResult<Value> {
+        require_scope(actor, PermissionScope::Admin)?;
+        sentinel_integrations::provision_lifx_softap_wifi(
+            &ssid,
+            &password,
+            security,
+            bulb_ap_ip.as_deref(),
+        )
+        .await
+        .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
     }
 
     /// Creates a `unifi_network` integration server-side by reusing the already-encrypted
@@ -3071,9 +3095,19 @@ impl AppService {
 
         match provider.discover_and_sync(instance_id, &config).await {
             Ok(discovered) => {
+                let already_published: BTreeSet<ResourceId> = self
+                    .store
+                    .list_homekit_published()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|p| p.published)
+                    .map(|p| p.resource_id)
+                    .collect();
+                let mut homekit_changed = false;
                 let mut synced = Vec::with_capacity(discovered.len());
                 for item in discovered {
-                    let res = self
+                    let mut res = self
                         .store
                         .upsert_resource_by_external_id(
                             instance_id,
@@ -3092,19 +3126,35 @@ impl AppService {
                         )
                         .await
                         .map_err(map_storage)?;
-                    if res.apple_home_mode == AppleHomeMode::BridgedBySentinel
-                        && let Some(cat) = recommended_category(&res)
-                    {
-                        let _ = self
-                            .store
-                            .set_homekit_published(res.id, cat, true, json!({}))
-                            .await;
+                    let promote_lifx_light = inst.provider_key == "lifx"
+                        && res.kind == ResourceKind::Light
+                        && res.apple_home_mode == AppleHomeMode::NativeDirect;
+                    let should_auto_bridge = res.apple_home_mode
+                        == AppleHomeMode::BridgedBySentinel
+                        || promote_lifx_light;
+                    if should_auto_bridge && !already_published.contains(&res.id) {
+                        let cat = recommended_category(&res).or_else(|| {
+                            promote_lifx_light.then_some(sentinel_homekit::category::LIGHTBULB)
+                        });
+                        if let Some(cat) = cat
+                            && self
+                                .store
+                                .set_homekit_published(res.id, cat, true, json!({}))
+                                .await
+                                .is_ok()
+                        {
+                            res.apple_home_mode = AppleHomeMode::BridgedBySentinel;
+                            homekit_changed = true;
+                        }
                     }
                     self.runtime
                         .record_observed_resource(&res, None, true)
                         .await;
                     self.bridge_resource_to_house_telemetry(&res).await;
                     synced.push(res);
+                }
+                if homekit_changed {
+                    self.homekit.refresh_mdns().await;
                 }
                 self.store
                     .update_integration_health(
@@ -3790,14 +3840,24 @@ impl AppService {
                     .map_err(map_storage)?;
 
                 if let Some(ref res) = target_resource {
+                    let next_state = if confirmed {
+                        updated_state.clone()
+                    } else {
+                        None
+                    };
                     self.runtime
                         .clear_command_pending(
                             res.id,
                             exec.id,
-                            if confirmed { updated_state } else { None },
+                            next_state.clone(),
                             exec.correlation_id,
                         )
                         .await;
+                    if let Some(ref st) = next_state {
+                        self.homekit
+                            .notify_resource_event(res.id, "resource.state_changed", st)
+                            .await;
+                    }
                 }
                 self.runtime.emit_command_progress(stored_exec).await;
 
@@ -5929,6 +5989,29 @@ impl HomeKitMediaDelegate for AppService {
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         Ok(ep.rtsp_url)
+    }
+
+    async fn execute_characteristic_command(
+        &self,
+        resource_id: ResourceId,
+        command_name: &str,
+        input: Value,
+    ) -> anyhow::Result<()> {
+        let actor = ActorContext::system("homekit-bridge");
+        let req = CommandRequest {
+            command_name: command_name.to_string(),
+            resource_id: Some(resource_id),
+            input,
+            idempotency_key: None,
+            confirmation_token: None,
+            deadline_ms: Some(10_000),
+            correlation_id: CorrelationId::new(),
+        };
+        let _ = self
+            .execute_command(&actor, req)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        Ok(())
     }
 }
 

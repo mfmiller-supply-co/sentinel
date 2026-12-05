@@ -2502,13 +2502,31 @@ export const api = {
         matter_code?: string | null;
     }) =>
         apiFetch<{
-            ok: boolean;
+            ok?: boolean;
             serial: string;
-            ip: string;
+            ip?: string;
             name?: string | null;
             room_name?: string | null;
             integration_id: string;
+            synced_resources?: number;
+            homekit_published?: boolean;
         }>("/api/v1/integrations/lifx/configure-bulb", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    provisionLifxWifi: (body: {
+        ssid: string;
+        password: string;
+        security?: number;
+        bulb_ap_ip?: string | null;
+    }) =>
+        apiFetch<{
+            provisioned: boolean;
+            ssid: string;
+            bulb_ap_ip: string;
+            transport: string;
+            note: string;
+        }>("/api/v1/integrations/lifx/provision-wifi", {
             method: "POST",
             body: JSON.stringify(body),
         }),

@@ -399,7 +399,7 @@ export function LifxSetupModal({
     onOpenChange,
     existingRooms = [],
     initialBulb = null,
-    initialTab = "scan",
+    initialTab = "discover",
     onConfigured,
 }: {
     open: boolean;
@@ -416,6 +416,12 @@ export function LifxSetupModal({
     const [scannedQrRaw, setScannedQrRaw] = useState<string>("");
     const [scannedQrParsed, setScannedQrParsed] = useState<ParsedMatterQr | null>(null);
 
+    // Direct LIFX SoftAP Wi-Fi Onboarding state (in-memory only, never persisted)
+    const [softApSsid, setSoftApSsid] = useState("");
+    const [softApPass, setSoftApPass] = useState("");
+    const [provisioningWifi, setProvisioningWifi] = useState(false);
+    const [copiedCli, setCopiedCli] = useState(false);
+
     // Discovery state
     const [scanning, setScanning] = useState(false);
     const [hasScanned, setHasScanned] = useState(false);
@@ -431,8 +437,18 @@ export function LifxSetupModal({
     const initialMeta = (initialBulb?.metadata ?? {}) as Record<string, unknown>;
     const initialSerial = typeof initialMeta.lifx_serial === "string" ? initialMeta.lifx_serial : "";
     const initialIp = typeof initialMeta.lifx_ip === "string" ? initialMeta.lifx_ip : "";
-    const initialRoom = typeof initialMeta.room_name === "string" ? initialMeta.room_name : "";
-    const initialSavedMatter = typeof initialMeta.matter_code === "string" ? initialMeta.matter_code : "";
+    const initialRoom =
+        typeof initialMeta.lifx_room === "string"
+            ? initialMeta.lifx_room
+            : typeof initialMeta.room_name === "string"
+              ? initialMeta.room_name
+              : "";
+    const initialSavedMatter =
+        typeof initialMeta.matter_setup_code === "string"
+            ? initialMeta.matter_setup_code
+            : typeof initialMeta.matter_code === "string"
+              ? initialMeta.matter_code
+              : "";
 
     const [editName, setEditName] = useState(initialBulb?.name ?? "");
     const [editRoom, setEditRoom] = useState(initialRoom);
@@ -511,7 +527,7 @@ export function LifxSetupModal({
             [bulb.serial]: { ...draft, saving: true, saved: false },
         }));
         try {
-            await api.configureLifxBulb({
+            const res = await api.configureLifxBulb({
                 serial: bulb.serial,
                 ip: bulb.ip,
                 name: cleanName,
@@ -523,9 +539,9 @@ export function LifxSetupModal({
                 [bulb.serial]: { ...draft, saving: false, saved: true },
             }));
             toast.ok(
-                cleanRoom
-                    ? `Saved "${cleanName}" in ${cleanRoom} and synced to Sentinel`
-                    : `Saved "${cleanName}" and synced to Sentinel`,
+                `${cleanRoom ? `Saved "${cleanName}" in ${cleanRoom}` : `Saved "${cleanName}"`}${
+                    res.homekit_published !== false ? " · Auto-published to Apple Home" : ""
+                }`,
             );
             invalidateLighting();
         } catch (err) {
@@ -553,13 +569,68 @@ export function LifxSetupModal({
                 scan_subnets: parseCsvList(extraSubnets),
                 bulb_matter_codes: matterMap,
             });
-            toast.ok(`Connected "${inst.name}" — all discovered bulbs & rooms are live`);
+            toast.ok(`Connected "${inst.name}" — bulbs synced & auto-published to Apple Home`);
             invalidateLighting();
             onOpenChange(false);
         } catch (err) {
             toast.err(err instanceof Error ? err.message : "Failed to connect LIFX");
         } finally {
             setConnectingAll(false);
+        }
+    };
+
+    const autoScanTriggeredRef = useRef(false);
+
+    useEffect(() => {
+        if (!open || isEditMode || activeTab !== "discover" || autoScanTriggeredRef.current) {
+            return;
+        }
+        autoScanTriggeredRef.current = true;
+        const timer = window.setTimeout(() => {
+            void runDiscovery();
+        }, 0);
+        return () => window.clearTimeout(timer);
+    }, [activeTab, isEditMode, open, runDiscovery]);
+
+    const handleProvisionSoftAp = async () => {
+        if (!softApSsid.trim()) {
+            toast.err("Enter your Wi-Fi network name (SSID) first");
+            return;
+        }
+        setProvisioningWifi(true);
+        try {
+            const res = await api.provisionLifxWifi({
+                ssid: softApSsid.trim(),
+                password: softApPass,
+                security: softApPass ? 5 : 1,
+            });
+            toast.ok(res.note || `Sent Wi-Fi credentials for "${softApSsid.trim()}" to LIFX SoftAP`);
+        } catch (err) {
+            toast.err(
+                err instanceof Error
+                    ? `${err.message} (If Sentinel is on wired Ethernet, copy the Mac/Linux command below while joined to LIFX-XXXXXX Wi-Fi.)`
+                    : "Could not reach LIFX bulb at 172.16.0.1:56700",
+            );
+        } finally {
+            setProvisioningWifi(false);
+        }
+    };
+
+    const buildSoftApPythonOneLiner = () => {
+        const ssid = (softApSsid.trim() || "YOUR_WIFI_SSID").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        const pass = (softApPass || "YOUR_WIFI_PASSWORD").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        const sec = softApPass ? 5 : 1;
+        return `python3 -c "import socket,ssl,struct; ssid=b'${ssid}'.ljust(32,b'\\x00')[:32]; pw=b'${pass}'.ljust(64,b'\\x00')[:64]; pl=bytes([2])+ssid+pw+bytes([${sec}]); pkt=struct.pack('<HHI8s6sBBQH2s',36+len(pl),0x3400,0x53454e54,b'\\x00'*8,b'\\x00'*6,2,1,0,305,b'\\x00\\x00')+pl; s=socket.create_connection(('172.16.0.1',56700),5); ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE; ss=ctx.wrap_socket(s); ss.sendall(pkt); ss.close(); print('LIFX bulb provisioned to Wi-Fi! Switch back to home Wi-Fi and tap Rescan in Sentinel.')"`;
+    };
+
+    const copySoftApCli = async () => {
+        try {
+            await navigator.clipboard.writeText(buildSoftApPythonOneLiner());
+            setCopiedCli(true);
+            toast.ok("Copied LIFX SoftAP provisioning command");
+            window.setTimeout(() => setCopiedCli(false), 2000);
+        } catch {
+            toast.err("Clipboard unavailable");
         }
     };
 
@@ -602,8 +673,8 @@ export function LifxSetupModal({
             title={isEditMode ? `Configure ${initialBulb?.name ?? "LIFX Bulb"}` : "Add LIFX Wi-Fi Bulbs"}
             description={
                 isEditMode
-                    ? "Rename this bulb, move it to any Room, or attach its Matter QR code."
-                    : "100% local Wi-Fi control (no bridge, no cloud) with Matter QR vault & native Rooms."
+                    ? "Rename this bulb, move it to any Room, or view its Sentinel → Apple Home bridge status."
+                    : "Set up LIFX bulbs directly in Sentinel — no Apple Home setup required first. Sentinel automatically publishes them to Apple Home."
             }
         >
             {isEditMode && initialBulb ? (
@@ -617,6 +688,7 @@ export function LifxSetupModal({
                         {initialSerial && (
                             <span className="font-mono text-[var(--text-muted)]">· {initialSerial}</span>
                         )}
+                        <Badge tone="ok">Auto-Bridged to Apple Home</Badge>
                     </div>
 
                     <div className="space-y-3">
@@ -708,21 +780,22 @@ export function LifxSetupModal({
                 </div>
             ) : (
                 <div className="space-y-4">
+                    {/* Sentinel-First Auto-HomeKit Banner */}
+                    <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                        <div>
+                            <span className="font-semibold text-[var(--text-primary)]">
+                                Sentinel-First · Auto-Published to Apple Home:
+                            </span>{" "}
+                            Do <strong>not</strong> add LIFX bulbs to Apple Home first. Set them up right here
+                            and Sentinel automatically bridges them into Apple Home with full On/Off,
+                            Brightness, Color &amp; White Temp control — and merges them into your existing
+                            Rooms (like Master).
+                        </div>
+                    </div>
+
                     {/* Top 2-step selector */}
                     <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-1">
-                        <button
-                            type="button"
-                            onClick={() => setActiveTab("scan")}
-                            className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
-                                activeTab === "scan"
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <QrCode className="h-3.5 w-3.5" />
-                            1. Scan Matter QR
-                            {scannedQrParsed?.valid && <Check className="h-3.5 w-3.5" />}
-                        </button>
                         <button
                             type="button"
                             onClick={() => {
@@ -731,59 +804,132 @@ export function LifxSetupModal({
                                     void runDiscovery();
                                 }
                             }}
-                            className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+                            className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition ${
                                 activeTab === "discover"
                                     ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                         >
-                            <Radar className="h-3.5 w-3.5" />
-                            2. Name &amp; Set Rooms
+                            <Radar className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">Find &amp; Setup Bulbs</span>
                             {bulbs.length > 0 && (
                                 <span className="rounded-full bg-black/20 px-1.5 py-0.5 text-[10px]">
                                     {bulbs.length}
                                 </span>
                             )}
                         </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab("scan")}
+                            className={`flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition ${
+                                activeTab === "scan"
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <Wifi className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">New Bulb Wi-Fi &amp; QR</span>
+                            {scannedQrParsed?.valid && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </button>
                     </div>
 
                     {activeTab === "scan" ? (
                         <div className="space-y-4">
-                            <div className="rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/20 p-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                                <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                                    <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
-                                    How Matter + Local Wi-Fi Setup Works
+                            {/* Direct SoftAP Wi-Fi Onboarding (Zero Apple Home, Zero LIFX App) */}
+                            <div className="space-y-3 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/18 p-3.5">
+                                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                    <Wifi className="h-4 w-4 text-[var(--accent)]" />
+                                    Direct Wi-Fi Onboarding (Zero Apple Home · Zero Cloud)
                                 </div>
-                                <ol className="list-decimal space-y-1 pl-4">
+                                <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                                     <li>
-                                        <strong>Join Wi-Fi (brand-new bulbs):</strong> Screw in the LIFX A19
-                                        and scan its Matter QR in <strong>Apple Home</strong> (or the LIFX
-                                        app) once so it joins your Wi-Fi / IoT VLAN.
+                                        <strong>Power on the brand-new bulb:</strong> On Matter LIFX bulbs,
+                                        leave it powered on for <strong>~15 minutes</strong> so its Matter
+                                        window drops and its local{" "}
+                                        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                            LIFX-XXXXXX
+                                        </code>{" "}
+                                        Wi-Fi network appears (or join Wi-Fi via the LIFX app while skipping
+                                        Apple Home).
                                     </li>
                                     <li>
-                                        <strong>Scan QR here:</strong> Scan the same Matter sticker below to
-                                        decode &amp; back up the setup code inside Sentinel.
+                                        <strong>Send your Wi-Fi credentials directly to the bulb:</strong>{" "}
+                                        Enter your Wi-Fi SSID &amp; passphrase below (never stored by
+                                        Sentinel). If your Sentinel server is wired-only, connect a laptop to{" "}
+                                        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px]">
+                                            LIFX-XXXXXX
+                                        </code>{" "}
+                                        and run the 1-line command.
                                     </li>
                                     <li>
-                                        <strong>Discover &amp; Assign Rooms:</strong> Tap{" "}
-                                        <strong>Find Bulbs on Network</strong> — Sentinel discovers them
-                                        locally over UDP (even across VLANs) so you can name them and organize
-                                        Rooms immediately.
+                                        <strong>Discover &amp; Auto-Bridge:</strong> Switch to{" "}
+                                        <strong>Find &amp; Setup Bulbs</strong> — Sentinel adopts the bulb,
+                                        merges it into your Room, and publishes it to Apple Home
+                                        automatically.
                                     </li>
                                 </ol>
+
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <input
+                                        value={softApSsid}
+                                        onChange={(e) => setSoftApSsid(e.target.value)}
+                                        placeholder="Home / IoT Wi-Fi Name (SSID)"
+                                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
+                                    />
+                                    <input
+                                        type="password"
+                                        value={softApPass}
+                                        onChange={(e) => setSoftApPass(e.target.value)}
+                                        placeholder="Wi-Fi Password"
+                                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
+                                    />
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Button
+                                        size="sm"
+                                        variant="primary"
+                                        disabled={provisioningWifi || !softApSsid.trim()}
+                                        onClick={() => void handleProvisionSoftAp()}
+                                    >
+                                        <Wifi className="h-3.5 w-3.5" />
+                                        {provisioningWifi
+                                            ? "Sending to 172.16.0.1…"
+                                            : "Push Wi-Fi from Server"}
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        onClick={() => void copySoftApCli()}
+                                    >
+                                        {copiedCli ? (
+                                            <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                        ) : (
+                                            <Copy className="h-3.5 w-3.5" />
+                                        )}
+                                        {copiedCli ? "Copied Command!" : "Copy Mac/Linux SoftAP Command"}
+                                    </Button>
+                                </div>
                             </div>
 
-                            <QrCameraScanner
-                                initialCode={scannedQrRaw}
-                                onDecoded={(raw, parsed) => {
-                                    setScannedQrRaw(raw);
-                                    setScannedQrParsed(parsed);
-                                }}
-                            />
+                            <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 p-3">
+                                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                    <QrCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    Optional: Scan &amp; Back Up Matter QR Sticker
+                                </div>
+                                <QrCameraScanner
+                                    initialCode={scannedQrRaw}
+                                    onDecoded={(raw, parsed) => {
+                                        setScannedQrRaw(raw);
+                                        setScannedQrParsed(parsed);
+                                    }}
+                                />
+                            </div>
 
                             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
                                 <span className="text-[11px] text-[var(--text-muted)]">
-                                    Already on Wi-Fi? You can skip scanning and jump straight to discovery.
+                                    Bulb joined Wi-Fi? Scan the network to adopt &amp; auto-bridge to Apple
+                                    Home.
                                 </span>
                                 <Button
                                     variant="primary"
@@ -878,18 +1024,26 @@ export function LifxSetupModal({
                                         No LIFX bulbs discovered yet
                                     </div>
                                     <p className="mx-auto max-w-md text-xs leading-relaxed text-[var(--text-muted)]">
-                                        Make sure the bulb is powered on and joined to Wi-Fi (via Apple Home
-                                        Matter QR or the LIFX app). If it is on an isolated IoT VLAN without
-                                        UniFi Network synced, open <strong>Custom Subnet / IP</strong> above
-                                        and enter your IoT subnet (e.g. <code>192.168.20.0/24</code>).
+                                        Brand-new bulb not on Wi-Fi yet? Open the{" "}
+                                        <strong>New Bulb Wi-Fi &amp; QR</strong> tab to join it directly to
+                                        Wi-Fi without Apple Home. If it&apos;s on an isolated IoT VLAN, open{" "}
+                                        <strong>Custom Subnet / IP</strong> above and enter your IoT subnet
+                                        (e.g. <code>192.168.20.0/24</code>).
                                     </p>
-                                    <div className="flex justify-center gap-2 pt-1">
+                                    <div className="flex flex-wrap justify-center gap-2 pt-1">
                                         <Button
                                             size="sm"
                                             variant="secondary"
                                             onClick={() => void runDiscovery()}
                                         >
                                             <RefreshCw className="h-3.5 w-3.5" /> Scan Again
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            onClick={() => setActiveTab("scan")}
+                                        >
+                                            <Wifi className="h-3.5 w-3.5" /> New Bulb Wi-Fi Setup
                                         </Button>
                                     </div>
                                 </div>
@@ -1078,7 +1232,7 @@ export function LifxSetupModal({
                             {/* Footer */}
                             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
                                 <Button size="sm" variant="ghost" onClick={() => setActiveTab("scan")}>
-                                    ← Scan Another QR
+                                    <Wifi className="h-3.5 w-3.5" /> New Bulb Wi-Fi / QR
                                 </Button>
                                 <div className="flex items-center gap-2">
                                     <Button variant="ghost" onClick={() => onOpenChange(false)}>

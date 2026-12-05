@@ -935,6 +935,10 @@ pub fn build_router_with_guest_info(
             post(configure_lifx_bulb_api),
         )
         .route(
+            "/integrations/lifx/provision-wifi",
+            post(provision_lifx_wifi_api),
+        )
+        .route(
             "/integrations/unifi-network/from-protect",
             post(connect_unifi_network_from_protect),
         )
@@ -2907,6 +2911,30 @@ async fn configure_lifx_bulb_api(
             req.room_name,
             req.matter_code,
         )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+struct ProvisionLifxWifiRequest {
+    ssid: String,
+    password: String,
+    #[serde(default)]
+    security: u8,
+    bulb_ap_ip: Option<String>,
+}
+
+async fn provision_lifx_wifi_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<ProvisionLifxWifiRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .provision_lifx_softap_wifi(&actor, req.ssid, req.password, req.security, req.bulb_ap_ip)
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(out))
