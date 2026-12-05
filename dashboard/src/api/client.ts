@@ -479,8 +479,54 @@ export interface SaveAiMemoryRequest {
     household_wide?: boolean;
 }
 
+export interface AiMemoryModule {
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    icon: string;
+    kind: "builtin_live" | "custom" | "markdown_file" | string;
+    activation_mode: "always" | "auto" | "schedule" | "manual" | string;
+    trigger_keywords: string[];
+    schedule_window?: string | null;
+    source_path?: string | null;
+    content: string;
+    token_estimate: number;
+    enabled: boolean;
+    priority: number;
+    last_synced_at?: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface SaveAiMemoryModuleRequest {
+    id?: string | null;
+    slug?: string | null;
+    name: string;
+    description?: string;
+    icon?: string;
+    kind?: string;
+    activation_mode?: string;
+    trigger_keywords?: string[];
+    schedule_window?: string | null;
+    source_path?: string | null;
+    content?: string;
+    enabled?: boolean;
+    priority?: number;
+}
+
+export interface LoadedModuleBadge {
+    id: string;
+    slug: string;
+    name: string;
+    icon: string;
+    reason: string;
+    token_estimate: number;
+}
+
 export type AgentStreamEvent =
     | { type: "status"; message: string }
+    | { type: "modules_loaded"; modules: LoadedModuleBadge[]; total_tokens: number }
     | { type: "tool_start"; tool: string; label: string }
     | {
           type: "tool_done";
@@ -2062,6 +2108,7 @@ export const api = {
         profileId: string | null | undefined,
         onEvent: (event: AgentStreamEvent) => void,
         signal?: AbortSignal,
+        pinnedModules?: string[],
     ): Promise<void> => {
         const headers = new Headers({
             "Content-Type": "application/json",
@@ -2078,6 +2125,7 @@ export const api = {
             body: JSON.stringify({
                 message,
                 ...(profileId ? { profile_id: profileId } : {}),
+                ...(pinnedModules && pinnedModules.length > 0 ? { pinned_modules: pinnedModules } : {}),
             }),
         });
         if (!resp.ok || !resp.body) {
@@ -2142,6 +2190,33 @@ export const api = {
         }),
     deleteAiMemory: (id: string) =>
         apiFetch<void>(`/api/v1/ai/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    listAiModules: () => apiFetch<AiMemoryModule[]>("/api/v1/ai/modules"),
+    saveAiModule: (body: SaveAiMemoryModuleRequest) =>
+        apiFetch<AiMemoryModule>("/api/v1/ai/modules", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    toggleAiModule: (id: string, enabled: boolean) =>
+        apiFetch<AiMemoryModule>(`/api/v1/ai/modules/${encodeURIComponent(id)}/toggle`, {
+            method: "POST",
+            body: JSON.stringify({ enabled }),
+        }),
+    syncAiModule: (id: string) =>
+        apiFetch<AiMemoryModule>(`/api/v1/ai/modules/${encodeURIComponent(id)}/sync`, {
+            method: "POST",
+        }),
+    syncAllAiModules: () => apiFetch<AiMemoryModule[]>("/api/v1/ai/modules/sync-all", { method: "POST" }),
+    importAiModuleMarkdown: (markdown: string, filename?: string) =>
+        apiFetch<AiMemoryModule>("/api/v1/ai/modules/import", {
+            method: "POST",
+            body: JSON.stringify({ markdown, filename }),
+        }),
+    exportAiModuleMarkdown: (id: string) =>
+        apiFetch<{ filename: string; markdown: string }>(
+            `/api/v1/ai/modules/${encodeURIComponent(id)}/export`,
+        ),
+    deleteAiModule: (id: string) =>
+        apiFetch<void>(`/api/v1/ai/modules/${encodeURIComponent(id)}`, { method: "DELETE" }),
     executeAgentAction: (tool_name: string, args: Record<string, unknown>) =>
         apiFetch<Record<string, unknown>>("/api/v1/ai/chat/execute-action", {
             method: "POST",

@@ -973,9 +973,17 @@ impl AppService {
         session_id: &str,
         user_text: &str,
         profile_id: Option<&str>,
+        pinned_modules: &[String],
     ) -> DomainResult<AgentChatTurnResponse> {
-        self.run_agent_chat_turn_internal(actor, session_id, user_text, profile_id, None)
-            .await
+        self.run_agent_chat_turn_internal(
+            actor,
+            session_id,
+            user_text,
+            profile_id,
+            pinned_modules,
+            None,
+        )
+        .await
     }
 
     pub async fn run_agent_chat_turn_streaming(
@@ -984,6 +992,7 @@ impl AppService {
         session_id: &str,
         user_text: &str,
         profile_id: Option<&str>,
+        pinned_modules: &[String],
         stream_tx: mpsc::UnboundedSender<AgentStreamEvent>,
     ) {
         match self
@@ -992,6 +1001,7 @@ impl AppService {
                 session_id,
                 user_text,
                 profile_id,
+                pinned_modules,
                 Some(stream_tx.clone()),
             )
             .await
@@ -1013,6 +1023,7 @@ impl AppService {
         session_id: &str,
         user_text: &str,
         profile_id: Option<&str>,
+        pinned_modules: &[String],
         stream_tx: Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> DomainResult<AgentChatTurnResponse> {
         let trimmed = user_text.trim();
@@ -1072,14 +1083,36 @@ impl AppService {
             .await
             .unwrap_or_default();
 
+        // Resolve active Memory Modules (always-on, topic-matched, time-scheduled, pinned & @mentions)
+        let resolved_modules = self
+            .resolve_active_memory_modules(actor, trimmed, pinned_modules)
+            .await;
+        if !resolved_modules.loaded.is_empty() {
+            emit_stream(
+                &stream_tx,
+                AgentStreamEvent::ModulesLoaded {
+                    modules: resolved_modules.loaded.clone(),
+                    total_tokens: resolved_modules.total_tokens,
+                },
+            );
+        }
+
         let rt = self.resolve_runtime(profile_id).await;
 
-        let (reply_text, tool_traces) = if rt.provider == "local" {
-            self.run_local_zero_key_agent(actor, &rt, trimmed, &stream_tx)
+        let (reply_text, mut tool_traces) = if rt.provider == "local" {
+            self.run_local_zero_key_agent(actor, &rt, trimmed, &resolved_modules, &stream_tx)
                 .await
         } else {
             match self
-                .run_llm_agent_loop(actor, &rt, &memories, &history, trimmed, &stream_tx)
+                .run_llm_agent_loop(
+                    actor,
+                    &rt,
+                    &memories,
+                    &resolved_modules.prompt_block,
+                    &history,
+                    trimmed,
+                    &stream_tx,
+                )
                 .await
             {
                 Ok(res) => res,
@@ -1090,7 +1123,13 @@ impl AppService {
                         "LLM agent call failed; falling back to Sentinel Local Agent"
                     );
                     let (fallback_text, mut traces) = self
-                        .run_local_zero_key_agent(actor, &rt, trimmed, &stream_tx)
+                        .run_local_zero_key_agent(
+                            actor,
+                            &rt,
+                            trimmed,
+                            &resolved_modules,
+                            &stream_tx,
+                        )
                         .await;
                     traces.insert(
                         0,
@@ -1104,6 +1143,26 @@ impl AppService {
                 }
             }
         };
+
+        if !resolved_modules.loaded.is_empty() {
+            tool_traces.insert(
+                0,
+                json!({
+                    "tool": "memory_modules",
+                    "status": "ok",
+                    "summary": format!(
+                        "Loaded {} memory module{} (~{} tokens)",
+                        resolved_modules.loaded.len(),
+                        if resolved_modules.loaded.len() == 1 { "" } else { "s" },
+                        resolved_modules.total_tokens
+                    ),
+                    "result": {
+                        "modules": resolved_modules.loaded,
+                        "total_tokens": resolved_modules.total_tokens,
+                    }
+                }),
+            );
+        }
 
         // Stream reply smoothly in small chunks so the UI renders responsive live typing
         if stream_tx.is_some() && !reply_text.is_empty() {
@@ -1151,17 +1210,20 @@ impl AppService {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_llm_agent_loop(
         &self,
         actor: &ActorContext,
         rt: &EffectiveModelRuntime,
         memories: &[AiMemoryRecord],
+        modules_prompt_block: &str,
         history: &[AiChatMessageRecord],
         user_text: &str,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Result<(String, Vec<Value>), String> {
         let client = ai_http_client();
-        let system_prompt = build_agent_system_prompt(&rt.system_prompt_extra, memories);
+        let system_prompt =
+            build_agent_system_prompt(&rt.system_prompt_extra, memories, modules_prompt_block);
         let tool_defs = build_agent_tool_definitions();
         let max_rounds = rt.max_tool_rounds.clamp(1, 12);
 
@@ -1654,6 +1716,7 @@ impl AppService {
         actor: &ActorContext,
         rt: &EffectiveModelRuntime,
         user_text: &str,
+        resolved_modules: &crate::ai_memory_modules::ResolvedMemoryModules,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> (String, Vec<Value>) {
         let lower = user_text.to_ascii_lowercase();
@@ -2083,7 +2146,37 @@ impl AppService {
             }
         }
 
-        // 9. Memories query
+        // 9. Memories & Memory Modules query
+        let has_at_module = resolved_modules
+            .loaded
+            .iter()
+            .any(|m| m.reason.starts_with('@'));
+        if lower.contains("memory module")
+            || lower.contains("loaded module")
+            || lower.contains("what modules")
+            || (has_at_module && sections.is_empty())
+        {
+            if resolved_modules.loaded.is_empty() {
+                sections.push(
+                    "No memory modules are currently enabled. Open **Memory → Modules** to enable or create cartridges."
+                        .into(),
+                );
+            } else {
+                let mut lines = vec![format!(
+                    "**Loaded Memory Modules ({} active, ~{} tokens):**",
+                    resolved_modules.loaded.len(),
+                    resolved_modules.total_tokens
+                )];
+                for m in &resolved_modules.loaded {
+                    lines.push(format!(
+                        "- **{}** (`@{}`) · {} · ~{} tokens",
+                        m.name, m.slug, m.reason, m.token_estimate
+                    ));
+                }
+                sections.push(lines.join("\n"));
+            }
+        }
+
         if lower.contains("what do you remember")
             || lower.contains("my memories")
             || lower.contains("learned habits")
@@ -3594,7 +3687,11 @@ fn parse_caption_json_or_text(raw: &str) -> (String, Vec<String>) {
     (clean.chars().take(280).collect(), Vec::new())
 }
 
-fn build_agent_system_prompt(custom_instructions: &str, memories: &[AiMemoryRecord]) -> String {
+fn build_agent_system_prompt(
+    custom_instructions: &str,
+    memories: &[AiMemoryRecord],
+    modules_prompt_block: &str,
+) -> String {
     let now_str = chrono::Local::now().format("%A, %B %e, %Y at %I:%M %p");
     let mut p = format!(
         "You are Sentinel, the intelligent, private, self-hosted household control brain running on the homeowner's local server. Current local time: {now_str}.\n\
@@ -3614,6 +3711,10 @@ fn build_agent_system_prompt(custom_instructions: &str, memories: &[AiMemoryReco
                 m.category, m.source, m.memory_key, m.content
             ));
         }
+    }
+
+    if !modules_prompt_block.trim().is_empty() {
+        p.push_str(modules_prompt_block);
     }
 
     if !custom_instructions.trim().is_empty() {

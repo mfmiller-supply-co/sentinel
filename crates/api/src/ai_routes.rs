@@ -27,11 +27,13 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use sentinel_application::{
     AgentChatTurnResponse, AiConfigView, AiModelProfileView, AiProviderTestResult,
-    ExecuteAgentActionRequest, SaveAiMemoryRequest, SaveAiModelProfileRequest,
-    UpdateAiConfigRequest,
+    ExecuteAgentActionRequest, ImportMarkdownModuleRequest, SaveAiMemoryRequest,
+    SaveAiModelProfileRequest, SaveMemoryModuleRequest, UpdateAiConfigRequest,
 };
 use sentinel_core::ResourceId;
-use sentinel_storage::{AiChatMessageRecord, AiChatSessionRecord, AiMemoryRecord};
+use sentinel_storage::{
+    AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,
+};
 
 use crate::{ApiError, ApiState, authenticate};
 
@@ -45,6 +47,13 @@ pub fn ai_router() -> Router<ApiState> {
         .route("/ai/memories", get(list_ai_memories).post(save_ai_memory))
         .route("/ai/memories/learn", post(learn_ai_habits_now))
         .route("/ai/memories/{id}", delete(delete_ai_memory))
+        .route("/ai/modules", get(list_ai_modules).post(save_ai_module))
+        .route("/ai/modules/sync-all", post(sync_all_ai_modules))
+        .route("/ai/modules/import", post(import_ai_module_markdown))
+        .route("/ai/modules/{id}", delete(delete_ai_module))
+        .route("/ai/modules/{id}/toggle", post(toggle_ai_module))
+        .route("/ai/modules/{id}/sync", post(sync_ai_module))
+        .route("/ai/modules/{id}/export", get(export_ai_module_markdown))
         .route("/ai/captions", get(list_camera_captions))
         .route("/ai/captions/analyze", post(post_analyze_camera_caption))
         .route(
@@ -428,6 +437,8 @@ struct SendChatMessageBody {
     message: String,
     #[serde(default)]
     profile_id: Option<String>,
+    #[serde(default)]
+    pinned_modules: Vec<String>,
 }
 
 async fn post_chat_message(
@@ -440,7 +451,13 @@ async fn post_chat_message(
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let res = state
         .app
-        .run_agent_chat_turn(&actor, &id, &body.message, body.profile_id.as_deref())
+        .run_agent_chat_turn(
+            &actor,
+            &id,
+            &body.message,
+            body.profile_id.as_deref(),
+            &body.pinned_modules,
+        )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(res))
@@ -462,6 +479,7 @@ async fn post_chat_message_stream(
             &id,
             &body.message,
             body.profile_id.as_deref(),
+            &body.pinned_modules,
             tx,
         )
         .await;
@@ -473,6 +491,136 @@ async fn post_chat_message_stream(
     });
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+// ── Memory Modules ("Brain Cartridges") ──────────────────────────────────────
+
+async fn list_ai_modules(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<AiMemoryModuleRecord>>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let modules = state
+        .app
+        .list_ai_memory_modules()
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(modules))
+}
+
+async fn save_ai_module(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<SaveMemoryModuleRequest>,
+) -> Result<Json<AiMemoryModuleRecord>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let saved = state
+        .app
+        .save_ai_memory_module(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(saved))
+}
+
+#[derive(Debug, Deserialize)]
+struct ToggleModuleBody {
+    enabled: bool,
+}
+
+async fn toggle_ai_module(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(body): Json<ToggleModuleBody>,
+) -> Result<Json<AiMemoryModuleRecord>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .toggle_ai_memory_module(&id, body.enabled)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+async fn sync_ai_module(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<AiMemoryModuleRecord>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .sync_memory_module(Some(&actor), &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+async fn sync_all_ai_modules(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<AiMemoryModuleRecord>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let modules = state
+        .app
+        .sync_all_live_memory_modules(Some(&actor))
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(modules))
+}
+
+async fn import_ai_module_markdown(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<ImportMarkdownModuleRequest>,
+) -> Result<Json<AiMemoryModuleRecord>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let saved = state
+        .app
+        .import_ai_memory_module_markdown(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(saved))
+}
+
+async fn export_ai_module_markdown(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let (filename, markdown) = state
+        .app
+        .export_ai_memory_module_markdown(&id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "filename": filename, "markdown": markdown })))
+}
+
+async fn delete_ai_module(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let deleted = state
+        .app
+        .delete_ai_memory_module(&id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("memory module not found", corr))
+    }
 }
 
 async fn post_execute_agent_action(

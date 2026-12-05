@@ -10,9 +10,9 @@ pub mod schema;
 pub mod stats_repo;
 
 pub use ai_repo::{
-    AiChatMessageRecord, AiChatSessionRecord, AiMemoryRecord, AiModelProfileRecord,
-    ArticleHighlight, ArticleNoteRecord, CameraEventCaptionRecord, NewCameraEventCaption,
-    UpsertAiMemory, UpsertAiModelProfile,
+    AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,
+    AiModelProfileRecord, ArticleHighlight, ArticleNoteRecord, CameraEventCaptionRecord,
+    NewCameraEventCaption, UpsertAiMemory, UpsertAiMemoryModule, UpsertAiModelProfile,
 };
 pub use crypto::{CryptoError, MasterKey, SecretBox, redact_json};
 pub use intelligence_repo::{

@@ -935,6 +935,28 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    ai_memory_modules (id) {
+        id -> Text,
+        slug -> Text,
+        name -> Text,
+        description -> Text,
+        icon -> Text,
+        kind -> Text,
+        activation_mode -> Text,
+        trigger_keywords -> Text,
+        schedule_window -> Nullable<Text>,
+        source_path -> Nullable<Text>,
+        content -> Text,
+        token_estimate -> Integer,
+        enabled -> Integer,
+        priority -> Integer,
+        last_synced_at -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
 diesel::joinable!(camera_bookmarks -> resources (resource_id));
 diesel::joinable!(device_enrollments -> admin_users (target_user_id));
 diesel::joinable!(access_requests -> admin_users (user_id));
@@ -997,4 +1019,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_chat_messages,
     ai_memories,
     ai_model_profiles,
+    ai_memory_modules,
 );

@@ -16,6 +16,7 @@ import {
     Mic,
     MicOff,
     Moon,
+    Pin,
     Play,
     Rss,
     Settings2,
@@ -28,7 +29,13 @@ import {
     Zap,
     type LucideIcon,
 } from "lucide-react";
-import { api, type AiChatMessage, type AiMemoryRecord, type AiToolTrace } from "../api/client";
+import {
+    api,
+    type AiChatMessage,
+    type AiMemoryRecord,
+    type AiToolTrace,
+    type LoadedModuleBadge,
+} from "../api/client";
 import {
     MemoryManagerModal,
     ModelSettingsAndProfilesModal,
@@ -91,6 +98,7 @@ interface LiveStreamState {
     sessionId: string | null;
     userText: string;
     status: string;
+    loadedModules: LoadedModuleBadge[];
     activeTool: { tool: string; label: string } | null;
     completedTraces: AiToolTrace[];
     learnedMemories: AiMemoryRecord[];
@@ -295,10 +303,47 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
     );
 }
 
+function extractLoadedModules(traces: AiToolTrace[] | undefined): LoadedModuleBadge[] {
+    if (!traces) return [];
+    const entry = traces.find((t) => t.tool === "memory_modules");
+    const raw = entry?.result?.modules;
+    return Array.isArray(raw) ? (raw as LoadedModuleBadge[]) : [];
+}
+
+function LoadedModulesStrip({
+    modules,
+    onOpenMemory,
+}: {
+    modules: LoadedModuleBadge[];
+    onOpenMemory: () => void;
+}) {
+    if (!modules || modules.length === 0) return null;
+    const totalTok = modules.reduce((acc, m) => acc + (m.token_estimate || 0), 0);
+    return (
+        <div className="flex flex-wrap items-center gap-1">
+            {modules.map((m) => (
+                <button
+                    key={m.slug}
+                    type="button"
+                    onClick={onOpenMemory}
+                    title={`Loaded via ${m.reason} (~${m.token_estimate} tokens)`}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/25 bg-[var(--accent-soft)]/35 px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]/65"
+                >
+                    <Brain className="h-2.5 w-2.5 shrink-0" />
+                    <span>{m.name}</span>
+                </button>
+            ))}
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">~{totalTok} tok</span>
+        </div>
+    );
+}
+
 function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApproved: () => void }) {
-    const needsAttention = traces.some((t) => t.status === "pending_approval" || t.status === "error");
+    const actionTraces = traces.filter((t) => t.tool !== "memory_modules");
+    const needsAttention = actionTraces.some((t) => t.status === "pending_approval" || t.status === "error");
     const [expanded, setExpanded] = useState(needsAttention);
-    const totalMs = traces.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0);
+    if (actionTraces.length === 0) return null;
+    const totalMs = actionTraces.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0);
 
     return (
         <div className="space-y-1.5 pt-0.5">
@@ -309,14 +354,14 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
             >
                 <Wrench className="h-3 w-3 text-[var(--accent)]" />
                 <span>
-                    {traces.length} {traces.length === 1 ? "action" : "actions"}
+                    {actionTraces.length} {actionTraces.length === 1 ? "action" : "actions"}
                     {totalMs > 0 ? ` · ${totalMs}ms` : ""}
                 </span>
                 {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             </button>
             {expanded && (
                 <div className="space-y-1.5">
-                    {traces.map((tr, idx) => (
+                    {actionTraces.map((tr, idx) => (
                         <ToolTraceChip key={`tr-${idx}`} trace={tr} onApproved={onApproved} />
                     ))}
                 </div>
@@ -335,6 +380,7 @@ export function AssistantPage() {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [settingsKey, setSettingsKey] = useState(0);
     const [memoryOpen, setMemoryOpen] = useState(false);
+    const [pinnedModules, setPinnedModules] = useState<string[]>([]);
     const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
     const [isListening, setIsListening] = useState(false);
 
@@ -416,6 +462,10 @@ export function AssistantPage() {
         setLiveStream(null);
     }, []);
 
+    const togglePinModule = useCallback((slug: string) => {
+        setPinnedModules((prev) => (prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]));
+    }, []);
+
     const handleSend = useCallback(
         async (overrideText?: string) => {
             if (sendingRef.current) return;
@@ -435,6 +485,7 @@ export function AssistantPage() {
                 sessionId: effectiveSessionId,
                 userText: text,
                 status: "Thinking…",
+                loadedModules: [],
                 activeTool: null,
                 completedTraces: [],
                 learnedMemories: [],
@@ -462,6 +513,8 @@ export function AssistantPage() {
                     (ev) => {
                         if (ev.type === "status") {
                             setLiveStream((prev) => (prev ? { ...prev, status: ev.message } : prev));
+                        } else if (ev.type === "modules_loaded") {
+                            setLiveStream((prev) => (prev ? { ...prev, loadedModules: ev.modules } : prev));
                         } else if (ev.type === "tool_start") {
                             setLiveStream((prev) =>
                                 prev
@@ -514,6 +567,7 @@ export function AssistantPage() {
                         }
                     },
                     ctrl.signal,
+                    pinnedModules,
                 );
             } catch (err) {
                 if (!ctrl.signal.aborted) {
@@ -525,7 +579,7 @@ export function AssistantPage() {
                 sendingRef.current = false;
             }
         },
-        [effectiveSessionId, inputText, qc, selectedProfileId],
+        [effectiveSessionId, inputText, pinnedModules, qc, selectedProfileId],
     );
 
     const toggleVoiceInput = () => {
@@ -837,12 +891,17 @@ export function AssistantPage() {
                                             </div>
                                         );
                                     }
+                                    const loadedMods = extractLoadedModules(m.tool_calls);
                                     return (
                                         <div key={m.id} className="flex items-start gap-2.5">
                                             <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
                                                 <Sparkles className="h-3.5 w-3.5" />
                                             </div>
                                             <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
+                                                <LoadedModulesStrip
+                                                    modules={loadedMods}
+                                                    onOpenMemory={() => setMemoryOpen(true)}
+                                                />
                                                 {renderFormattedText(m.content)}
                                                 {m.tool_calls && m.tool_calls.length > 0 && (
                                                     <>
@@ -879,6 +938,10 @@ export function AssistantPage() {
                                                 <Sparkles className="h-3.5 w-3.5 animate-pulse" />
                                             </div>
                                             <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
+                                                <LoadedModulesStrip
+                                                    modules={liveStream.loadedModules}
+                                                    onOpenMemory={() => setMemoryOpen(true)}
+                                                />
                                                 {liveStream.partialText &&
                                                     renderFormattedText(liveStream.partialText)}
 
@@ -924,7 +987,23 @@ export function AssistantPage() {
                     </div>
 
                     {/* Unified Floating Pill Composer */}
-                    <div className="shrink-0 px-3 pt-1 pb-2 sm:px-5 sm:pb-3.5">
+                    <div className="shrink-0 space-y-1.5 px-3 pt-1 pb-2 sm:px-5 sm:pb-3.5">
+                        {pinnedModules.length > 0 && (
+                            <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-1.5 px-1">
+                                {pinnedModules.map((slug) => (
+                                    <button
+                                        key={slug}
+                                        type="button"
+                                        onClick={() => togglePinModule(slug)}
+                                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                                    >
+                                        <Pin className="h-2.5 w-2.5" />
+                                        <span>@{slug}</span>
+                                        <X className="h-3 w-3 opacity-75" />
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                         <form
                             onSubmit={(e) => {
                                 e.preventDefault();
@@ -1023,8 +1102,13 @@ export function AssistantPage() {
                 </div>
             )}
 
-            {/* Adaptive Memory & Learned Habits Modal */}
-            <MemoryManagerModal open={memoryOpen} onOpenChange={setMemoryOpen} />
+            {/* Adaptive Memory, Brain Modules & Learned Habits Modal */}
+            <MemoryManagerModal
+                open={memoryOpen}
+                onOpenChange={setMemoryOpen}
+                pinnedSlugs={pinnedModules}
+                onTogglePin={togglePinModule}
+            />
 
             {/* Upgradeable Model Profiles & System Instructions Studio */}
             <ModelSettingsAndProfilesModal

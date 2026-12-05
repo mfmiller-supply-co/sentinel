@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { api, type AiConfigView, type AiModelProfileView, type AiProviderTestResult } from "../api/client";
 import { toast } from "../store/toastStore";
+import { MemoryModulesPanel } from "./MemoryModulesPanel";
 import { Badge, Button, IosSwitch, ModalDialog } from "./ui";
 
 export const PROVIDER_PRESETS: Array<{
@@ -143,12 +144,16 @@ function formatMemoryKeyLabel(key: string): string {
 export function MemoryManagerModal({
     open,
     onOpenChange,
+    pinnedSlugs,
+    onTogglePin,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    pinnedSlugs?: string[];
+    onTogglePin?: (slug: string) => void;
 }) {
     const qc = useQueryClient();
-    const [view, setView] = useState<"list" | "add">("list");
+    const [view, setView] = useState<"modules" | "list" | "add">("modules");
     const [category, setCategory] = useState<string>("alias");
     const [customKey, setCustomKey] = useState("");
     const [showAdvancedKey, setShowAdvancedKey] = useState(false);
@@ -234,35 +239,49 @@ export function MemoryManagerModal({
             }
         >
             <div className="space-y-4">
-                {/* Clean Segmented Switcher: Active Memories vs Teach Sentinel */}
-                <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1">
+                {/* Clean 3-Tab Segmented Switcher: Brain Modules, Individual Memories, Teach */}
+                <div className="grid grid-cols-3 gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1">
+                    <button
+                        type="button"
+                        onClick={() => setView("modules")}
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
+                            view === "modules"
+                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Modules</span>
+                    </button>
                     <button
                         type="button"
                         onClick={() => setView("list")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12.5px] font-semibold transition ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
                             view === "list"
                                 ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
                                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                     >
                         <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Memories ({memories.length})</span>
+                        <span>Facts ({memories.length})</span>
                     </button>
                     <button
                         type="button"
                         onClick={() => setView("add")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12.5px] font-semibold transition ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
                             view === "add"
                                 ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
                                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                     >
                         <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Teach Sentinel</span>
+                        <span>Teach</span>
                     </button>
                 </div>
 
-                {view === "add" ? (
+                {view === "modules" ? (
+                    <MemoryModulesPanel pinnedSlugs={pinnedSlugs} onTogglePin={onTogglePin} />
+                ) : view === "add" ? (
                     <div className="space-y-4">
                         {/* Category Pills */}
                         <div className="space-y-1.5">

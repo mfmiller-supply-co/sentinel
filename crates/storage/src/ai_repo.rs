@@ -12,8 +12,8 @@ use sentinel_core::{ActorId, ResourceId};
 use crate::pool::StorageResult;
 use crate::repositories::Store;
 use crate::schema::{
-    ai_chat_messages, ai_chat_sessions, ai_memories, ai_model_profiles, article_notes,
-    camera_event_captions,
+    ai_chat_messages, ai_chat_sessions, ai_memories, ai_memory_modules, ai_model_profiles,
+    article_notes, camera_event_captions,
 };
 
 // ── Public Domain Records ────────────────────────────────────────────────────
@@ -312,6 +312,109 @@ impl From<AiModelProfileRow> for AiModelProfileRecord {
             temperature: r.temperature,
             max_tool_rounds: r.max_tool_rounds,
             is_default: r.is_default != 0,
+            created_at: parse_dt(&r.created_at),
+            updated_at: parse_dt(&r.updated_at),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiMemoryModuleRecord {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    /// `"builtin_live"` | `"custom"` | `"markdown_file"`
+    pub kind: String,
+    /// `"always"` | `"auto"` | `"schedule"` | `"manual"`
+    pub activation_mode: String,
+    pub trigger_keywords: Vec<String>,
+    pub schedule_window: Option<String>,
+    pub source_path: Option<String>,
+    pub content: String,
+    pub token_estimate: i32,
+    pub enabled: bool,
+    pub priority: i32,
+    pub last_synced_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertAiMemoryModule {
+    pub id: Option<String>,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub kind: String,
+    pub activation_mode: String,
+    pub trigger_keywords: Vec<String>,
+    pub schedule_window: Option<String>,
+    pub source_path: Option<String>,
+    pub content: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub last_synced_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_memory_modules)]
+struct AiMemoryModuleRow {
+    id: String,
+    slug: String,
+    name: String,
+    description: String,
+    icon: String,
+    kind: String,
+    activation_mode: String,
+    trigger_keywords: String,
+    schedule_window: Option<String>,
+    source_path: Option<String>,
+    content: String,
+    token_estimate: i32,
+    enabled: i32,
+    priority: i32,
+    last_synced_at: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+fn estimate_tokens(text: &str) -> i32 {
+    let chars = text.trim().chars().count();
+    if chars == 0 {
+        0
+    } else {
+        chars.div_ceil(4).min(i32::MAX as usize) as i32
+    }
+}
+
+impl From<AiMemoryModuleRow> for AiMemoryModuleRecord {
+    fn from(r: AiMemoryModuleRow) -> Self {
+        let trigger_keywords = r
+            .trigger_keywords
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self {
+            id: r.id,
+            slug: r.slug,
+            name: r.name,
+            description: r.description,
+            icon: r.icon,
+            kind: r.kind,
+            activation_mode: r.activation_mode,
+            trigger_keywords,
+            schedule_window: r.schedule_window.filter(|s| !s.trim().is_empty()),
+            source_path: r.source_path.filter(|s| !s.trim().is_empty()),
+            content: r.content,
+            token_estimate: r.token_estimate,
+            enabled: r.enabled != 0,
+            priority: r.priority,
+            last_synced_at: r.last_synced_at.as_deref().map(parse_dt),
             created_at: parse_dt(&r.created_at),
             updated_at: parse_dt(&r.updated_at),
         }
@@ -968,6 +1071,207 @@ impl Store {
             .run(move |conn| {
                 let n =
                     diesel::delete(ai_model_profiles::table.filter(ai_model_profiles::id.eq(&id)))
+                        .execute(conn)?;
+                Ok(n > 0)
+            })
+            .await
+    }
+
+    // ── Sentinel Memory Modules ("Brain Cartridges") ─────────────────────────
+
+    pub async fn list_ai_memory_modules(&self) -> StorageResult<Vec<AiMemoryModuleRecord>> {
+        self.db
+            .run(|conn| {
+                let rows: Vec<AiMemoryModuleRow> = ai_memory_modules::table
+                    .order((
+                        ai_memory_modules::priority.desc(),
+                        ai_memory_modules::name.asc(),
+                    ))
+                    .select(AiMemoryModuleRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiMemoryModuleRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn get_ai_memory_module(
+        &self,
+        id_or_slug: String,
+    ) -> StorageResult<Option<AiMemoryModuleRecord>> {
+        self.db
+            .run(move |conn| {
+                let row = ai_memory_modules::table
+                    .filter(
+                        ai_memory_modules::id
+                            .eq(&id_or_slug)
+                            .or(ai_memory_modules::slug.eq(&id_or_slug)),
+                    )
+                    .select(AiMemoryModuleRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiMemoryModuleRecord::from))
+            })
+            .await
+    }
+
+    pub async fn upsert_ai_memory_module(
+        &self,
+        input: UpsertAiMemoryModule,
+    ) -> StorageResult<AiMemoryModuleRecord> {
+        let now = Utc::now().to_rfc3339();
+        let slug = input.slug.trim().to_ascii_lowercase();
+        let keywords_csv = input
+            .trigger_keywords
+            .iter()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let token_est = estimate_tokens(&input.content);
+        let enabled_i = i32::from(input.enabled);
+        let priority = input.priority.clamp(0, 100);
+        let synced_str = input.last_synced_at.map(|dt| dt.to_rfc3339());
+        let target_id = input.id.filter(|s| !s.trim().is_empty());
+
+        self.db
+            .run(move |conn| {
+                let existing: Option<AiMemoryModuleRow> = if let Some(ref tid) = target_id {
+                    ai_memory_modules::table
+                        .filter(ai_memory_modules::id.eq(tid))
+                        .select(AiMemoryModuleRow::as_select())
+                        .first(conn)
+                        .optional()?
+                } else {
+                    ai_memory_modules::table
+                        .filter(ai_memory_modules::slug.eq(&slug))
+                        .select(AiMemoryModuleRow::as_select())
+                        .first(conn)
+                        .optional()?
+                };
+
+                if let Some(prev) = existing {
+                    let final_synced = synced_str.or(prev.last_synced_at);
+                    diesel::update(
+                        ai_memory_modules::table.filter(ai_memory_modules::id.eq(&prev.id)),
+                    )
+                    .set((
+                        ai_memory_modules::slug.eq(&slug),
+                        ai_memory_modules::name.eq(&input.name),
+                        ai_memory_modules::description.eq(&input.description),
+                        ai_memory_modules::icon.eq(&input.icon),
+                        ai_memory_modules::kind.eq(&input.kind),
+                        ai_memory_modules::activation_mode.eq(&input.activation_mode),
+                        ai_memory_modules::trigger_keywords.eq(&keywords_csv),
+                        ai_memory_modules::schedule_window.eq(&input.schedule_window),
+                        ai_memory_modules::source_path.eq(&input.source_path),
+                        ai_memory_modules::content.eq(&input.content),
+                        ai_memory_modules::token_estimate.eq(token_est),
+                        ai_memory_modules::enabled.eq(enabled_i),
+                        ai_memory_modules::priority.eq(priority),
+                        ai_memory_modules::last_synced_at.eq(&final_synced),
+                        ai_memory_modules::updated_at.eq(&now),
+                    ))
+                    .execute(conn)?;
+                    let updated = ai_memory_modules::table
+                        .filter(ai_memory_modules::id.eq(&prev.id))
+                        .select(AiMemoryModuleRow::as_select())
+                        .first(conn)?;
+                    return Ok(AiMemoryModuleRecord::from(updated));
+                }
+
+                let id = target_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                let row = AiMemoryModuleRow {
+                    id: id.clone(),
+                    slug,
+                    name: input.name,
+                    description: input.description,
+                    icon: input.icon,
+                    kind: input.kind,
+                    activation_mode: input.activation_mode,
+                    trigger_keywords: keywords_csv,
+                    schedule_window: input.schedule_window,
+                    source_path: input.source_path,
+                    content: input.content,
+                    token_estimate: token_est,
+                    enabled: enabled_i,
+                    priority,
+                    last_synced_at: synced_str,
+                    created_at: now.clone(),
+                    updated_at: now,
+                };
+                diesel::insert_into(ai_memory_modules::table)
+                    .values(&row)
+                    .execute(conn)?;
+                Ok(AiMemoryModuleRecord::from(row))
+            })
+            .await
+    }
+
+    pub async fn set_ai_memory_module_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> StorageResult<Option<AiMemoryModuleRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let enabled_i = i32::from(enabled);
+        self.db
+            .run(move |conn| {
+                let updated_n =
+                    diesel::update(ai_memory_modules::table.filter(ai_memory_modules::id.eq(&id)))
+                        .set((
+                            ai_memory_modules::enabled.eq(enabled_i),
+                            ai_memory_modules::updated_at.eq(&now),
+                        ))
+                        .execute(conn)?;
+                if updated_n == 0 {
+                    return Ok(None);
+                }
+                let row = ai_memory_modules::table
+                    .filter(ai_memory_modules::id.eq(&id))
+                    .select(AiMemoryModuleRow::as_select())
+                    .first(conn)?;
+                Ok(Some(AiMemoryModuleRecord::from(row)))
+            })
+            .await
+    }
+
+    pub async fn update_ai_memory_module_content(
+        &self,
+        id: String,
+        content: String,
+        synced_at: DateTime<Utc>,
+    ) -> StorageResult<Option<AiMemoryModuleRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let synced_str = synced_at.to_rfc3339();
+        let token_est = estimate_tokens(&content);
+        self.db
+            .run(move |conn| {
+                let n =
+                    diesel::update(ai_memory_modules::table.filter(ai_memory_modules::id.eq(&id)))
+                        .set((
+                            ai_memory_modules::content.eq(&content),
+                            ai_memory_modules::token_estimate.eq(token_est),
+                            ai_memory_modules::last_synced_at.eq(Some(&synced_str)),
+                            ai_memory_modules::updated_at.eq(&now),
+                        ))
+                        .execute(conn)?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                let row = ai_memory_modules::table
+                    .filter(ai_memory_modules::id.eq(&id))
+                    .select(AiMemoryModuleRow::as_select())
+                    .first(conn)?;
+                Ok(Some(AiMemoryModuleRecord::from(row)))
+            })
+            .await
+    }
+
+    pub async fn delete_ai_memory_module(&self, id: String) -> StorageResult<bool> {
+        self.db
+            .run(move |conn| {
+                let n =
+                    diesel::delete(ai_memory_modules::table.filter(ai_memory_modules::id.eq(&id)))
                         .execute(conn)?;
                 Ok(n > 0)
             })

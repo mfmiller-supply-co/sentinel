@@ -1,5 +1,6 @@
 pub mod ai_agent;
 pub mod ai_memory;
+pub mod ai_memory_modules;
 pub mod devices_service;
 pub mod house_api;
 pub mod house_files;
@@ -18,6 +19,9 @@ pub use ai_agent::{
 };
 pub use ai_memory::{
     AgentStreamEvent, AiModelProfileView, SaveAiMemoryRequest, SaveAiModelProfileRequest,
+};
+pub use ai_memory_modules::{
+    ImportMarkdownModuleRequest, LoadedModuleBadge, ResolvedMemoryModules, SaveMemoryModuleRequest,
 };
 
 pub use lighting_engine::{
