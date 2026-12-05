@@ -65,6 +65,10 @@ pub struct LifxConfig {
     pub scan_subnets: Vec<String>,
     /// Optional saved Matter QR setup codes keyed by LIFX bulb serial (`d073d5...`).
     pub bulb_matter_codes: BTreeMap<String, String>,
+    /// Preferred target Wi-Fi SSID for LIFX onboarding / IoT moves.
+    pub default_wifi_ssid: Option<String>,
+    /// Saved Wi-Fi passphrases keyed by SSID (stored encrypted inside integration config).
+    pub saved_wifi_passwords: BTreeMap<String, String>,
     /// Default transition duration in milliseconds (default 220ms).
     pub transition_ms: Option<u32>,
 }

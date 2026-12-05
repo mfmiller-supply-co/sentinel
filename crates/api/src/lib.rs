@@ -943,6 +943,10 @@ pub fn build_router_with_guest_info(
             post(provision_lifx_wifi_api),
         )
         .route(
+            "/integrations/lifx/wifi-profile",
+            get(get_lifx_wifi_profile_api).post(save_lifx_wifi_profile_api),
+        )
+        .route(
             "/integrations/hue/configure-bulb",
             post(configure_hue_bulb_api),
         )
@@ -2961,6 +2965,44 @@ async fn provision_lifx_wifi_api(
             req.security,
             req.target_subnet,
         )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+async fn get_lifx_wifi_profile_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .get_lifx_wifi_profile(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+struct SaveLifxWifiProfileRequest {
+    ssid: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    target_subnet: Option<String>,
+}
+
+async fn save_lifx_wifi_profile_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<SaveLifxWifiProfileRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .save_lifx_wifi_profile(&actor, req.ssid, req.password, req.target_subnet)
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(out))

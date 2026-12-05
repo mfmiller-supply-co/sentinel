@@ -2561,6 +2561,23 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+    getLifxWifiProfile: () =>
+        apiFetch<{
+            default_ssid: string;
+            passwords_by_ssid: Record<string, string>;
+            saved_ssids: string[];
+            scan_subnets: string[];
+        }>("/api/v1/integrations/lifx/wifi-profile"),
+    saveLifxWifiProfile: (body: { ssid: string; password?: string | null; target_subnet?: string | null }) =>
+        apiFetch<{
+            saved: boolean;
+            ssid: string;
+            password_saved: boolean;
+            scan_subnets: string[];
+        }>("/api/v1/integrations/lifx/wifi-profile", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
 
     // ── Household Stats & Annual Home Wrapped ────────────────────────────────
     getStatsOverview: (range: StatsRangeKey = "30d") =>

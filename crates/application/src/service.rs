@@ -3045,8 +3045,8 @@ impl AppService {
             }
         }
 
-        // Persist target IoT subnet (and any UniFi-detected IoT subnets) into LIFX scan_subnets
-        // so the bulb is re-discovered automatically once it reconnects on the IoT VLAN.
+        // Persist target IoT subnet (and any UniFi-detected IoT subnets) AND saved Wi-Fi password
+        // into the encrypted LIFX config so the user never has to re-enter it.
         let mut extra_subnets: Vec<String> = Vec::new();
         if let Some(sub) = target_subnet
             .map(|s| s.trim().to_string())
@@ -3071,6 +3071,16 @@ impl AppService {
                 )
                 .await;
         }
+        if !resolved_password.is_empty() {
+            let _ = self
+                .save_lifx_wifi_profile(
+                    actor,
+                    clean_ssid.clone(),
+                    Some(resolved_password.clone()),
+                    extra_subnets.first().cloned(),
+                )
+                .await;
+        }
 
         let mut out = sentinel_integrations::migrate_lifx_bulb_wifi(
             resolved_serial.as_deref(),
@@ -3090,6 +3100,180 @@ impl AppService {
             );
         }
         Ok(out)
+    }
+
+    /// Returns saved (encrypted) LIFX Wi-Fi onboarding credentials merged with UniFi WLAN
+    /// passphrases so admins never have to re-type their IoT Wi-Fi password and can edit it anytime.
+    pub async fn get_lifx_wifi_profile(&self, actor: &ActorContext) -> DomainResult<Value> {
+        require_scope(actor, PermissionScope::Admin)?;
+        let integrations = self.store.list_integrations().await.map_err(map_storage)?;
+
+        let mut passwords_by_ssid: BTreeMap<String, String> = BTreeMap::new();
+        let mut unifi_default_ssid: Option<String> = None;
+
+        // 1. Auto-populate from UniFi Network WLANs (server-side, Admin-only)
+        if let Some(unifi_inst) = integrations
+            .iter()
+            .find(|i| i.provider_key == "unifi_network" && i.enabled)
+            && let Ok((_, unifi_cfg)) = self
+                .store
+                .get_integration_decrypted_config(unifi_inst.id)
+                .await
+            && let Some(unifi_provider) = self.registry.get("unifi_network")
+            && let Ok(cmd_res) = unifi_provider
+                .execute_command(
+                    unifi_inst.id,
+                    &unifi_cfg,
+                    "gateway",
+                    "network.get_guest_wifi",
+                    &json!({}),
+                )
+                .await
+            && let Some(wlans) = cmd_res.output.get("wlans").and_then(Value::as_array)
+        {
+            for w in wlans {
+                if w.get("enabled").and_then(Value::as_bool) == Some(false) {
+                    continue;
+                }
+                let Some(name) = w
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(pass) = w.get("passphrase").and_then(Value::as_str)
+                    && !pass.is_empty()
+                {
+                    passwords_by_ssid.insert(name.to_string(), pass.to_string());
+                }
+                let lower = name.to_ascii_lowercase();
+                if unifi_default_ssid.is_none()
+                    && (lower.contains("iot") || lower.contains("smart") || lower.contains("vlan"))
+                {
+                    unifi_default_ssid = Some(name.to_string());
+                }
+            }
+        }
+
+        // 2. Overlay any user-saved passwords from the encrypted LIFX integration config
+        let mut saved_ssids: Vec<String> = Vec::new();
+        let mut default_ssid: Option<String> = None;
+        let mut scan_subnets: Vec<String> = Vec::new();
+        if let Some(lifx_inst) = integrations.iter().find(|i| i.provider_key == "lifx")
+            && let Ok((_, lifx_raw)) = self
+                .store
+                .get_integration_decrypted_config(lifx_inst.id)
+                .await
+        {
+            let lifx_cfg: sentinel_integrations::providers::lifx::LifxConfig =
+                serde_json::from_value(lifx_raw).unwrap_or_default();
+            default_ssid = lifx_cfg.default_wifi_ssid.filter(|s| !s.trim().is_empty());
+            scan_subnets = lifx_cfg.scan_subnets;
+            for (k, v) in lifx_cfg.saved_wifi_passwords {
+                if !v.is_empty() {
+                    saved_ssids.push(k.clone());
+                    passwords_by_ssid.insert(k, v);
+                }
+            }
+        }
+
+        let (_, unifi_iot_subnets) = self.collect_unifi_lifx_hints().await;
+        for s in unifi_iot_subnets {
+            if !scan_subnets.iter().any(|x| x == &s) {
+                scan_subnets.push(s);
+            }
+        }
+
+        Ok(json!({
+            "default_ssid": default_ssid.or(unifi_default_ssid).unwrap_or_default(),
+            "passwords_by_ssid": passwords_by_ssid,
+            "saved_ssids": saved_ssids,
+            "scan_subnets": scan_subnets,
+        }))
+    }
+
+    /// Saves or updates a Wi-Fi SSID + password (encrypted at rest in the LIFX integration config)
+    /// and optional IoT scan subnet so admins never have to re-type credentials and can update
+    /// them anytime if their Wi-Fi password changes.
+    pub async fn save_lifx_wifi_profile(
+        &self,
+        actor: &ActorContext,
+        ssid: String,
+        password: Option<String>,
+        target_subnet: Option<String>,
+    ) -> DomainResult<Value> {
+        require_scope(actor, PermissionScope::Admin)?;
+        let clean_ssid = ssid.trim().to_string();
+        if clean_ssid.is_empty() {
+            return Err(DomainError::Validation("Wi-Fi SSID is required".into()));
+        }
+
+        let integrations = self.store.list_integrations().await.map_err(map_storage)?;
+        let existing_lifx = integrations.into_iter().find(|i| i.provider_key == "lifx");
+        let inst = if let Some(ex) = existing_lifx {
+            ex
+        } else {
+            self.connect_lifx_integration(
+                actor,
+                None,
+                vec![],
+                target_subnet.clone().into_iter().collect(),
+                BTreeMap::new(),
+            )
+            .await?
+        };
+
+        let (_, cur_cfg) = self
+            .store
+            .get_integration_decrypted_config(inst.id)
+            .await
+            .map_err(map_storage)?;
+        let mut lifx_cfg: sentinel_integrations::providers::lifx::LifxConfig =
+            serde_json::from_value(cur_cfg).unwrap_or_default();
+
+        lifx_cfg.default_wifi_ssid = Some(clean_ssid.clone());
+        if let Some(pw) = password {
+            if pw.is_empty() {
+                lifx_cfg.saved_wifi_passwords.remove(&clean_ssid);
+            } else {
+                lifx_cfg.saved_wifi_passwords.insert(clean_ssid.clone(), pw);
+            }
+        }
+        let mut added_subnet = false;
+        if let Some(sub) = target_subnet
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            && !lifx_cfg.scan_subnets.iter().any(|x| x == &sub)
+        {
+            lifx_cfg.scan_subnets.push(sub);
+            added_subnet = true;
+        }
+        let (_, unifi_iot_subnets) = self.collect_unifi_lifx_hints().await;
+        for s in unifi_iot_subnets {
+            if !lifx_cfg.scan_subnets.iter().any(|x| x == &s) {
+                lifx_cfg.scan_subnets.push(s);
+                added_subnet = true;
+            }
+        }
+
+        let cfg_val =
+            serde_json::to_value(&lifx_cfg).map_err(|e| DomainError::Internal(e.to_string()))?;
+        self.store
+            .update_integration_config(inst.id, cfg_val)
+            .await
+            .map_err(map_storage)?;
+        if added_subnet {
+            self.runtime.request_integration_restart(inst.id);
+        }
+
+        Ok(json!({
+            "saved": true,
+            "ssid": clean_ssid,
+            "password_saved": lifx_cfg.saved_wifi_passwords.contains_key(&clean_ssid),
+            "scan_subnets": lifx_cfg.scan_subnets,
+        }))
     }
 
     /// Renames, moves to another room (creating it on the Bridge if needed), removes from room,
