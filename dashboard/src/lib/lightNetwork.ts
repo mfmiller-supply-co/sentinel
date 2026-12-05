@@ -105,6 +105,9 @@ export function extractUniFiNetworks(resources: Resource[]): UniFiNetworkOption[
 export function extractUniFiClientWifiMap(resources: Resource[]): UniFiClientWifiMap {
     const byMac = new Map<string, BulbWifiInfo>();
     const byIp = new Map<string, BulbWifiInfo>();
+    const networks = extractUniFiNetworks(resources);
+    const netById = new Map(networks.map((n) => [n.id, n]));
+    const netByVlan = new Map(networks.filter((n) => n.vlan !== null).map((n) => [n.vlan as number, n]));
 
     for (const r of resources) {
         const st =
@@ -115,25 +118,30 @@ export function extractUniFiClientWifiMap(resources: Resource[]): UniFiClientWif
             if (!raw || typeof raw !== "object") continue;
             const c = raw as Record<string, unknown>;
             const ssid = typeof c.essid === "string" ? c.essid.trim() : "";
-            const network = typeof c.network === "string" ? c.network.trim() : "";
-            if (!ssid && !network) continue;
-
+            const rawNetwork = typeof c.network === "string" ? c.network.trim() : "";
             const vlan = typeof c.vlan === "number" && Number.isFinite(c.vlan) ? c.vlan : null;
-            const signalDbm = typeof c.signal === "number" && Number.isFinite(c.signal) ? c.signal : null;
-            const ip = typeof c.ip === "string" ? c.ip.trim() : "";
             const overrideEnabled = c.virtual_network_override_enabled === true;
             const overrideId =
                 typeof c.virtual_network_override_id === "string" ? c.virtual_network_override_id.trim() : "";
+            const matchedNet =
+                (overrideEnabled && overrideId ? netById.get(overrideId) : undefined) ??
+                (vlan !== null ? netByVlan.get(vlan) : undefined);
+            const network = matchedNet?.name ?? rawNetwork;
+            if (!ssid && !network) continue;
+
+            const signalDbm = typeof c.signal === "number" && Number.isFinite(c.signal) ? c.signal : null;
+            const ip = typeof c.ip === "string" ? c.ip.trim() : "";
+            const resolvedVlan = matchedNet?.vlan ?? vlan;
             const info: BulbWifiInfo = {
                 ssid,
                 network,
-                vlan,
+                vlan: resolvedVlan,
                 signalDbm,
-                isIot: inferIsIot(ssid, network, vlan),
+                isIot: matchedNet ? matchedNet.isIot : inferIsIot(ssid, network, resolvedVlan),
                 overrideEnabled,
                 overrideId,
                 ip,
-                displayLabel: chooseDisplayLabel(ssid, network, vlan),
+                displayLabel: chooseDisplayLabel(ssid, network, resolvedVlan),
             };
 
             if (typeof c.mac === "string") {

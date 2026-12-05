@@ -1342,34 +1342,104 @@ impl IntegrationProvider for LifxProvider {
                         }
                     }
 
-                    // Only mark unreachable after 3 consecutive missed polls (~9s)
+                    // Before marking a bulb unreachable after 3 consecutive missed polls (~9s),
+                    // run a fast rediscovery sweep in case the bulb moved VLANs or renewed DHCP!
                     let tracked_keys: Vec<String> = self
                         .bulbs
                         .lock()
                         .map(|m| m.keys().cloned().collect())
                         .unwrap_or_default();
-                    for ext_id in tracked_keys {
-                        if responded.contains(&ext_id)
-                            || self.was_recently_commanded(&ext_id, Duration::from_secs(4))
+                    let mut newly_missing: Vec<String> = Vec::new();
+                    for ext_id in &tracked_keys {
+                        if responded.contains(ext_id)
+                            || self.was_recently_commanded(ext_id, Duration::from_secs(4))
                         {
                             continue;
                         }
                         let misses = missed_counts.entry(ext_id.clone()).or_insert(0);
                         *misses = misses.saturating_add(1);
                         if *misses == 3 {
-                            if let Some(prev) = last_state.get_mut(&ext_id) {
-                                prev.5 = false;
-                            }
-                            let _ = tx
-                                .send(ProviderEvent {
-                                    external_resource_id: Some(ext_id),
-                                    event_type: "light.unreachable".into(),
-                                    state_patch: Some(json!({ "reachable": false })),
-                                    health: Some(ResourceHealth::Unreachable),
-                                    payload: json!({ "reason": "udp_timeout" }),
-                                })
-                                .await;
+                            newly_missing.push(ext_id.clone());
                         }
+                    }
+
+                    if !newly_missing.is_empty()
+                        && let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 900).await
+                    {
+                        for mut b in fresh {
+                            let ext = format!("light:{}", b.serial);
+                            if let Ok(map) = self.bulbs.lock()
+                                && let Some(prev) = map.get(&ext)
+                            {
+                                if !b.label_confirmed && !prev.label.trim().is_empty() {
+                                    b.label = prev.label.clone();
+                                }
+                                if !b.group_confirmed && !prev.group_label.trim().is_empty() {
+                                    b.group_label = prev.group_label.clone();
+                                    b.group_id = prev.group_id.clone();
+                                }
+                            }
+                            if let Ok(ip) = b.ip.parse::<Ipv4Addr>()
+                                && let Some(target) = serial_to_target(&b.serial)
+                            {
+                                let hue = ((b.hue_deg / 360.0) * 65535.0).round() as u16;
+                                let sat = ((b.saturation_pct / 100.0) * 65535.0).round() as u16;
+                                let bri = ((b.brightness as f64 / 100.0) * 65535.0).round() as u16;
+                                let kelvin = b.kelvin.clamp(1500, 9000) as u16;
+                                self.cache_bulb(LifxBulbEndpoint {
+                                    serial: b.serial.clone(),
+                                    target,
+                                    addr: SocketAddr::V4(SocketAddrV4::new(ip, b.port)),
+                                    hue,
+                                    sat,
+                                    bri,
+                                    kelvin,
+                                    power: if b.on { 65535 } else { 0 },
+                                    label: b.label.clone(),
+                                    group_id: b.group_id.clone(),
+                                    group_label: b.group_label.clone(),
+                                });
+                                responded.insert(ext.clone());
+                                missed_counts.insert(ext.clone(), 0);
+                                let patch = build_light_state_json(
+                                    b.on,
+                                    hue,
+                                    sat,
+                                    bri,
+                                    kelvin,
+                                    true,
+                                    &b.group_label,
+                                    &b.ip,
+                                );
+                                let _ = tx
+                                    .send(ProviderEvent {
+                                        external_resource_id: Some(ext),
+                                        event_type: "light.updated".into(),
+                                        state_patch: Some(patch),
+                                        health: Some(ResourceHealth::Healthy),
+                                        payload: json!({ "serial": b.serial, "ip": b.ip, "on": b.on }),
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+
+                    for ext_id in newly_missing {
+                        if responded.contains(&ext_id) {
+                            continue;
+                        }
+                        if let Some(prev) = last_state.get_mut(&ext_id) {
+                            prev.5 = false;
+                        }
+                        let _ = tx
+                            .send(ProviderEvent {
+                                external_resource_id: Some(ext_id),
+                                event_type: "light.unreachable".into(),
+                                state_patch: Some(json!({ "reachable": false })),
+                                health: Some(ResourceHealth::Unreachable),
+                                payload: json!({ "reason": "udp_timeout" }),
+                            })
+                            .await;
                     }
                 }
             }

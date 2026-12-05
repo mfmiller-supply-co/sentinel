@@ -2594,6 +2594,7 @@ export const api = {
             network_name: string;
             vlan?: number | null;
             subnet?: string;
+            bulb_ip?: string;
             reconnected: boolean;
         }>("/api/v1/integrations/lifx/move-vlan", {
             method: "POST",

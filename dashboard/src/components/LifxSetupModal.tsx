@@ -489,10 +489,19 @@ function LifxWifiTransferPanel({
         [defaultIotNet, selectedNetId, unifiNetworks],
     );
     const [movingVlan, setMovingVlan] = useState(false);
+    const [optimisticVlan, setOptimisticVlan] = useState<{
+        bulbId: string;
+        networkId: string;
+        networkName: string;
+        vlan: number | null;
+        isIot: boolean;
+        ip: string;
+    } | null>(null);
     const [vlanResult, setVlanResult] = useState<{
         networkName: string;
         vlan: number | null;
         subnet: string;
+        bulbIp: string;
         reconnected: boolean;
     } | null>(null);
     const [showPhysicalSsid, setShowPhysicalSsid] = useState(targetBulb === null);
@@ -549,8 +558,40 @@ function LifxWifiTransferPanel({
 
     const watchedSubnets = wifiProfile?.scan_subnets ?? [];
 
+    const activeOptimisticVlan =
+        targetBulb && optimisticVlan?.bulbId === targetBulb.id ? optimisticVlan : null;
+
     const handleMoveVlan = async () => {
         if (!targetBulb || !selectedNet) return;
+        const prevOptimistic = optimisticVlan;
+        // Optimistically flip `Current` badge & header IMMEDIATELY on tap!
+        setOptimisticVlan({
+            bulbId: targetBulb.id,
+            networkId: selectedNet.id,
+            networkName: selectedNet.name,
+            vlan: selectedNet.vlan,
+            isIot: selectedNet.isIot,
+            ip: getLifxIp(targetBulb),
+        });
+        // Also optimistically patch TanStack Query cache so the Lights tile updates right away
+        const patchResourcesCache = (netName: string, vlan: number | null, nextIp?: string) => {
+            qc.setQueryData<Resource[]>(["resources"], (old) =>
+                old?.map((r) => {
+                    if (r.id !== targetBulb.id) return r;
+                    return {
+                        ...r,
+                        metadata: {
+                            ...(r.metadata ?? {}),
+                            wifi_network: netName,
+                            wifi_vlan: vlan,
+                            ...(nextIp ? { lifx_ip: nextIp } : {}),
+                        },
+                    };
+                }),
+            );
+        };
+        patchResourcesCache(selectedNet.name, selectedNet.vlan);
+
         setMovingVlan(true);
         setVlanResult(null);
         hapticTap("medium");
@@ -562,24 +603,39 @@ function LifxWifiTransferPanel({
                 network_name: selectedNet.name,
                 clear: selectedNet.isDefault,
             });
+            const resolvedIp = res.bulb_ip ?? getLifxIp(targetBulb);
+            setOptimisticVlan({
+                bulbId: targetBulb.id,
+                networkId: res.network_id || selectedNet.id,
+                networkName: res.network_name,
+                vlan: res.vlan ?? selectedNet.vlan,
+                isIot: selectedNet.isIot,
+                ip: resolvedIp,
+            });
+            patchResourcesCache(res.network_name, res.vlan ?? selectedNet.vlan, res.bulb_ip);
             setVlanResult({
                 networkName: res.network_name,
                 vlan: res.vlan ?? null,
                 subnet: res.subnet ?? "",
+                bulbIp: resolvedIp,
                 reconnected: res.reconnected,
             });
             hapticTap("success");
             toast.ok(
-                res.reconnected
-                    ? `Moved "${targetBulb.name}" to ${res.network_name} via UniFi — no reset needed!`
-                    : `Assigned "${targetBulb.name}" to ${res.network_name} — applies automatically when powered on`,
+                res.bulb_ip
+                    ? `Moved "${targetBulb.name}" to ${res.network_name} (${res.bulb_ip})!`
+                    : res.reconnected
+                      ? `Moved "${targetBulb.name}" to ${res.network_name} via UniFi!`
+                      : `Assigned "${targetBulb.name}" to ${res.network_name} — applies when powered on`,
             );
             onMigrated();
             window.setTimeout(() => {
                 void qc.invalidateQueries({ queryKey: ["resources"] });
                 void qc.invalidateQueries({ queryKey: ["resource", targetBulb.id] });
-            }, 5000);
+            }, 4000);
         } catch (err) {
+            setOptimisticVlan(prevOptimistic);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
             toast.err(err instanceof Error ? err.message : "Failed to move bulb VLAN on UniFi");
         } finally {
             setMovingVlan(false);
@@ -776,12 +832,16 @@ function LifxWifiTransferPanel({
                     <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
                         <Wifi
                             className={`h-3.5 w-3.5 shrink-0 ${
-                                targetBulbWifi?.isIot ? "text-emerald-400" : "text-[var(--accent)]"
+                                (activeOptimisticVlan?.isIot ?? targetBulbWifi?.isIot)
+                                    ? "text-emerald-400"
+                                    : "text-[var(--accent)]"
                             }`}
                         />
-                        <span className="text-[var(--text-muted)]">Current Wi-Fi:</span>
+                        <span className="text-[var(--text-muted)]">Current Network:</span>
                         <span className="truncate font-semibold text-[var(--text-primary)]">
-                            {targetBulbWifi?.displayLabel ?? "Checking UniFi…"}
+                            {activeOptimisticVlan
+                                ? `${activeOptimisticVlan.networkName}${activeOptimisticVlan.vlan ? ` (VLAN ${activeOptimisticVlan.vlan})` : ""}`
+                                : (targetBulbWifi?.displayLabel ?? "Checking UniFi…")}
                         </span>
                         {targetBulb.firmware_version && (
                             <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -790,12 +850,14 @@ function LifxWifiTransferPanel({
                         )}
                     </div>
                     <div className="flex items-center gap-1.5">
-                        {getLifxIp(targetBulb) && (
+                        {(activeOptimisticVlan?.ip || getLifxIp(targetBulb)) && (
                             <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                {getLifxIp(targetBulb)}
+                                {activeOptimisticVlan?.ip || getLifxIp(targetBulb)}
                             </span>
                         )}
-                        {targetBulbWifi?.isIot && <Badge tone="ok">On IoT</Badge>}
+                        {(activeOptimisticVlan?.isIot ?? targetBulbWifi?.isIot) && (
+                            <Badge tone="ok">On IoT</Badge>
+                        )}
                     </div>
                 </div>
             )}
@@ -817,10 +879,15 @@ function LifxWifiTransferPanel({
                     <div className="flex flex-wrap gap-1.5">
                         {unifiNetworks.map((net) => {
                             const active = selectedNet?.id === net.id;
-                            const isCurrent =
-                                (targetBulbWifi?.network &&
-                                    targetBulbWifi.network.toLowerCase() === net.name.toLowerCase()) ||
-                                (net.vlan !== null && targetBulbWifi?.vlan === net.vlan);
+                            const isCurrent = activeOptimisticVlan
+                                ? activeOptimisticVlan.networkId === net.id ||
+                                  activeOptimisticVlan.networkName.toLowerCase() === net.name.toLowerCase()
+                                : targetBulbWifi?.overrideEnabled && targetBulbWifi.overrideId
+                                  ? targetBulbWifi.overrideId === net.id
+                                  : net.vlan !== null && targetBulbWifi?.vlan !== null
+                                    ? targetBulbWifi?.vlan === net.vlan
+                                    : Boolean(targetBulbWifi?.network) &&
+                                      targetBulbWifi?.network.toLowerCase() === net.name.toLowerCase();
                             return (
                                 <button
                                     key={net.id}
@@ -878,7 +945,7 @@ function LifxWifiTransferPanel({
                             </div>
                             <p className="mt-0.5 opacity-90">
                                 {vlanResult.reconnected
-                                    ? `UniFi reconnected "${targetBulb.name}" onto ${vlanResult.subnet || vlanResult.networkName}. Its Name & Room stay intact.`
+                                    ? `UniFi reconnected "${targetBulb.name}" onto ${vlanResult.bulbIp || vlanResult.subnet || vlanResult.networkName}. Its Name & Room stay intact.`
                                     : `Bulb is currently powered off — UniFi will put it straight onto ${vlanResult.networkName} the moment power returns.`}
                             </p>
                         </div>

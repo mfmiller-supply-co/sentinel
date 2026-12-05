@@ -3294,6 +3294,7 @@ impl AppService {
 
         let mut resolved_mac = mac.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let mut bulb_name: Option<String> = None;
+        let mut previous_ip: Option<String> = None;
 
         if resolved_mac.is_none()
             && let Some(s) = serial
@@ -3307,6 +3308,13 @@ impl AppService {
             && let Ok(res) = self.store.get_resource(rid).await
         {
             bulb_name = Some(res.name.clone());
+            previous_ip = res
+                .metadata
+                .get("lifx_ip")
+                .and_then(Value::as_str)
+                .or_else(|| res.state.get("ip").and_then(Value::as_str))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             if resolved_mac.is_none() {
                 resolved_mac = res
                     .metadata
@@ -3320,6 +3328,12 @@ impl AppService {
         let target_mac = resolved_mac.ok_or_else(|| {
             DomainError::Validation("Bulb MAC address, serial, or resource_id is required".into())
         })?;
+        let target_serial_hex: String = target_mac
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let target_light_ext = format!("light:{target_serial_hex}");
 
         let integrations = self.store.list_integrations().await.map_err(map_storage)?;
         let unifi_inst = integrations
@@ -3372,6 +3386,7 @@ impl AppService {
             .find(|i| i.provider_key == "lifx" && i.enabled)
             .cloned();
 
+        let mut lifx_cfg_updated = false;
         if let Some(ref lifx) = lifx_inst
             && let Some(ref sub) = target_subnet
             && let Ok((_, cur_cfg)) = self.store.get_integration_decrypted_config(lifx.id).await
@@ -3382,25 +3397,82 @@ impl AppService {
                 lifx_cfg.scan_subnets.push(sub.clone());
                 if let Ok(cfg_val) = serde_json::to_value(&lifx_cfg) {
                     let _ = self.store.update_integration_config(lifx.id, cfg_val).await;
+                    lifx_cfg_updated = true;
                 }
             }
         }
 
-        // Wait briefly if UniFi triggered an immediate wireless reconnect so DHCP settles, then resync
+        // Poll UniFi + LIFX for up to ~10s until the bulb answers on its new VLAN IP
+        // so it never flashes "No Power" while DHCP renews on the new VLAN!
         let reconnected = cmd_res
             .output
             .get("reconnected")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let mut discovered_ip: Option<String> = None;
         if reconnected {
-            tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
-        }
-        let _ = self.sync_integration_instance(unifi_inst.id).await;
-        if let Some(ref lifx) = lifx_inst {
-            let _ = self.sync_integration_instance(lifx.id).await;
+            for attempt in 0..4 {
+                let wait_ms = if attempt == 0 { 3000 } else { 2200 };
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                let _ = self.sync_integration_instance(unifi_inst.id).await;
+                if let Some(ref lifx) = lifx_inst
+                    && let Ok(synced) = self.sync_integration_instance(lifx.id).await
+                    && let Some(found) = synced.iter().find(|r| r.external_id == target_light_ext)
+                {
+                    let cur_ip = found
+                        .metadata
+                        .get("lifx_ip")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if let Some(ref ip) = cur_ip {
+                        discovered_ip = Some(ip.clone());
+                        if previous_ip.as_deref() != Some(ip.as_str()) {
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            let _ = self.sync_integration_instance(unifi_inst.id).await;
+            if let Some(ref lifx) = lifx_inst {
+                let _ = self.sync_integration_instance(lifx.id).await;
+            }
         }
 
-        Ok(cmd_res.output)
+        // Replace stale old IP in LIFX target_ips with the new VLAN IP so background polling stays fast
+        if let Some(ref lifx) = lifx_inst
+            && let Some(ref new_ip) = discovered_ip
+            && previous_ip.as_deref() != Some(new_ip.as_str())
+            && let Ok((_, cur_cfg)) = self.store.get_integration_decrypted_config(lifx.id).await
+        {
+            let mut lifx_cfg: sentinel_integrations::providers::lifx::LifxConfig =
+                serde_json::from_value(cur_cfg).unwrap_or_default();
+            if let Some(ref old_ip) = previous_ip {
+                lifx_cfg.target_ips.retain(|x| x != old_ip);
+            }
+            if !lifx_cfg.target_ips.iter().any(|x| x == new_ip) {
+                lifx_cfg.target_ips.push(new_ip.clone());
+            }
+            if let Ok(cfg_val) = serde_json::to_value(&lifx_cfg) {
+                let _ = self.store.update_integration_config(lifx.id, cfg_val).await;
+                lifx_cfg_updated = true;
+            }
+        }
+        if let Some(ref lifx) = lifx_inst
+            && lifx_cfg_updated
+        {
+            self.runtime.request_integration_restart(lifx.id);
+        }
+
+        let mut out = cmd_res.output;
+        if let Some(obj) = out.as_object_mut()
+            && let Some(ip) = discovered_ip
+        {
+            obj.insert("bulb_ip".into(), json!(ip));
+        }
+        Ok(out)
     }
 
     /// Renames, moves to another room (creating it on the Bridge if needed), removes from room,

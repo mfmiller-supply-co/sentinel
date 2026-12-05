@@ -915,6 +915,26 @@ impl IntegrationProvider for UniFiNetworkProvider {
             .await
             .ok();
 
+        let networks_public = summarize_networks(networkconf_json.as_ref());
+        let net_name_by_id: HashMap<&str, &str> = networks_public
+            .iter()
+            .filter_map(|n| {
+                Some((
+                    n.get("id").and_then(Value::as_str)?,
+                    n.get("name").and_then(Value::as_str)?,
+                ))
+            })
+            .collect();
+        let net_name_by_vlan: HashMap<i64, &str> = networks_public
+            .iter()
+            .filter_map(|n| {
+                Some((
+                    n.get("vlan").and_then(Value::as_i64)?,
+                    n.get("name").and_then(Value::as_str)?,
+                ))
+            })
+            .collect();
+
         let mut active_clients: Vec<Value> = clients_json
             .as_ref()
             .and_then(|v| v.get("data"))
@@ -945,6 +965,28 @@ impl IntegrationProvider for UniFiNetworkProvider {
                                     .filter(|s| !s.trim().is_empty())
                             })
                             .unwrap_or(&mac);
+                        let override_enabled = c
+                            .get("virtual_network_override_enabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let override_id =
+                            c.get("virtual_network_override_id").and_then(Value::as_str);
+                        let vlan = c.get("vlan").and_then(Value::as_i64);
+                        // UniFi `stat/sta` often leaves `network` set to the SSID's base network
+                        // ("Default") even after a Virtual Network Override moves the client onto
+                        // VLAN 20 ("IoT"). Resolve the true active VLAN network name first!
+                        let effective_network = if override_enabled
+                            && let Some(oid) = override_id
+                            && let Some(resolved) = net_name_by_id.get(oid)
+                        {
+                            Some(*resolved)
+                        } else if let Some(v) = vlan
+                            && let Some(resolved) = net_name_by_vlan.get(&v)
+                        {
+                            Some(*resolved)
+                        } else {
+                            c.get("network").and_then(Value::as_str)
+                        };
                         Some(json!({
                             "mac": mac,
                             "name": name,
@@ -953,15 +995,10 @@ impl IntegrationProvider for UniFiNetworkProvider {
                             "is_guest": c.get("is_guest").and_then(Value::as_bool).unwrap_or(false),
                             "signal": c.get("signal").and_then(Value::as_i64),
                             "essid": c.get("essid").and_then(Value::as_str),
-                            "network": c.get("network").and_then(Value::as_str),
-                            "vlan": c.get("vlan").and_then(Value::as_i64),
-                            "virtual_network_override_enabled": c
-                                .get("virtual_network_override_enabled")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                            "virtual_network_override_id": c
-                                .get("virtual_network_override_id")
-                                .and_then(Value::as_str),
+                            "network": effective_network,
+                            "vlan": vlan,
+                            "virtual_network_override_enabled": override_enabled,
+                            "virtual_network_override_id": override_id,
                             "last_seen": c.get("last_seen").and_then(Value::as_i64),
                         }))
                     })
@@ -983,7 +1020,6 @@ impl IntegrationProvider for UniFiNetworkProvider {
         });
 
         let wlans_public = summarize_wlans(wlans_json.as_ref(), &active_clients, false);
-        let networks_public = summarize_networks(networkconf_json.as_ref());
 
         let mut out = Vec::new();
 
@@ -1589,11 +1625,11 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         .await?;
                 }
 
-                // Trigger an immediate wireless reconnect so an online client picks up its new VLAN IP in ~2s.
-                // If the bulb is flipped off at the wall switch, kick-sta is best-effort; UniFi applies the
-                // saved override automatically the moment power returns.
+                // Give the UDM/AP a brief beat to commit the new VLAN tag, then trigger an immediate
+                // wireless reconnect so an online client picks up its new VLAN IP in ~3s.
                 let mut reconnected = false;
                 if reconnect {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
                     reconnected = self
                         .mutate_json_cached(
                             instance_id,
