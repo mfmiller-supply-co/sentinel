@@ -939,6 +939,10 @@ pub fn build_router_with_guest_info(
             post(provision_lifx_wifi_api),
         )
         .route(
+            "/integrations/lifx/migrate-wifi",
+            post(provision_lifx_wifi_api),
+        )
+        .route(
             "/integrations/unifi-network/from-protect",
             post(connect_unifi_network_from_protect),
         )
@@ -2916,13 +2920,17 @@ async fn configure_lifx_bulb_api(
     Ok(Json(out))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct ProvisionLifxWifiRequest {
-    ssid: String,
-    password: String,
-    #[serde(default)]
-    security: u8,
+    resource_id: Option<ResourceId>,
+    serial: Option<String>,
+    bulb_ip: Option<String>,
     bulb_ap_ip: Option<String>,
+    ssid: String,
+    password: Option<String>,
+    security: u8,
+    target_subnet: Option<String>,
 }
 
 async fn provision_lifx_wifi_api(
@@ -2932,9 +2940,19 @@ async fn provision_lifx_wifi_api(
     Json(req): Json<ProvisionLifxWifiRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let ip = req.bulb_ip.or(req.bulb_ap_ip);
     let out = state
         .app
-        .provision_lifx_softap_wifi(&actor, req.ssid, req.password, req.security, req.bulb_ap_ip)
+        .migrate_lifx_bulb_wifi(
+            &actor,
+            req.resource_id,
+            req.serial,
+            ip,
+            req.ssid,
+            req.password,
+            req.security,
+            req.target_subnet,
+        )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(out))

@@ -2840,6 +2840,148 @@ impl AppService {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn migrate_lifx_bulb_wifi(
+        &self,
+        actor: &ActorContext,
+        resource_id: Option<ResourceId>,
+        serial: Option<String>,
+        bulb_ip: Option<String>,
+        ssid: String,
+        password: Option<String>,
+        security: u8,
+        target_subnet: Option<String>,
+    ) -> DomainResult<Value> {
+        require_scope(actor, PermissionScope::Admin)?;
+
+        let clean_ssid = ssid.trim().to_string();
+        if clean_ssid.is_empty() {
+            return Err(DomainError::Validation("Wi-Fi SSID is required".into()));
+        }
+
+        // Resolve serial + current IP from resource_id if provided
+        let mut resolved_serial = serial
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let mut resolved_ip = bulb_ip
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Some(rid) = resource_id
+            && let Ok(res) = self.store.get_resource(rid).await
+        {
+            if resolved_serial.is_none() {
+                resolved_serial = res
+                    .metadata
+                    .get("lifx_serial")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .or_else(|| res.external_id.strip_prefix("light:").map(str::to_string));
+            }
+            if resolved_ip.is_none() {
+                resolved_ip = res
+                    .metadata
+                    .get("lifx_ip")
+                    .and_then(Value::as_str)
+                    .or_else(|| res.state.get("ip").and_then(Value::as_str))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+        }
+
+        // If password was omitted, try auto-resolving the Wi-Fi passphrase from UniFi Network server-side
+        let mut resolved_password = password.unwrap_or_default();
+        let mut resolved_security = security;
+        if resolved_password.is_empty()
+            && let Ok(integrations) = self.store.list_integrations().await
+            && let Some(unifi_inst) = integrations
+                .into_iter()
+                .find(|i| i.provider_key == "unifi_network" && i.enabled)
+            && let Ok((_, unifi_cfg)) = self
+                .store
+                .get_integration_decrypted_config(unifi_inst.id)
+                .await
+            && let Some(unifi_provider) = self.registry.get("unifi_network")
+            && let Ok(cmd_res) = unifi_provider
+                .execute_command(
+                    unifi_inst.id,
+                    &unifi_cfg,
+                    "gateway",
+                    "network.get_guest_wifi",
+                    &json!({}),
+                )
+                .await
+            && let Some(wlans) = cmd_res.output.get("wlans").and_then(Value::as_array)
+            && let Some(matched) = wlans.iter().find(|w| {
+                w.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&clean_ssid))
+            })
+        {
+            if let Some(pass) = matched.get("passphrase").and_then(Value::as_str) {
+                resolved_password = pass.to_string();
+            }
+            if resolved_security == 0 {
+                let sec = matched
+                    .get("security")
+                    .and_then(Value::as_str)
+                    .unwrap_or("wpapsk");
+                resolved_security =
+                    if sec.eq_ignore_ascii_case("open") || resolved_password.is_empty() {
+                        1
+                    } else {
+                        5
+                    };
+            }
+        }
+
+        // Persist target IoT subnet (and any UniFi-detected IoT subnets) into LIFX scan_subnets
+        // so the bulb is re-discovered automatically once it reconnects on the IoT VLAN.
+        let mut extra_subnets: Vec<String> = Vec::new();
+        if let Some(sub) = target_subnet
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            extra_subnets.push(sub);
+        }
+        let (_, unifi_iot_subnets) = self.collect_unifi_lifx_hints().await;
+        for s in unifi_iot_subnets {
+            if !extra_subnets.iter().any(|x| x == &s) {
+                extra_subnets.push(s);
+            }
+        }
+        if !extra_subnets.is_empty() {
+            let _ = self
+                .connect_lifx_integration(
+                    actor,
+                    None,
+                    vec![],
+                    extra_subnets.clone(),
+                    std::collections::BTreeMap::new(),
+                )
+                .await;
+        }
+
+        let mut out = sentinel_integrations::migrate_lifx_bulb_wifi(
+            resolved_serial.as_deref(),
+            resolved_ip.as_deref(),
+            &clean_ssid,
+            &resolved_password,
+            resolved_security,
+        )
+        .await
+        .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("saved_subnets".into(), json!(extra_subnets));
+            obj.insert(
+                "used_unifi_passphrase".into(),
+                json!(!resolved_password.is_empty()),
+            );
+        }
+        Ok(out)
+    }
+
     pub async fn provision_lifx_softap_wifi(
         &self,
         actor: &ActorContext,
@@ -2848,15 +2990,17 @@ impl AppService {
         security: u8,
         bulb_ap_ip: Option<String>,
     ) -> DomainResult<Value> {
-        require_scope(actor, PermissionScope::Admin)?;
-        sentinel_integrations::provision_lifx_softap_wifi(
-            &ssid,
-            &password,
+        self.migrate_lifx_bulb_wifi(
+            actor,
+            None,
+            None,
+            bulb_ap_ip,
+            ssid,
+            Some(password),
             security,
-            bulb_ap_ip.as_deref(),
+            None,
         )
         .await
-        .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
     }
 
     /// Creates a `unifi_network` integration server-side by reusing the already-encrypted

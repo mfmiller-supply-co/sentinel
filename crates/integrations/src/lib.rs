@@ -13,6 +13,6 @@ pub use providers::{
     HuePairingResult, LgThinQProvider, LifxConfig, LifxProvider, LocksGarageProvider,
     MediaHubProvider, MqttBridgeProvider, ParsedMatterQr, PhilipsHueProvider, RtspCamerasProvider,
     SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider,
-    build_set_access_point_packet, discover_lifx_bulbs, pair_hue_bridge, parse_matter_qr_payload,
-    provision_lifx_softap_wifi,
+    build_set_access_point_packet, discover_lifx_bulbs, migrate_lifx_bulb_wifi, pair_hue_bridge,
+    parse_matter_qr_payload, provision_lifx_softap_wifi,
 };

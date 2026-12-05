@@ -2515,18 +2515,26 @@ export const api = {
             body: JSON.stringify(body),
         }),
     provisionLifxWifi: (body: {
-        ssid: string;
-        password: string;
-        security?: number;
+        resource_id?: string | null;
+        serial?: string | null;
+        bulb_ip?: string | null;
         bulb_ap_ip?: string | null;
+        ssid: string;
+        password?: string | null;
+        security?: number;
+        target_subnet?: string | null;
     }) =>
         apiFetch<{
             provisioned: boolean;
+            acknowledged?: boolean;
+            needs_softap?: boolean;
             ssid: string;
-            bulb_ap_ip: string;
+            bulb_ip: string;
             transport: string;
+            saved_subnets?: string[];
+            used_unifi_passphrase?: boolean;
             note: string;
-        }>("/api/v1/integrations/lifx/provision-wifi", {
+        }>("/api/v1/integrations/lifx/migrate-wifi", {
             method: "POST",
             body: JSON.stringify(body),
         }),

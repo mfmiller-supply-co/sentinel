@@ -42,6 +42,7 @@ const MSG_STATE_HOST_FIRMWARE: u16 = 15;
 const MSG_SET_LABEL: u16 = 24;
 const MSG_GET_VERSION: u16 = 32;
 const MSG_STATE_VERSION: u16 = 33;
+const MSG_ACKNOWLEDGEMENT: u16 = 45;
 const MSG_GET_GROUP: u16 = 51;
 const MSG_SET_GROUP: u16 = 52;
 const MSG_STATE_GROUP: u16 = 53;
@@ -1724,14 +1725,20 @@ impl IntegrationProvider for LifxProvider {
     }
 }
 
-/// Builds a binary LIFX `SetAccessPoint` (type 305) packet for SoftAP Wi-Fi onboarding
-/// directly against a factory-new LIFX bulb broadcasting `LIFX-XXXXXX` at `172.16.0.1:56700`.
+/// Builds a binary LIFX `SetAccessPoint` (type 305) packet targeting either a specific bulb
+/// over LAN (`tagged = false`) or a factory-new bulb in SoftAP mode (`tagged = true`).
 ///
 /// Security values: `1` = Open, `2` = WEP, `3` = WPA_TKIP, `4` = WPA_AES, `5` = WPA2_AES (default), `6` = WPA2_TKIP.
 #[must_use]
-pub fn build_set_access_point_packet(ssid: &str, password: &str, security: u8) -> Vec<u8> {
+pub fn build_set_access_point_packet_for_target(
+    target: [u8; 8],
+    tagged: bool,
+    ssid: &str,
+    password: &str,
+    security: u8,
+) -> Vec<u8> {
     let mut payload = Vec::with_capacity(98);
-    // Interface: 2 = Station (connect bulb to home Wi-Fi AP)
+    // Interface: 2 = Station (connect bulb to home/IoT Wi-Fi AP)
     payload.push(2u8);
     // 32-byte null-padded SSID
     let mut ssid_buf = [0u8; 32];
@@ -1750,8 +1757,8 @@ pub fn build_set_access_point_packet(ssid: &str, password: &str, security: u8) -
 
     build_lifx_packet(
         MSG_SET_ACCESS_POINT,
-        true,
-        [0u8; 8],
+        tagged,
+        target,
         0x5345_4e54,
         1,
         true,
@@ -1760,13 +1767,21 @@ pub fn build_set_access_point_packet(ssid: &str, password: &str, security: u8) -
     )
 }
 
-/// Sends a LIFX `SetAccessPoint` packet directly to a bulb in SoftAP mode (`172.16.0.1:56700`)
-/// when the Sentinel host is connected to the bulb's temporary `LIFX-XXXXXX` Wi-Fi network.
-pub async fn provision_lifx_softap_wifi(
+/// Builds a broadcast/SoftAP LIFX `SetAccessPoint` (type 305) packet for `172.16.0.1:56700`.
+#[must_use]
+pub fn build_set_access_point_packet(ssid: &str, password: &str, security: u8) -> Vec<u8> {
+    build_set_access_point_packet_for_target([0u8; 8], true, ssid, password, security)
+}
+
+/// Attempts to move an existing LIFX bulb to a new Wi-Fi SSID (e.g. IoT VLAN) over LAN UDP 56700
+/// using LIFX `SetAccessPoint` (type 305) and listens for an explicit LIFX `Acknowledgement` (type 45).
+/// When targeting SoftAP (`172.16.0.1`), also attempts TCP 56700.
+pub async fn migrate_lifx_bulb_wifi(
+    serial: Option<&str>,
+    bulb_ip: Option<&str>,
     ssid: &str,
     password: &str,
     security: u8,
-    bulb_ap_ip: Option<&str>,
 ) -> IntegrationResult<Value> {
     let clean_ssid = ssid.trim();
     if clean_ssid.is_empty() || clean_ssid.len() > 32 {
@@ -1779,40 +1794,80 @@ pub async fn provision_lifx_softap_wifi(
             "Wi-Fi passphrase must be at most 64 bytes".into(),
         ));
     }
-    let ip_str = bulb_ap_ip
+    let ip_str = bulb_ip
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("172.16.0.1");
     let ip: Ipv4Addr = ip_str
         .parse()
-        .map_err(|_| IntegrationError::InvalidConfig(format!("invalid bulb AP IP '{ip_str}'")))?;
+        .map_err(|_| IntegrationError::InvalidConfig(format!("invalid bulb IP '{ip_str}'")))?;
+    let is_softap = ip_str == "172.16.0.1";
+    let target = serial.and_then(serial_to_target).unwrap_or([0u8; 8]);
+    let tagged = target == [0u8; 8];
     let addr = SocketAddr::V4(SocketAddrV4::new(ip, LIFX_PORT));
-    let pkt = build_set_access_point_packet(clean_ssid, password, security);
+    let pkt =
+        build_set_access_point_packet_for_target(target, tagged, clean_ssid, password, security);
 
-    // Try direct TCP 56700 first (SoftAP onboarding listener), falling back to UDP 56700.
-    let mut transport = "tcp";
-    match tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(addr)).await {
-        Ok(Ok(mut stream)) => {
-            use tokio::io::AsyncWriteExt;
-            stream
-                .write_all(&pkt)
-                .await
-                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
-            let _ = stream.flush().await;
+    let mut acknowledged = false;
+    let mut transport = "udp";
+
+    if is_softap {
+        match tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(addr))
+            .await
+        {
+            Ok(Ok(mut stream)) => {
+                use tokio::io::AsyncWriteExt;
+                stream
+                    .write_all(&pkt)
+                    .await
+                    .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+                let _ = stream.flush().await;
+                transport = "tcp";
+                acknowledged = true;
+            }
+            _ => {
+                if let Ok(Some(_)) = send_lifx_udp(addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await {
+                    acknowledged = true;
+                }
+            }
         }
-        _ => {
-            transport = "udp";
-            send_lifx_udp(addr, &pkt, None).await?;
-        }
+    } else if let Ok(Some(_)) = send_lifx_udp(addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await {
+        acknowledged = true;
     }
 
+    let note = if acknowledged {
+        format!(
+            "Bulb acknowledged new Wi-Fi '{clean_ssid}'! It will reboot onto that network in ~10s and Sentinel will reconnect automatically."
+        )
+    } else if is_softap {
+        format!(
+            "Could not reach LIFX SoftAP at {ip_str}:56700 from this server. Join the bulb's LIFX-XXXXXX Wi-Fi on a Mac/laptop and run the 1-tap SoftAP command."
+        )
+    } else {
+        format!(
+            "Sent Wi-Fi switch to {ip_str}, but this bulb's firmware blocks unencrypted LAN Wi-Fi changes (security lock). Power-cycle it 5× to enter SoftAP mode (LIFX-XXXXXX), then use the 1-tap Move command — Sentinel already saved your IoT subnet so its Name, Room & Apple Home ID stay intact."
+        )
+    };
+
     Ok(json!({
-        "provisioned": true,
+        "provisioned": acknowledged,
+        "acknowledged": acknowledged,
+        "needs_softap": !acknowledged,
         "ssid": clean_ssid,
-        "bulb_ap_ip": ip.to_string(),
+        "bulb_ip": ip.to_string(),
         "transport": transport,
-        "note": "Wi-Fi credentials transmitted to LIFX SoftAP. The bulb will reboot onto your Wi-Fi network in ~10 seconds and appear in Sentinel Discovery.",
+        "note": note,
     }))
+}
+
+/// Sends a LIFX `SetAccessPoint` packet directly to a bulb in SoftAP mode (`172.16.0.1:56700`).
+pub async fn provision_lifx_softap_wifi(
+    ssid: &str,
+    password: &str,
+    security: u8,
+    bulb_ap_ip: Option<&str>,
+) -> IntegrationResult<Value> {
+    migrate_lifx_bulb_wifi(None, bulb_ap_ip, ssid, password, security).await
 }
 
 #[cfg(test)]
