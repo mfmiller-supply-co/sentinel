@@ -34,6 +34,7 @@ import {
     ModelSettingsAndProfilesModal,
     PROVIDER_PRESETS,
 } from "../components/AssistantMemoryAndProfiles";
+import { AssistantRichCards } from "../components/AssistantRichCards";
 import { Badge, Button } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -288,6 +289,36 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                             {JSON.stringify(trace.result, null, 2)}
                         </pre>
                     )}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApproved: () => void }) {
+    const needsAttention = traces.some((t) => t.status === "pending_approval" || t.status === "error");
+    const [expanded, setExpanded] = useState(needsAttention);
+    const totalMs = traces.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0);
+
+    return (
+        <div className="space-y-1.5 pt-0.5">
+            <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/70 px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+                <Wrench className="h-3 w-3 text-[var(--accent)]" />
+                <span>
+                    {traces.length} {traces.length === 1 ? "action" : "actions"}
+                    {totalMs > 0 ? ` · ${totalMs}ms` : ""}
+                </span>
+                {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            </button>
+            {expanded && (
+                <div className="space-y-1.5">
+                    {traces.map((tr, idx) => (
+                        <ToolTraceChip key={`tr-${idx}`} trace={tr} onApproved={onApproved} />
+                    ))}
                 </div>
             )}
         </div>
@@ -811,23 +842,24 @@ export function AssistantPage() {
                                             <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
                                                 <Sparkles className="h-3.5 w-3.5" />
                                             </div>
-                                            <div className="min-w-0 flex-1 space-y-2 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
-                                                {m.tool_calls && m.tool_calls.length > 0 && (
-                                                    <div className="space-y-1.5">
-                                                        {m.tool_calls.map((tr, idx) => (
-                                                            <ToolTraceChip
-                                                                key={`${m.id}-tr-${idx}`}
-                                                                trace={tr}
-                                                                onApproved={() => {
-                                                                    void qc.invalidateQueries({
-                                                                        queryKey: ["resources"],
-                                                                    });
-                                                                }}
-                                                            />
-                                                        ))}
-                                                    </div>
-                                                )}
+                                            <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
                                                 {renderFormattedText(m.content)}
+                                                {m.tool_calls && m.tool_calls.length > 0 && (
+                                                    <>
+                                                        <AssistantRichCards
+                                                            traces={m.tool_calls}
+                                                            onOpenMemory={() => setMemoryOpen(true)}
+                                                        />
+                                                        <ToolTraceSummary
+                                                            traces={m.tool_calls}
+                                                            onApproved={() => {
+                                                                void qc.invalidateQueries({
+                                                                    queryKey: ["resources"],
+                                                                });
+                                                            }}
+                                                        />
+                                                    </>
+                                                )}
                                             </div>
                                         </div>
                                     );
@@ -846,14 +878,16 @@ export function AssistantPage() {
                                             <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
                                                 <Sparkles className="h-3.5 w-3.5 animate-pulse" />
                                             </div>
-                                            <div className="min-w-0 flex-1 space-y-2 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
-                                                {liveStream.completedTraces.map((tr, idx) => (
-                                                    <ToolTraceChip
-                                                        key={`live-tr-${idx}`}
-                                                        trace={tr}
-                                                        onApproved={() => undefined}
+                                            <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
+                                                {liveStream.partialText &&
+                                                    renderFormattedText(liveStream.partialText)}
+
+                                                {liveStream.completedTraces.length > 0 && (
+                                                    <AssistantRichCards
+                                                        traces={liveStream.completedTraces}
+                                                        onOpenMemory={() => setMemoryOpen(true)}
                                                     />
-                                                ))}
+                                                )}
 
                                                 {liveStream.learnedMemories.map((mem) => (
                                                     <button
@@ -880,9 +914,6 @@ export function AssistantPage() {
                                                         <span>{liveStream.status}</span>
                                                     </div>
                                                 ) : null}
-
-                                                {liveStream.partialText &&
-                                                    renderFormattedText(liveStream.partialText)}
                                             </div>
                                         </div>
                                     </>

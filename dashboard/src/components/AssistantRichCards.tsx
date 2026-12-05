@@ -1,0 +1,639 @@
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+    BookOpen,
+    Brain,
+    Camera,
+    ExternalLink,
+    Flame,
+    Lightbulb,
+    Loader2,
+    Minus,
+    Newspaper,
+    Play,
+    Plus,
+    Power,
+    Snowflake,
+    Sparkles,
+    Thermometer,
+    Video,
+    X,
+    Zap,
+} from "lucide-react";
+import { api, type AiToolTrace } from "../api/client";
+import { toast } from "../store/toastStore";
+
+interface CameraEventCardData {
+    event_id?: string;
+    resource_id?: string;
+    camera_name: string;
+    label: string;
+    timestamp_ms?: number;
+    duration_secs?: number;
+    time_local?: string;
+    thumbnail_url?: string | null;
+    clip_url?: string | null;
+    caption?: string | null;
+}
+
+function CameraEventCard({ ev }: { ev: CameraEventCardData }) {
+    const [playing, setPlaying] = useState(false);
+    const [imgFailed, setImgFailed] = useState(false);
+
+    const hasClip = Boolean(ev.clip_url);
+    const hasThumb = Boolean(ev.thumbnail_url) && !imgFailed;
+
+    return (
+        <div className="group flex w-[252px] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] shadow-sm sm:w-full">
+            {/* 16:9 Snapshot or Inline Playable MP4 Clip */}
+            <div className="relative aspect-video w-full overflow-hidden bg-black/90">
+                {playing && ev.clip_url ? (
+                    <>
+                        <video
+                            src={ev.clip_url}
+                            controls
+                            autoPlay
+                            playsInline
+                            className="h-full w-full object-cover"
+                        />
+                        <button
+                            type="button"
+                            onClick={() => setPlaying(false)}
+                            aria-label="Close video clip"
+                            className="absolute top-2 right-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white backdrop-blur-md transition hover:bg-black/90"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </>
+                ) : (
+                    <>
+                        {hasThumb && ev.thumbnail_url ? (
+                            <img
+                                src={ev.thumbnail_url}
+                                alt={`${ev.label} on ${ev.camera_name}`}
+                                loading="lazy"
+                                onError={() => setImgFailed(true)}
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                            />
+                        ) : (
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[var(--bg-canvas)] text-[var(--text-muted)]">
+                                <Video className="h-6 w-6 opacity-50" />
+                                <span className="text-[11px]">{ev.camera_name}</span>
+                            </div>
+                        )}
+
+                        {/* Gradient Scrim */}
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-black/35" />
+
+                        {/* Detection Label Pill */}
+                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10.5px] font-semibold text-white backdrop-blur-md">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                            {ev.label}
+                        </span>
+
+                        {/* Duration Pill */}
+                        {typeof ev.duration_secs === "number" && ev.duration_secs > 0 && (
+                            <span className="absolute top-2 right-2 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[10px] font-semibold text-white/90 backdrop-blur-md">
+                                {ev.duration_secs}s
+                            </span>
+                        )}
+
+                        {/* Centered Tap-to-Play Trigger */}
+                        {hasClip && (
+                            <button
+                                type="button"
+                                onClick={() => setPlaying(true)}
+                                aria-label={`Play ${ev.label} clip from ${ev.camera_name}`}
+                                className="absolute inset-0 flex cursor-pointer items-center justify-center"
+                            >
+                                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/30 bg-black/55 text-white shadow-lg backdrop-blur-md transition group-hover:scale-110 group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)]">
+                                    <Play className="ml-0.5 h-5 w-5 fill-current" />
+                                </span>
+                            </button>
+                        )}
+                    </>
+                )}
+            </div>
+
+            {/* Footer Info */}
+            <div className="flex flex-1 flex-col justify-between gap-1.5 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        {ev.camera_name}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                        {ev.time_local ?? ""}
+                    </span>
+                </div>
+                {ev.caption && (
+                    <p className="line-clamp-2 text-[11.5px] leading-snug text-[var(--text-secondary)]">
+                        {ev.caption}
+                    </p>
+                )}
+                <div className="flex items-center justify-between pt-0.5">
+                    {hasClip ? (
+                        <button
+                            type="button"
+                            onClick={() => setPlaying((p) => !p)}
+                            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                        >
+                            <Play className="h-3 w-3 fill-current" />
+                            <span>{playing ? "Show thumbnail" : "Play clip"}</span>
+                        </button>
+                    ) : (
+                        <span className="text-[11px] text-[var(--text-muted)]">Recorded event</span>
+                    )}
+                    <Link
+                        to="/security"
+                        search={
+                            ev.resource_id && ev.timestamp_ms
+                                ? { camera: ev.resource_id, t: String(ev.timestamp_ms) }
+                                : undefined
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                        <span>Timeline</span>
+                        <ExternalLink className="h-2.5 w-2.5" />
+                    </Link>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function LiveSnapshotCard({ data }: { data: Record<string, unknown> }) {
+    const [imgFailed, setImgFailed] = useState(false);
+    const snapshotUrl = typeof data.snapshot_url === "string" ? data.snapshot_url : null;
+    const camName = typeof data.camera_name === "string" ? data.camera_name : "Camera";
+    const caption = typeof data.caption === "string" ? data.caption : null;
+    const tags = Array.isArray(data.tags) ? (data.tags as string[]) : [];
+
+    return (
+        <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] shadow-sm">
+            {snapshotUrl && !imgFailed && (
+                <div className="relative aspect-video w-full overflow-hidden bg-black">
+                    <img
+                        src={snapshotUrl}
+                        alt={`Live view of ${camName}`}
+                        onError={() => setImgFailed(true)}
+                        className="h-full w-full object-cover"
+                    />
+                    <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-semibold text-white backdrop-blur-md">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                        LIVE · {camName}
+                    </span>
+                </div>
+            )}
+            <div className="space-y-2 p-3">
+                <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        {camName}
+                    </span>
+                    <Link
+                        to="/security"
+                        className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                    >
+                        Open Cameras →
+                    </Link>
+                </div>
+                {caption && (
+                    <p className="text-[12px] leading-snug text-[var(--text-secondary)]">{caption}</p>
+                )}
+                {tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                        {tags.slice(0, 6).map((t) => (
+                            <span
+                                key={t}
+                                className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]"
+                            >
+                                {t}
+                            </span>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+function LightActionCard({ data }: { data: Record<string, unknown> }) {
+    const qc = useQueryClient();
+    const action = typeof data.action === "string" ? data.action : "Updated";
+    const targets = Array.isArray(data.targets) ? (data.targets as string[]) : [];
+    const details = Array.isArray(data.target_details)
+        ? (data.target_details as Array<{ id: string; name: string }>)
+        : [];
+    const reason = typeof data.resolution_reason === "string" ? data.resolution_reason : null;
+    const usedHabit = Boolean(data.used_learned_habit);
+    const initialOn = typeof data.on === "boolean" ? data.on : !action.toLowerCase().includes("off");
+    const [isOn, setIsOn] = useState(initialOn);
+
+    const toggleMut = useMutation({
+        mutationFn: async (nextOn: boolean) => {
+            await Promise.all(
+                details.map((d) =>
+                    api.executeCommand({
+                        resource_id: d.id,
+                        command_name: "switch.set_state",
+                        input: { on: nextOn },
+                    }),
+                ),
+            );
+            return nextOn;
+        },
+        onSuccess: (nextOn) => {
+            setIsOn(nextOn);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`Turned ${nextOn ? "on" : "off"} ${targets.join(", ")}`);
+        },
+        onError: () => toast.err("Could not toggle lights"),
+    });
+
+    return (
+        <div className="flex flex-col gap-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                            isOn
+                                ? "bg-amber-500/20 text-amber-400 shadow-[0_0_16px_rgba(245,158,11,0.25)]"
+                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        }`}
+                    >
+                        <Lightbulb className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                {targets.join(", ") || "Lights"}
+                            </span>
+                            {usedHabit && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                                    <Sparkles className="h-2.5 w-2.5" />
+                                    Habit
+                                </span>
+                            )}
+                        </div>
+                        <div className="text-[11.5px] text-[var(--text-muted)]">
+                            {isOn ? "On" : "Off"}
+                            {typeof data.brightness === "number" ? ` · ${data.brightness}%` : ""}
+                            {typeof data.kelvin === "number" ? ` · ${data.kelvin}K` : ""}
+                        </div>
+                    </div>
+                </div>
+
+                {details.length > 0 && (
+                    <button
+                        type="button"
+                        disabled={toggleMut.isPending}
+                        onClick={() => toggleMut.mutate(!isOn)}
+                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
+                            isOn
+                                ? "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                : "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                        }`}
+                    >
+                        {toggleMut.isPending ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                            <Power className="h-3 w-3" />
+                        )}
+                        <span>{isOn ? "Turn off" : "Turn on"}</span>
+                    </button>
+                )}
+            </div>
+            {reason && (
+                <div className="border-t border-[var(--border-subtle)]/50 pt-2 text-[11px] text-[var(--text-muted)]">
+                    {reason}
+                </div>
+            )}
+        </div>
+    );
+}
+
+interface ThermostatData {
+    id: string;
+    name: string;
+    current_temp_f?: number | null;
+    target_heat_f?: number | null;
+    target_cool_f?: number | null;
+    humidity?: number | null;
+    hvac_mode?: string | null;
+}
+
+function ClimateCard({ thermostats }: { thermostats: ThermostatData[] }) {
+    const qc = useQueryClient();
+    const [overrides, setOverrides] = useState<Record<string, number>>({});
+
+    const nudgeMut = useMutation({
+        mutationFn: async ({ id, temp }: { id: string; temp: number }) => {
+            await api.executeCommand({
+                resource_id: id,
+                command_name: "climate.set_target_temperature",
+                input: { target_temp_f: temp },
+            });
+            return { id, temp };
+        },
+        onSuccess: ({ id, temp }) => {
+            setOverrides((prev) => ({ ...prev, [id]: temp }));
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`Thermostat set to ${temp}°F`);
+        },
+        onError: () => toast.err("Could not adjust thermostat"),
+    });
+
+    return (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {thermostats.map((t) => {
+                const mode = (t.hvac_mode ?? "off").toLowerCase();
+                const baseTarget =
+                    mode === "cool"
+                        ? (t.target_cool_f ?? t.target_heat_f ?? t.current_temp_f ?? 70)
+                        : (t.target_heat_f ?? t.target_cool_f ?? t.current_temp_f ?? 70);
+                const target = Math.round(overrides[t.id] ?? baseTarget);
+                const current = typeof t.current_temp_f === "number" ? Math.round(t.current_temp_f) : "—";
+                const isHeat = mode.includes("heat");
+                const isCool = mode.includes("cool");
+
+                return (
+                    <div
+                        key={t.id}
+                        className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm"
+                    >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                            <div
+                                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                                    isHeat
+                                        ? "bg-orange-500/15 text-orange-400"
+                                        : isCool
+                                          ? "bg-sky-500/15 text-sky-400"
+                                          : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                }`}
+                            >
+                                {isHeat ? (
+                                    <Flame className="h-5 w-5" />
+                                ) : isCool ? (
+                                    <Snowflake className="h-5 w-5" />
+                                ) : (
+                                    <Thermometer className="h-5 w-5" />
+                                )}
+                            </div>
+                            <div className="min-w-0">
+                                <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                    {t.name}
+                                </div>
+                                <div className="flex items-baseline gap-1.5">
+                                    <span className="font-mono text-[18px] font-bold text-[var(--text-primary)] tabular-nums">
+                                        {current}°
+                                    </span>
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                        → {target}° · {mode}
+                                        {typeof t.humidity === "number"
+                                            ? ` · ${Math.round(t.humidity)}%`
+                                            : ""}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                            <button
+                                type="button"
+                                disabled={nudgeMut.isPending}
+                                onClick={() => nudgeMut.mutate({ id: t.id, temp: target - 1 })}
+                                aria-label="Decrease target temperature"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                                type="button"
+                                disabled={nudgeMut.isPending}
+                                onClick={() => nudgeMut.mutate({ id: t.id, temp: target + 1 })}
+                                aria-label="Increase target temperature"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <Plus className="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
+
+function EnergyCard({ data }: { data: Record<string, unknown> }) {
+    const currency = typeof data.currency === "string" ? data.currency : "$";
+    const liveWatts = typeof data.live_watts === "number" ? data.live_watts : 0;
+    const poeWatts = typeof data.rack_poe_watts === "number" ? data.rack_poe_watts : 0;
+    const monthlyKwh = typeof data.projected_monthly_kwh === "number" ? data.projected_monthly_kwh : 0;
+    const monthlyCost = typeof data.projected_monthly_cost === "number" ? data.projected_monthly_cost : 0;
+
+    return (
+        <div className="rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    Live Power &amp; Projected Bill
+                </span>
+                <Link to="/stats" className="text-[11px] font-semibold text-[var(--accent)] hover:underline">
+                    Energy Details →
+                </Link>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] font-medium text-[var(--text-muted)] uppercase">
+                        Live Draw
+                    </div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--text-primary)] tabular-nums">
+                        {liveWatts.toFixed(1)}W
+                    </div>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-canvas)]/80 px-2.5 py-2">
+                    <div className="text-[10px] font-medium text-[var(--text-muted)] uppercase">Rack PoE</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--text-primary)] tabular-nums">
+                        {poeWatts.toFixed(1)}W
+                    </div>
+                </div>
+                <div className="rounded-xl bg-[var(--accent-soft)]/55 px-2.5 py-2">
+                    <div className="text-[10px] font-semibold text-[var(--accent)] uppercase">Est. / Mo</div>
+                    <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--accent)] tabular-nums">
+                        {currency}
+                        {monthlyCost.toFixed(2)}
+                    </div>
+                    <div className="font-mono text-[9.5px] text-[var(--text-muted)]">
+                        {monthlyKwh.toFixed(0)} kWh
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function RssStoriesCard({ articles }: { articles: Array<Record<string, unknown>> }) {
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3 shadow-sm">
+            <div className="flex items-center justify-between px-0.5">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Newspaper className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    Unread Stories
+                </span>
+                <Link to="/reader" className="text-[11px] font-semibold text-[var(--accent)] hover:underline">
+                    Open Reader →
+                </Link>
+            </div>
+            <div className="space-y-1.5">
+                {articles.slice(0, 4).map((a, idx) => {
+                    const url = typeof a.url === "string" ? a.url : undefined;
+                    const title = typeof a.title === "string" ? a.title : "Untitled";
+                    const feed = typeof a.feed_title === "string" ? a.feed_title : "Feed";
+                    const summary = typeof a.summary === "string" ? a.summary : "";
+                    return (
+                        <a
+                            key={typeof a.id === "string" ? a.id : idx}
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block rounded-xl border border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]/75 px-3 py-2 transition hover:border-[var(--accent)]/55"
+                        >
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-[10.5px] font-semibold text-[var(--accent)]">
+                                    {feed}
+                                </span>
+                                <ExternalLink className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                            </div>
+                            <div className="mt-0.5 line-clamp-1 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                {title}
+                            </div>
+                            {summary && (
+                                <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--text-muted)]">
+                                    {summary}
+                                </p>
+                            )}
+                        </a>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function HouseManualsCard({ hits }: { hits: Array<Record<string, unknown>> }) {
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3 shadow-sm">
+            <div className="flex items-center justify-between px-0.5">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    House Manuals
+                </span>
+                <Link
+                    to="/house/manuals"
+                    className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    All Manuals →
+                </Link>
+            </div>
+            <div className="space-y-1.5">
+                {hits.slice(0, 3).map((h, idx) => (
+                    <div
+                        key={idx}
+                        className="rounded-xl border border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]/75 px-3 py-2"
+                    >
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                {typeof h.document_title === "string" ? h.document_title : "Manual"}
+                            </span>
+                            {typeof h.page_number === "number" && (
+                                <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                                    p. {h.page_number}
+                                </span>
+                            )}
+                        </div>
+                        {typeof h.snippet === "string" && (
+                            <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[var(--text-secondary)]">
+                                {h.snippet}
+                            </p>
+                        )}
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+export function AssistantRichCards({
+    traces,
+    onOpenMemory,
+}: {
+    traces: AiToolTrace[];
+    onOpenMemory: () => void;
+}) {
+    if (!traces || traces.length === 0) return null;
+
+    const cards: React.ReactNode[] = [];
+
+    traces.forEach((tr, idx) => {
+        if (tr.status === "error" || tr.status === "pending_approval" || !tr.result) return;
+        const r = tr.result;
+
+        if (tr.tool === "search_camera_events") {
+            const events = Array.isArray(r.events) ? (r.events as CameraEventCardData[]) : [];
+            if (events.length > 0) {
+                cards.push(
+                    <div key={`cam-ev-${idx}`} className="space-y-1.5">
+                        <div className="no-scrollbar -mx-1 flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-1 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0">
+                            {events.slice(0, 6).map((ev, eIdx) => (
+                                <CameraEventCard key={`${ev.event_id ?? ev.timestamp_ms ?? eIdx}`} ev={ev} />
+                            ))}
+                        </div>
+                    </div>,
+                );
+            }
+        } else if (tr.tool === "analyze_camera_live") {
+            cards.push(<LiveSnapshotCard key={`cam-live-${idx}`} data={r} />);
+        } else if (tr.tool === "control_lights" && r.ok) {
+            cards.push(<LightActionCard key={`lights-${idx}`} data={r} />);
+        } else if (tr.tool === "get_climate_status") {
+            const thermos = Array.isArray(r.thermostats) ? (r.thermostats as ThermostatData[]) : [];
+            if (thermos.length > 0) {
+                cards.push(<ClimateCard key={`climate-${idx}`} thermostats={thermos} />);
+            }
+        } else if (tr.tool === "get_energy_and_cost" && typeof r.live_watts === "number") {
+            cards.push(<EnergyCard key={`energy-${idx}`} data={r} />);
+        } else if (tr.tool === "search_rss_articles") {
+            const articles = Array.isArray(r.articles) ? (r.articles as Array<Record<string, unknown>>) : [];
+            if (articles.length > 0) {
+                cards.push(<RssStoriesCard key={`rss-${idx}`} articles={articles} />);
+            }
+        } else if (tr.tool === "search_house_manuals") {
+            const hits = Array.isArray(r.hits) ? (r.hits as Array<Record<string, unknown>>) : [];
+            if (hits.length > 0) {
+                cards.push(<HouseManualsCard key={`manuals-${idx}`} hits={hits} />);
+            }
+        } else if (tr.tool === "remember_fact" && r.saved) {
+            const mem = r.memory as Record<string, unknown> | undefined;
+            cards.push(
+                <button
+                    key={`mem-${idx}`}
+                    type="button"
+                    onClick={onOpenMemory}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/45 px-3.5 py-2.5 text-left transition hover:bg-[var(--accent-soft)]/70"
+                >
+                    <span className="flex min-w-0 items-center gap-2">
+                        <Brain className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                        <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            Remembered: {typeof mem?.content === "string" ? mem.content : "Saved"}
+                        </span>
+                    </span>
+                    <span className="shrink-0 text-[11px] font-semibold text-[var(--accent)]">Manage →</span>
+                </button>,
+            );
+        }
+    });
+
+    if (cards.length === 0) return null;
+    return <div className="space-y-2.5 pt-1">{cards}</div>;
+}

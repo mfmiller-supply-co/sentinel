@@ -1907,16 +1907,23 @@ impl AppService {
             }
         }
 
-        // 5. Cameras & AI Captions
+        // 5. Cameras, Motion Clips & AI Captions
         if lower.contains("camera")
             || lower.contains("door")
+            || lower.contains("driveway")
+            || lower.contains("bullet")
+            || lower.contains("chuck")
             || lower.contains("package")
             || lower.contains("delivery")
             || lower.contains("motion")
+            || lower.contains("clip")
+            || lower.contains("footage")
+            || lower.contains("video")
             || lower.contains("person")
             || lower.contains("car")
             || lower.contains("vehicle")
             || lower.contains("happened")
+            || (lower.contains("recent") && lower.contains("event"))
         {
             let (res, trace) = run_tool(
                 "search_camera_events",
@@ -1924,48 +1931,42 @@ impl AppService {
             )
             .await;
             traces.push(trace);
-            let captions = res
-                .get("captions")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
             let events = res
                 .get("events")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            if !captions.is_empty() {
-                let mut lines = vec!["**Recent Camera AI Captions:**".to_string()];
-                for c in captions.iter().take(5) {
-                    lines.push(format!(
-                        "- **{}**: {}",
-                        c.get("camera_name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Camera"),
-                        c.get("caption").and_then(Value::as_str).unwrap_or("")
-                    ));
-                }
-                sections.push(lines.join("\n"));
-            } else if !events.is_empty() {
-                let mut lines = vec![format!(
-                    "**Recent Camera Activity ({} events in last 24h):**",
-                    events.len()
-                )];
-                for ev in events.iter().take(6) {
-                    lines.push(format!(
-                        "- **{}** on {} ({})",
-                        ev.get("label")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Activity"),
-                        ev.get("camera_name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Camera"),
-                        ev.get("time_local").and_then(Value::as_str).unwrap_or("")
-                    ));
-                }
-                sections.push(lines.join("\n"));
+            let window_h = res
+                .get("window_hours")
+                .and_then(Value::as_i64)
+                .unwrap_or(24);
+            if !events.is_empty() {
+                let first = &events[0];
+                let cam = first
+                    .get("camera_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Camera");
+                let lbl = first
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Motion");
+                let when = first
+                    .get("time_local")
+                    .and_then(Value::as_str)
+                    .unwrap_or("recently");
+                sections.push(format!(
+                    "Found **{}** recent camera event{} (last {}h). Latest: **{}** on **{}** at {}. Tap any card below to play the recorded clip.",
+                    events.len(),
+                    if events.len() == 1 { "" } else { "s" },
+                    window_h,
+                    lbl,
+                    cam,
+                    when
+                ));
             } else {
-                sections.push("No matching camera detections found in the last 24 hours.".into());
+                sections.push(format!(
+                    "No camera motion or smart detections found in the last {window_h} hours."
+                ));
             }
         }
 
@@ -2313,6 +2314,11 @@ impl AppService {
                 }
 
                 // Execute across all matched Hue rooms & LIFX bulbs concurrently!
+                let target_details: Vec<Value> = selection
+                    .targets
+                    .iter()
+                    .map(|t| json!({ "id": t.id, "name": t.name }))
+                    .collect();
                 let mut join = JoinSet::new();
                 for target in selection.targets {
                     let app = self.clone();
@@ -2348,7 +2354,11 @@ impl AppService {
                 json!({
                     "ok": errs.is_empty() || !ok_names.is_empty(),
                     "action": action_label,
+                    "on": args.get("on").and_then(Value::as_bool),
+                    "brightness": args.get("brightness").and_then(Value::as_u64),
+                    "kelvin": args.get("kelvin").and_then(Value::as_u64),
                     "targets": if ok_names.is_empty() { target_names } else { ok_names },
+                    "target_details": target_details,
                     "errors": errs,
                     "resolution_reason": selection.reason,
                     "used_learned_habit": selection.used_learned_habit,
@@ -2561,34 +2571,285 @@ impl AppService {
                 }
             }
             "search_camera_events" => {
-                let hours = args
+                let requested_hours = args
                     .get("hours")
                     .and_then(Value::as_i64)
                     .unwrap_or(24)
-                    .clamp(1, 336);
+                    .clamp(1, 168);
                 let query = args
                     .get("query")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let cutoff = Utc::now() - chrono::Duration::hours(hours);
+                let q_lower = query.as_deref().unwrap_or("").to_ascii_lowercase();
+
                 let resources = self.store().list_resources().await.unwrap_or_default();
+                let cameras: Vec<sentinel_core::Resource> = resources
+                    .iter()
+                    .filter(|r| matches!(r.kind, ResourceKind::Camera | ResourceKind::Doorbell))
+                    .cloned()
+                    .collect();
                 let name_map: HashMap<ResourceId, String> =
                     resources.into_iter().map(|r| (r.id, r.name)).collect();
 
+                // Match specific cameras mentioned by name (e.g. "front door", "driveway", "chuck", "bullet")
+                let matched_cams: Vec<sentinel_core::Resource> = if q_lower.is_empty() {
+                    cameras.clone()
+                } else {
+                    let specific: Vec<sentinel_core::Resource> = cameras
+                        .iter()
+                        .filter(|c| {
+                            let cname = c.name.to_ascii_lowercase();
+                            if q_lower.contains(&cname) {
+                                return true;
+                            }
+                            cname
+                                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                                .filter(|tok| {
+                                    tok.len() >= 4
+                                        && !matches!(*tok, "doorbell" | "camera" | "cam" | "door")
+                                })
+                                .any(|tok| q_lower.contains(tok))
+                        })
+                        .cloned()
+                        .collect();
+                    if specific.is_empty() {
+                        cameras.clone()
+                    } else {
+                        specific
+                    }
+                };
+
+                // Optional specific detection filter (only when the user explicitly asked for person/vehicle/package/animal/ring)
+                let detect_filter: Option<&'static str> = if q_lower.contains("person")
+                    || q_lower.contains("people")
+                    || q_lower.contains("someone")
+                    || q_lower.contains("who ")
+                {
+                    Some("person")
+                } else if q_lower.contains("vehicle")
+                    || q_lower.contains("car ")
+                    || q_lower.ends_with(" car")
+                    || q_lower.contains("truck")
+                {
+                    Some("vehicle")
+                } else if q_lower.contains("package") || q_lower.contains("delivery") {
+                    Some("package")
+                } else if q_lower.contains("animal")
+                    || q_lower.contains("dog")
+                    || q_lower.contains("cat")
+                    || q_lower.contains("deer")
+                {
+                    Some("animal")
+                } else if q_lower.contains("ring") || q_lower.contains("rang") {
+                    Some("ring")
+                } else {
+                    None
+                };
+
+                // Load recent AI captions to enrich matching events
                 let captions = self
                     .store()
                     .list_camera_event_captions(
                         None,
-                        Some(cutoff.timestamp_millis()),
-                        query.clone(),
-                        15,
+                        Some((Utc::now() - chrono::Duration::hours(168)).timestamp_millis()),
+                        None,
+                        60,
                     )
                     .await
                     .unwrap_or_default();
+
+                // Query live Protect NVR timelines concurrently across target cameras; auto-widen 24h -> 72h if empty
+                let now_ms = Utc::now().timestamp_millis();
+                let mut effective_hours = requested_hours;
+                let mut collected: Vec<Value> = Vec::new();
+
+                for try_hours in [requested_hours, requested_hours.max(72)] {
+                    effective_hours = try_hours;
+                    let start_ms = now_ms - try_hours * 3_600_000;
+                    let mut join = JoinSet::new();
+                    for cam in &matched_cams {
+                        let app = self.clone();
+                        let act = actor.clone();
+                        let cid = cam.id;
+                        let cname = cam.name.clone();
+                        join.spawn(async move {
+                            let evs = app
+                                .list_camera_timeline(&act, cid, start_ms, now_ms)
+                                .await
+                                .unwrap_or_default();
+                            (cid, cname, evs)
+                        });
+                    }
+                    let mut raw_timeline: Vec<(
+                        ResourceId,
+                        String,
+                        sentinel_integrations::CameraTimelineEvent,
+                    )> = Vec::new();
+                    while let Some(res) = join.join_next().await {
+                        if let Ok((cid, cname, evs)) = res {
+                            for ev in evs {
+                                raw_timeline.push((cid, cname.clone(), ev));
+                            }
+                        }
+                    }
+                    // Sort newest first
+                    raw_timeline.sort_by_key(|(_, _, ev)| std::cmp::Reverse(ev.start_ms));
+
+                    let mut items = Vec::new();
+                    for (cid, cname, ev) in raw_timeline {
+                        if let Some(df) = detect_filter {
+                            let matched_df = ev
+                                .smart_detect_types
+                                .iter()
+                                .any(|t| t.eq_ignore_ascii_case(df))
+                                || ev.event_type.to_ascii_lowercase().contains(df);
+                            if !matched_df {
+                                continue;
+                            }
+                        }
+                        let label = if ev.event_type.eq_ignore_ascii_case("ring") {
+                            "Doorbell Ring".to_string()
+                        } else if !ev.smart_detect_types.is_empty() {
+                            ev.smart_detect_types
+                                .iter()
+                                .map(|s| {
+                                    let mut ch = s.chars();
+                                    match ch.next() {
+                                        Some(first) => {
+                                            format!("{}{}", first.to_ascii_uppercase(), ch.as_str())
+                                        }
+                                        None => "Motion".to_string(),
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        } else {
+                            "Motion".to_string()
+                        };
+                        let clip_start = (ev.start_ms - 2_000).max(0);
+                        let raw_end = ev.end_ms.unwrap_or(ev.start_ms + 15_000);
+                        let clip_end = raw_end.min(ev.start_ms + 35_000).max(ev.start_ms + 10_000);
+                        let duration_secs = (raw_end - ev.start_ms).max(1_000) / 1_000;
+                        let thumbnail_url = if ev.has_thumbnail && !ev.id.is_empty() {
+                            format!("/api/v1/resources/{cid}/events/{}/thumbnail", ev.id)
+                        } else {
+                            format!("/api/v1/resources/{cid}/snapshot-at?ts={}", ev.start_ms)
+                        };
+                        let clip_url = format!(
+                            "/api/v1/resources/{cid}/clip?start={clip_start}&end={clip_end}"
+                        );
+                        let matched_caption = captions
+                            .iter()
+                            .find(|c| {
+                                c.resource_id == cid
+                                    && (c.timestamp_ms - ev.start_ms).abs() <= 120_000
+                            })
+                            .map(|c| c.caption.clone());
+                        let time_local = chrono::DateTime::from_timestamp_millis(ev.start_ms)
+                            .map(|dt| {
+                                let local = dt.with_timezone(&chrono::Local);
+                                let today = chrono::Local::now().date_naive();
+                                if local.date_naive() == today {
+                                    local.format("%-I:%M %p").to_string()
+                                } else if local.date_naive() == today - chrono::Duration::days(1) {
+                                    local.format("Yesterday %-I:%M %p").to_string()
+                                } else {
+                                    local.format("%b %-d · %-I:%M %p").to_string()
+                                }
+                            })
+                            .unwrap_or_default();
+
+                        items.push(json!({
+                            "event_id": ev.id,
+                            "resource_id": cid,
+                            "camera_name": cname,
+                            "event_type": ev.event_type,
+                            "smart_detect_types": ev.smart_detect_types,
+                            "label": label,
+                            "timestamp_ms": ev.start_ms,
+                            "end_ms": ev.end_ms,
+                            "duration_secs": duration_secs,
+                            "time_local": time_local,
+                            "thumbnail_url": thumbnail_url,
+                            "clip_url": clip_url,
+                            "caption": matched_caption,
+                        }));
+                        if items.len() >= 10 {
+                            break;
+                        }
+                    }
+
+                    if !items.is_empty() || try_hours >= 72 {
+                        collected = items;
+                        break;
+                    }
+                }
+
+                // Fallback to per-camera domain_events if Protect NVR returned nothing
+                if collected.is_empty() {
+                    let cutoff = Utc::now() - chrono::Duration::hours(effective_hours);
+                    let mut fallback_events = Vec::new();
+                    for cam in &matched_cams {
+                        if let Ok(evs) = self.store().list_events(Some(cam.id), None, 25).await {
+                            for e in evs {
+                                if matches!(
+                                    e.event_type.as_str(),
+                                    "smart.detected" | "doorbell.ring" | "motion.detected"
+                                ) {
+                                    fallback_events.push(e);
+                                }
+                            }
+                        }
+                    }
+                    fallback_events.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+                    for e in fallback_events {
+                        if e.timestamp < cutoff {
+                            continue;
+                        }
+                        let cam_name = e
+                            .resource_id
+                            .and_then(|rid| name_map.get(&rid).cloned())
+                            .unwrap_or_else(|| "Camera".into());
+                        let label = if e.event_type == "doorbell.ring" {
+                            "Doorbell Ring".to_string()
+                        } else {
+                            e.payload
+                                .get("smart_type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Motion")
+                                .to_string()
+                        };
+                        let ts_ms = e.timestamp.timestamp_millis();
+                        let rid_str = e.resource_id.map(|r| r.to_string()).unwrap_or_default();
+                        let local_t = e
+                            .timestamp
+                            .with_timezone(&chrono::Local)
+                            .format("%-I:%M %p")
+                            .to_string();
+                        collected.push(json!({
+                            "event_id": e.id.to_string(),
+                            "resource_id": e.resource_id,
+                            "camera_name": cam_name,
+                            "event_type": e.event_type,
+                            "smart_detect_types": [],
+                            "label": label,
+                            "timestamp_ms": ts_ms,
+                            "duration_secs": 15,
+                            "time_local": local_t,
+                            "thumbnail_url": if rid_str.is_empty() { Value::Null } else { json!(format!("/api/v1/resources/{rid_str}/snapshot-at?ts={ts_ms}")) },
+                            "clip_url": if rid_str.is_empty() { Value::Null } else { json!(format!("/api/v1/resources/{rid_str}/clip?start={}&end={}", ts_ms - 2_000, ts_ms + 18_000)) },
+                        }));
+                        if collected.len() >= 8 {
+                            break;
+                        }
+                    }
+                }
+
                 let cap_json: Vec<Value> = captions
                     .into_iter()
+                    .take(8)
                     .map(|c| {
                         json!({
                             "resource_id": c.resource_id,
@@ -2601,85 +2862,33 @@ impl AppService {
                     })
                     .collect();
 
-                let raw_events = self
-                    .store()
-                    .list_events(None, None, 250)
-                    .await
-                    .unwrap_or_default();
-                let q_lower = query.as_deref().unwrap_or("").to_ascii_lowercase();
-                let ev_json: Vec<Value> = raw_events
-                    .into_iter()
-                    .filter(|e| {
-                        e.timestamp >= cutoff
-                            && matches!(
-                                e.event_type.as_str(),
-                                "smart.detected" | "doorbell.ring" | "motion.detected"
-                            )
-                    })
-                    .filter_map(|e| {
-                        let cam_name = e
-                            .resource_id
-                            .and_then(|rid| name_map.get(&rid).cloned())
-                            .or_else(|| {
-                                e.payload
-                                    .get("camera")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string)
-                            })
-                            .unwrap_or_else(|| "Camera".into());
-                        let label = if e.event_type == "doorbell.ring" {
-                            "Doorbell ring".to_string()
-                        } else {
-                            e.payload
-                                .get("smart_type")
-                                .and_then(Value::as_str)
-                                .unwrap_or("motion")
-                                .to_string()
-                        };
-                        if !q_lower.is_empty()
-                            && !q_lower.contains("happened")
-                            && !q_lower.contains("today")
-                            && !q_lower.contains("camera")
-                        {
-                            let hay = format!("{cam_name} {label}").to_ascii_lowercase();
-                            let words: Vec<&str> = q_lower
-                                .split_whitespace()
-                                .filter(|w| w.len() >= 3)
-                                .collect();
-                            if !words.is_empty() && !words.iter().any(|w| hay.contains(w)) {
-                                return None;
-                            }
-                        }
-                        let local_t = e
-                            .timestamp
-                            .with_timezone(&chrono::Local)
-                            .format("%I:%M %p")
-                            .to_string();
-                        Some(json!({
-                            "resource_id": e.resource_id,
-                            "camera_name": cam_name,
-                            "event_type": e.event_type,
-                            "label": label,
-                            "timestamp_ms": e.timestamp.timestamp_millis(),
-                            "time_local": local_t,
-                        }))
-                    })
-                    .take(15)
-                    .collect();
-
                 json!({
-                    "window_hours": hours,
+                    "window_hours": effective_hours,
+                    "count": collected.len(),
+                    "events": collected,
                     "captions": cap_json,
-                    "events": ev_json,
                 })
             }
             "analyze_camera_live" => {
-                let target_id = self
+                let target_id = match self
                     .resolve_resource_arg(args, Some(ResourceKind::Camera))
-                    .await;
+                    .await
+                {
+                    Some(id) => Some(id),
+                    None => {
+                        self.resolve_resource_arg(args, Some(ResourceKind::Doorbell))
+                            .await
+                    }
+                };
                 let Some(rid) = target_id else {
                     return json!({ "error": "Camera not found. Pass resource_id or camera_name." });
                 };
+                let cam_name = self
+                    .store()
+                    .get_resource(rid)
+                    .await
+                    .map(|r| r.name)
+                    .unwrap_or_else(|_| "Camera".into());
                 let q = args
                     .get("question")
                     .and_then(Value::as_str)
@@ -2690,6 +2899,8 @@ impl AppService {
                 {
                     Ok(cap) => json!({
                         "resource_id": cap.resource_id,
+                        "camera_name": cam_name,
+                        "snapshot_url": format!("/api/v1/resources/{rid}/snapshot?t={}", Utc::now().timestamp_millis()),
                         "caption": cap.caption,
                         "tags": cap.tags,
                         "model": cap.model,
@@ -2820,10 +3031,17 @@ impl AppService {
                 }
             }
             "snooze_camera_alerts" => {
-                let Some(rid) = self
+                let target_id = match self
                     .resolve_resource_arg(args, Some(ResourceKind::Camera))
                     .await
-                else {
+                {
+                    Some(id) => Some(id),
+                    None => {
+                        self.resolve_resource_arg(args, Some(ResourceKind::Doorbell))
+                            .await
+                    }
+                };
+                let Some(rid) = target_id else {
                     return json!({ "error": "Camera not found." });
                 };
                 let minutes = args
