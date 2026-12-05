@@ -6,8 +6,21 @@ export interface BulbWifiInfo {
     vlan: number | null;
     signalDbm: number | null;
     isIot: boolean;
+    overrideEnabled: boolean;
+    overrideId: string;
     ip: string;
     displayLabel: string;
+}
+
+export interface UniFiNetworkOption {
+    id: string;
+    name: string;
+    vlan: number | null;
+    subnet: string;
+    purpose: string;
+    isDefault: boolean;
+    isIot: boolean;
+    isGuest: boolean;
 }
 
 export interface UniFiClientWifiMap {
@@ -20,22 +33,74 @@ export function normalizeMacHex(raw: string): string {
 }
 
 function inferIsIot(ssid: string, network: string, vlan: number | null): boolean {
+    const netLower = network.trim().toLowerCase();
     const combined = `${ssid} ${network}`.toLowerCase();
     if (
         combined.includes("iot") ||
         combined.includes("smart") ||
         combined.includes("vlan") ||
-        combined.includes("not")
+        netLower === "not" ||
+        netLower.startsWith("not ")
     ) {
         return true;
     }
     return vlan !== null && vlan > 1;
 }
 
+function chooseDisplayLabel(ssid: string, network: string, vlan: number | null): string {
+    const netClean = network.trim();
+    const netLower = netClean.toLowerCase();
+    // When UniFi places a client onto a specific VLAN (e.g. IoT, NoT, Sec, Guest),
+    // show that VLAN name prominently even if the physical SSID is still the main Wi-Fi!
+    if (netClean && netLower !== "default" && netLower !== "lan") {
+        return netClean;
+    }
+    if (vlan !== null && vlan > 1) {
+        return `VLAN ${vlan}`;
+    }
+    return ssid || netClean;
+}
+
+/**
+ * Extracts all LAN/VLAN Virtual Networks from the UniFi Network gateway resource (`state.networks`).
+ */
+export function extractUniFiNetworks(resources: Resource[]): UniFiNetworkOption[] {
+    const seen = new Set<string>();
+    const out: UniFiNetworkOption[] = [];
+
+    for (const r of resources) {
+        const st =
+            typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
+        if (!Array.isArray(st.networks)) continue;
+
+        for (const raw of st.networks) {
+            if (!raw || typeof raw !== "object") continue;
+            const n = raw as Record<string, unknown>;
+            const id = typeof n.id === "string" ? n.id.trim() : "";
+            const name = typeof n.name === "string" ? n.name.trim() : "";
+            if (!id || !name || seen.has(id)) continue;
+            seen.add(id);
+            const vlan = typeof n.vlan === "number" && Number.isFinite(n.vlan) ? n.vlan : null;
+            out.push({
+                id,
+                name,
+                vlan,
+                subnet: typeof n.subnet === "string" ? n.subnet.trim() : "",
+                purpose: typeof n.purpose === "string" ? n.purpose : "corporate",
+                isDefault: n.is_default === true,
+                isIot: n.is_iot === true,
+                isGuest: n.is_guest === true,
+            });
+        }
+    }
+
+    return out;
+}
+
 /**
  * Extracts a live MAC & IP -> Wi-Fi SSID / VLAN lookup map from UniFi Network gateway
  * resources' `state.active_clients` array so smart-home bulbs immediately show which
- * network they are connected to.
+ * network / VLAN they are connected to.
  */
 export function extractUniFiClientWifiMap(resources: Resource[]): UniFiClientWifiMap {
     const byMac = new Map<string, BulbWifiInfo>();
@@ -56,15 +121,19 @@ export function extractUniFiClientWifiMap(resources: Resource[]): UniFiClientWif
             const vlan = typeof c.vlan === "number" && Number.isFinite(c.vlan) ? c.vlan : null;
             const signalDbm = typeof c.signal === "number" && Number.isFinite(c.signal) ? c.signal : null;
             const ip = typeof c.ip === "string" ? c.ip.trim() : "";
-            const displayLabel = ssid || network;
+            const overrideEnabled = c.virtual_network_override_enabled === true;
+            const overrideId =
+                typeof c.virtual_network_override_id === "string" ? c.virtual_network_override_id.trim() : "";
             const info: BulbWifiInfo = {
                 ssid,
                 network,
                 vlan,
                 signalDbm,
                 isIot: inferIsIot(ssid, network, vlan),
+                overrideEnabled,
+                overrideId,
                 ip,
-                displayLabel,
+                displayLabel: chooseDisplayLabel(ssid, network, vlan),
             };
 
             if (typeof c.mac === "string") {
@@ -137,7 +206,9 @@ export function resolveBulbWifiInfo(
         vlan: savedVlan,
         signalDbm: savedSignal,
         isIot: inferIsIot(savedSsid, savedNet, savedVlan),
+        overrideEnabled: false,
+        overrideId: "",
         ip,
-        displayLabel: savedSsid || savedNet,
+        displayLabel: chooseDisplayLabel(savedSsid, savedNet, savedVlan),
     };
 }

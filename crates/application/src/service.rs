@@ -3276,6 +3276,133 @@ impl AppService {
         }))
     }
 
+    /// Moves any Wi-Fi bulb (e.g. LIFX) directly onto a target UniFi VLAN (such as IoT)
+    /// using UniFi Virtual Network Override + wireless reconnect — zero bulb reset, zero
+    /// switch flipping, zero password re-entry, and works even when the bulb is flipped off.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn move_bulb_to_unifi_vlan(
+        &self,
+        actor: &ActorContext,
+        resource_id: Option<ResourceId>,
+        serial: Option<String>,
+        mac: Option<String>,
+        network_id: Option<String>,
+        network_name: Option<String>,
+        clear: bool,
+    ) -> DomainResult<Value> {
+        require_scope(actor, PermissionScope::Admin)?;
+
+        let mut resolved_mac = mac.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let mut bulb_name: Option<String> = None;
+
+        if resolved_mac.is_none()
+            && let Some(s) = serial
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        {
+            resolved_mac = Some(s);
+        }
+
+        if let Some(rid) = resource_id
+            && let Ok(res) = self.store.get_resource(rid).await
+        {
+            bulb_name = Some(res.name.clone());
+            if resolved_mac.is_none() {
+                resolved_mac = res
+                    .metadata
+                    .get("lifx_serial")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| res.external_id.strip_prefix("light:").map(str::to_string));
+            }
+        }
+
+        let target_mac = resolved_mac.ok_or_else(|| {
+            DomainError::Validation("Bulb MAC address, serial, or resource_id is required".into())
+        })?;
+
+        let integrations = self.store.list_integrations().await.map_err(map_storage)?;
+        let unifi_inst = integrations
+            .iter()
+            .find(|i| i.provider_key == "unifi_network" && i.enabled)
+            .cloned()
+            .ok_or_else(|| {
+                DomainError::IntegrationUnavailable(
+                    "UniFi Network integration is not connected".into(),
+                )
+            })?;
+        let (_, unifi_cfg) = self
+            .store
+            .get_integration_decrypted_config(unifi_inst.id)
+            .await
+            .map_err(map_storage)?;
+        let unifi_provider = self
+            .registry
+            .get("unifi_network")
+            .ok_or_else(|| DomainError::IntegrationUnavailable("unifi_network".into()))?;
+
+        let cmd_res = unifi_provider
+            .execute_command(
+                unifi_inst.id,
+                &unifi_cfg,
+                "gateway",
+                "network.set_client_vlan_override",
+                &json!({
+                    "mac": target_mac,
+                    "network_id": network_id,
+                    "network_name": network_name,
+                    "clear": clear,
+                    "reconnect": true,
+                    "name": bulb_name,
+                }),
+            )
+            .await
+            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+
+        // Ensure LIFX watches the target VLAN's /24 subnet so Sentinel discovers the bulb's new IP immediately
+        let target_subnet = cmd_res
+            .output
+            .get("subnet")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let lifx_inst = integrations
+            .iter()
+            .find(|i| i.provider_key == "lifx" && i.enabled)
+            .cloned();
+
+        if let Some(ref lifx) = lifx_inst
+            && let Some(ref sub) = target_subnet
+            && let Ok((_, cur_cfg)) = self.store.get_integration_decrypted_config(lifx.id).await
+        {
+            let mut lifx_cfg: sentinel_integrations::providers::lifx::LifxConfig =
+                serde_json::from_value(cur_cfg).unwrap_or_default();
+            if !lifx_cfg.scan_subnets.iter().any(|x| x == sub) {
+                lifx_cfg.scan_subnets.push(sub.clone());
+                if let Ok(cfg_val) = serde_json::to_value(&lifx_cfg) {
+                    let _ = self.store.update_integration_config(lifx.id, cfg_val).await;
+                }
+            }
+        }
+
+        // Wait briefly if UniFi triggered an immediate wireless reconnect so DHCP settles, then resync
+        let reconnected = cmd_res
+            .output
+            .get("reconnected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if reconnected {
+            tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+        }
+        let _ = self.sync_integration_instance(unifi_inst.id).await;
+        if let Some(ref lifx) = lifx_inst {
+            let _ = self.sync_integration_instance(lifx.id).await;
+        }
+
+        Ok(cmd_res.output)
+    }
+
     /// Renames, moves to another room (creating it on the Bridge if needed), removes from room,
     /// or blinks/identifies a Philips Hue light directly against the local Hue Bridge CLIP v2 API.
     pub async fn configure_hue_bulb(
@@ -3924,26 +4051,19 @@ impl AppService {
                         )
                         .await
                         .map_err(map_storage)?;
-                    let promote_lifx_light = inst.provider_key == "lifx"
-                        && res.kind == ResourceKind::Light
-                        && res.apple_home_mode == AppleHomeMode::NativeDirect;
-                    let should_auto_bridge = res.apple_home_mode
-                        == AppleHomeMode::BridgedBySentinel
-                        || promote_lifx_light;
-                    if should_auto_bridge && !already_published.contains(&res.id) {
-                        let cat = recommended_category(&res).or_else(|| {
-                            promote_lifx_light.then_some(sentinel_homekit::category::LIGHTBULB)
-                        });
-                        if let Some(cat) = cat
-                            && self
-                                .store
-                                .set_homekit_published(res.id, cat, true, json!({}))
-                                .await
-                                .is_ok()
-                        {
-                            res.apple_home_mode = AppleHomeMode::BridgedBySentinel;
-                            homekit_changed = true;
-                        }
+                    let should_auto_bridge =
+                        res.apple_home_mode == AppleHomeMode::BridgedBySentinel;
+                    if should_auto_bridge
+                        && !already_published.contains(&res.id)
+                        && let Some(cat) = recommended_category(&res)
+                        && self
+                            .store
+                            .set_homekit_published(res.id, cat, true, json!({}))
+                            .await
+                            .is_ok()
+                    {
+                        res.apple_home_mode = AppleHomeMode::BridgedBySentinel;
+                        homekit_changed = true;
                     }
                     self.runtime
                         .record_observed_resource(&res, None, true)

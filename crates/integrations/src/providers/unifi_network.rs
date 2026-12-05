@@ -561,6 +561,100 @@ fn build_matter_thread_summary(
     })
 }
 
+fn normalize_ipv4_cidr_24(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((ip_part, prefix)) = trimmed.split_once('/')
+        && prefix == "24"
+    {
+        let octets: Vec<&str> = ip_part.split('.').collect();
+        if octets.len() == 4 {
+            return format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
+        }
+    }
+    trimmed.to_string()
+}
+
+fn summarize_networks(networkconf_json: Option<&Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = extract_array_from_unifi_payload(networkconf_json)
+        .into_iter()
+        .filter_map(|n| {
+            let id = n.get("_id").and_then(Value::as_str)?.trim();
+            let name = n.get("name").and_then(Value::as_str)?.trim();
+            if id.is_empty() || name.is_empty() {
+                return None;
+            }
+            let purpose = n
+                .get("purpose")
+                .and_then(Value::as_str)
+                .unwrap_or("corporate")
+                .trim()
+                .to_ascii_lowercase();
+            if purpose.starts_with("wan")
+                || purpose.contains("vpn")
+                || n.get("enabled").and_then(Value::as_bool) == Some(false)
+            {
+                return None;
+            }
+            let vlan = n
+                .get("vlan")
+                .and_then(Value::as_i64)
+                .or_else(|| {
+                    n.get("vlan")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<i64>().ok())
+                })
+                .filter(|&v| v > 0);
+            let raw_subnet = n.get("ip_subnet").and_then(Value::as_str).unwrap_or("");
+            let subnet = normalize_ipv4_cidr_24(raw_subnet);
+            let lower = name.to_ascii_lowercase();
+            let is_default = vlan.is_none() && (lower == "default" || lower == "lan");
+            let is_iot = lower.contains("iot")
+                || lower.contains("smart")
+                || lower == "not"
+                || lower.contains("not ");
+            let is_guest = purpose == "guest" || lower.contains("guest");
+            Some(json!({
+                "id": id,
+                "name": name,
+                "vlan": vlan,
+                "subnet": subnet,
+                "purpose": purpose,
+                "is_default": is_default,
+                "is_iot": is_iot,
+                "is_guest": is_guest,
+            }))
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let a_iot = a.get("is_iot").and_then(Value::as_bool).unwrap_or(false);
+        let b_iot = b.get("is_iot").and_then(Value::as_bool).unwrap_or(false);
+        let a_def = a
+            .get("is_default")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let b_def = b
+            .get("is_default")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        b_iot
+            .cmp(&a_iot)
+            .then_with(|| b_def.cmp(&a_def))
+            .then_with(|| {
+                a.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .cmp(
+                        &b.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase(),
+                    )
+            })
+    });
+    out
+}
+
 fn summarize_wlans(
     wlan_json: Option<&Value>,
     active_clients: &[Value],
@@ -861,6 +955,13 @@ impl IntegrationProvider for UniFiNetworkProvider {
                             "essid": c.get("essid").and_then(Value::as_str),
                             "network": c.get("network").and_then(Value::as_str),
                             "vlan": c.get("vlan").and_then(Value::as_i64),
+                            "virtual_network_override_enabled": c
+                                .get("virtual_network_override_enabled")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            "virtual_network_override_id": c
+                                .get("virtual_network_override_id")
+                                .and_then(Value::as_str),
                             "last_seen": c.get("last_seen").and_then(Value::as_i64),
                         }))
                     })
@@ -882,6 +983,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
         });
 
         let wlans_public = summarize_wlans(wlans_json.as_ref(), &active_clients, false);
+        let networks_public = summarize_networks(networkconf_json.as_ref());
 
         let mut out = Vec::new();
 
@@ -981,6 +1083,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         Value::Array(active_clients.clone()),
                     );
                     state_map.insert("wlans".into(), Value::Array(wlans_public.clone()));
+                    state_map.insert("networks".into(), Value::Array(networks_public.clone()));
                     state_map.insert(
                         "matter_thread".into(),
                         build_matter_thread_summary(
@@ -1017,6 +1120,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         "network.set_wlan_passphrase",
                         "network.authorize_guest",
                         "network.unauthorize_guest",
+                        "network.set_client_vlan_override",
                     ])
                 } else {
                     Capability::new(CapabilityKind::NetworkConnectivity)
@@ -1319,6 +1423,204 @@ impl IntegrationProvider for UniFiNetworkProvider {
                     }),
                 })
             }
+            "network.set_client_vlan_override" => {
+                let raw_mac = input
+                    .get("mac")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let mac = normalize_mac_addr(raw_mac).ok_or_else(|| {
+                    IntegrationError::InvalidConfig(
+                        "valid client MAC address (aa:bb:cc:dd:ee:ff or 12 hex digits) is required"
+                            .into(),
+                    )
+                })?;
+                let clear = input.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                let reconnect = input
+                    .get("reconnect")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let want_id = input
+                    .get("network_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let want_name = input
+                    .get("network_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let netconf_json = self
+                    .fetch_json_cached(
+                        instance_id,
+                        &cfg,
+                        &format!("/proxy/network/api/s/{site}/rest/networkconf"),
+                    )
+                    .await?;
+                let networks = summarize_networks(Some(&netconf_json));
+                let matched_net = if clear {
+                    None
+                } else {
+                    networks.iter().find(|n| {
+                        let nid = n.get("id").and_then(Value::as_str).unwrap_or("");
+                        let nname = n.get("name").and_then(Value::as_str).unwrap_or("");
+                        want_id.is_some_and(|id| nid == id)
+                            || want_name.is_some_and(|nm| nname.eq_ignore_ascii_case(nm))
+                    })
+                };
+
+                if !clear && matched_net.is_none() {
+                    return Err(IntegrationError::InvalidConfig(
+                        "Target UniFi network/VLAN not found on controller".into(),
+                    ));
+                }
+
+                let is_default_net = matched_net
+                    .and_then(|n| n.get("is_default").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                let enable_override = !clear && !is_default_net;
+                let target_id = if enable_override {
+                    matched_net
+                        .and_then(|n| n.get("id").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    String::new()
+                };
+                let target_name = matched_net
+                    .and_then(|n| n.get("name").and_then(Value::as_str))
+                    .unwrap_or("Default")
+                    .to_string();
+                let target_vlan = matched_net.and_then(|n| n.get("vlan").and_then(Value::as_i64));
+                let target_subnet = matched_net
+                    .and_then(|n| n.get("subnet").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string();
+
+                // Look up existing UniFi client record by MAC so we preserve its existing properties
+                let mut existing_user: Option<Value> = self
+                    .fetch_json_cached(
+                        instance_id,
+                        &cfg,
+                        &format!("/proxy/network/api/s/{site}/stat/user/{mac}"),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| {
+                        v.get("data")
+                            .and_then(Value::as_array)
+                            .and_then(|a| a.first().cloned())
+                    });
+                if existing_user.is_none()
+                    && let Ok(all_users) = self
+                        .fetch_json_cached(
+                            instance_id,
+                            &cfg,
+                            &format!("/proxy/network/api/s/{site}/rest/user"),
+                        )
+                        .await
+                {
+                    existing_user = all_users
+                        .get("data")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            arr.iter().find(|u| {
+                                u.get("mac")
+                                    .and_then(Value::as_str)
+                                    .and_then(normalize_mac_addr)
+                                    .as_deref()
+                                    == Some(mac.as_str())
+                            })
+                        })
+                        .cloned();
+                }
+
+                if let Some(mut user_obj) = existing_user
+                    && let Some(user_id) = user_obj
+                        .get("_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                {
+                    if let Some(map) = user_obj.as_object_mut() {
+                        map.insert(
+                            "virtual_network_override_enabled".into(),
+                            json!(enable_override),
+                        );
+                        map.insert("virtual_network_override_id".into(), json!(target_id));
+                        // Clear any fixed IP pinned to the previous subnet so DHCP works cleanly on the new VLAN
+                        if map.get("use_fixedip").and_then(Value::as_bool) == Some(true) {
+                            map.insert("use_fixedip".into(), json!(false));
+                            map.remove("fixed_ip");
+                        }
+                    }
+                    let _ = self
+                        .mutate_json_cached(
+                            instance_id,
+                            &cfg,
+                            reqwest::Method::PUT,
+                            &format!("/proxy/network/api/s/{site}/rest/user/{user_id}"),
+                            &user_obj,
+                        )
+                        .await?;
+                } else {
+                    let mut new_user = json!({
+                        "mac": mac,
+                        "virtual_network_override_enabled": enable_override,
+                        "virtual_network_override_id": target_id,
+                    });
+                    if let Some(alias) = input
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && let Some(obj) = new_user.as_object_mut()
+                    {
+                        obj.insert("name".into(), json!(alias));
+                    }
+                    let _ = self
+                        .mutate_json_cached(
+                            instance_id,
+                            &cfg,
+                            reqwest::Method::POST,
+                            &format!("/proxy/network/api/s/{site}/rest/user"),
+                            &new_user,
+                        )
+                        .await?;
+                }
+
+                // Trigger an immediate wireless reconnect so an online client picks up its new VLAN IP in ~2s.
+                // If the bulb is flipped off at the wall switch, kick-sta is best-effort; UniFi applies the
+                // saved override automatically the moment power returns.
+                let mut reconnected = false;
+                if reconnect {
+                    reconnected = self
+                        .mutate_json_cached(
+                            instance_id,
+                            &cfg,
+                            reqwest::Method::POST,
+                            &format!("/proxy/network/api/s/{site}/cmd/stamgr"),
+                            &json!({ "cmd": "kick-sta", "mac": mac }),
+                        )
+                        .await
+                        .is_ok();
+                }
+
+                Ok(ProviderCommandResult {
+                    confirmed: true,
+                    state_patch: None,
+                    output: json!({
+                        "ok": true,
+                        "mac": mac,
+                        "override_enabled": enable_override,
+                        "network_id": target_id,
+                        "network_name": target_name,
+                        "vlan": target_vlan,
+                        "subnet": target_subnet,
+                        "reconnected": reconnected,
+                    }),
+                })
+            }
             _ => Err(IntegrationError::UnsupportedCommand(
                 command_name.to_string(),
             )),
@@ -1327,16 +1629,20 @@ impl IntegrationProvider for UniFiNetworkProvider {
 }
 
 fn normalize_mac_addr(raw: &str) -> Option<String> {
-    let cleaned = raw.trim().replace('-', ":").to_ascii_lowercase();
-    let parts: Vec<&str> = cleaned.split(':').collect();
-    if parts.len() != 6
-        || !parts
-            .iter()
-            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let hex_only: String = trimmed.chars().filter(char::is_ascii_hexdigit).collect();
+    if hex_only.len() != 12 {
         return None;
     }
-    Some(parts.join(":"))
+    Some(format!(
+        "{}:{}:{}:{}:{}:{}",
+        &hex_only[0..2],
+        &hex_only[2..4],
+        &hex_only[4..6],
+        &hex_only[6..8],
+        &hex_only[8..10],
+        &hex_only[10..12]
+    ))
 }
 
 #[cfg(test)]

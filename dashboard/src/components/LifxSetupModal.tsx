@@ -34,10 +34,16 @@ import {
     type ParsedMatterQr,
     type Resource,
 } from "../api/client";
-import { extractUniFiClientWifiMap, resolveBulbWifiInfo, type UniFiClientWifiMap } from "../lib/lightNetwork";
+import {
+    extractUniFiClientWifiMap,
+    extractUniFiNetworks,
+    resolveBulbWifiInfo,
+    type UniFiClientWifiMap,
+    type UniFiNetworkOption,
+} from "../lib/lightNetwork";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
-import { Badge, Button, ModalDialog } from "./ui";
+import { Badge, Button, IosSwitch, ModalDialog } from "./ui";
 
 const PRESET_ROOMS = ["Master", "Living Room", "Office", "Kitchen", "Porch", "Hallway"];
 
@@ -452,6 +458,7 @@ function LifxWifiTransferPanel({
     targetBulb,
     allLifxResources,
     unifiSsids,
+    unifiNetworks,
     wifiMap,
     onSelectBulbId,
     onMigrated,
@@ -459,6 +466,7 @@ function LifxWifiTransferPanel({
     targetBulb: Resource | null;
     allLifxResources: Resource[];
     unifiSsids: UniFiSsidOption[];
+    unifiNetworks: UniFiNetworkOption[];
     wifiMap: UniFiClientWifiMap;
     onSelectBulbId?: (id: string) => void;
     onMigrated: () => void;
@@ -469,6 +477,25 @@ function LifxWifiTransferPanel({
         queryFn: api.getLifxWifiProfile,
         staleTime: 30_000,
     });
+
+    const defaultIotNet = useMemo(
+        () => unifiNetworks.find((n) => n.isIot) ?? unifiNetworks[0] ?? null,
+        [unifiNetworks],
+    );
+    const [selectedNetIdOverride, setSelectedNetIdOverride] = useState<string | null>(null);
+    const selectedNetId = selectedNetIdOverride ?? defaultIotNet?.id ?? "";
+    const selectedNet = useMemo(
+        () => unifiNetworks.find((n) => n.id === selectedNetId) ?? defaultIotNet,
+        [defaultIotNet, selectedNetId, unifiNetworks],
+    );
+    const [movingVlan, setMovingVlan] = useState(false);
+    const [vlanResult, setVlanResult] = useState<{
+        networkName: string;
+        vlan: number | null;
+        subnet: string;
+        reconnected: boolean;
+    } | null>(null);
+    const [showPhysicalSsid, setShowPhysicalSsid] = useState(targetBulb === null);
 
     const fallbackSsid = unifiSsids.find((s) => s.isIot)?.name ?? "";
     const [ssidOverride, setSsidOverride] = useState<string | null>(null);
@@ -520,15 +547,44 @@ function LifxWifiTransferPanel({
         );
     }, [targetBulb, wifiMap]);
 
-    const fwMajor = useMemo(() => {
-        const fw = (targetBulb?.firmware_version ?? "").trim();
-        const major = Number.parseInt(fw.split(".")[0] ?? "", 10);
-        return Number.isFinite(major) ? major : null;
-    }, [targetBulb?.firmware_version]);
-
-    // LIFX firmware 3.x / 4.x (Matter/ESP32) requires a 5x power-cycle reset to switch SSIDs.
-    const requiresSoftApReset = targetBulb === null || (fwMajor !== null && fwMajor >= 3);
     const watchedSubnets = wifiProfile?.scan_subnets ?? [];
+
+    const handleMoveVlan = async () => {
+        if (!targetBulb || !selectedNet) return;
+        setMovingVlan(true);
+        setVlanResult(null);
+        hapticTap("medium");
+        try {
+            const res = await api.moveLifxBulbVlan({
+                resource_id: targetBulb.id,
+                serial: getLifxSerial(targetBulb) || null,
+                network_id: selectedNet.id,
+                network_name: selectedNet.name,
+                clear: selectedNet.isDefault,
+            });
+            setVlanResult({
+                networkName: res.network_name,
+                vlan: res.vlan ?? null,
+                subnet: res.subnet ?? "",
+                reconnected: res.reconnected,
+            });
+            hapticTap("success");
+            toast.ok(
+                res.reconnected
+                    ? `Moved "${targetBulb.name}" to ${res.network_name} via UniFi — no reset needed!`
+                    : `Assigned "${targetBulb.name}" to ${res.network_name} — applies automatically when powered on`,
+            );
+            onMigrated();
+            window.setTimeout(() => {
+                void qc.invalidateQueries({ queryKey: ["resources"] });
+                void qc.invalidateQueries({ queryKey: ["resource", targetBulb.id] });
+            }, 5000);
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Failed to move bulb VLAN on UniFi");
+        } finally {
+            setMovingVlan(false);
+        }
+    };
 
     const handleSelectSsid = (nextSsid: string) => {
         setSsidOverride(nextSsid);
@@ -744,38 +800,55 @@ function LifxWifiTransferPanel({
                 </div>
             )}
 
-            {/* 1-Tap UniFi Wi-Fi Network Picker */}
-            {unifiSsids.length > 0 && (
-                <div className="space-y-1.5">
-                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Target Wi-Fi Network
-                    </label>
+            {/* ── INSTANT 1-TAP UNIFI VLAN OVERRIDE (ZERO RESET / ZERO PASSWORD!) ── */}
+            {targetBulb && unifiNetworks.length > 0 && (
+                <div className="space-y-3 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/15 p-3.5">
+                    <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                            <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            <span>1-Tap Move via UniFi VLAN</span>
+                        </div>
+                        <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                            Places this bulb directly onto any UniFi VLAN — zero switch flipping, zero
+                            re-pairing, works even if flipped off.
+                        </p>
+                    </div>
+
                     <div className="flex flex-wrap gap-1.5">
-                        {unifiSsids.map((w) => {
-                            const active = ssid.trim().toLowerCase() === w.name.toLowerCase();
+                        {unifiNetworks.map((net) => {
+                            const active = selectedNet?.id === net.id;
                             const isCurrent =
-                                Boolean(targetBulbWifi?.ssid) &&
-                                targetBulbWifi?.ssid.toLowerCase() === w.name.toLowerCase();
+                                (targetBulbWifi?.network &&
+                                    targetBulbWifi.network.toLowerCase() === net.name.toLowerCase()) ||
+                                (net.vlan !== null && targetBulbWifi?.vlan === net.vlan);
                             return (
                                 <button
-                                    key={w.name}
+                                    key={net.id}
                                     type="button"
-                                    onClick={() => handleSelectSsid(w.name)}
+                                    onClick={() => {
+                                        setSelectedNetIdOverride(net.id);
+                                        setVlanResult(null);
+                                    }}
                                     className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
                                         active
-                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
-                                    <Wifi className="h-3 w-3 shrink-0" />
-                                    <span>{w.name}</span>
-                                    {w.isIot && (
-                                        <span className="rounded bg-[var(--accent)]/20 px-1 py-0.5 text-[9.5px] font-bold text-[var(--accent)]">
-                                            IoT
+                                    <span>{net.name}</span>
+                                    {net.vlan !== null && (
+                                        <span className="font-mono text-[10px] opacity-75">
+                                            VLAN {net.vlan}
                                         </span>
                                     )}
                                     {isCurrent && (
-                                        <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9.5px] font-bold text-emerald-400">
+                                        <span
+                                            className={`rounded px-1 py-0.5 text-[9.5px] font-bold ${
+                                                active
+                                                    ? "bg-black/20 text-current"
+                                                    : "bg-emerald-500/20 text-emerald-400"
+                                            }`}
+                                        >
                                             Current
                                         </span>
                                     )}
@@ -783,237 +856,262 @@ function LifxWifiTransferPanel({
                             );
                         })}
                     </div>
+
+                    <Button
+                        variant="primary"
+                        disabled={movingVlan || !selectedNet}
+                        onClick={() => void handleMoveVlan()}
+                        className="min-h-[44px] w-full"
+                    >
+                        <ArrowRightLeft className="h-4 w-4" />
+                        {movingVlan
+                            ? `Moving "${targetBulb.name}" to ${selectedNet?.name ?? "VLAN"}…`
+                            : `Move "${targetBulb.name}" to ${selectedNet?.name ?? "IoT"} (1-Tap)`}
+                    </Button>
+
+                    {vlanResult && (
+                        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/12 p-2.5 text-xs text-emerald-200">
+                            <div className="font-semibold">
+                                {vlanResult.reconnected
+                                    ? `Moved to ${vlanResult.networkName}${vlanResult.vlan ? ` (VLAN ${vlanResult.vlan})` : ""}!`
+                                    : `Saved ${vlanResult.networkName} override in UniFi!`}
+                            </div>
+                            <p className="mt-0.5 opacity-90">
+                                {vlanResult.reconnected
+                                    ? `UniFi reconnected "${targetBulb.name}" onto ${vlanResult.subnet || vlanResult.networkName}. Its Name & Room stay intact.`
+                                    : `Bulb is currently powered off — UniFi will put it straight onto ${vlanResult.networkName} the moment power returns.`}
+                            </p>
+                        </div>
+                    )}
                 </div>
             )}
 
-            {/* Saved & Editable Wi-Fi Credentials */}
-            <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Saved Wi-Fi Credentials
+            {/* ── ADVANCED / BRAND-NEW BULB PHYSICAL WI-FI SSID SETUP (COLLAPSIBLE) ── */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/20 p-3">
+                <button
+                    type="button"
+                    onClick={() => setShowPhysicalSsid((v) => !v)}
+                    className="flex w-full cursor-pointer items-center justify-between text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                    <span>
+                        {targetBulb
+                            ? "Advanced: Physical Wi-Fi SSID & Saved Password"
+                            : "Brand-New Bulb Wi-Fi Setup & Saved Password"}
                     </span>
-                    {passwordEdited ? (
-                        <Badge tone="warn">Unsaved change</Badge>
-                    ) : storedForCurrentSsid.source === "saved" ? (
-                        <Badge tone="ok">Saved ✓</Badge>
-                    ) : storedForCurrentSsid.source === "unifi" ? (
-                        <Badge tone="ok">Auto-filled from UniFi ✓</Badge>
+                    {showPhysicalSsid ? (
+                        <ChevronUp className="h-4 w-4 text-[var(--text-muted)]" />
                     ) : (
-                        <Badge tone="neutral">Not saved yet</Badge>
+                        <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
                     )}
-                </div>
+                </button>
 
-                <input
-                    value={ssid}
-                    onChange={(e) => {
-                        setSsidOverride(e.target.value);
-                        setPasswordDraft(null);
-                    }}
-                    placeholder="Wi-Fi Name (SSID)"
-                    className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
-                />
-
-                <div className="flex items-center gap-1.5">
-                    <div className="relative min-w-0 flex-1">
-                        <input
-                            type={showPassword ? "text" : "password"}
-                            value={password}
-                            onChange={(e) => setPasswordDraft(e.target.value)}
-                            placeholder="Wi-Fi Password (editable anytime)"
-                            className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-10 pl-3 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
-                        />
-                        <button
-                            type="button"
-                            onClick={() => setShowPassword((v) => !v)}
-                            aria-label={showPassword ? "Hide Wi-Fi password" : "Show Wi-Fi password"}
-                            className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        >
-                            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                    </div>
-                    <button
-                        type="button"
-                        onClick={() => void copyWifiPassword()}
-                        disabled={!password}
-                        title="Copy Wi-Fi password"
-                        aria-label="Copy Wi-Fi password"
-                        className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] disabled:opacity-40 sm:h-9 sm:w-9"
-                    >
-                        {copiedPass ? (
-                            <Check className="h-4 w-4 text-[var(--status-ok)]" />
-                        ) : (
-                            <Copy className="h-4 w-4" />
+                {showPhysicalSsid && (
+                    <div className="mt-3 space-y-3 border-t border-[var(--border-subtle)]/60 pt-3">
+                        {unifiSsids.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                                {unifiSsids.map((w) => {
+                                    const active = ssid.trim().toLowerCase() === w.name.toLowerCase();
+                                    return (
+                                        <button
+                                            key={w.name}
+                                            type="button"
+                                            onClick={() => handleSelectSsid(w.name)}
+                                            className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                                            }`}
+                                        >
+                                            <Wifi className="h-3 w-3 shrink-0" />
+                                            <span>{w.name}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
                         )}
-                    </button>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <button
-                        type="button"
-                        onClick={() => setShowAdvancedSubnet((v) => !v)}
-                        className="cursor-pointer text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                        {showAdvancedSubnet
-                            ? "Hide IoT Subnet"
-                            : watchedSubnets.length > 0
-                              ? `Watching ${watchedSubnets.join(", ")} · Edit`
-                              : "Add IoT Subnet (/24)"}
-                    </button>
-                    <Button
-                        size="sm"
-                        variant={
-                            passwordEdited || storedForCurrentSsid.source === "none" ? "primary" : "secondary"
-                        }
-                        disabled={savingProfile || !ssid.trim()}
-                        onClick={() => void handleSaveCredentials()}
-                    >
-                        <Save className="h-3.5 w-3.5" />
-                        {savingProfile ? "Saving…" : "Save Password"}
-                    </Button>
-                </div>
+                        <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Saved Wi-Fi Password
+                                </span>
+                                {passwordEdited ? (
+                                    <Badge tone="warn">Unsaved</Badge>
+                                ) : storedForCurrentSsid.source === "saved" ? (
+                                    <Badge tone="ok">Saved ✓</Badge>
+                                ) : storedForCurrentSsid.source === "unifi" ? (
+                                    <Badge tone="ok">From UniFi ✓</Badge>
+                                ) : (
+                                    <Badge tone="neutral">Not saved</Badge>
+                                )}
+                            </div>
 
-                {showAdvancedSubnet && (
-                    <input
-                        value={targetSubnet}
-                        onChange={(e) => setTargetSubnet(e.target.value)}
-                        placeholder="Optional IoT Subnet CIDR (e.g. 192.168.20.0/24)"
-                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
-                    />
-                )}
-            </div>
+                            <input
+                                value={ssid}
+                                onChange={(e) => {
+                                    setSsidOverride(e.target.value);
+                                    setPasswordDraft(null);
+                                }}
+                                placeholder="Wi-Fi Name (SSID)"
+                                className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
+                            />
 
-            {/* Clear, Plain-English Move Steps (LIFX 4.x requires a 5x switch reset) */}
-            <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5">
-                <div className="space-y-1">
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                        How to move {targetBulb ? `"${targetBulb.name}"` : "this bulb"} to{" "}
-                        {ssid.trim() || "IoT Wi-Fi"}
-                    </div>
-                    <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                        {requiresSoftApReset
-                            ? `LIFX ${targetBulb?.firmware_version ? `v${targetBulb.firmware_version} ` : ""}bulbs lock Wi-Fi changes for security so apps can't switch them remotely. A quick 5× switch flip puts it in setup mode — Sentinel keeps its Name, Room & Apple Home ID automatically.`
-                            : "Try Direct LAN Move first, or use the 5× switch reset guide below."}
-                    </p>
-                </div>
+                            <div className="flex items-center gap-1.5">
+                                <div className="relative min-w-0 flex-1">
+                                    <input
+                                        type={showPassword ? "text" : "password"}
+                                        value={password}
+                                        onChange={(e) => setPasswordDraft(e.target.value)}
+                                        placeholder="Wi-Fi Password (editable anytime)"
+                                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-10 pl-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowPassword((v) => !v)}
+                                        aria-label={
+                                            showPassword ? "Hide Wi-Fi password" : "Show Wi-Fi password"
+                                        }
+                                        className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    >
+                                        {showPassword ? (
+                                            <EyeOff className="h-4 w-4" />
+                                        ) : (
+                                            <Eye className="h-4 w-4" />
+                                        )}
+                                    </button>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => void copyWifiPassword()}
+                                    disabled={!password}
+                                    title="Copy Wi-Fi password"
+                                    aria-label="Copy Wi-Fi password"
+                                    className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-40 sm:h-9 sm:w-9"
+                                >
+                                    {copiedPass ? (
+                                        <Check className="h-4 w-4 text-[var(--status-ok)]" />
+                                    ) : (
+                                        <Copy className="h-4 w-4" />
+                                    )}
+                                </button>
+                            </div>
 
-                <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-1">
-                    <button
-                        type="button"
-                        onClick={() => setGuideMode("iphone")}
-                        className={`flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
-                            guideMode === "iphone"
-                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                : "text-[var(--text-secondary)]"
-                        }`}
-                    >
-                        <Smartphone className="h-3.5 w-3.5" />
-                        On iPhone
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setGuideMode("mac")}
-                        className={`flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
-                            guideMode === "mac"
-                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                : "text-[var(--text-secondary)]"
-                        }`}
-                    >
-                        <Laptop className="h-3.5 w-3.5" />
-                        On Mac (No App)
-                    </button>
-                </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAdvancedSubnet((v) => !v)}
+                                    className="cursor-pointer text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                >
+                                    {showAdvancedSubnet
+                                        ? "Hide Subnet"
+                                        : watchedSubnets.length > 0
+                                          ? `Watching ${watchedSubnets.join(", ")}`
+                                          : "Add IoT Subnet"}
+                                </button>
+                                <Button
+                                    size="sm"
+                                    variant={
+                                        passwordEdited || storedForCurrentSsid.source === "none"
+                                            ? "primary"
+                                            : "secondary"
+                                    }
+                                    disabled={savingProfile || !ssid.trim()}
+                                    onClick={() => void handleSaveCredentials()}
+                                >
+                                    <Save className="h-3.5 w-3.5" />
+                                    {savingProfile ? "Saving…" : "Save Password"}
+                                </Button>
+                            </div>
 
-                {guideMode === "iphone" ? (
-                    <ol className="list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                        <li>
-                            Flip the lamp switch off &amp; on <strong>5 times</strong> until the bulb flashes.
-                        </li>
-                        <li>
-                            Join your iPhone to{" "}
-                            <strong className="text-[var(--text-primary)]">
-                                {ssid.trim() || "your IoT Wi-Fi"}
-                            </strong>{" "}
-                            (tap the copy icon next to the password above if needed).
-                        </li>
-                        <li>
-                            Add the bulb onto{" "}
-                            <strong className="text-[var(--text-primary)]">
-                                {ssid.trim() || "your IoT Wi-Fi"}
-                            </strong>{" "}
-                            via LIFX or Apple Home — Sentinel automatically discovers it on{" "}
-                            <code className="rounded bg-[var(--bg-subtle)] px-1 font-mono text-[10.5px]">
-                                {watchedSubnets[0] ?? "your IoT VLAN"}
-                            </code>{" "}
-                            and keeps its Name &amp; Room!
-                        </li>
-                    </ol>
-                ) : (
-                    <div className="space-y-2.5">
-                        <ol className="list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                            <li>
-                                Flip the lamp switch off &amp; on <strong>5 times</strong> until{" "}
-                                <code className="rounded bg-[var(--bg-subtle)] px-1 font-mono text-[10.5px]">
-                                    LIFX-XXXXXX
-                                </code>{" "}
-                                Wi-Fi appears (brand-new Matter bulb: wait ~15 min powered on).
-                            </li>
-                            <li>
-                                Join your Mac to{" "}
-                                <code className="rounded bg-[var(--bg-subtle)] px-1 font-mono text-[10.5px]">
-                                    LIFX-XXXXXX
-                                </code>{" "}
-                                and paste the 1-line command in Terminal — works on hidden SSIDs and never
-                                touches LIFX cloud or Apple Home.
-                            </li>
-                        </ol>
-                        <Button
-                            variant="primary"
-                            onClick={() => void copySoftApCli()}
-                            disabled={!ssid.trim()}
-                            className="min-h-[42px] w-full"
-                        >
-                            {copiedCli ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                            {copiedCli
-                                ? "Copied 1-Line Command!"
-                                : `Copy 1-Line Command for "${ssid.trim() || "IoT"}"`}
-                        </Button>
-                    </div>
-                )}
-
-                {/* Direct LAN move: primary for legacy <3.x bulbs, quiet fallback for 4.x bulbs */}
-                {targetBulb && (
-                    <Button
-                        size="sm"
-                        variant={requiresSoftApReset ? "ghost" : "primary"}
-                        disabled={busy || !ssid.trim()}
-                        onClick={() => void handleDirectLanMove()}
-                        className="min-h-[38px] w-full"
-                    >
-                        <ArrowRightLeft className="h-3.5 w-3.5" />
-                        {busy
-                            ? "Testing Direct LAN Move…"
-                            : requiresSoftApReset
-                              ? "Try Direct LAN Push (legacy v2.x bulbs only)"
-                              : `Move "${targetBulb.name}" to ${ssid.trim() || "New Wi-Fi"}`}
-                    </Button>
-                )}
-
-                {result && (
-                    <div
-                        className={`rounded-xl border p-2.5 text-xs leading-relaxed ${
-                            result.acknowledged
-                                ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-200"
-                                : "border-amber-500/40 bg-amber-500/10 text-amber-200"
-                        }`}
-                    >
-                        <div className="font-semibold">
-                            {result.acknowledged
-                                ? "Bulb rebooting onto new Wi-Fi!"
-                                : result.bulbUnreachable
-                                  ? "Bulb Powered Off or Unreachable"
-                                  : "Reset Required on LIFX 4.x"}
+                            {showAdvancedSubnet && (
+                                <input
+                                    value={targetSubnet}
+                                    onChange={(e) => setTargetSubnet(e.target.value)}
+                                    placeholder="IoT Subnet CIDR (e.g. 192.168.20.0/24)"
+                                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                                />
+                            )}
                         </div>
-                        <p className="mt-0.5 opacity-90">{result.note}</p>
+
+                        <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-1">
+                            <button
+                                type="button"
+                                onClick={() => setGuideMode("iphone")}
+                                className={`flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                                    guideMode === "iphone"
+                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                        : "text-[var(--text-secondary)]"
+                                }`}
+                            >
+                                <Smartphone className="h-3.5 w-3.5" />
+                                On iPhone
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setGuideMode("mac")}
+                                className={`flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                                    guideMode === "mac"
+                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                        : "text-[var(--text-secondary)]"
+                                }`}
+                            >
+                                <Laptop className="h-3.5 w-3.5" />
+                                On Mac (SoftAP)
+                            </button>
+                        </div>
+
+                        {guideMode === "iphone" ? (
+                            <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                                For a brand-new bulb not on Wi-Fi yet: pair it onto{" "}
+                                <strong className="text-[var(--text-primary)]">
+                                    {ssid.trim() || "your Wi-Fi"}
+                                </strong>{" "}
+                                (use the copy button above for the password) — then tap <strong>Scan</strong>{" "}
+                                in Sentinel to claim it.
+                            </p>
+                        ) : (
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => void copySoftApCli()}
+                                disabled={!ssid.trim()}
+                                className="min-h-[40px] w-full"
+                            >
+                                {copiedCli ? (
+                                    <Check className="h-3.5 w-3.5" />
+                                ) : (
+                                    <Copy className="h-3.5 w-3.5" />
+                                )}
+                                {copiedCli
+                                    ? "Copied 1-Line SoftAP Command!"
+                                    : `Copy 1-Line SoftAP Command for "${ssid.trim() || "IoT"}"`}
+                            </Button>
+                        )}
+
+                        {targetBulb && (
+                            <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy || !ssid.trim()}
+                                onClick={() => void handleDirectLanMove()}
+                                className="min-h-[36px] w-full"
+                            >
+                                <ArrowRightLeft className="h-3.5 w-3.5" />
+                                {busy ? "Testing…" : "Try Legacy LAN SSID Push (v2.x bulbs)"}
+                            </Button>
+                        )}
+
+                        {result && (
+                            <div
+                                className={`rounded-xl border p-2.5 text-xs leading-relaxed ${
+                                    result.acknowledged
+                                        ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-200"
+                                        : "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                                }`}
+                            >
+                                <p className="opacity-90">{result.note}</p>
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
@@ -1064,6 +1162,7 @@ export function LifxSetupModal({
     }, [existingLifxResources]);
 
     const unifiSsids = useMemo(() => extractUniFiSsids(allResources), [allResources]);
+    const unifiNetworks = useMemo(() => extractUniFiNetworks(allResources), [allResources]);
     const wifiMap = useMemo(() => extractUniFiClientWifiMap(allResources), [allResources]);
 
     type ModalTab = "discover" | "wifi" | "qr";
@@ -1134,6 +1233,37 @@ export function LifxSetupModal({
     const [showEditQrScanner, setShowEditQrScanner] = useState(false);
     const [savingEdit, setSavingEdit] = useState(false);
     const [blinkingEdit, setBlinkingEdit] = useState(false);
+    const [togglingHomeKit, setTogglingHomeKit] = useState(false);
+    const [bridgedOverride, setBridgedOverride] = useState<boolean | null>(null);
+    const isBridgedToAppleHome = bridgedOverride ?? initialBulb?.apple_home_mode === "bridged_by_sentinel";
+
+    const handleToggleHomeKitBridge = async (next: boolean) => {
+        if (!initialBulb) return;
+        setTogglingHomeKit(true);
+        setBridgedOverride(next);
+        hapticTap("light");
+        try {
+            await api.executeCommand({
+                command_name: "homekit.publish_resource",
+                resource_id: initialBulb.id,
+                input: { published: next },
+            });
+            hapticTap("success");
+            toast.ok(
+                next
+                    ? `Bridged "${initialBulb.name}" to Apple Home`
+                    : `Removed duplicate "${initialBulb.name}" from Sentinel HomeKit Bridge`,
+            );
+            void qc.invalidateQueries({ queryKey: ["homekit-published"] });
+            void qc.invalidateQueries({ queryKey: ["homekit-status"] });
+            invalidateLighting();
+        } catch (err) {
+            setBridgedOverride(!next);
+            toast.err(err instanceof Error ? err.message : "Failed to update Apple Home bridge");
+        } finally {
+            setTogglingHomeKit(false);
+        }
+    };
 
     const newBulbs = useMemo(
         () => bulbs.filter((b) => !addedSerials.has(b.serial.toLowerCase())),
@@ -1393,7 +1523,9 @@ export function LifxSetupModal({
                                     · {initialSerial.slice(-6)}
                                 </span>
                             )}
-                            <Badge tone="ok">Apple Home Bridged</Badge>
+                            <Badge tone={isBridgedToAppleHome ? "ok" : "neutral"}>
+                                {isBridgedToAppleHome ? "Sentinel Bridge" : "Apple Home Native"}
+                            </Badge>
                         </div>
                         <Button
                             size="sm"
@@ -1485,11 +1617,31 @@ export function LifxSetupModal({
                                         targetBulb={initialBulb}
                                         allLifxResources={existingLifxResources}
                                         unifiSsids={unifiSsids}
+                                        unifiNetworks={unifiNetworks}
                                         wifiMap={wifiMap}
                                         onMigrated={invalidateLighting}
                                     />
                                 </div>
                             )}
+                        </div>
+
+                        {/* Apple Home Bridge Toggle (off by default to prevent duplicates!) */}
+                        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 px-3 py-2.5">
+                            <div className="min-w-0">
+                                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                    Bridge to Apple Home via Sentinel
+                                </div>
+                                <p className="text-[11px] text-[var(--text-muted)]">
+                                    Leave off if already paired natively in Apple Home (avoids duplicates).
+                                </p>
+                            </div>
+                            <IosSwitch
+                                size="sm"
+                                checked={isBridgedToAppleHome}
+                                disabled={togglingHomeKit}
+                                ariaLabel={`Bridge ${initialBulb.name} to Apple Home`}
+                                onChange={(next) => void handleToggleHomeKitBridge(next)}
+                            />
                         </div>
 
                         {/* Optional Matter QR Backup */}
@@ -1952,6 +2104,7 @@ export function LifxSetupModal({
                             targetBulb={selectedWifiTarget}
                             allLifxResources={existingLifxResources}
                             unifiSsids={unifiSsids}
+                            unifiNetworks={unifiNetworks}
                             wifiMap={wifiMap}
                             onSelectBulbId={setSelectedWifiBulbId}
                             onMigrated={() => {

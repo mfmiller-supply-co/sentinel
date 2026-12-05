@@ -1162,7 +1162,7 @@ impl IntegrationProvider for LifxProvider {
                 model: Some(b.model),
                 firmware_version: b.firmware_version,
                 health: ResourceHealth::Healthy,
-                default_apple_home_mode: AppleHomeMode::BridgedBySentinel,
+                default_apple_home_mode: AppleHomeMode::NativeDirect,
                 capabilities: caps,
                 state: build_light_state_json(
                     b.on,

@@ -2578,6 +2578,27 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+    moveLifxBulbVlan: (body: {
+        resource_id?: string | null;
+        serial?: string | null;
+        mac?: string | null;
+        network_id?: string | null;
+        network_name?: string | null;
+        clear?: boolean;
+    }) =>
+        apiFetch<{
+            ok: boolean;
+            mac: string;
+            override_enabled: boolean;
+            network_id: string;
+            network_name: string;
+            vlan?: number | null;
+            subnet?: string;
+            reconnected: boolean;
+        }>("/api/v1/integrations/lifx/move-vlan", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
 
     // ── Household Stats & Annual Home Wrapped ────────────────────────────────
     getStatsOverview: (range: StatsRangeKey = "30d") =>

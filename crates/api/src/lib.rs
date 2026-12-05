@@ -947,6 +947,10 @@ pub fn build_router_with_guest_info(
             get(get_lifx_wifi_profile_api).post(save_lifx_wifi_profile_api),
         )
         .route(
+            "/integrations/lifx/move-vlan",
+            post(move_lifx_bulb_vlan_api),
+        )
+        .route(
             "/integrations/hue/configure-bulb",
             post(configure_hue_bulb_api),
         )
@@ -3003,6 +3007,40 @@ async fn save_lifx_wifi_profile_api(
     let out = state
         .app
         .save_lifx_wifi_profile(&actor, req.ssid, req.password, req.target_subnet)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MoveLifxBulbVlanRequest {
+    resource_id: Option<ResourceId>,
+    serial: Option<String>,
+    mac: Option<String>,
+    network_id: Option<String>,
+    network_name: Option<String>,
+    clear: bool,
+}
+
+async fn move_lifx_bulb_vlan_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<MoveLifxBulbVlanRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .move_bulb_to_unifi_vlan(
+            &actor,
+            req.resource_id,
+            req.serial,
+            req.mac,
+            req.network_id,
+            req.network_name,
+            req.clear,
+        )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(out))

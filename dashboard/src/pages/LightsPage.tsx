@@ -74,6 +74,7 @@ function canConfigureLight(light: Resource): boolean {
 }
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 
 const LIGHT_DND_SENSORS = [
@@ -396,6 +397,7 @@ function RoomContainerCard({
     unified,
     index,
     reorderMode,
+    compactAll = false,
     householdMembers,
     wifiMap,
     onCommand,
@@ -405,6 +407,7 @@ function RoomContainerCard({
     unified: UnifiedLightRoom;
     index: number;
     reorderMode: boolean;
+    compactAll?: boolean;
     householdMembers: HouseholdMemberSummary[];
     wifiMap: UniFiClientWifiMap;
     onCommand: (resourceId: string, cmd: string, input: Record<string, unknown>) => void;
@@ -469,7 +472,8 @@ function RoomContainerCard({
     const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2500);
     const [brightness, setOptBri] = useOptimisticValue<number>(serverBriRounded, 2500);
     const [selectedSceneKey, setOptSceneKey] = useOptimisticValue<string | null>(activeSceneName, 2500);
-    const [showLamps, setShowLamps] = useState(true);
+    const [lampsOverride, setLampsOverride] = useState<boolean | null>(null);
+    const showLamps = lampsOverride ?? !compactAll;
 
     // Fan out room-level controls across ALL merged provider groups (e.g. Philips Hue + LIFX "Master")
     const dispatchToAllRooms = (cmd: string, input: Record<string, unknown>, requireCap?: string) => {
@@ -743,7 +747,7 @@ function RoomContainerCard({
                         <div className="min-w-0 space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
                             <button
                                 type="button"
-                                onClick={() => setShowLamps((v) => !v)}
+                                onClick={() => setLampsOverride(!showLamps)}
                                 className="flex w-full cursor-pointer items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                             >
                                 <span className="truncate">
@@ -807,6 +811,8 @@ export function LightsPage() {
     });
     const [assigningLight, setAssigningLight] = useState<Resource | null>(null);
     const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "adaptive" | "schedules">("rooms");
+    const [selectedRoomKey, setSelectedRoomKey] = useState<string>("__all__");
+    const [compactRooms, setCompactRooms] = useState(false);
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
     const [lifxModalOpen, setLifxModalOpen] = useState(
@@ -1060,6 +1066,21 @@ export function LightsPage() {
 
     const litLights = lights.filter((l) => isLightReachable(l) && asBool(asState(l).on) === true);
 
+    const activeRoomFilter =
+        selectedRoomKey === "__all__" ||
+        (selectedRoomKey === "__other__" && unassignedLights.length > 0) ||
+        unifiedRooms.some((r) => r.key === selectedRoomKey)
+            ? selectedRoomKey
+            : "__all__";
+    const visibleRooms =
+        activeRoomFilter === "__all__"
+            ? unifiedRooms
+            : activeRoomFilter === "__other__"
+              ? []
+              : unifiedRooms.filter((r) => r.key === activeRoomFilter);
+    const showUnassignedInRooms =
+        unassignedLights.length > 0 && (activeRoomFilter === "__all__" || activeRoomFilter === "__other__");
+
     return (
         <div className="w-full min-w-0 max-w-full space-y-4 overflow-x-hidden sm:space-y-5">
             {/* Calm, Human Header */}
@@ -1147,26 +1168,133 @@ export function LightsPage() {
                     />
 
                     {viewMode === "rooms" && unifiedRooms.length > 1 && (
-                        <Button
-                            size="sm"
-                            variant={reorderMode ? "primary" : "ghost"}
-                            onClick={() => setReorderMode((v) => !v)}
-                        >
-                            {reorderMode ? (
-                                <>
-                                    <Check className="h-3.5 w-3.5" />
-                                    <span>{isSavingOrder ? "Saving…" : "Done"}</span>
-                                </>
-                            ) : (
-                                <>
-                                    <ArrowUpDown className="h-3.5 w-3.5" />
-                                    <span className="hidden sm:inline">Reorder</span>
-                                </>
+                        <div className="flex shrink-0 items-center gap-1">
+                            {activeRoomFilter === "__all__" && !reorderMode && (
+                                <Button
+                                    size="sm"
+                                    variant={compactRooms ? "secondary" : "ghost"}
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setCompactRooms((v) => !v);
+                                    }}
+                                >
+                                    <span>{compactRooms ? "Expand" : "Compact"}</span>
+                                </Button>
                             )}
-                        </Button>
+                            <Button
+                                size="sm"
+                                variant={reorderMode ? "primary" : "ghost"}
+                                onClick={() => setReorderMode((v) => !v)}
+                            >
+                                {reorderMode ? (
+                                    <>
+                                        <Check className="h-3.5 w-3.5" />
+                                        <span>{isSavingOrder ? "Saving…" : "Done"}</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <ArrowUpDown className="h-3.5 w-3.5" />
+                                        <span className="hidden sm:inline">Reorder</span>
+                                    </>
+                                )}
+                            </Button>
+                        </div>
                     )}
                 </div>
             )}
+
+            {/* Sticky 1-Tap Room Selector Strip (instant room jump — zero endless scrolling) */}
+            {viewMode === "rooms" &&
+                (unifiedRooms.length > 1 || unassignedLights.length > 0) &&
+                !reorderMode && (
+                    <div className="no-scrollbar -mx-1 flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                hapticTap("light");
+                                setSelectedRoomKey("__all__");
+                            }}
+                            className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
+                                activeRoomFilter === "__all__"
+                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <span>All Rooms</span>
+                            <span
+                                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                                    activeRoomFilter === "__all__"
+                                        ? "bg-black/20 text-current"
+                                        : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                }`}
+                            >
+                                {unifiedRooms.length}
+                            </span>
+                        </button>
+                        {unifiedRooms.map((u) => {
+                            const active = activeRoomFilter === u.key;
+                            const litCount = u.memberLights.filter(
+                                (l) => isLightReachable(l) && asBool(asState(l).on) === true,
+                            ).length;
+                            return (
+                                <button
+                                    key={u.key}
+                                    type="button"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setSelectedRoomKey(active ? "__all__" : u.key);
+                                    }}
+                                    className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
+                                        active
+                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <span
+                                        className={`h-2 w-2 shrink-0 rounded-full ${
+                                            litCount > 0
+                                                ? active
+                                                    ? "bg-white"
+                                                    : "bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
+                                                : "bg-[var(--text-muted)]/40"
+                                        }`}
+                                    />
+                                    <span>{u.name}</span>
+                                    <span
+                                        className={`font-mono text-[10px] ${
+                                            active ? "opacity-85" : "text-[var(--text-muted)]"
+                                        }`}
+                                    >
+                                        {litCount > 0
+                                            ? `${litCount}/${u.memberLights.length}`
+                                            : u.memberLights.length}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                        {unassignedLights.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setSelectedRoomKey(
+                                        activeRoomFilter === "__other__" ? "__all__" : "__other__",
+                                    );
+                                }}
+                                className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
+                                    activeRoomFilter === "__other__"
+                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <span>Other</span>
+                                <span className="font-mono text-[10px] opacity-80">
+                                    {unassignedLights.length}
+                                </span>
+                            </button>
+                        )}
+                    </div>
+                )}
 
             {rooms.length === 0 && lights.length === 0 ? (
                 <EmptyState
@@ -1206,13 +1334,18 @@ export function LightsPage() {
                             }
                         }}
                     >
-                        <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-                            {unifiedRooms.map((unified, index) => (
+                        <div
+                            className={`grid min-w-0 gap-4 ${
+                                visibleRooms.length === 1 ? "grid-cols-1" : "lg:grid-cols-2"
+                            }`}
+                        >
+                            {visibleRooms.map((unified, index) => (
                                 <RoomContainerCard
                                     key={unified.key}
                                     unified={unified}
                                     index={index}
                                     reorderMode={reorderMode}
+                                    compactAll={activeRoomFilter === "__all__" && compactRooms}
                                     householdMembers={householdMembers}
                                     wifiMap={wifiMap}
                                     onCommand={dispatch}
@@ -1238,10 +1371,10 @@ export function LightsPage() {
                         </DragOverlay>
                     </DragDropProvider>
 
-                    {unassignedLights.length > 0 && (
+                    {showUnassignedInRooms && (
                         <div className="space-y-3">
                             <h2 className="text-[13px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                Other Lights
+                                Other Lights ({unassignedLights.length})
                             </h2>
                             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                                 {unassignedLights.map((light) => (
