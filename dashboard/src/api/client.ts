@@ -2086,12 +2086,7 @@ export const api = {
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const blocks = buffer.split("\n\n");
-            buffer = blocks.pop() ?? "";
+        const emitBlocks = (blocks: string[]) => {
             for (const block of blocks) {
                 const lines = block.split("\n");
                 for (const line of lines) {
@@ -2107,6 +2102,20 @@ export const api = {
                     }
                 }
             }
+        };
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) {
+                buffer += decoder.decode();
+                if (buffer.trim()) {
+                    emitBlocks(buffer.split("\n\n"));
+                }
+                break;
+            }
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split("\n\n");
+            buffer = blocks.pop() ?? "";
+            emitBlocks(blocks);
         }
     },
     listAiProfiles: () => apiFetch<AiModelProfileView[]>("/api/v1/ai/profiles"),

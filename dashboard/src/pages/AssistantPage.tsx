@@ -1,25 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+    ArrowUp,
+    BookOpen,
     Bot,
     Brain,
+    Camera,
     Check,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Lightbulb,
     Loader2,
     Menu,
-    MessageSquarePlus,
     Mic,
     MicOff,
+    Moon,
     Play,
-    Send,
+    Rss,
     Settings2,
     Sparkles,
     Square,
+    SquarePen,
     Trash2,
     Wrench,
     X,
+    Zap,
+    type LucideIcon,
 } from "lucide-react";
 import { api, type AiChatMessage, type AiMemoryRecord, type AiToolTrace } from "../api/client";
 import {
@@ -30,20 +37,57 @@ import {
 import { Badge, Button } from "../components/ui";
 import { toast } from "../store/toastStore";
 
-const QUICK_PROMPTS = [
-    { label: "Turn off bedroom lights", prompt: "Turn off my bedroom lights" },
-    { label: "Turn off my lights", prompt: "Turn off my lights" },
-    { label: "Front door today", prompt: "What happened at the front door in the last 24 hours?" },
-    { label: "Energy & monthly bill", prompt: "How much are my rack PoE and HVAC costing this month?" },
-    { label: "Search manuals", prompt: "Search my house manuals for air filter size or maintenance" },
-    { label: "Unread RSS summary", prompt: "Summarize my top unread RSS stories" },
+interface QuickPromptItem {
+    title: string;
+    subtitle: string;
+    prompt: string;
+    icon: LucideIcon;
+    desktopOnly?: boolean;
+}
+
+const QUICK_PROMPTS: QuickPromptItem[] = [
     {
-        label: "Teach shorthand",
-        prompt: "Remember that when I say my lights I mean bedroom lights, never porch lights",
+        title: "Bedroom lights",
+        subtitle: "Turn off bedroom",
+        prompt: "Turn off my bedroom lights",
+        icon: Lightbulb,
+    },
+    {
+        title: "My lights",
+        subtitle: "Uses learned habit",
+        prompt: "Turn off my lights",
+        icon: Moon,
+    },
+    {
+        title: "Front door",
+        subtitle: "Last 24h activity",
+        prompt: "What happened at the front door in the last 24 hours?",
+        icon: Camera,
+    },
+    {
+        title: "Energy bill",
+        subtitle: "PoE & HVAC cost",
+        prompt: "How much are my rack PoE and HVAC costing this month?",
+        icon: Zap,
+    },
+    {
+        title: "House manuals",
+        subtitle: "Filters & service",
+        prompt: "Search my house manuals for air filter size or maintenance",
+        icon: BookOpen,
+        desktopOnly: true,
+    },
+    {
+        title: "RSS briefing",
+        subtitle: "Top unread stories",
+        prompt: "Summarize my top unread RSS stories",
+        icon: Rss,
+        desktopOnly: true,
     },
 ];
 
 interface LiveStreamState {
+    sessionId: string | null;
     userText: string;
     status: string;
     activeTool: { tool: string; label: string } | null;
@@ -72,10 +116,29 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
     return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+function formatShortModelLabel(provider: string | undefined, chatModel: string | undefined): string {
+    if (!provider || provider === "local") return "Local";
+    const model = (chatModel ?? "").trim();
+    if (!model) {
+        const meta = PROVIDER_PRESETS.find((p) => p.id === provider);
+        return meta?.label ?? provider;
+    }
+    // Trim dated suffixes like -20250514 for a crisp pill label
+    return model.replace(/-\d{8}$/, "");
+}
+
+function dedupeMessages(list: AiChatMessage[]): AiChatMessage[] {
+    const seen = new Map<string, AiChatMessage>();
+    for (const msg of list) {
+        seen.set(msg.id, msg);
+    }
+    return Array.from(seen.values());
+}
+
 function renderFormattedText(text: string) {
     const lines = text.split("\n");
     return (
-        <div className="space-y-1.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+        <div className="space-y-1.5 text-[15px] leading-[1.55] text-[var(--text-primary)] sm:text-[14px] sm:leading-relaxed">
             {lines.map((line, i) => {
                 const trimmed = line.trim();
                 if (!trimmed) return <div key={i} className="h-1" />;
@@ -101,7 +164,7 @@ function renderFormattedText(text: string) {
                         return (
                             <code
                                 key={idx}
-                                className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--accent)]"
+                                className="rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--accent)]"
                             >
                                 {p.slice(1, -1)}
                             </code>
@@ -112,7 +175,7 @@ function renderFormattedText(text: string) {
 
                 if (isBullet) {
                     return (
-                        <div key={i} className="flex items-start gap-2 pl-1">
+                        <div key={i} className="flex items-start gap-2 pl-0.5">
                             <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
                             <div className="min-w-0 flex-1">{rendered}</div>
                         </div>
@@ -156,7 +219,7 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                     ? "border-amber-500/45 bg-amber-500/10"
                     : trace.status === "error"
                       ? "border-rose-500/35 bg-rose-500/8"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75"
+                      : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80"
             }`}
         >
             <button
@@ -201,7 +264,7 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                         <p className="text-[11.5px] text-[var(--text-secondary)]">{trace.summary}</p>
                     )}
                     {isPending && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--bg-canvas)]/80 px-2.5 py-2">
                             <span className="text-[12px] font-medium text-[var(--text-primary)]">
                                 {String(trace.result?.summary ?? `Approve ${trace.tool}?`)}
                             </span>
@@ -221,7 +284,7 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                         </div>
                     )}
                     {trace.result && (
-                        <pre className="max-h-40 overflow-auto rounded-lg bg-[var(--bg-surface)] p-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                        <pre className="max-h-40 overflow-auto rounded-lg bg-[var(--bg-canvas)]/80 p-2 font-mono text-[10.5px] text-[var(--text-muted)]">
                             {JSON.stringify(trace.result, null, 2)}
                         </pre>
                     )}
@@ -246,6 +309,7 @@ export function AssistantPage() {
 
     const scrollBottomRef = useRef<HTMLDivElement | null>(null);
     const abortRef = useRef<AbortController | null>(null);
+    const sendingRef = useRef(false);
     const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -277,17 +341,21 @@ export function AssistantPage() {
 
     const effectiveSessionId = activeSessionId ?? sessions[0]?.id ?? null;
 
-    const { data: messages = [], isFetching: loadingMessages } = useQuery({
+    const { data: rawMessages, isFetching: loadingMessages } = useQuery({
         queryKey: ["ai-chat-messages", effectiveSessionId],
         queryFn: () =>
             effectiveSessionId ? api.listAiChatMessages(effectiveSessionId) : Promise.resolve([]),
-        enabled: Boolean(effectiveSessionId),
-        staleTime: 10_000,
+        enabled: Boolean(effectiveSessionId) && liveStream === null,
+        staleTime: 15_000,
+        refetchOnWindowFocus: false,
     });
+
+    const messages = useMemo(() => dedupeMessages(rawMessages ?? []), [rawMessages]);
 
     const createSessionMut = useMutation({
         mutationFn: () => api.createAiChatSession("New Chat"),
         onSuccess: (created) => {
+            qc.setQueryData<AiChatMessage[]>(["ai-chat-messages", created.id], []);
             setActiveSessionId(created.id);
             setMobileDrawerOpen(false);
             void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
@@ -313,42 +381,49 @@ export function AssistantPage() {
     const stopStreaming = useCallback(() => {
         abortRef.current?.abort();
         abortRef.current = null;
+        sendingRef.current = false;
         setLiveStream(null);
     }, []);
 
     const handleSend = useCallback(
         async (overrideText?: string) => {
+            if (sendingRef.current) return;
             const text = (overrideText ?? inputText).trim();
-            if (!text || liveStream !== null) return;
+            if (!text) return;
+
+            // Lock synchronously BEFORE any await so rapid taps or Enter+Submit can never send twice
+            sendingRef.current = true;
             setInputText("");
             if (textareaRef.current) {
                 textareaRef.current.style.height = "auto";
             }
 
-            let sid = effectiveSessionId;
-            try {
-                if (!sid) {
-                    const created = await api.createAiChatSession(text.slice(0, 50));
-                    sid = created.id;
-                    setActiveSessionId(sid);
-                }
-            } catch {
-                toast.err("Could not create chat session");
-                return;
-            }
-
             const ctrl = new AbortController();
             abortRef.current = ctrl;
             setLiveStream({
+                sessionId: effectiveSessionId,
                 userText: text,
-                status: "Connecting to Sentinel…",
+                status: "Thinking…",
                 activeTool: null,
                 completedTraces: [],
                 learnedMemories: [],
                 partialText: "",
             });
 
+            let sid = effectiveSessionId;
             try {
+                if (!sid) {
+                    const created = await api.createAiChatSession(text.slice(0, 50));
+                    sid = created.id;
+                    // Seed empty cache & cancel any background fetch so switching to the new session never races with stream completion
+                    await qc.cancelQueries({ queryKey: ["ai-chat-messages", sid] });
+                    qc.setQueryData<AiChatMessage[]>(["ai-chat-messages", sid], []);
+                    setActiveSessionId(sid);
+                    setLiveStream((prev) => (prev ? { ...prev, sessionId: sid } : prev));
+                } else {
+                    await qc.cancelQueries({ queryKey: ["ai-chat-messages", sid] });
+                }
+
                 await api.streamAiChatMessage(
                     sid,
                     text,
@@ -395,7 +470,8 @@ export function AssistantPage() {
                             setActiveSessionId(res.session.id);
                             qc.setQueryData<AiChatMessage[]>(
                                 ["ai-chat-messages", res.session.id],
-                                (prev = []) => [...prev, res.user_message, res.assistant_message],
+                                (prev = []) =>
+                                    dedupeMessages([...prev, res.user_message, res.assistant_message]),
                             );
                             setLiveStream(null);
                             void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
@@ -415,9 +491,10 @@ export function AssistantPage() {
                 setLiveStream(null);
             } finally {
                 abortRef.current = null;
+                sendingRef.current = false;
             }
         },
-        [effectiveSessionId, inputText, liveStream, qc, selectedProfileId],
+        [effectiveSessionId, inputText, qc, selectedProfileId],
     );
 
     const toggleVoiceInput = () => {
@@ -452,11 +529,8 @@ export function AssistantPage() {
     const activeProfile = selectedProfileId
         ? profiles.find((p) => p.id === selectedProfileId)
         : profiles.find((p) => p.is_default);
-    const activeProviderMeta =
-        PROVIDER_PRESETS.find((p) => p.id === (activeProfile?.provider ?? aiConfig?.provider ?? "local")) ??
-        PROVIDER_PRESETS[0];
     const activeModelLabel =
-        activeProfile?.name ?? `${activeProviderMeta?.label ?? "Local"} · ${aiConfig?.chat_model ?? "local"}`;
+        activeProfile?.name ?? formatShortModelLabel(aiConfig?.provider, aiConfig?.chat_model);
 
     const openSettings = () => {
         setSettingsKey((k) => k + 1);
@@ -472,14 +546,14 @@ export function AssistantPage() {
                 onClick={() => createSessionMut.mutate()}
                 className="w-full justify-center"
             >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <SquarePen className="h-3.5 w-3.5" />
                 <span>New Chat</span>
             </Button>
 
             <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
                 {sessions.length === 0 ? (
                     <div className="px-2 py-6 text-center text-[12px] text-[var(--text-muted)]">
-                        Tell Sentinel to turn off lights, inspect cameras, check energy, or remember your
+                        Start a conversation to control lights, inspect cameras, or teach Sentinel your
                         routines.
                     </div>
                 ) : (
@@ -520,36 +594,38 @@ export function AssistantPage() {
         </div>
     );
 
+    const canSend = inputText.trim().length > 0 && liveStream === null;
+
     return (
-        <div className="flex h-full min-h-0 w-full flex-col gap-2.5">
-            {/* Ultra-Clean Mobile-First Header + Hot-Swappable Model Pill */}
-            <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+        <div className="flex h-full min-h-0 w-full flex-col lg:gap-3">
+            {/* Slim, Non-Overlapping Sub-Header Bar */}
+            <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/40 bg-[var(--bg-canvas)]/70 px-3 backdrop-blur-md lg:h-auto lg:border-0 lg:bg-transparent lg:px-0 lg:backdrop-blur-none">
+                {/* Left: Conversations Drawer Trigger + Compact Auto-Shrinking Model Pill */}
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     <button
                         type="button"
                         onClick={() => setMobileDrawerOpen(true)}
                         aria-label="Conversations"
-                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 lg:hidden"
+                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
                     >
-                        <Menu className="h-4 w-4" />
+                        <Menu className="h-[18px] w-[18px]" />
                     </button>
 
-                    {/* Swappable Model Profile Dropdown Pill */}
-                    <div className="relative min-w-0">
+                    <div className="relative min-w-0 max-w-full">
                         <button
                             type="button"
                             onClick={() => setModelMenuOpen((v) => !v)}
-                            className="inline-flex h-9 max-w-[210px] cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] shadow-xs transition hover:border-[var(--accent)]/60 sm:max-w-[320px]"
+                            className="inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-9 sm:px-3 sm:text-[12.5px]"
                         >
-                            <Bot className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                             <span className="truncate">{activeModelLabel}</span>
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                            <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                         </button>
 
                         {modelMenuOpen && (
                             <>
                                 <div className="fixed inset-0 z-40" onClick={() => setModelMenuOpen(false)} />
-                                <div className="sentinel-elevated-panel absolute top-full left-0 z-50 mt-1.5 w-72 rounded-2xl border border-[var(--border-subtle)] p-1.5 shadow-2xl">
+                                <div className="sentinel-elevated-panel absolute top-full left-0 z-50 mt-1.5 w-[min(18rem,calc(100vw-2rem))] rounded-2xl border border-[var(--border-subtle)] p-1.5 shadow-2xl">
                                     <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                                         Switch Model
                                     </div>
@@ -566,9 +642,12 @@ export function AssistantPage() {
                                         }`}
                                     >
                                         <span className="truncate">
-                                            Active Default ({aiConfig?.chat_model ?? "local"})
+                                            Active Default (
+                                            {formatShortModelLabel(aiConfig?.provider, aiConfig?.chat_model)})
                                         </span>
-                                        {selectedProfileId === null && <Check className="h-3.5 w-3.5" />}
+                                        {selectedProfileId === null && (
+                                            <Check className="h-3.5 w-3.5 shrink-0" />
+                                        )}
                                     </button>
                                     {profiles.map((p) => (
                                         <button
@@ -577,7 +656,7 @@ export function AssistantPage() {
                                             onClick={() => {
                                                 setSelectedProfileId(p.id);
                                                 setModelMenuOpen(false);
-                                                toast.info(`Switched chat model to ${p.name}`);
+                                                toast.info(`Switched model to ${p.name}`);
                                             }}
                                             className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
                                                 selectedProfileId === p.id
@@ -615,18 +694,19 @@ export function AssistantPage() {
                     </div>
                 </div>
 
-                {/* Right Compact Controls: Memory, New Chat, Settings */}
-                <div className="flex shrink-0 items-center gap-1.5">
+                {/* Right: Clean Ghost Icon Buttons on Mobile, Labeled Pills on Desktop */}
+                <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
                     <button
                         type="button"
                         onClick={() => setMemoryOpen(true)}
-                        title="View & teach Sentinel Memory and learned habits"
-                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 active:scale-95"
+                        title="Sentinel Memory & Learned Habits"
+                        aria-label="Sentinel Memory & Learned Habits"
+                        className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:w-auto sm:gap-1.5 sm:rounded-full sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:text-[var(--text-primary)] sm:hover:border-[var(--accent)]/60"
                     >
-                        <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <Brain className="h-[17px] w-[17px] text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
                         <span className="hidden sm:inline">Memory</span>
                         {memories.length > 0 && (
-                            <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 font-mono text-[10.5px] font-bold text-[var(--accent)]">
+                            <span className="absolute top-1 right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] sm:static sm:h-auto sm:bg-[var(--accent-soft)] sm:px-1.5 sm:py-0.5 sm:text-[10.5px] sm:text-[var(--accent)]">
                                 {memories.length}
                             </span>
                         )}
@@ -637,113 +717,117 @@ export function AssistantPage() {
                         onClick={() => createSessionMut.mutate()}
                         title="New Chat"
                         aria-label="New Chat"
-                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
                     >
-                        <MessageSquarePlus className="h-4 w-4" />
+                        <SquarePen className="h-[17px] w-[17px]" />
                     </button>
 
                     <button
                         type="button"
                         onClick={openSettings}
-                        title="Model & System Prompt Settings"
-                        aria-label="Model & System Prompt Settings"
-                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 sm:px-3"
+                        title="Model & Prompt Settings"
+                        aria-label="Model & Prompt Settings"
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:w-auto sm:gap-1.5 sm:rounded-full sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:hover:border-[var(--accent)]/60"
                     >
-                        <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <Settings2 className="h-[17px] w-[17px] text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
                         <span className="hidden sm:inline">Models</span>
                     </button>
                 </div>
             </div>
 
-            {/* Main 2-Pane Chat Surface */}
-            <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-12">
+            {/* Main Chat Layout: Frameless Edge-to-Edge on Mobile, 2-Pane Elevated on Desktop */}
+            <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-12 lg:gap-3">
                 {/* Desktop Sessions Rail */}
                 <aside className="sentinel-surface-card hidden min-h-0 flex-col rounded-2xl border border-[var(--border-subtle)] p-3 lg:col-span-3 lg:flex">
                     {renderSessionList()}
                 </aside>
 
                 {/* Active Conversation Canvas */}
-                <section className="sentinel-surface-card flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] lg:col-span-9">
-                    <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-3.5 py-4 sm:px-5 sm:py-5">
+                <section className="flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)]/80 lg:shadow-[var(--shadow-sm)] lg:backdrop-blur-md">
+                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 sm:px-5 sm:py-5">
                         {loadingMessages && messages.length === 0 && !liveStream ? (
-                            <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+                            <div className="flex min-h-full items-center justify-center text-xs text-[var(--text-muted)]">
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                                 Loading conversation…
                             </div>
                         ) : messages.length === 0 && !liveStream ? (
-                            <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-4 py-4 text-center">
-                                <div className="flex h-13 w-13 items-center justify-center rounded-3xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] shadow-lg">
-                                    <Sparkles className="h-6 w-6" />
-                                </div>
-                                <div className="space-y-1 px-2">
-                                    <h2 className="text-lg font-bold tracking-tight text-[var(--text-primary)] sm:text-xl">
-                                        Control &amp; ask your whole home
-                                    </h2>
-                                    <p className="text-[12.5px] text-[var(--text-muted)] sm:text-[13px]">
-                                        Type naturally—Sentinel learns your habits (like which lights{" "}
-                                        <em>“my lights”</em> means), controls Hue/LIFX/Ecobee/Protect, and
-                                        searches manuals, cameras &amp; RSS.
-                                    </p>
-                                </div>
+                            <div className="flex min-h-full flex-col">
+                                <div className="mx-auto my-auto flex w-full max-w-xl flex-col items-center gap-4 py-4 text-center sm:gap-5">
+                                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)] shadow-md sm:h-12 sm:w-12">
+                                        <Sparkles className="h-5 w-5 sm:h-6 sm:w-6" />
+                                    </div>
+                                    <div className="space-y-1 px-2">
+                                        <h2 className="text-[19px] font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+                                            How can I help?
+                                        </h2>
+                                        <p className="mx-auto max-w-md text-[13px] leading-snug text-[var(--text-muted)]">
+                                            Control lights, climate &amp; cameras—Sentinel learns your habits
+                                            automatically.
+                                        </p>
+                                    </div>
 
-                                <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-                                    {QUICK_PROMPTS.slice(0, 6).map((item) => (
-                                        <button
-                                            key={item.label}
-                                            type="button"
-                                            onClick={() => void handleSend(item.prompt)}
-                                            className="cursor-pointer rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-3.5 py-2.5 text-left transition hover:border-[var(--accent)]/60 active:scale-[0.99]"
-                                        >
-                                            <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                                {item.label}
-                                            </div>
-                                            <div className="mt-0.5 line-clamp-1 text-[11.5px] text-[var(--text-muted)]">
-                                                {item.prompt}
-                                            </div>
-                                        </button>
-                                    ))}
+                                    <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
+                                        {QUICK_PROMPTS.map((item) => {
+                                            const Icon = item.icon;
+                                            return (
+                                                <button
+                                                    key={item.title}
+                                                    type="button"
+                                                    onClick={() => void handleSend(item.prompt)}
+                                                    className={`group flex cursor-pointer flex-col items-start gap-1.5 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/85 p-3 text-left transition hover:border-[var(--accent)]/55 hover:bg-[var(--bg-surface)] active:scale-[0.98] ${
+                                                        item.desktopOnly ? "hidden sm:flex" : "flex"
+                                                    }`}
+                                                >
+                                                    <Icon className="h-4 w-4 text-[var(--accent)]" />
+                                                    <div className="min-w-0">
+                                                        <div className="truncate text-[13px] font-semibold leading-tight text-[var(--text-primary)]">
+                                                            {item.title}
+                                                        </div>
+                                                        <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+                                                            {item.subtitle}
+                                                        </div>
+                                                    </div>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
                                 </div>
                             </div>
                         ) : (
-                            <>
+                            <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pb-2">
                                 {messages.map((m) => {
                                     const isUser = m.role === "user";
+                                    if (isUser) {
+                                        return (
+                                            <div key={m.id} className="flex justify-end">
+                                                <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:max-w-[75%] sm:px-4 sm:text-[14px]">
+                                                    {m.content}
+                                                </div>
+                                            </div>
+                                        );
+                                    }
                                     return (
-                                        <div
-                                            key={m.id}
-                                            className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-                                        >
-                                            <div
-                                                className={`max-w-[92%] space-y-2 rounded-2xl px-3.5 py-2.5 sm:max-w-[82%] sm:px-4 sm:py-3 ${
-                                                    isUser
-                                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                        : "border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                                                }`}
-                                            >
-                                                {isUser ? (
-                                                    <p className="text-[14px] leading-relaxed whitespace-pre-wrap">
-                                                        {m.content}
-                                                    </p>
-                                                ) : (
-                                                    <>
-                                                        {m.tool_calls && m.tool_calls.length > 0 && (
-                                                            <div className="space-y-1.5 pb-1">
-                                                                {m.tool_calls.map((tr, idx) => (
-                                                                    <ToolTraceChip
-                                                                        key={`${m.id}-tr-${idx}`}
-                                                                        trace={tr}
-                                                                        onApproved={() => {
-                                                                            void qc.invalidateQueries({
-                                                                                queryKey: ["resources"],
-                                                                            });
-                                                                        }}
-                                                                    />
-                                                                ))}
-                                                            </div>
-                                                        )}
-                                                        {renderFormattedText(m.content)}
-                                                    </>
+                                        <div key={m.id} className="flex items-start gap-2.5">
+                                            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
+                                                <Sparkles className="h-3.5 w-3.5" />
+                                            </div>
+                                            <div className="min-w-0 flex-1 space-y-2 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
+                                                {m.tool_calls && m.tool_calls.length > 0 && (
+                                                    <div className="space-y-1.5">
+                                                        {m.tool_calls.map((tr, idx) => (
+                                                            <ToolTraceChip
+                                                                key={`${m.id}-tr-${idx}`}
+                                                                trace={tr}
+                                                                onApproved={() => {
+                                                                    void qc.invalidateQueries({
+                                                                        queryKey: ["resources"],
+                                                                    });
+                                                                }}
+                                                            />
+                                                        ))}
+                                                    </div>
                                                 )}
+                                                {renderFormattedText(m.content)}
                                             </div>
                                         </div>
                                     );
@@ -753,13 +837,16 @@ export function AssistantPage() {
                                 {liveStream && (
                                     <>
                                         <div className="flex justify-end">
-                                            <div className="max-w-[92%] rounded-2xl bg-[var(--accent)] px-3.5 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)] sm:max-w-[82%] sm:px-4 sm:py-3">
+                                            <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:max-w-[75%] sm:px-4 sm:text-[14px]">
                                                 {liveStream.userText}
                                             </div>
                                         </div>
 
-                                        <div className="flex justify-start">
-                                            <div className="max-w-[92%] space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 sm:max-w-[82%] sm:px-4 sm:py-3">
+                                        <div className="flex items-start gap-2.5">
+                                            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
+                                                <Sparkles className="h-3.5 w-3.5 animate-pulse" />
+                                            </div>
+                                            <div className="min-w-0 flex-1 space-y-2 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
                                                 {liveStream.completedTraces.map((tr, idx) => (
                                                     <ToolTraceChip
                                                         key={`live-tr-${idx}`}
@@ -777,7 +864,7 @@ export function AssistantPage() {
                                                     >
                                                         <Brain className="h-3.5 w-3.5 shrink-0" />
                                                         <span className="truncate">
-                                                            Remembered ({mem.memory_key}): {mem.content}
+                                                            Remembered: {mem.content}
                                                         </span>
                                                     </button>
                                                 ))}
@@ -788,7 +875,7 @@ export function AssistantPage() {
                                                         <span>{liveStream.activeTool.label}…</span>
                                                     </div>
                                                 ) : !liveStream.partialText ? (
-                                                    <div className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+                                                    <div className="inline-flex items-center gap-2 py-1 text-[13px] text-[var(--text-muted)]">
                                                         <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                                                         <span>{liveStream.status}</span>
                                                     </div>
@@ -800,76 +887,85 @@ export function AssistantPage() {
                                         </div>
                                     </>
                                 )}
-                            </>
+                            </div>
                         )}
                         <div ref={scrollBottomRef} />
                     </div>
 
-                    {/* Touch-Friendly Mobile + Desktop Composer */}
-                    <form
-                        onSubmit={(e) => {
-                            e.preventDefault();
-                            void handleSend();
-                        }}
-                        className="flex items-end gap-1.5 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 p-2.5 sm:gap-2 sm:p-3"
-                    >
-                        {speechSupported && (
-                            <button
-                                type="button"
-                                onClick={toggleVoiceInput}
-                                aria-label={isListening ? "Stop voice input" : "Voice input"}
-                                className={`inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95 ${
-                                    isListening
-                                        ? "animate-pulse border-rose-500 bg-rose-500/20 text-rose-400"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                            </button>
-                        )}
-
-                        <textarea
-                            ref={textareaRef}
-                            rows={1}
-                            value={inputText}
-                            onChange={(e) => {
-                                setInputText(e.target.value);
-                                e.target.style.height = "auto";
-                                e.target.style.height = `${Math.min(128, e.target.scrollHeight)}px`;
+                    {/* Unified Floating Pill Composer */}
+                    <div className="shrink-0 px-3 pt-1 pb-2 sm:px-5 sm:pb-3.5">
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSend();
                             }}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter" && !e.shiftKey) {
-                                    e.preventDefault();
-                                    void handleSend();
-                                }
-                            }}
-                            placeholder="Message Sentinel… (e.g. 'turn off my bedroom lights')"
-                            className="max-h-32 min-h-[42px] flex-1 resize-none rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                        />
+                            className="mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-[24px] border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)]/95 py-1.5 pr-1.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.18)] backdrop-blur-xl transition-colors focus-within:border-[var(--accent)]/65"
+                        >
+                            <textarea
+                                ref={textareaRef}
+                                rows={1}
+                                value={inputText}
+                                onChange={(e) => {
+                                    setInputText(e.target.value);
+                                    e.target.style.height = "auto";
+                                    e.target.style.height = `${Math.min(120, e.target.scrollHeight)}px`;
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter" && !e.shiftKey) {
+                                        e.preventDefault();
+                                        void handleSend();
+                                    }
+                                }}
+                                placeholder="Ask Sentinel…"
+                                className="max-h-30 min-h-[36px] flex-1 resize-none bg-transparent py-[7px] text-[16px] leading-[22px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:text-[14px]"
+                            />
 
-                        {liveStream ? (
-                            <Button
-                                type="button"
-                                variant="secondary"
-                                onClick={stopStreaming}
-                                aria-label="Stop response"
-                                className="h-[42px] shrink-0 rounded-2xl px-3.5"
-                            >
-                                <Square className="h-3.5 w-3.5 fill-current" />
-                            </Button>
-                        ) : (
-                            <Button
-                                type="submit"
-                                variant="primary"
-                                disabled={inputText.trim().length === 0}
-                                aria-label="Send message"
-                                className="h-[42px] shrink-0 rounded-2xl px-3.5 sm:px-4"
-                            >
-                                <Send className="h-4 w-4" />
-                                <span className="hidden sm:inline">Send</span>
-                            </Button>
-                        )}
-                    </form>
+                            <div className="flex shrink-0 items-center gap-1 self-end">
+                                {speechSupported && (
+                                    <button
+                                        type="button"
+                                        onClick={toggleVoiceInput}
+                                        aria-label={isListening ? "Stop voice input" : "Voice input"}
+                                        className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
+                                            isListening
+                                                ? "animate-pulse bg-rose-500/20 text-rose-400"
+                                                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {isListening ? (
+                                            <MicOff className="h-[18px] w-[18px]" />
+                                        ) : (
+                                            <Mic className="h-[18px] w-[18px]" />
+                                        )}
+                                    </button>
+                                )}
+
+                                {liveStream ? (
+                                    <button
+                                        type="button"
+                                        onClick={stopStreaming}
+                                        aria-label="Stop response"
+                                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-hover)] text-[var(--text-primary)] transition active:scale-95"
+                                    >
+                                        <Square className="h-3.5 w-3.5 fill-current" />
+                                    </button>
+                                ) : (
+                                    <button
+                                        type="submit"
+                                        disabled={!canSend}
+                                        aria-label="Send message"
+                                        className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
+                                            canSend
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)] opacity-60"
+                                        }`}
+                                    >
+                                        <ArrowUp className="h-[18px] w-[18px]" strokeWidth={2.4} />
+                                    </button>
+                                )}
+                            </div>
+                        </form>
+                    </div>
                 </section>
             </div>
 

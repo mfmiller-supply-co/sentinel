@@ -1398,7 +1398,7 @@ export function AppShell({
                     data-skin-slot="main"
                     className={`min-h-0 min-w-0 flex-1 overflow-x-hidden ${
                         isAssistantRoute
-                            ? `flex flex-col overflow-hidden px-3 pt-2 pb-[5.5rem] sm:px-5 md:pt-3 ${
+                            ? `flex flex-col overflow-hidden px-0 pt-0 pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pt-3 ${
                                   showDesktopDock ? "md:pb-24" : "md:pb-4"
                               }`
                             : `overflow-y-auto overscroll-y-contain px-4 pt-3 pb-28 sm:px-6 md:pt-4 ${
