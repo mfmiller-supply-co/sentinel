@@ -47,12 +47,23 @@ import {
     resolveLightRgb,
     type HueScene,
 } from "../components/LightControls";
+import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
 import { Badge, Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 
 function isLifxLight(light: Resource): boolean {
     const meta = (light.metadata ?? {}) as Record<string, unknown>;
     return light.manufacturer?.toLowerCase() === "lifx" || typeof meta.lifx_serial === "string";
+}
+
+function isHueLight(light: Resource): boolean {
+    const meta = (light.metadata ?? {}) as Record<string, unknown>;
+    const m = (light.manufacturer ?? "").toLowerCase();
+    return meta.hue_rtype === "light" || m.includes("hue") || m.includes("signify") || m.includes("philips");
+}
+
+function canConfigureLight(light: Resource): boolean {
+    return isLifxLight(light) || isHueLight(light);
 }
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
@@ -728,7 +739,9 @@ function RoomContainerCard({
                                             nested
                                             onAssign={() => onAssignLight(light)}
                                             onConfigure={
-                                                isLifxLight(light) ? () => onConfigureLight(light) : undefined
+                                                canConfigureLight(light)
+                                                    ? () => onConfigureLight(light)
+                                                    : undefined
                                             }
                                             onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
                                         />
@@ -761,6 +774,7 @@ export function LightsPage() {
     );
     const [lifxModalTab, setLifxModalTab] = useState<"scan" | "discover">("discover");
     const [editingLifxBulb, setEditingLifxBulb] = useState<Resource | null>(null);
+    const [editingHueBulb, setEditingHueBulb] = useState<Resource | null>(null);
 
     const openAddLifx = (tab: "scan" | "discover" = "discover") => {
         setEditingLifxBulb(null);
@@ -768,9 +782,13 @@ export function LightsPage() {
         setLifxModalOpen(true);
     };
 
-    const openEditLifx = (light: Resource) => {
-        setEditingLifxBulb(light);
-        setLifxModalOpen(true);
+    const openEditLight = (light: Resource) => {
+        if (isLifxLight(light)) {
+            setEditingLifxBulb(light);
+            setLifxModalOpen(true);
+        } else if (isHueLight(light)) {
+            setEditingHueBulb(light);
+        }
     };
 
     const rawRooms = useMemo(
@@ -1123,7 +1141,7 @@ export function LightsPage() {
                                     reorderMode={reorderMode}
                                     householdMembers={householdMembers}
                                     onCommand={dispatch}
-                                    onConfigureLight={openEditLifx}
+                                    onConfigureLight={openEditLight}
                                     onAssignLight={setAssigningLight}
                                 />
                             ))}
@@ -1158,7 +1176,7 @@ export function LightsPage() {
                                         members={householdMembers}
                                         onAssign={() => setAssigningLight(light)}
                                         onConfigure={
-                                            isLifxLight(light) ? () => openEditLifx(light) : undefined
+                                            canConfigureLight(light) ? () => openEditLight(light) : undefined
                                         }
                                         onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                                     />
@@ -1181,7 +1199,9 @@ export function LightsPage() {
                                 light={light}
                                 members={householdMembers}
                                 onAssign={() => setAssigningLight(light)}
-                                onConfigure={isLifxLight(light) ? () => openEditLifx(light) : undefined}
+                                onConfigure={
+                                    canConfigureLight(light) ? () => openEditLight(light) : undefined
+                                }
                                 onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                             />
                         ))}
@@ -1195,7 +1215,7 @@ export function LightsPage() {
                             light={light}
                             members={householdMembers}
                             onAssign={() => setAssigningLight(light)}
-                            onConfigure={isLifxLight(light) ? () => openEditLifx(light) : undefined}
+                            onConfigure={canConfigureLight(light) ? () => openEditLight(light) : undefined}
                             onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                         />
                     ))}
@@ -1213,6 +1233,19 @@ export function LightsPage() {
                     existingRooms={unifiedRooms.map((r) => r.name)}
                     initialBulb={editingLifxBulb}
                     initialTab={lifxModalTab}
+                />
+            )}
+
+            {editingHueBulb && (
+                <HueLightEditModal
+                    key={editingHueBulb.id}
+                    light={editingHueBulb}
+                    currentRoom={
+                        unifiedRooms.find((u) => u.memberLights.some((m) => m.id === editingHueBulb.id))
+                            ?.name ?? ""
+                    }
+                    existingRooms={unifiedRooms.map((r) => r.name)}
+                    onClose={() => setEditingHueBulb(null)}
                 />
             )}
 

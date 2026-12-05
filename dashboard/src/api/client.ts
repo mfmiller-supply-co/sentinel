@@ -2514,6 +2514,24 @@ export const api = {
             method: "POST",
             body: JSON.stringify(body),
         }),
+    configureHueBulb: (body: {
+        resource_id: string;
+        name?: string | null;
+        room_name?: string | null;
+        identify?: boolean;
+    }) =>
+        apiFetch<{
+            ok: boolean;
+            identified?: boolean;
+            resource_id: string;
+            name?: string | null;
+            room_name?: string | null;
+            created_room?: boolean;
+            synced_resources?: number;
+        }>("/api/v1/integrations/hue/configure-bulb", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
     provisionLifxWifi: (body: {
         resource_id?: string | null;
         serial?: string | null;

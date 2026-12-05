@@ -196,6 +196,47 @@ fn mirek_to_hex(mirek: i64) -> String {
     }
 }
 
+fn infer_hue_room_archetype(room_name: &str) -> &'static str {
+    let lower = room_name.trim().to_ascii_lowercase();
+    if lower.contains("nursery") || lower.contains("kid") || lower.contains("baby") {
+        "nursery"
+    } else if lower.contains("bed") || lower.contains("master") || lower.contains("guest") {
+        "bedroom"
+    } else if lower.contains("living") || lower.contains("family") || lower.contains("den") {
+        "living_room"
+    } else if lower.contains("kitchen") {
+        "kitchen"
+    } else if lower.contains("dining") {
+        "dining"
+    } else if lower.contains("office") || lower.contains("study") || lower.contains("desk") {
+        "office"
+    } else if lower.contains("bath") {
+        "bathroom"
+    } else if lower.contains("hall")
+        || lower.contains("entry")
+        || lower.contains("foyer")
+        || lower.contains("stair")
+    {
+        "hallway"
+    } else if lower.contains("garage") {
+        "garage"
+    } else if lower.contains("basement") {
+        "downstairs"
+    } else if lower.contains("porch")
+        || lower.contains("patio")
+        || lower.contains("deck")
+        || lower.contains("outdoor")
+    {
+        "porch"
+    } else if lower.contains("laundry") {
+        "laundry_room"
+    } else if lower.contains("closet") {
+        "closet"
+    } else {
+        "other"
+    }
+}
+
 fn is_zigbee_status_reachable(status: Option<&str>) -> bool {
     // Hue CLIP v2 reports "connectivity_issue" for transient mesh retries / weak Zigbee
     // hops even while bulbs are powered on and actively responding to commands.
@@ -556,6 +597,7 @@ impl IntegrationProvider for PhilipsHueProvider {
 
         // Index lights by owning device_id + record light capability flags for accurate room capabilities
         let mut lights_by_device: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut room_name_by_light: BTreeMap<String, String> = BTreeMap::new();
         let mut light_has_color: BTreeMap<String, bool> = BTreeMap::new();
         let mut light_has_ct: BTreeMap<String, bool> = BTreeMap::new();
         for l in &lights {
@@ -667,6 +709,11 @@ impl IntegrationProvider for PhilipsHueProvider {
                 metadata.insert("member_light_external_ids".into(), json!(member_light_ids));
 
                 let gl_ext = format!("grouped_light:{gl_id}");
+                if group_kind == "room" {
+                    for m in &member_light_ids {
+                        room_name_by_light.insert(m.clone(), name.clone());
+                    }
+                }
                 self.update_group_membership(&gl_ext, &member_light_ids);
                 self.set_last_known(&gl_ext, on, Some(brightness));
 
@@ -792,8 +839,14 @@ impl IntegrationProvider for PhilipsHueProvider {
 
             let mut metadata = BTreeMap::new();
             metadata.insert("hue_rtype".into(), json!("light"));
-
+            metadata.insert("hue_light_id".into(), json!(lid));
+            if let Some(dev_id) = owner_dev {
+                metadata.insert("hue_device_id".into(), json!(dev_id));
+            }
             let light_ext = format!("light:{lid}");
+            if let Some(rm_name) = room_name_by_light.get(&light_ext) {
+                metadata.insert("hue_room".into(), json!(rm_name));
+            }
             self.set_last_known(&light_ext, on, brightness);
 
             out.push(DiscoveredResource {
@@ -1359,6 +1412,207 @@ impl IntegrationProvider for PhilipsHueProvider {
         let (rtype, rid) = external_resource_id
             .split_once(':')
             .ok_or_else(|| IntegrationError::InvalidConfig("invalid Hue resource ID".into()))?;
+
+        if command_name == "light.identify" {
+            let resp = client
+                .put(format!("https://{host}/clip/v2/resource/{rtype}/{rid}"))
+                .header("hue-application-key", &cfg.api_key)
+                .json(&json!({"alert": {"action": "breathe"}}))
+                .send()
+                .await
+                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+            if !resp.status().is_success() {
+                return Err(IntegrationError::Upstream(format!(
+                    "Hue identify returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            return Ok(ProviderCommandResult {
+                confirmed: true,
+                state_patch: None,
+                output: json!({"identified": true}),
+            });
+        }
+
+        if command_name == "light.set_label" {
+            let new_name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| IntegrationError::InvalidConfig("missing 'name'".into()))?;
+            let resp = client
+                .put(format!("https://{host}/clip/v2/resource/{rtype}/{rid}"))
+                .header("hue-application-key", &cfg.api_key)
+                .json(&json!({"metadata": {"name": new_name}}))
+                .send()
+                .await
+                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+            if !resp.status().is_success() {
+                return Err(IntegrationError::Upstream(format!(
+                    "Hue rename /{rtype}/{rid} returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            // Also rename the owning Hue device so Apple Home & Hue Bridge stay 100% aligned
+            if rtype == "light"
+                && let Ok(light_rows) =
+                    Self::get_v2(&client, &host, &cfg.api_key, &format!("light/{rid}")).await
+                && let Some(owner_id) = light_rows
+                    .first()
+                    .and_then(|v| v.pointer("/owner/rid"))
+                    .and_then(Value::as_str)
+            {
+                let _ = client
+                    .put(format!("https://{host}/clip/v2/resource/device/{owner_id}"))
+                    .header("hue-application-key", &cfg.api_key)
+                    .json(&json!({"metadata": {"name": new_name}}))
+                    .send()
+                    .await;
+            }
+            return Ok(ProviderCommandResult {
+                confirmed: true,
+                state_patch: None,
+                output: json!({"name": new_name, "updated": true}),
+            });
+        }
+
+        if command_name == "light.set_room" {
+            if rtype != "light" {
+                return Err(IntegrationError::InvalidConfig(
+                    "light.set_room only applies to individual Hue lights".into(),
+                ));
+            }
+            let target_room_name = input
+                .get("room_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| IntegrationError::InvalidConfig("missing 'room_name'".into()))?;
+
+            let light_rows =
+                Self::get_v2(&client, &host, &cfg.api_key, &format!("light/{rid}")).await?;
+            let device_id = light_rows
+                .first()
+                .and_then(|v| v.pointer("/owner/rid"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    IntegrationError::Upstream(
+                        "Could not resolve Hue owning device for this light".into(),
+                    )
+                })?
+                .to_string();
+
+            let rooms = Self::get_v2(&client, &host, &cfg.api_key, "room").await?;
+            let mut target_room_id: Option<String> = None;
+            let mut target_children: Vec<Value> = Vec::new();
+
+            for rm in &rooms {
+                let Some(rm_id) = rm.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let rm_name = rm
+                    .pointer("/metadata/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let children = rm
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let contains_dev = children.iter().any(|c| {
+                    c.get("rtype").and_then(Value::as_str) == Some("device")
+                        && c.get("rid").and_then(Value::as_str) == Some(device_id.as_str())
+                });
+
+                if rm_name.eq_ignore_ascii_case(target_room_name) {
+                    target_room_id = Some(rm_id.to_string());
+                    target_children = children;
+                    continue;
+                }
+
+                // Remove the device from its previous Hue Room (Hue devices belong to 1 room)
+                if contains_dev {
+                    let filtered: Vec<Value> = children
+                        .into_iter()
+                        .filter(|c| {
+                            !(c.get("rtype").and_then(Value::as_str) == Some("device")
+                                && c.get("rid").and_then(Value::as_str) == Some(device_id.as_str()))
+                        })
+                        .collect();
+                    let resp = client
+                        .put(format!("https://{host}/clip/v2/resource/room/{rm_id}"))
+                        .header("hue-application-key", &cfg.api_key)
+                        .json(&json!({"children": filtered}))
+                        .send()
+                        .await
+                        .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+                    if !resp.status().is_success() {
+                        return Err(IntegrationError::Upstream(format!(
+                            "Failed removing Hue light from old room '{rm_name}' (HTTP {})",
+                            resp.status()
+                        )));
+                    }
+                }
+            }
+
+            let created_room = if let Some(dest_id) = target_room_id {
+                let already_in = target_children.iter().any(|c| {
+                    c.get("rtype").and_then(Value::as_str) == Some("device")
+                        && c.get("rid").and_then(Value::as_str) == Some(device_id.as_str())
+                });
+                if !already_in {
+                    target_children.push(json!({"rid": device_id, "rtype": "device"}));
+                    let resp = client
+                        .put(format!("https://{host}/clip/v2/resource/room/{dest_id}"))
+                        .header("hue-application-key", &cfg.api_key)
+                        .json(&json!({"children": target_children}))
+                        .send()
+                        .await
+                        .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+                    if !resp.status().is_success() {
+                        return Err(IntegrationError::Upstream(format!(
+                            "Failed adding Hue light to room '{target_room_name}' (HTTP {})",
+                            resp.status()
+                        )));
+                    }
+                }
+                false
+            } else {
+                let archetype = infer_hue_room_archetype(target_room_name);
+                let resp = client
+                    .post(format!("https://{host}/clip/v2/resource/room"))
+                    .header("hue-application-key", &cfg.api_key)
+                    .json(&json!({
+                        "metadata": {
+                            "name": target_room_name,
+                            "archetype": archetype,
+                        },
+                        "children": [{"rid": device_id, "rtype": "device"}]
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+                if !resp.status().is_success() {
+                    return Err(IntegrationError::Upstream(format!(
+                        "Failed creating Hue room '{target_room_name}' (HTTP {})",
+                        resp.status()
+                    )));
+                }
+                true
+            };
+
+            return Ok(ProviderCommandResult {
+                confirmed: true,
+                state_patch: None,
+                output: json!({
+                    "room_name": target_room_name,
+                    "device_id": device_id,
+                    "created_room": created_room,
+                }),
+            });
+        }
 
         if command_name == "scene.activate" {
             let scene_id = input

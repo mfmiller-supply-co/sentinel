@@ -943,6 +943,10 @@ pub fn build_router_with_guest_info(
             post(provision_lifx_wifi_api),
         )
         .route(
+            "/integrations/hue/configure-bulb",
+            post(configure_hue_bulb_api),
+        )
+        .route(
             "/integrations/unifi-network/from-protect",
             post(connect_unifi_network_from_protect),
         )
@@ -2952,6 +2956,38 @@ async fn provision_lifx_wifi_api(
             req.password,
             req.security,
             req.target_subnet,
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigureHueBulbRequest {
+    resource_id: ResourceId,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    room_name: Option<String>,
+    #[serde(default)]
+    identify: bool,
+}
+
+async fn configure_hue_bulb_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<ConfigureHueBulbRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .configure_hue_bulb(
+            &actor,
+            req.resource_id,
+            req.name,
+            req.room_name,
+            req.identify,
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;

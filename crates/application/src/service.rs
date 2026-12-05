@@ -2982,6 +2982,107 @@ impl AppService {
         Ok(out)
     }
 
+    /// Renames, moves to another room (creating it on the Bridge if needed), or blinks/identifies
+    /// a Philips Hue light directly against the local Hue Bridge CLIP v2 API — zero Hue app required.
+    pub async fn configure_hue_bulb(
+        &self,
+        actor: &ActorContext,
+        resource_id: ResourceId,
+        name: Option<String>,
+        room_name: Option<String>,
+        identify: bool,
+    ) -> DomainResult<Value> {
+        require_scope(actor, PermissionScope::Control)?;
+
+        let res = self
+            .store
+            .get_resource(resource_id)
+            .await
+            .map_err(map_storage)?;
+        let (inst, cfg) = self
+            .store
+            .get_integration_decrypted_config(res.integration_instance_id)
+            .await
+            .map_err(map_storage)?;
+        if inst.provider_key != "philips_hue" {
+            return Err(DomainError::Validation(
+                "Selected resource does not belong to Philips Hue".into(),
+            ));
+        }
+        let provider = self
+            .registry
+            .get("philips_hue")
+            .ok_or_else(|| DomainError::IntegrationUnavailable("philips_hue".into()))?;
+
+        if identify {
+            provider
+                .execute_command(
+                    inst.id,
+                    &cfg,
+                    &res.external_id,
+                    "light.identify",
+                    &json!({}),
+                )
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            return Ok(json!({
+                "ok": true,
+                "identified": true,
+                "resource_id": res.id,
+                "name": res.name,
+            }));
+        }
+
+        let mut updated_name: Option<String> = None;
+        if let Some(next_name) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            provider
+                .execute_command(
+                    inst.id,
+                    &cfg,
+                    &res.external_id,
+                    "light.set_label",
+                    &json!({ "name": next_name }),
+                )
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            updated_name = Some(next_name);
+        }
+
+        let mut updated_room: Option<String> = None;
+        let mut created_room = false;
+        if let Some(next_room) = room_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            let room_res = provider
+                .execute_command(
+                    inst.id,
+                    &cfg,
+                    &res.external_id,
+                    "light.set_room",
+                    &json!({ "room_name": next_room }),
+                )
+                .await
+                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            created_room = room_res
+                .output
+                .get("created_room")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            updated_room = Some(next_room);
+        }
+
+        let synced = self.sync_integration_instance(inst.id).await?;
+        Ok(json!({
+            "ok": true,
+            "resource_id": res.id,
+            "name": updated_name,
+            "room_name": updated_room,
+            "created_room": created_room,
+            "synced_resources": synced.len(),
+        }))
+    }
+
     pub async fn provision_lifx_softap_wifi(
         &self,
         actor: &ActorContext,
