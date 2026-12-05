@@ -133,6 +133,7 @@ interface BulbDraft {
 
 interface WifiMoveResult {
     acknowledged: boolean;
+    bulbUnreachable: boolean;
     needsSoftAp: boolean;
     note: string;
     savedSubnets: string[];
@@ -508,20 +509,25 @@ function LifxWifiTransferPanel({
                 target_subnet: targetSubnet.trim() || null,
             });
             const ack = Boolean(res.acknowledged ?? res.provisioned);
+            const unreachable = Boolean(res.bulb_unreachable);
             const needsSoftAp = Boolean(res.needs_softap ?? !ack);
             setResult({
                 acknowledged: ack,
+                bulbUnreachable: unreachable,
                 needsSoftAp,
                 note: res.note,
                 savedSubnets: res.saved_subnets ?? [],
             });
             if (ack) {
                 hapticTap("success");
-                toast.ok(`Sent "${cleanSsid}" to ${targetBulb ? targetBulb.name : "LIFX bulb"}!`);
+                toast.ok(`Bulb rebooting onto "${cleanSsid}"!`);
                 onMigrated();
+            } else if (unreachable) {
+                setShowSoftApHelp(true);
+                toast.err("Bulb is powered off or unreachable — flip its switch on first");
             } else {
                 setShowSoftApHelp(true);
-                toast.info("IoT subnet saved — SoftAP step required for this bulb's firmware");
+                toast.info("LIFX firmware 4.x requires 5× power-cycle SoftAP reset to switch Wi-Fi");
             }
         } catch (err) {
             setShowSoftApHelp(true);
@@ -748,8 +754,10 @@ function LifxWifiTransferPanel({
                 >
                     <div className="font-semibold">
                         {result.acknowledged
-                            ? "Bulb accepted new Wi-Fi!"
-                            : "SoftAP Reset Needed on This Firmware"}
+                            ? "Bulb rebooting onto new Wi-Fi!"
+                            : result.bulbUnreachable
+                              ? "Bulb Powered Off or Unreachable"
+                              : "SoftAP Reset Required on LIFX 4.x Firmware"}
                     </div>
                     <p className="mt-1 opacity-90">{result.note}</p>
                     {result.savedSubnets.length > 0 && (
@@ -797,6 +805,12 @@ function LifxWifiTransferPanel({
                                 once it joins your IoT VLAN.
                             </li>
                         </ol>
+                        {!password && (
+                            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                                Tip: type your <strong>{ssid.trim() || "IoT"}</strong> Wi-Fi password in the
+                                box above before copying so it&apos;s embedded in the 1-line command.
+                            </p>
+                        )}
                         <Button
                             size="sm"
                             variant="secondary"
@@ -824,6 +838,7 @@ export function LifxSetupModal({
     initialBulb = null,
     currentRoom = "",
     initialTab = "discover",
+    initialExpandWifi = false,
     onConfigured,
 }: {
     open: boolean;
@@ -832,6 +847,7 @@ export function LifxSetupModal({
     initialBulb?: Resource | null;
     currentRoom?: string;
     initialTab?: "scan" | "discover";
+    initialExpandWifi?: boolean;
     onConfigured?: () => void;
 }) {
     const qc = useQueryClient();
@@ -924,7 +940,7 @@ export function LifxSetupModal({
     const [editName, setEditName] = useState(initialBulb?.name ?? "");
     const [editRoom, setEditRoom] = useState(initialRoom);
     const [editMatterCode, setEditMatterCode] = useState(initialSavedMatter);
-    const [showEditWifiMove, setShowEditWifiMove] = useState(false);
+    const [showEditWifiMove, setShowEditWifiMove] = useState(initialExpandWifi);
     const [showEditQrScanner, setShowEditQrScanner] = useState(false);
     const [savingEdit, setSavingEdit] = useState(false);
     const [blinkingEdit, setBlinkingEdit] = useState(false);
@@ -954,10 +970,13 @@ export function LifxSetupModal({
 
     const invalidateLighting = useCallback(() => {
         void qc.invalidateQueries({ queryKey: ["resources"] });
+        if (initialBulb?.id) {
+            void qc.invalidateQueries({ queryKey: ["resource", initialBulb.id] });
+        }
         void qc.invalidateQueries({ queryKey: ["integrations"] });
         void qc.invalidateQueries({ queryKey: ["discovered-devices"] });
         onConfigured?.();
-    }, [onConfigured, qc]);
+    }, [initialBulb, onConfigured, qc]);
 
     const runDiscovery = useCallback(async () => {
         setScanning(true);

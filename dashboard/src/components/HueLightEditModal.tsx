@@ -102,6 +102,7 @@ export function HueLightEditModal({
                       : `Renamed Hue bulb to "${cleanName}"`,
             );
             void qc.invalidateQueries({ queryKey: ["resources"] });
+            void qc.invalidateQueries({ queryKey: ["resource", light.id] });
             onClose();
         } catch (err) {
             toast.err(err instanceof Error ? err.message : "Failed to update Hue bulb");

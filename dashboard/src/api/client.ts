@@ -2549,6 +2549,7 @@ export const api = {
         apiFetch<{
             provisioned: boolean;
             acknowledged?: boolean;
+            bulb_unreachable?: boolean;
             needs_softap?: boolean;
             ssid: string;
             bulb_ip: string;

@@ -2025,6 +2025,8 @@ pub async fn migrate_lifx_bulb_wifi(
         build_set_access_point_packet_for_target(target, tagged, clean_ssid, password, security);
 
     let mut acknowledged = false;
+    let mut moved_live = false;
+    let mut bulb_unreachable = false;
     let mut transport = "udp";
 
     if is_softap {
@@ -2040,20 +2042,60 @@ pub async fn migrate_lifx_bulb_wifi(
                 let _ = stream.flush().await;
                 transport = "tcp";
                 acknowledged = true;
+                moved_live = true;
             }
             _ => {
                 if let Ok(Some(_)) = send_lifx_udp(addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await {
                     acknowledged = true;
+                    moved_live = true;
                 }
             }
         }
-    } else if let Ok(Some(_)) = send_lifx_udp(addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await {
-        acknowledged = true;
+    } else {
+        // First verify the bulb is actually powered on & reachable on LAN before attempting Wi-Fi transfer
+        let ping_pkt = build_lifx_packet(
+            MSG_GET_SERVICE,
+            tagged,
+            target,
+            0x5345_4e54,
+            0,
+            false,
+            true,
+            &[],
+        );
+        let online_before = matches!(
+            send_lifx_udp(addr, &ping_pkt, Some(MSG_STATE_SERVICE)).await,
+            Ok(Some(_))
+        );
+        if !online_before {
+            bulb_unreachable = true;
+        } else {
+            let got_ack = matches!(
+                send_lifx_udp(addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await,
+                Ok(Some(_))
+            );
+            acknowledged = got_ack;
+            // LIFX firmware 2.80+ / 4.x sends a generic frame ACK (type 45) even when it ignores
+            // unencrypted LAN SetAccessPoint (type 305) for security. Verify whether the bulb
+            // actually disconnected/rebooted off its old IP instead of reporting a false success!
+            if got_ack {
+                tokio::time::sleep(Duration::from_millis(1800)).await;
+                let still_on_old_ip = matches!(
+                    send_lifx_udp(addr, &ping_pkt, Some(MSG_STATE_SERVICE)).await,
+                    Ok(Some(_))
+                );
+                moved_live = !still_on_old_ip;
+            }
+        }
     }
 
-    let note = if acknowledged {
+    let note = if bulb_unreachable {
         format!(
-            "Bulb acknowledged new Wi-Fi '{clean_ssid}'! It will reboot onto that network in ~10s and Sentinel will reconnect automatically."
+            "Bulb is powered off or unreachable at {ip_str} — a bulb flipped off at the switch has no Wi-Fi radio. Turn power on first, or power-cycle it 5× to enter LIFX-XXXXXX SoftAP setup mode (Sentinel already saved your IoT subnet)."
+        )
+    } else if moved_live {
+        format!(
+            "Bulb accepted '{clean_ssid}' and is rebooting onto the new Wi-Fi! Sentinel will reconnect automatically in ~10s."
         )
     } else if is_softap {
         format!(
@@ -2061,14 +2103,16 @@ pub async fn migrate_lifx_bulb_wifi(
         )
     } else {
         format!(
-            "Sent Wi-Fi switch to {ip_str}, but this bulb's firmware blocks unencrypted LAN Wi-Fi changes (security lock). Power-cycle it 5× to enter SoftAP mode (LIFX-XXXXXX), then use the 1-tap Move command — Sentinel already saved your IoT subnet so its Name, Room & Apple Home ID stay intact."
+            "LIFX firmware 4.x blocks Wi-Fi changes over regular LAN UDP for security (the bulb stayed on {ip_str}). Power-cycle it 5× until it flashes to enter LIFX-XXXXXX SoftAP mode, then run the 1-tap command below — Sentinel already saved your IoT subnet so its Name, Room & Apple Home ID stay intact."
         )
     };
 
     Ok(json!({
-        "provisioned": acknowledged,
-        "acknowledged": acknowledged,
-        "needs_softap": !acknowledged,
+        "provisioned": moved_live,
+        "acknowledged": moved_live,
+        "frame_acked": acknowledged,
+        "bulb_unreachable": bulb_unreachable,
+        "needs_softap": !moved_live,
         "ssid": clean_ssid,
         "bulb_ip": ip.to_string(),
         "transport": transport,

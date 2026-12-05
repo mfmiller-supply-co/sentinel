@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+    ArrowRightLeft,
     ChevronDown,
     ChevronRight,
     Droplets,
@@ -10,6 +11,7 @@ import {
     Lightbulb,
     MessageSquare,
     Minus,
+    Pencil,
     PlugZap,
     Plus,
     Sparkles,
@@ -17,6 +19,7 @@ import {
     Thermometer,
     Volume2,
     WashingMachine,
+    Wifi,
     WifiOff,
     Zap,
 } from "lucide-react";
@@ -45,6 +48,8 @@ import {
     resolveLightRgb,
     type HueScene,
 } from "../components/LightControls";
+import { HueLightEditModal } from "../components/HueLightEditModal";
+import { LifxSetupModal } from "../components/LifxSetupModal";
 import {
     BackLink,
     Badge,
@@ -57,8 +62,23 @@ import {
     healthTone,
 } from "../components/ui";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
+import { extractUniFiClientWifiMap, resolveBulbWifiInfo, type BulbWifiInfo } from "../lib/lightNetwork";
 import { readFavorites, recordRecentResource, toggleFavoriteResource } from "../navigation/registry";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+
+function isLifxResource(r: Resource): boolean {
+    if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight") return false;
+    const meta = (r.metadata ?? {}) as Record<string, unknown>;
+    return r.manufacturer?.toLowerCase() === "lifx" || typeof meta.lifx_serial === "string";
+}
+
+function isHueResource(r: Resource): boolean {
+    if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight") return false;
+    const meta = (r.metadata ?? {}) as Record<string, unknown>;
+    const m = (r.manufacturer ?? "").toLowerCase();
+    return meta.hue_rtype === "light" || m.includes("hue") || m.includes("signify") || m.includes("philips");
+}
 
 const TRUST_STATES: TrustState[] = [
     "discovered",
@@ -99,10 +119,26 @@ function scheduleDomainForKind(resource: Resource): "lights" | "climate" | "plug
 function LightHeroControl({
     resource,
     stateObj,
+    currentRoom = "",
+    wifiInfo = null,
+    isLifx = false,
+    canEdit = false,
+    blinking = false,
+    onEdit,
+    onOpenWifi,
+    onBlink,
     onCommand,
 }: {
     resource: Resource;
     stateObj: Record<string, unknown>;
+    currentRoom?: string;
+    wifiInfo?: BulbWifiInfo | null;
+    isLifx?: boolean;
+    canEdit?: boolean;
+    blinking?: boolean;
+    onEdit?: () => void;
+    onOpenWifi?: () => void;
+    onBlink?: () => void;
     onCommand: (command_name: string, input: Record<string, unknown>) => void;
 }) {
     const isGroup = (resource.kind as string) === "light_group";
@@ -184,11 +220,27 @@ function LightHeroControl({
                             )}
                             {!reachable && <Badge tone="warn">No Power</Badge>}
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
-                            {[resource.manufacturer, resource.model ?? (isGroup ? "Room" : "Light")]
-                                .filter(Boolean)
-                                .join(" · ")}
-                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                            <span className="truncate">
+                                {[resource.manufacturer, resource.model ?? (isGroup ? "Room" : "Light")]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                            </span>
+                            {!isGroup && <Badge tone="neutral">{currentRoom || "No Room"}</Badge>}
+                            {wifiInfo && (
+                                <span
+                                    title={`Wi-Fi: ${wifiInfo.displayLabel}${wifiInfo.vlan ? ` (VLAN ${wifiInfo.vlan})` : ""}${wifiInfo.ip ? ` · ${wifiInfo.ip}` : ""}`}
+                                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                                        wifiInfo.isIot
+                                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-400"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    <Wifi className="h-2.5 w-2.5 shrink-0" />
+                                    {wifiInfo.displayLabel}
+                                </span>
+                            )}
+                        </div>
                     </div>
                 </div>
 
@@ -204,6 +256,35 @@ function LightHeroControl({
                     }}
                 />
             </div>
+
+            {!isGroup && canEdit && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)]/70 pt-3.5">
+                    {onEdit && (
+                        <Button size="sm" variant="secondary" onClick={onEdit} className="min-h-[38px]">
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit Name &amp; Room
+                        </Button>
+                    )}
+                    {onBlink && (
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={blinking || !reachable}
+                            onClick={onBlink}
+                            className="min-h-[38px]"
+                        >
+                            <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            {blinking ? "Blinking…" : "Blink Bulb"}
+                        </Button>
+                    )}
+                    {isLifx && onOpenWifi && (
+                        <Button size="sm" variant="secondary" onClick={onOpenWifi} className="min-h-[38px]">
+                            <ArrowRightLeft className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            {wifiInfo?.isIot ? "Wi-Fi Settings" : "Move to IoT Wi-Fi"}
+                        </Button>
+                    )}
+                </div>
+            )}
 
             {supportsDim && reachable && (
                 <div className="space-y-2">
@@ -685,6 +766,12 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     const qc = useQueryClient();
     const [favorites, setFavorites] = useState<string[]>(() => readFavorites());
     const [showDiagnostics, setShowDiagnostics] = useState(false);
+    const [editLifxTarget, setEditLifxTarget] = useState<{
+        bulb: Resource;
+        expandWifi: boolean;
+    } | null>(null);
+    const [editHueTarget, setEditHueTarget] = useState<Resource | null>(null);
+    const [blinkingBulb, setBlinkingBulb] = useState(false);
     const [doorbellSheet, setDoorbellSheet] = useState<{
         open: boolean;
         tab: "screen" | "voice" | "timers";
@@ -701,6 +788,36 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         queryFn: () => api.getResource(resourceId),
     });
     const { data: allResources = [] } = useQuery(sentinelQueries.resources());
+    const wifiMap = useMemo(() => extractUniFiClientWifiMap(allResources), [allResources]);
+    const existingLightRooms = useMemo(() => {
+        const seen = new Set<string>();
+        const names: string[] = [];
+        for (const r of allResources) {
+            if ((r.kind as string) !== "light_group") continue;
+            const n = r.name.trim();
+            if (!n || seen.has(n.toLowerCase())) continue;
+            seen.add(n.toLowerCase());
+            names.push(n);
+        }
+        return names;
+    }, [allResources]);
+
+    const resolveRoomForLight = (light: Resource): string => {
+        const meta = (light.metadata ?? {}) as Record<string, unknown>;
+        if (meta.sentinel_room_cleared === true) return "";
+        if (typeof meta.lifx_room === "string" && meta.lifx_room.trim()) return meta.lifx_room.trim();
+        if (typeof meta.hue_room === "string" && meta.hue_room.trim()) return meta.hue_room.trim();
+        const grp = allResources.find((r) => {
+            if ((r.kind as string) !== "light_group") return false;
+            if (r.integration_instance_id !== light.integration_instance_id) return false;
+            const gMeta = (r.metadata ?? {}) as Record<string, unknown>;
+            const extIds = Array.isArray(gMeta.member_light_external_ids)
+                ? (gMeta.member_light_external_ids as string[])
+                : [];
+            return extIds.includes(light.external_id);
+        });
+        return grp?.name ?? "";
+    };
     const { data: liveStates = [] } = useQuery({ queryKey: ["live-state"], queryFn: api.listLiveState });
     const { data: events = [] } = useQuery({
         queryKey: ["events", resourceId],
@@ -787,6 +904,45 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     const dispatch = (command_name: string, input: Record<string, unknown>) =>
         execMutation.mutate({ command_name, input });
 
+    const isLifx = isLifxResource(resource);
+    const isHue = isHueResource(resource);
+    const canEditBulb = isLifx || isHue;
+    const currentBulbRoom = canEditBulb ? resolveRoomForLight(resource) : "";
+    const bulbWifiInfo = isLifx
+        ? resolveBulbWifiInfo(
+              {
+                  metadata: (resource.metadata ?? {}) as Record<string, unknown>,
+                  state: stateObj,
+              },
+              wifiMap,
+          )
+        : null;
+
+    const openBulbEditor = (target: Resource, expandWifi = false) => {
+        if (isLifxResource(target)) {
+            setEditLifxTarget({ bulb: target, expandWifi });
+        } else if (isHueResource(target)) {
+            setEditHueTarget(target);
+        }
+    };
+
+    const handleBlinkCurrentBulb = async () => {
+        setBlinkingBulb(true);
+        hapticTap("light");
+        try {
+            if (isLifx) {
+                await api.configureLifxBulb({ resource_id: resource.id, identify: true });
+            } else if (isHue) {
+                await api.configureHueBulb({ resource_id: resource.id, identify: true });
+            }
+            toast.ok(`Blinked "${resource.name}"`);
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not blink bulb");
+        } finally {
+            setBlinkingBulb(false);
+        }
+    };
+
     const diagnosticsExpanded = !hasHeroControl || showDiagnostics;
 
     return (
@@ -803,6 +959,17 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                 <div className="flex shrink-0 items-center gap-2 pt-5">
                     {resource.health !== "healthy" && (
                         <Badge tone={healthTone(resource.health)}>{resource.health}</Badge>
+                    )}
+                    {canEditBulb && (
+                        <button
+                            type="button"
+                            onClick={() => openBulbEditor(resource, false)}
+                            aria-label={`Edit ${resource.name}`}
+                            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] active:scale-[0.97]"
+                        >
+                            <Pencil className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            Edit
+                        </button>
                     )}
                     <button
                         type="button"
@@ -823,7 +990,21 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             </div>
 
             {/* First-Class Tactile Controls for Lights, Plugs & Thermostats */}
-            {isLightKind && <LightHeroControl resource={resource} stateObj={stateObj} onCommand={dispatch} />}
+            {isLightKind && (
+                <LightHeroControl
+                    resource={resource}
+                    stateObj={stateObj}
+                    currentRoom={currentBulbRoom}
+                    wifiInfo={bulbWifiInfo}
+                    isLifx={isLifx}
+                    canEdit={canEditBulb}
+                    blinking={blinkingBulb}
+                    onEdit={() => openBulbEditor(resource, false)}
+                    onOpenWifi={() => openBulbEditor(resource, true)}
+                    onBlink={() => void handleBlinkCurrentBulb()}
+                    onCommand={dispatch}
+                />
+            )}
             {kind === "light_group" &&
                 (() => {
                     const meta = (resource.metadata ?? {}) as Record<string, unknown>;
@@ -847,10 +1028,20 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                     const mBri = Math.round(asNum(mst.brightness) ?? (mOn ? 100 : 0));
                                     const mReachable = isLightReachable(m);
                                     const mEffectiveOn = mReachable && mOn;
+                                    const mWifi = isLifxResource(m)
+                                        ? resolveBulbWifiInfo(
+                                              {
+                                                  metadata: (m.metadata ?? {}) as Record<string, unknown>,
+                                                  state: mst,
+                                              },
+                                              wifiMap,
+                                          )
+                                        : null;
+                                    const mCanEdit = isLifxResource(m) || isHueResource(m);
                                     return (
                                         <div
                                             key={m.id}
-                                            className={`flex items-center justify-between gap-3 rounded-xl border bg-[var(--bg-canvas)]/60 px-3.5 py-3 ${
+                                            className={`flex items-center justify-between gap-2.5 rounded-xl border bg-[var(--bg-canvas)]/60 px-3.5 py-3 ${
                                                 !mReachable
                                                     ? "border-dashed border-amber-500/40 opacity-75"
                                                     : "border-[var(--border-subtle)]"
@@ -875,29 +1066,55 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                                         </span>
                                                         {!mReachable && <Badge tone="warn">No Power</Badge>}
                                                     </div>
-                                                    <div className="text-[11.5px] text-[var(--text-muted)]">
-                                                        {!mReachable
-                                                            ? "Unreachable"
-                                                            : mEffectiveOn
-                                                              ? `On · ${mBri}%`
-                                                              : "Off"}
+                                                    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+                                                        <span>
+                                                            {!mReachable
+                                                                ? "Unreachable"
+                                                                : mEffectiveOn
+                                                                  ? `On · ${mBri}%`
+                                                                  : "Off"}
+                                                        </span>
+                                                        {mWifi && (
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                                    mWifi.isIot
+                                                                        ? "bg-emerald-500/15 text-emerald-400"
+                                                                        : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                                                                }`}
+                                                            >
+                                                                <Wifi className="h-2.5 w-2.5" />
+                                                                {mWifi.displayLabel}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </div>
                                             </Link>
-                                            <IosSwitch
-                                                size="sm"
-                                                checked={mEffectiveOn}
-                                                disabled={!mReachable}
-                                                ariaLabel={`Toggle ${m.name}`}
-                                                onChange={(next) => {
-                                                    if (!mReachable) return;
-                                                    execMutation.mutate({
-                                                        resource_id: m.id,
-                                                        command_name: "switch.set_state",
-                                                        input: { on: next },
-                                                    });
-                                                }}
-                                            />
+                                            <div className="flex shrink-0 items-center gap-2">
+                                                {mCanEdit && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openBulbEditor(m, false)}
+                                                        aria-label={`Edit ${m.name}`}
+                                                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                                    >
+                                                        <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
+                                                <IosSwitch
+                                                    size="sm"
+                                                    checked={mEffectiveOn}
+                                                    disabled={!mReachable}
+                                                    ariaLabel={`Toggle ${m.name}`}
+                                                    onChange={(next) => {
+                                                        if (!mReachable) return;
+                                                        execMutation.mutate({
+                                                            resource_id: m.id,
+                                                            command_name: "switch.set_state",
+                                                            input: { on: next },
+                                                        });
+                                                    }}
+                                                />
+                                            </div>
                                         </div>
                                     );
                                 })}
@@ -1099,6 +1316,30 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                     </div>
                 )}
             </div>
+
+            {editLifxTarget && (
+                <LifxSetupModal
+                    key={`${editLifxTarget.bulb.id}-${editLifxTarget.expandWifi ? "wifi" : "edit"}`}
+                    open
+                    onOpenChange={(open) => {
+                        if (!open) setEditLifxTarget(null);
+                    }}
+                    existingRooms={existingLightRooms}
+                    initialBulb={editLifxTarget.bulb}
+                    currentRoom={resolveRoomForLight(editLifxTarget.bulb)}
+                    initialExpandWifi={editLifxTarget.expandWifi}
+                />
+            )}
+
+            {editHueTarget && (
+                <HueLightEditModal
+                    key={editHueTarget.id}
+                    light={editHueTarget}
+                    currentRoom={resolveRoomForLight(editHueTarget)}
+                    existingRooms={existingLightRooms}
+                    onClose={() => setEditHueTarget(null)}
+                />
+            )}
 
             <ModalDialog
                 open={confirmPending !== null}
