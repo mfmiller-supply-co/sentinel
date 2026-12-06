@@ -1459,6 +1459,13 @@ export const api = {
     sendTestPush: () => apiFetch<PushDispatchReport>("/api/v1/pwa/push/test", { method: "POST" }),
 
     listPasskeys: () => apiFetch<PasskeySummary[]>("/api/v1/auth/passkeys"),
+    getPasskeyPolicy: () =>
+        apiFetch<{ passkey_only: boolean; passkey_count: number }>("/api/v1/auth/passkeys/policy"),
+    setPasskeyPolicy: (passkey_only: boolean) =>
+        apiFetch<{ passkey_only: boolean; passkey_count: number }>("/api/v1/auth/passkeys/policy", {
+            method: "PUT",
+            body: JSON.stringify({ passkey_only }),
+        }),
     startPasskeyRegister: () =>
         apiFetch<PasskeyChallengeResponse>("/api/v1/auth/passkeys/register/start", {
             method: "POST",

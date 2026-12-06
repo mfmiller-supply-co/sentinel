@@ -434,7 +434,7 @@ async fn redeem_enrollment(
         .await
         .map_err(|e| ApiError::from_domain(e, "enroll-redeem".into()))?;
 
-    let cookie = session_cookie_header(&res.raw_session, 60 * 60 * 24 * 30);
+    let cookie = session_cookie_header(&headers, &res.raw_session, 60 * 60 * 24 * 30);
     let body = Json(RedeemEnrollmentResponse {
         device_id: res.device_id,
         trust_status: res.trust_status,

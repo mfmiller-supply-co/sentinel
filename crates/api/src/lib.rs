@@ -70,27 +70,28 @@ use sentinel_homekit::HomeKitStatus;
 const SESSION_COOKIE: &str = "sentinel_session";
 const LOGIN_RATE_WINDOW: Duration = Duration::from_secs(300);
 const LOGIN_MAX_FAILURES: usize = 8;
+const LOGIN_IP_MAX_FAILURES: usize = 15;
 
-/// In-memory sliding-window login brute-force limiter keyed by client + username.
+/// In-memory sliding-window login brute-force limiter keyed by both
+/// `ip:username` (account targeting) and `ip` alone (username spraying).
 #[derive(Default)]
 struct LoginRateLimiter {
     failures: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
 impl LoginRateLimiter {
-    fn check(&self, key: &str) -> Result<(), u64> {
+    fn check_with_limit(&self, key: &str, max_failures: usize) -> Result<(), u64> {
         let now = Instant::now();
         let mut map = self
             .failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Opportunistically prune expired entries across buckets
         map.retain(|_, list| {
             list.retain(|ts| now.saturating_duration_since(*ts) < LOGIN_RATE_WINDOW);
             !list.is_empty()
         });
         if let Some(attempts) = map.get(key)
-            && attempts.len() >= LOGIN_MAX_FAILURES
+            && attempts.len() >= max_failures
             && let Some(oldest) = attempts.first()
         {
             let elapsed = now.saturating_duration_since(*oldest);
@@ -98,6 +99,15 @@ impl LoginRateLimiter {
             return Err(wait);
         }
         Ok(())
+    }
+
+    fn check(&self, key: &str) -> Result<(), u64> {
+        self.check_with_limit(key, LOGIN_MAX_FAILURES)
+    }
+
+    fn check_login(&self, ip_key: &str, user_key: &str) -> Result<(), u64> {
+        self.check_with_limit(ip_key, LOGIN_IP_MAX_FAILURES)?;
+        self.check_with_limit(user_key, LOGIN_MAX_FAILURES)
     }
 
     fn record_failure(&self, key: String) {
@@ -121,15 +131,15 @@ impl LoginRateLimiter {
 }
 
 fn login_rate_key(headers: &HeaderMap, username: &str) -> String {
-    let client = headers
-        .get("x-forwarded-for")
-        .or_else(|| headers.get("x-real-ip"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("lan");
+    let client = extract_client_ip(headers).unwrap_or_else(|| "lan".to_string());
     format!("{client}:{}", username.trim().to_ascii_lowercase())
+}
+
+fn login_rate_keys(headers: &HeaderMap, username: &str) -> (String, String) {
+    let client = extract_client_ip(headers).unwrap_or_else(|| "lan".to_string());
+    let ip_key = format!("ip:{client}");
+    let user_key = format!("user:{client}:{}", username.trim().to_ascii_lowercase());
+    (ip_key, user_key)
 }
 
 struct ClipCacheEntry {
@@ -869,6 +879,10 @@ pub fn build_router_with_guest_info(
         .route("/auth/profile", put(put_auth_profile))
         .route("/auth/passkeys", get(list_my_passkeys))
         .route(
+            "/auth/passkeys/policy",
+            get(get_my_passkey_policy).put(put_my_passkey_policy),
+        )
+        .route(
             "/auth/passkeys/register/start",
             post(post_passkey_register_start),
         )
@@ -1200,6 +1214,10 @@ pub fn build_router_with_guest_info(
             HeaderValue::from_static("camera=(), microphone=(self), geolocation=(), payment=()"),
         ))
         .layer(SetResponseHeaderLayer::if_not_present(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
                 "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; child-src 'self' blob:; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' blob: data: ws: wss: https://api.open-meteo.com https://geocoding-api.open-meteo.com https://tiles.openfreemap.org; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
@@ -1272,6 +1290,17 @@ async fn authenticate(
 }
 
 pub(crate) fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
+    // Prefer Cloudflare's authoritative client IP header when behind Cloudflare Tunnel
+    // so callers cannot spoof X-Forwarded-For to bypass per-IP rate limiting.
+    if let Some(v) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+    {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
     if let Some(v) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
         let trimmed = v.trim();
         if !trimmed.is_empty() {
@@ -1289,6 +1318,30 @@ pub(crate) fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+fn is_https_request(headers: &HeaderMap) -> bool {
+    if std::env::var("SENTINEL_COOKIE_SECURE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        return true;
+    }
+    if headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+    {
+        return true;
+    }
+    if headers
+        .get("cf-visitor")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("\"https\""))
+    {
+        return true;
+    }
+    false
+}
+
 pub(crate) fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     for part in raw.split(';') {
@@ -1302,15 +1355,24 @@ pub(crate) fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> 
     None
 }
 
-pub(crate) fn session_cookie_header(raw_token: &str, max_age_secs: i64) -> HeaderValue {
+pub(crate) fn session_cookie_header(
+    headers: &HeaderMap,
+    raw_token: &str,
+    max_age_secs: i64,
+) -> HeaderValue {
     let domain_attr = std::env::var("SENTINEL_COOKIE_DOMAIN")
         .ok()
         .map(|d| d.trim().to_string())
         .filter(|d| !d.is_empty())
         .map(|d| format!("; Domain={d}"))
         .unwrap_or_default();
+    let secure_attr = if is_https_request(headers) {
+        "; Secure"
+    } else {
+        ""
+    };
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={raw_token}; Path=/{domain_attr}; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}"
+        "{SESSION_COOKIE}={raw_token}; Path=/{domain_attr}; HttpOnly; SameSite=Lax{secure_attr}; Max-Age={max_age_secs}"
     ))
     .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -1349,8 +1411,13 @@ async fn get_ready(State(state): State<ApiState>) -> Result<Json<HealthResponse>
     }))
 }
 
-async fn get_openapi() -> Json<utoipa::openapi::OpenApi> {
-    Json(openapi_spec())
+async fn get_openapi(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<utoipa::openapi::OpenApi>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    Ok(Json(openapi_spec()))
 }
 
 const EMBEDDED_AGENT_SKILL_MD: &str = include_str!("../../../skills/sentinel/SKILL.md");
@@ -1497,6 +1564,46 @@ async fn post_push_test(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(report))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdatePasskeyPolicyRequest {
+    passkey_only: bool,
+}
+
+async fn get_my_passkey_policy(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let (passkey_only, passkey_count) = state
+        .app
+        .get_my_passkey_policy(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({
+        "passkey_only": passkey_only,
+        "passkey_count": passkey_count,
+    })))
+}
+
+async fn put_my_passkey_policy(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<UpdatePasskeyPolicyRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let (passkey_only, passkey_count) = state
+        .app
+        .set_my_passkey_policy(&actor, req.passkey_only)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({
+        "passkey_only": passkey_only,
+        "passkey_count": passkey_count,
+    })))
 }
 
 async fn list_my_passkeys(
@@ -1664,6 +1771,7 @@ async fn post_passkey_login_start(
 
 async fn post_passkey_login_finish(
     State(state): State<ApiState>,
+    headers: HeaderMap,
     Json(req): Json<FinishPasskeyLoginRequest>,
 ) -> Result<Response, ApiError> {
     let corr = CorrelationId::new().to_string();
@@ -1674,17 +1782,21 @@ async fn post_passkey_login_finish(
         .map_err(|e| ApiError::from_domain(e, corr))?;
     let max_age = (info.expires_at - Utc::now()).num_seconds().max(3_600);
     let mut resp = Json(info).into_response();
-    resp.headers_mut()
-        .insert(header::SET_COOKIE, session_cookie_header(&raw, max_age));
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie_header(&headers, &raw, max_age),
+    );
     Ok(resp)
 }
 
 #[utoipa::path(post, path = "/api/v1/auth/setup", request_body = AuthCredentialsRequest, responses((status = 200, body = AuthSessionInfo)))]
 async fn post_auth_setup(
     State(state): State<ApiState>,
+    headers: HeaderMap,
     Json(req): Json<AuthCredentialsRequest>,
 ) -> Result<Response, ApiError> {
     let corr = CorrelationId::new().to_string();
+    let client_ip = extract_client_ip(&headers);
     state
         .app
         .bootstrap_admin(&req.username, &req.password)
@@ -1692,13 +1804,15 @@ async fn post_auth_setup(
         .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
     let (raw, info) = state
         .app
-        .login_admin(&req.username, &req.password)
+        .login_admin_with_ip(&req.username, &req.password, client_ip)
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     let max_age = (info.expires_at - Utc::now()).num_seconds().max(3_600);
     let mut resp = Json(info).into_response();
-    resp.headers_mut()
-        .insert(header::SET_COOKIE, session_cookie_header(&raw, max_age));
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie_header(&headers, &raw, max_age),
+    );
     Ok(resp)
 }
 
@@ -1710,8 +1824,16 @@ async fn post_auth_login(
     Json(req): Json<AuthCredentialsRequest>,
 ) -> Result<Response, ApiError> {
     let corr = CorrelationId::new().to_string();
-    let key = login_rate_key(&headers, &req.username);
-    if let Err(retry_after) = limiter.check(&key) {
+    let client_ip = extract_client_ip(&headers);
+    let (ip_key, user_key) = login_rate_keys(&headers, &req.username);
+    if let Err(retry_after) = limiter.check_login(&ip_key, &user_key) {
+        let app = state.app.clone();
+        let uname = req.username.clone();
+        let ip_copy = client_ip.clone();
+        tokio::spawn(async move {
+            app.notify_admin_failed_login(&uname, ip_copy.as_deref(), true)
+                .await;
+        });
         let mut resp = (
             StatusCode::TOO_MANY_REQUESTS,
             Json(ApiErrorEnvelope {
@@ -1731,17 +1853,31 @@ async fn post_auth_login(
         return Ok(resp);
     }
 
-    match state.app.login_admin(&req.username, &req.password).await {
+    match state
+        .app
+        .login_admin_with_ip(&req.username, &req.password, client_ip.clone())
+        .await
+    {
         Ok((raw, info)) => {
-            limiter.clear(&key);
+            limiter.clear(&user_key);
             let max_age = (info.expires_at - Utc::now()).num_seconds().max(3_600);
             let mut resp = Json(info).into_response();
-            resp.headers_mut()
-                .insert(header::SET_COOKIE, session_cookie_header(&raw, max_age));
+            resp.headers_mut().insert(
+                header::SET_COOKIE,
+                session_cookie_header(&headers, &raw, max_age),
+            );
             Ok(resp)
         }
         Err(err) => {
-            limiter.record_failure(key);
+            limiter.record_failure(user_key);
+            limiter.record_failure(ip_key);
+            let app = state.app.clone();
+            let uname = req.username.clone();
+            let ip_copy = client_ip.clone();
+            tokio::spawn(async move {
+                app.notify_admin_failed_login(&uname, ip_copy.as_deref(), false)
+                    .await;
+            });
             Err(ApiError::from_domain(err, corr))
         }
     }
@@ -1757,7 +1893,7 @@ async fn post_auth_logout(
     }
     let mut resp = Json(json!({"logged_out": true})).into_response();
     resp.headers_mut()
-        .insert(header::SET_COOKIE, session_cookie_header("", 0));
+        .insert(header::SET_COOKIE, session_cookie_header(&headers, "", 0));
     Ok(resp)
 }
 

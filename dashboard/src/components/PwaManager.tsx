@@ -610,9 +610,35 @@ export function PasskeyManagementPanel() {
         queryFn: api.listPasskeys,
         staleTime: 30_000,
     });
+    const policyQuery = useQuery({
+        queryKey: ["my-passkey-policy"],
+        queryFn: api.getPasskeyPolicy,
+        staleTime: 30_000,
+    });
+    const [policyBusy, setPolicyBusy] = useState(false);
 
     const passkeys = passkeysQuery.data ?? [];
+    const passkeyOnly = Boolean(policyQuery.data?.passkey_only);
     const passkeySupported = isPasskeySupported();
+
+    const handleTogglePasskeyOnly = async () => {
+        hapticTap();
+        const next = !passkeyOnly;
+        setPolicyBusy(true);
+        try {
+            await api.setPasskeyPolicy(next);
+            await qc.invalidateQueries({ queryKey: ["my-passkey-policy"] });
+            toast.ok(
+                next
+                    ? "Passkey-Only enabled — password sign-in is now disabled for your account."
+                    : "Passkey-Only disabled — password sign-in re-enabled.",
+            );
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not update passkey policy");
+        } finally {
+            setPolicyBusy(false);
+        }
+    };
 
     const handleAddPasskey = async () => {
         hapticTap();
@@ -639,6 +665,7 @@ export function PasskeyManagementPanel() {
         try {
             await api.deletePasskey(credentialId);
             await qc.invalidateQueries({ queryKey: ["my-passkeys"] });
+            await qc.invalidateQueries({ queryKey: ["my-passkey-policy"] });
             await qc.invalidateQueries({ queryKey: ["auth-status"] });
             toast.ok(`Removed passkey "${label}"`);
         } catch (err) {
@@ -722,6 +749,42 @@ export function PasskeyManagementPanel() {
                     ))}
                 </div>
             ) : null}
+
+            {/* Passkey-Only Hardening Toggle */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3 py-2.5">
+                <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            Passkey-Only Sign-In
+                        </span>
+                        {passkeyOnly && <Badge tone="ok">Password disabled</Badge>}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        {passkeys.length > 0
+                            ? "Block password logins for your account and require Face ID / Touch ID. Auto-resets if you remove your last passkey."
+                            : "Save at least one passkey above to enable passwordless-only protection."}
+                    </p>
+                </div>
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={passkeyOnly}
+                    aria-label="Require passkey-only sign-in"
+                    disabled={policyBusy || (!passkeyOnly && passkeys.length === 0)}
+                    onClick={() => void handleTogglePasskeyOnly()}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        passkeyOnly
+                            ? "border-[var(--accent)] bg-[var(--accent)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-subtle)]"
+                    }`}
+                >
+                    <span
+                        className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow-sm transition-transform ${
+                            passkeyOnly ? "translate-x-[21px]" : "translate-x-[2px]"
+                        }`}
+                    />
+                </button>
+            </div>
         </div>
     );
 }

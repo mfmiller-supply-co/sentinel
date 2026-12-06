@@ -530,6 +530,15 @@ impl AppService {
         username: &str,
         password: &str,
     ) -> DomainResult<(String, AuthSessionInfo)> {
+        self.login_admin_with_ip(username, password, None).await
+    }
+
+    pub async fn login_admin_with_ip(
+        &self,
+        username: &str,
+        password: &str,
+        client_ip: Option<String>,
+    ) -> DomainResult<(String, AuthSessionInfo)> {
         let clean_name = username.trim().to_string();
         let Some(user) = self
             .store
@@ -537,6 +546,9 @@ impl AppService {
             .await
             .map_err(map_storage)?
         else {
+            // Constant-time Argon2id padding so unknown usernames cannot be distinguished
+            // from valid usernames via response-time side channels.
+            verify_dummy_password(password);
             let anon = ActorContext {
                 actor_id: ActorId::new(),
                 label: if clean_name.is_empty() {
@@ -548,7 +560,7 @@ impl AppService {
                 scopes: Default::default(),
                 role_id: None,
                 device_id: None,
-                client_ip: None,
+                client_ip: client_ip.clone(),
             };
             self.record_audit(
                 &anon,
@@ -557,11 +569,45 @@ impl AppService {
                 None,
                 "failed",
                 CorrelationId::new(),
-                json!({"username": clean_name, "reason": "unknown_user"}),
+                json!({"username": clean_name, "reason": "unknown_user", "client_ip": client_ip}),
             )
             .await;
             return Err(DomainError::Unauthorized("invalid credentials".into()));
         };
+
+        // Enforce per-user Passkey-Only mode when enabled (only if at least one passkey exists)
+        if self.is_user_passkey_only(user.id).await {
+            let passkeys = self
+                .store
+                .list_user_passkeys(Some(user.id))
+                .await
+                .unwrap_or_default();
+            if !passkeys.is_empty() {
+                let actor = ActorContext {
+                    actor_id: user.id,
+                    label: user.username.clone(),
+                    transport: TransportKind::Dashboard,
+                    scopes: Default::default(),
+                    role_id: Some(user.role_id.clone()),
+                    device_id: None,
+                    client_ip: client_ip.clone(),
+                };
+                self.record_audit(
+                    &actor,
+                    "auth.login_failed",
+                    "user",
+                    Some(user.id.to_string()),
+                    "failed",
+                    CorrelationId::new(),
+                    json!({"username": user.username, "reason": "passkey_only_enforced", "client_ip": client_ip}),
+                )
+                .await;
+                return Err(DomainError::Forbidden(
+                    "Password sign-in is disabled for this account — use Face ID / Passkey.".into(),
+                ));
+            }
+        }
+
         if verify_password(password, &user.password_hash).is_err() {
             let actor = ActorContext {
                 actor_id: user.id,
@@ -570,7 +616,7 @@ impl AppService {
                 scopes: Default::default(),
                 role_id: Some(user.role_id.clone()),
                 device_id: None,
-                client_ip: None,
+                client_ip: client_ip.clone(),
             };
             self.record_audit(
                 &actor,
@@ -579,7 +625,7 @@ impl AppService {
                 Some(user.id.to_string()),
                 "failed",
                 CorrelationId::new(),
-                json!({"username": user.username, "reason": "invalid_password"}),
+                json!({"username": user.username, "reason": "invalid_password", "client_ip": client_ip}),
             )
             .await;
             return Err(DomainError::Unauthorized("invalid credentials".into()));
@@ -602,7 +648,8 @@ impl AppService {
             .await
             .map_err(map_storage)?;
 
-        let (actor, info) = self.build_session_context(&user, &sess).await?;
+        let (mut actor, info) = self.build_session_context(&user, &sess).await?;
+        actor.client_ip = client_ip.clone();
         self.record_audit(
             &actor,
             "auth.login",
@@ -610,7 +657,7 @@ impl AppService {
             Some(user.id.to_string()),
             "succeeded",
             CorrelationId::new(),
-            json!({"username": user.username, "role_id": user.role_id}),
+            json!({"username": user.username, "role_id": user.role_id, "client_ip": client_ip}),
         )
         .await;
 
@@ -1290,6 +1337,169 @@ impl AppService {
         }
     }
 
+    /// Sends a security Web Push notification to all admin users' subscribed devices
+    /// (e.g. failed remote login attempts or brute-force lockouts), with per-IP cooldown.
+    pub async fn notify_admin_failed_login(
+        &self,
+        username: &str,
+        client_ip: Option<&str>,
+        rate_limited: bool,
+    ) {
+        static AUTH_PUSH_COOLDOWN: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Instant>>> =
+            std::sync::OnceLock::new();
+
+        let ip_label = client_ip.unwrap_or("unknown IP");
+        let cooldown_key = format!(
+            "{}:{}",
+            ip_label,
+            if rate_limited { "locked" } else { "fail" }
+        );
+        {
+            let map = AUTH_PUSH_COOLDOWN.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+            let mut guard = map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            guard.retain(|_, ts| now.saturating_duration_since(*ts) < Duration::from_secs(300));
+            if let Some(prev) = guard.get(&cooldown_key)
+                && now.saturating_duration_since(*prev) < Duration::from_secs(60)
+            {
+                return;
+            }
+            guard.insert(cooldown_key, now);
+        }
+
+        let Ok(users) = self.store.list_admin_users().await else {
+            return;
+        };
+        let admin_ids: HashSet<ActorId> = users
+            .into_iter()
+            .filter(|u| u.role_id == "admin")
+            .map(|u| u.id)
+            .collect();
+        if admin_ids.is_empty() {
+            return;
+        }
+        let Ok(all_subs) = self.store.list_push_subscriptions(None).await else {
+            return;
+        };
+        let targets: Vec<PushSubscriptionRecord> = all_subs
+            .into_iter()
+            .filter(|s| admin_ids.contains(&s.user_id))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+
+        let clean_user = username.trim();
+        let user_display = if clean_user.is_empty() {
+            "unknown"
+        } else {
+            clean_user
+        };
+        let (title, body) = if rate_limited {
+            (
+                "Sentinel · Login Brute-Force Blocked".to_string(),
+                format!("Repeated failed sign-ins for \"{user_display}\" blocked from {ip_label}."),
+            )
+        } else {
+            (
+                "Sentinel · Failed Sign-In Alert".to_string(),
+                format!("Failed sign-in attempt for \"{user_display}\" from {ip_label}."),
+            )
+        };
+        let payload = PushNotificationPayload {
+            title,
+            body,
+            url: "/activity".into(),
+            tag: format!("sentinel-auth-alert-{ip_label}"),
+            badge_increment: 1,
+            image: None,
+            event_type: Some("auth.login_failed".into()),
+            resource_id: None,
+            actions: vec![],
+        };
+        let _ =
+            pwa_service::dispatch_web_push(&self.store, &self.push_http, targets, &payload).await;
+    }
+
+    async fn read_passkey_only_map(&self) -> HashMap<String, bool> {
+        let Ok(Some(val)) = self
+            .store
+            .get_preference("security_passkey_only_users")
+            .await
+        else {
+            return HashMap::new();
+        };
+        val.as_object()
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    async fn is_user_passkey_only(&self, user_id: ActorId) -> bool {
+        self.read_passkey_only_map()
+            .await
+            .get(&user_id.to_string())
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub async fn get_my_passkey_policy(&self, actor: &ActorContext) -> DomainResult<(bool, usize)> {
+        let count = self
+            .store
+            .list_user_passkeys(Some(actor.actor_id))
+            .await
+            .map_err(map_storage)?
+            .len();
+        let enabled = count > 0 && self.is_user_passkey_only(actor.actor_id).await;
+        Ok((enabled, count))
+    }
+
+    pub async fn set_my_passkey_policy(
+        &self,
+        actor: &ActorContext,
+        passkey_only: bool,
+    ) -> DomainResult<(bool, usize)> {
+        let count = self
+            .store
+            .list_user_passkeys(Some(actor.actor_id))
+            .await
+            .map_err(map_storage)?
+            .len();
+        if passkey_only && count == 0 {
+            return Err(DomainError::Validation(
+                "Register at least one Face ID / Touch ID passkey before disabling password sign-in."
+                    .into(),
+            ));
+        }
+        let mut map = self.read_passkey_only_map().await;
+        if passkey_only {
+            map.insert(actor.actor_id.to_string(), true);
+        } else {
+            map.remove(&actor.actor_id.to_string());
+        }
+        let val = serde_json::to_value(&map).unwrap_or_else(|_| json!({}));
+        self.store
+            .set_preference("security_passkey_only_users".to_string(), val)
+            .await
+            .map_err(map_storage)?;
+        self.record_audit(
+            actor,
+            "auth.passkey_policy_updated",
+            "user",
+            Some(actor.actor_id.to_string()),
+            "succeeded",
+            CorrelationId::new(),
+            json!({ "passkey_only": passkey_only }),
+        )
+        .await;
+        Ok((passkey_only, count))
+    }
+
     pub async fn has_any_passkeys(&self) -> DomainResult<bool> {
         let all = self
             .store
@@ -1403,6 +1613,24 @@ impl AppService {
             .delete_user_passkey(credential_id.to_string())
             .await
             .map_err(map_storage)?;
+        // Safety guard: if deleting this passkey leaves zero passkeys for the user,
+        // automatically turn off Passkey-Only mode so they can never get locked out.
+        if self
+            .store
+            .list_user_passkeys(Some(pk.user_id))
+            .await
+            .map(|list| list.is_empty())
+            .unwrap_or(false)
+        {
+            let mut map = self.read_passkey_only_map().await;
+            if map.remove(&pk.user_id.to_string()).is_some() {
+                let val = serde_json::to_value(&map).unwrap_or_else(|_| json!({}));
+                let _ = self
+                    .store
+                    .set_preference("security_passkey_only_users".to_string(), val)
+                    .await;
+            }
+        }
         self.record_audit(
             actor,
             "auth.passkey_deleted",
@@ -7143,6 +7371,15 @@ fn verify_password(password: &str, hash: &str) -> DomainResult<()> {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .map_err(|_| DomainError::Unauthorized("invalid credentials".into()))
+}
+
+fn verify_dummy_password(password: &str) {
+    static DUMMY_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let hash = DUMMY_HASH.get_or_init(|| {
+        hash_password("sentinel-constant-time-dummy-password-pad")
+            .unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$c2VudGluZWxkdW1teXNhbHQ$0000000000000000000000000000000000000000000".to_string())
+    });
+    let _ = verify_password(password, hash);
 }
 
 fn sanitize_member_nicknames(raw: Vec<String>) -> Vec<String> {
