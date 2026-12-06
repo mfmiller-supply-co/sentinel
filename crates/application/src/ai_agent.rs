@@ -260,6 +260,7 @@ fn human_tool_label(name: &str) -> &'static str {
     match name {
         "get_home_overview" => "Checking household overview",
         "list_devices" => "Listing devices & rooms",
+        "get_light_status" => "Checking light status",
         "control_lights" => "Adjusting lights",
         "activate_hue_scene" => "Activating Hue scene",
         "list_unified_scenes" => "Checking scenes & circadian curve",
@@ -309,6 +310,29 @@ fn human_tool_label(name: &str) -> &'static str {
 }
 
 // ── AppService Public Methods ────────────────────────────────────────────────
+
+/// Strips injected UI context prefixes like `[Page context: ...]\n\n` so deterministic
+/// keyword routing only inspects the user's actual utterance (e.g. "outdoor" inside a
+/// Weather page hint must never trigger camera "door" matching).
+fn strip_page_context_prefix(text: &str) -> &str {
+    let mut rest = text.trim();
+    while rest.starts_with("[Page context:") {
+        if let Some(end_bracket) = rest.find(']') {
+            rest = rest[end_bracket + 1..].trim_start();
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
+/// Whole-word ASCII match so short tokens like `"door"`, `"car"`, `"on"`, `"off"` never false-match
+/// inside longer words like `"outdoor"`, `"forecast"`, `"monitor"`, or `"office"`.
+fn contains_word(haystack_lower: &str, word: &str) -> bool {
+    haystack_lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == word)
+}
 
 impl AppService {
     pub async fn load_stored_ai_config(&self) -> StoredAiConfig {
@@ -2250,7 +2274,8 @@ Be grounded strictly in the provided JSON facts; never invent devices, events, o
         resolved_modules: &crate::ai_memory_modules::ResolvedMemoryModules,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> (String, Vec<Value>) {
-        let clauses = split_chained_clauses(user_text);
+        let cleaned_user_text = strip_page_context_prefix(user_text);
+        let clauses = split_chained_clauses(cleaned_user_text);
         let total_steps = clauses.len();
         let mut traces = Vec::new();
         let mut sections: Vec<String> = Vec::new();
@@ -2788,20 +2813,134 @@ Be grounded strictly in the provided JSON facts; never invent devices, events, o
             }
         }
 
+        // 1.11 Natural Light Status Questions ("is my light on?", "is the porch light on?", "are any lights on?")
+        let mentions_light = contains_word(&lower, "light")
+            || contains_word(&lower, "lights")
+            || contains_word(&lower, "lamp")
+            || contains_word(&lower, "lamps")
+            || contains_word(&lower, "bulb")
+            || contains_word(&lower, "bulbs");
+        let has_light_imperative = contains_word(&lower, "turn")
+            || contains_word(&lower, "switch")
+            || contains_word(&lower, "dim")
+            || contains_word(&lower, "brighten")
+            || contains_word(&lower, "set")
+            || contains_word(&lower, "shut")
+            || contains_word(&lower, "kill")
+            || contains_word(&lower, "toggle")
+            || contains_word(&lower, "make")
+            || contains_word(&lower, "put");
+        let is_light_status_question = mentions_light
+            && !has_light_imperative
+            && (lower.starts_with("is ")
+                || lower.starts_with("are ")
+                || lower.starts_with("was ")
+                || lower.starts_with("did ")
+                || lower.starts_with("check ")
+                || lower.starts_with("what ")
+                || lower.starts_with("which ")
+                || lower.contains("status")
+                || lower.contains("are on")
+                || lower.contains("is on")
+                || lower.contains("left on")
+                || clause_text.trim_end().ends_with('?'));
+
+        if is_light_status_question {
+            let asks_all_on = contains_word(&lower, "any")
+                || contains_word(&lower, "which")
+                || (lower.starts_with("are ") && !contains_word(&lower, "my"));
+            if asks_all_on {
+                let (res, trace) = run_tool("list_devices", json!({ "kind": "light" })).await;
+                traces.push(trace);
+                let arr = res
+                    .get("devices")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let on_names: Vec<&str> = arr
+                    .iter()
+                    .filter(|d| d.get("on").and_then(Value::as_bool) == Some(true))
+                    .filter_map(|d| d.get("name").and_then(Value::as_str))
+                    .collect();
+                sections.push(if on_names.is_empty() {
+                    "All lights are currently **off**.".into()
+                } else {
+                    format!(
+                        "**Lights currently on ({}):** {}.",
+                        on_names.len(),
+                        on_names.join(", ")
+                    )
+                });
+                return false;
+            }
+
+            let resolved_q = resolve_pronouns_in_clause(clause_text, chain_ctx);
+            let (res, trace) =
+                run_tool("get_light_status", json!({ "query": resolved_q })).await;
+            traces.push(trace);
+            if let Some(lights_arr) = res
+                .get("lights")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+            {
+                if let Some(first_name) = lights_arr[0].get("name").and_then(Value::as_str) {
+                    chain_ctx.last_device = Some(first_name.to_string());
+                }
+                if lights_arr.len() == 1 {
+                    let l = &lights_arr[0];
+                    let name = l.get("name").and_then(Value::as_str).unwrap_or("Light");
+                    let is_on = l.get("on").and_then(Value::as_bool).unwrap_or(false);
+                    let bright = l.get("brightness").and_then(Value::as_u64);
+                    let detail = if is_on {
+                        match bright {
+                            Some(b) => format!("**ON** at **{b}%** brightness"),
+                            None => "**ON**".to_string(),
+                        }
+                    } else {
+                        "**OFF**".to_string()
+                    };
+                    sections.push(format!("**{name}** is currently {detail}."));
+                } else {
+                    let mut lines = Vec::with_capacity(lights_arr.len() + 1);
+                    let on_count = lights_arr
+                        .iter()
+                        .filter(|l| l.get("on").and_then(Value::as_bool) == Some(true))
+                        .count();
+                    lines.push(format!(
+                        "**Light status ({on_count}/{} on):**",
+                        lights_arr.len()
+                    ));
+                    for l in lights_arr {
+                        let name = l.get("name").and_then(Value::as_str).unwrap_or("Light");
+                        let is_on = l.get("on").and_then(Value::as_bool).unwrap_or(false);
+                        let bright = l.get("brightness").and_then(Value::as_u64);
+                        let state = if is_on {
+                            match bright {
+                                Some(b) => format!("**ON** ({b}%)"),
+                                None => "**ON**".to_string(),
+                            }
+                        } else {
+                            "**OFF**".to_string()
+                        };
+                        lines.push(format!("- **{name}**: {state}"));
+                    }
+                    sections.push(lines.join("\n"));
+                }
+                return false;
+            } else if let Some(err) = res.get("error").and_then(Value::as_str) {
+                sections.push(err.to_string());
+                return false;
+            }
+        }
+
         // 2. Natural Lighting Control ("turn off my bedroom lights", "turn off Kelsie's light", "dim office to 30%")
-        let is_light_action =
-            (lower.contains("light") || lower.contains("lamp") || lower.contains("bulb"))
-                && (lower.contains("turn ")
-                    || lower.contains("switch ")
-                    || lower.contains("dim")
-                    || lower.contains("brighten")
-                    || lower.contains("set ")
-                    || lower.contains("shut ")
-                    || lower.contains("kill ")
-                    || lower.contains("cozy")
-                    || lower.contains("warm")
-                    || lower.contains("off")
-                    || lower.contains("on"));
+        let is_light_action = mentions_light
+            && !is_light_status_question
+            && (has_light_imperative
+                || contains_word(&lower, "cozy")
+                || contains_word(&lower, "warm")
+                || contains_word(&lower, "off")
+                || contains_word(&lower, "on"));
         if is_light_action {
             let resolved_q = resolve_pronouns_in_clause(clause_text, chain_ctx);
             let mut args = serde_json::Map::new();
@@ -2816,7 +2955,10 @@ Be grounded strictly in the provided JSON facts; never invent devices, events, o
                 }
             } else if lower.contains("daylight") || lower.contains("cool white") {
                 args.insert("kelvin".into(), json!(5000));
-            } else if lower.contains("off") || lower.contains("shut") || lower.contains("kill") {
+            } else if contains_word(&lower, "off")
+                || contains_word(&lower, "shut")
+                || contains_word(&lower, "kill")
+            {
                 args.insert("on".into(), json!(false));
             } else if !args.contains_key("brightness") {
                 args.insert("on".into(), json!(true));
@@ -3026,18 +3168,21 @@ Be grounded strictly in the provided JSON facts; never invent devices, events, o
 
         // 5. Cameras, Motion Clips & AI Captions
         if lower.contains("camera")
-            || lower.contains("door")
+            || contains_word(&lower, "door")
+            || contains_word(&lower, "doorbell")
             || lower.contains("driveway")
             || lower.contains("bullet")
             || lower.contains("chuck")
             || lower.contains("package")
             || lower.contains("delivery")
             || lower.contains("motion")
-            || lower.contains("clip")
+            || contains_word(&lower, "clip")
+            || contains_word(&lower, "clips")
             || lower.contains("footage")
             || lower.contains("video")
-            || lower.contains("person")
-            || lower.contains("car")
+            || contains_word(&lower, "person")
+            || contains_word(&lower, "car")
+            || contains_word(&lower, "cars")
             || lower.contains("vehicle")
             || lower.contains("happened")
             || (lower.contains("recent") && lower.contains("event"))
@@ -3604,6 +3749,54 @@ Be grounded strictly in the provided JSON facts; never invent devices, events, o
                     "kind_filter": kind_filter,
                     "count": items.len(),
                     "devices": items,
+                })
+            }
+            "get_light_status" => {
+                let q = args
+                    .get("query")
+                    .or_else(|| args.get("room"))
+                    .or_else(|| args.get("resource_name"))
+                    .and_then(Value::as_str);
+                let selection = self.resolve_light_targets(actor, q, &[]).await;
+                if selection.targets.is_empty() {
+                    return json!({ "error": selection.reason });
+                }
+                let lights_json: Vec<Value> = selection
+                    .targets
+                    .iter()
+                    .map(|r| {
+                        let is_on = r.state.get("on").and_then(Value::as_bool).unwrap_or(false);
+                        let brightness = r
+                            .state
+                            .get("brightness_pct")
+                            .or_else(|| r.state.get("brightness"))
+                            .and_then(Value::as_f64)
+                            .map(|v| v.round() as u64);
+                        let kelvin = r
+                            .state
+                            .get("color_temp_k")
+                            .or_else(|| r.state.get("kelvin"))
+                            .and_then(Value::as_u64);
+                        json!({
+                            "id": r.id,
+                            "name": r.name,
+                            "kind": format!("{:?}", r.kind),
+                            "on": is_on,
+                            "brightness": brightness,
+                            "kelvin": kelvin,
+                        })
+                    })
+                    .collect();
+                let on_count = lights_json
+                    .iter()
+                    .filter(|l| l.get("on").and_then(Value::as_bool) == Some(true))
+                    .count();
+                json!({
+                    "ok": true,
+                    "resolution_reason": selection.reason,
+                    "on_count": on_count,
+                    "total_count": lights_json.len(),
+                    "lights": lights_json,
                 })
             }
             "control_lights" | "control_light" => {
@@ -5331,6 +5524,16 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "get_light_status",
+            "description": "Read-only check of whether specific lights, rooms, or the signed-in user's personal light ('my light') are currently on or off, along with brightness and color temperature. Use this whenever the user asks 'is my light on?' or checks light state without requesting a change.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Light name, room name, person's name, or 'my light'" }
+                }
+            }
+        }),
+        json!({
             "name": "control_lights",
             "description": "Control one or more Hue/LIFX lights or rooms simultaneously. Handles room names ('bedroom', 'office', 'living room'), 'all lights', OR ambiguous shorthand ('my lights') using learned user habits & aliases (avoiding untouched porch/exterior lights unless explicitly named).",
             "parameters": {
@@ -6351,5 +6554,21 @@ mod task_chain_tests {
         );
         assert_eq!(normalize_audio_mime("audio/webm;codecs=opus"), "audio/webm");
         assert_eq!(audio_extension_for_mime("audio/mp4"), "m4a");
+    }
+
+    #[test]
+    fn strips_page_context_and_avoids_substring_false_matches() {
+        let wrapped = "[Page context: User is currently viewing \"Weather & Forecast\" (/weather) — Local weather forecast, Doppler radar, air quality, and outdoor sensors]\n\nis my light on?";
+        assert_eq!(strip_page_context_prefix(wrapped), "is my light on?");
+        assert!(!contains_word("outdoor sensors forecast office monitor", "door"));
+        assert!(!contains_word("outdoor sensors forecast office monitor", "car"));
+        assert!(!contains_word("outdoor sensors forecast office monitor", "off"));
+        assert!(!contains_word("outdoor sensors forecast office monitor", "on"));
+        assert!(contains_word("front door camera", "door"));
+        assert!(contains_word("turn office light on", "on"));
+        assert!(
+            crate::ai_memory::extract_light_query_tokens("is my light on?").is_empty(),
+            "question words must not leak as a light name"
+        );
     }
 }

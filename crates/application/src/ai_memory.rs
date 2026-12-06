@@ -843,6 +843,42 @@ impl AppService {
             };
         }
 
+        // 2a-ii. If the current actor hasn't explicitly assigned lights yet, check individual lights
+        // matching their own account/display name or Household Member aliases (e.g. "Matt" -> "Matt's Lamp").
+        if wants_personal {
+            let mut self_aliases: Vec<String> = split_normalized_words(&actor.label);
+            if let Some(me) = members.iter().find(|m| m.id == actor_id_str) {
+                if let Some(ref un) = me.username {
+                    let u = un.to_ascii_lowercase();
+                    if !u.is_empty() && !self_aliases.contains(&u) {
+                        self_aliases.push(u);
+                    }
+                }
+                for w in split_normalized_words(&me.name) {
+                    if !self_aliases.contains(&w) {
+                        self_aliases.push(w);
+                    }
+                }
+                for nick in &me.nicknames {
+                    for w in split_normalized_words(nick) {
+                        if !self_aliases.contains(&w) {
+                            self_aliases.push(w);
+                        }
+                    }
+                }
+            }
+            if !self_aliases.is_empty() {
+                let by_self_name = match_lights_by_tokens(&self_aliases, &[], &lights);
+                if !by_self_name.is_empty() {
+                    return ResolvedLightSelection {
+                        targets: by_self_name,
+                        reason: format!("Matched {}'s light", actor.label),
+                        used_learned_habit: false,
+                    };
+                }
+            }
+        }
+
         // 2b. Check explicit saved memories ("when I say my lights I mean ...")
         let memories = self
             .store()
@@ -997,7 +1033,9 @@ pub fn extract_light_query_tokens(raw_q: &str) -> Vec<String> {
         "turn", "switch", "set", "dim", "brighten", "make", "toggle", "put", "shut", "kill", "on",
         "off", "my", "the", "a", "an", "to", "at", "in", "of", "for", "please", "now", "light",
         "lights", "lamp", "lamps", "bulb", "bulbs", "room", "warm", "cool", "white", "cozy",
-        "bright", "dark", "percent", "please", "can", "you", "could", "would", "just",
+        "bright", "dark", "percent", "can", "you", "could", "would", "just", "is", "are", "was",
+        "were", "be", "what", "which", "check", "status", "currently", "still", "any", "left",
+        "did", "i", "leave", "it", "all", "tell", "me", "if", "whether",
     ];
     split_normalized_words(raw_q)
         .into_iter()

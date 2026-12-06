@@ -34,6 +34,7 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         // ── Read-Only Grounded Observation Tools ──
         "get_home_overview"
         | "list_devices"
+        | "get_light_status"
         | "list_unified_scenes"
         | "get_climate_status"
         | "search_camera_events"

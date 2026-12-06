@@ -2658,7 +2658,8 @@ pub fn infer_resource_kind_for_ai_tool(tool_name: &str) -> Option<&'static str> 
         | "list_camera_bookmarks"
         | "create_camera_bookmark" => Some("camera"),
         "send_doorbell_message" => Some("doorbell"),
-        "control_lights"
+        "get_light_status"
+        | "control_lights"
         | "activate_hue_scene"
         | "activate_unified_scene"
         | "create_unified_scene"
