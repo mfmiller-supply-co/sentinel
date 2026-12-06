@@ -13,13 +13,15 @@ import {
     Lightbulb,
     ListChecks,
     Loader2,
-    Menu,
+    MessageSquare,
+    MessageSquareText,
     Mic,
     MicOff,
     Moon,
     Pin,
     Play,
     Rss,
+    Search,
     Settings2,
     ShieldAlert,
     ShieldCheck,
@@ -37,6 +39,7 @@ import {
 import {
     api,
     type AiChatMessage,
+    type AiChatSession,
     type AiMemoryRecord,
     type AiToolTrace,
     type LoadedModuleBadge,
@@ -48,6 +51,7 @@ import {
 } from "../components/AssistantMemoryAndProfiles";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { Badge, Button } from "../components/ui";
+import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
 import { updateMobilePrefs, useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap } from "../pwa/nativeCapabilities";
@@ -465,6 +469,54 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
     );
 }
 
+function formatSessionRelativeTime(iso: string): string {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return "";
+    const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (diffSec < 60) return "Now";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+    const dt = new Date(ms);
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startYesterday = startToday - 86_400_000;
+    if (ms >= startToday) {
+        return dt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    }
+    if (ms >= startYesterday) {
+        return "Yesterday";
+    }
+    return dt.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function groupChatSessions(list: AiChatSession[]): Array<{ label: string; items: AiChatSession[] }> {
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startYesterday = startToday - 86_400_000;
+    const startWeek = startToday - 7 * 86_400_000;
+    const today: AiChatSession[] = [];
+    const yesterday: AiChatSession[] = [];
+    const week: AiChatSession[] = [];
+    const earlier: AiChatSession[] = [];
+    for (const s of list) {
+        const ms = Date.parse(s.updated_at || s.created_at);
+        if (!Number.isFinite(ms) || ms >= startToday) {
+            today.push(s);
+        } else if (ms >= startYesterday) {
+            yesterday.push(s);
+        } else if (ms >= startWeek) {
+            week.push(s);
+        } else {
+            earlier.push(s);
+        }
+    }
+    return [
+        { label: "Today", items: today },
+        { label: "Yesterday", items: yesterday },
+        { label: "Previous 7 Days", items: week },
+        { label: "Earlier", items: earlier },
+    ].filter((g) => g.items.length > 0);
+}
+
 export function AssistantPage() {
     const qc = useQueryClient();
     const mobilePrefs = useMobilePrefs();
@@ -473,6 +525,8 @@ export function AssistantPage() {
     const [modelMenuOpen, setModelMenuOpen] = useState(false);
     const [inputText, setInputText] = useState("");
     const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+    const [sessionSearch, setSessionSearch] = useState("");
+    const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [settingsKey, setSettingsKey] = useState(0);
     const [memoryOpen, setMemoryOpen] = useState(false);
@@ -974,63 +1028,193 @@ export function AssistantPage() {
     const activeModelLabel =
         activeProfile?.name ?? formatShortModelLabel(aiConfig?.provider, aiConfig?.chat_model);
 
+    const closeMobileDrawer = useCallback(() => {
+        setMobileDrawerOpen(false);
+        setConfirmDeleteId(null);
+        setSessionSearch("");
+    }, []);
+
+    const drawerSwipe = useSwipeToDismiss({
+        onDismiss: closeMobileDrawer,
+        enabled: mobileDrawerOpen,
+    });
+
+    const filteredSessionGroups = useMemo(() => {
+        const q = sessionSearch.trim().toLowerCase();
+        const filtered = q ? sessions.filter((s) => s.title.toLowerCase().includes(q)) : sessions;
+        return groupChatSessions(filtered);
+    }, [sessionSearch, sessions]);
+
     const openSettings = () => {
         setSettingsKey((k) => k + 1);
         setSettingsOpen(true);
     };
 
-    const renderSessionList = () => (
-        <div className="flex h-full flex-col gap-2.5">
-            <Button
-                size="sm"
-                variant="primary"
-                disabled={createSessionMut.isPending}
-                onClick={() => createSessionMut.mutate()}
-                className="w-full justify-center"
-            >
-                <SquarePen className="h-3.5 w-3.5" />
-                <span>New Chat</span>
-            </Button>
+    const renderSessionList = (variant: "desktop" | "sheet" = "desktop") => (
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+            {variant === "desktop" && (
+                <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={createSessionMut.isPending}
+                    onClick={() => {
+                        hapticTap("light");
+                        createSessionMut.mutate();
+                    }}
+                    className="w-full justify-center rounded-xl"
+                >
+                    <SquarePen className="h-3.5 w-3.5" />
+                    <span>New Chat</span>
+                </Button>
+            )}
 
-            <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
+            {sessions.length >= 4 && (
+                <div className="relative shrink-0">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                        type="search"
+                        value={sessionSearch}
+                        onChange={(e) => setSessionSearch(e.target.value)}
+                        placeholder="Search chats…"
+                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 pr-8 pl-8.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]/60 focus:outline-none"
+                    />
+                    {sessionSearch && (
+                        <button
+                            type="button"
+                            onClick={() => setSessionSearch("")}
+                            aria-label="Clear search"
+                            className="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        >
+                            <X className="h-3 w-3" />
+                        </button>
+                    )}
+                </div>
+            )}
+
+            <div
+                ref={variant === "sheet" ? drawerSwipe.bodyRef : undefined}
+                className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-0.5"
+            >
                 {sessions.length === 0 ? (
-                    <div className="px-2 py-6 text-center text-[12px] text-[var(--text-muted)]">
-                        Start a conversation to control lights, inspect cameras, or teach Sentinel your
-                        routines.
+                    <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                            <Sparkles className="h-5 w-5" />
+                        </div>
+                        <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                            No conversations yet
+                        </div>
+                        <p className="max-w-[220px] text-[12px] leading-relaxed text-[var(--text-muted)]">
+                            Control lights, inspect cameras, or teach Sentinel your household routines.
+                        </p>
+                    </div>
+                ) : filteredSessionGroups.length === 0 ? (
+                    <div className="px-3 py-8 text-center text-[12.5px] text-[var(--text-muted)]">
+                        No chats matching “{sessionSearch.trim()}”
                     </div>
                 ) : (
-                    sessions.map((s) => {
-                        const active = s.id === effectiveSessionId;
-                        return (
-                            <div
-                                key={s.id}
-                                className={`group flex min-h-[40px] items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 text-[13px] transition ${
-                                    active
-                                        ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setActiveSessionId(s.id);
-                                        setMobileDrawerOpen(false);
-                                    }}
-                                    className="min-w-0 flex-1 cursor-pointer truncate text-left"
-                                >
-                                    {s.title}
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => deleteSessionMut.mutate(s.id)}
-                                    aria-label={`Delete chat ${s.title}`}
-                                    className="shrink-0 cursor-pointer rounded p-1 text-[var(--text-muted)] opacity-70 transition sm:opacity-0 sm:group-hover:opacity-100 hover:text-rose-400"
-                                >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                    filteredSessionGroups.map((group) => (
+                        <div key={group.label} className="space-y-1">
+                            <div className="px-2.5 pt-1 text-[10.5px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+                                {group.label}
                             </div>
-                        );
-                    })
+                            {group.items.map((s) => {
+                                const active = s.id === effectiveSessionId;
+                                const confirming = confirmDeleteId === s.id;
+                                const relTime = formatSessionRelativeTime(s.updated_at || s.created_at);
+                                return (
+                                    <div
+                                        key={s.id}
+                                        className={`group flex min-h-[46px] items-center gap-2.5 rounded-2xl border px-2.5 py-2 transition ${
+                                            active
+                                                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]/70 shadow-xs"
+                                                : "border-transparent hover:border-[var(--border-subtle)]/70 hover:bg-[var(--bg-hover)]/75"
+                                        }`}
+                                    >
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                setConfirmDeleteId(null);
+                                                setActiveSessionId(s.id);
+                                                if (variant === "sheet") {
+                                                    drawerSwipe.dismissAnimated();
+                                                }
+                                            }}
+                                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                                        >
+                                            <span
+                                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                                                    active
+                                                        ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                        : "bg-[var(--bg-subtle)] text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
+                                                }`}
+                                            >
+                                                <MessageSquare className="h-3.5 w-3.5" />
+                                            </span>
+                                            <div className="min-w-0 flex-1">
+                                                <div
+                                                    className={`truncate text-[13.5px] leading-snug ${
+                                                        active
+                                                            ? "font-semibold text-[var(--text-primary)]"
+                                                            : "font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
+                                                    }`}
+                                                >
+                                                    {s.title}
+                                                </div>
+                                                {relTime && (
+                                                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                                        <span>{relTime}</span>
+                                                        {active && (
+                                                            <span className="font-semibold text-[var(--accent)]">
+                                                                · Active
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </button>
+
+                                        {confirming ? (
+                                            <div className="flex shrink-0 items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        hapticTap("medium");
+                                                        setConfirmDeleteId(null);
+                                                        deleteSessionMut.mutate(s.id);
+                                                    }}
+                                                    className="cursor-pointer rounded-full bg-rose-500 px-2.5 py-1 text-[11px] font-bold text-white transition active:scale-95"
+                                                >
+                                                    Delete
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setConfirmDeleteId(null)}
+                                                    aria-label="Cancel delete"
+                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                >
+                                                    <X className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    hapticTap("light");
+                                                    setConfirmDeleteId(s.id);
+                                                }}
+                                                aria-label={`Delete chat ${s.title}`}
+                                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)]/75 transition hover:bg-rose-500/12 hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100"
+                                            >
+                                                <Trash2 className="h-3.5 w-3.5" />
+                                            </button>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ))
                 )}
             </div>
         </div>
@@ -1046,11 +1230,22 @@ export function AssistantPage() {
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     <button
                         type="button"
-                        onClick={() => setMobileDrawerOpen(true)}
-                        aria-label="Conversations"
-                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
+                        onClick={() => {
+                            hapticTap("light");
+                            dismissMobileKeyboard();
+                            setConfirmDeleteId(null);
+                            setMobileDrawerOpen(true);
+                        }}
+                        aria-label="Chat history"
+                        title="Chat history"
+                        className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
                     >
-                        <Menu className="h-[18px] w-[18px]" />
+                        <MessageSquareText className="h-[15px] w-[15px]" />
+                        {sessions.length > 1 && (
+                            <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] shadow-xs">
+                                {sessions.length > 9 ? "9+" : sessions.length}
+                            </span>
+                        )}
                     </button>
 
                     <div className="relative min-w-0 max-w-full">
@@ -1557,25 +1752,115 @@ export function AssistantPage() {
                 </section>
             </div>
 
-            {/* Mobile Session Drawer */}
+            {/* Native iOS Glass Bottom Sheet for Conversations (120fps swipe-to-dismiss) */}
             {mobileDrawerOpen && (
-                <div className="fixed inset-0 z-[90] flex lg:hidden">
+                <div
+                    className="fixed inset-0 z-[90] lg:hidden"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Conversations"
+                >
                     <div
-                        className="fixed inset-0 bg-black/55 backdrop-blur-xs"
-                        onClick={() => setMobileDrawerOpen(false)}
+                        ref={drawerSwipe.overlayRef}
+                        className="sentinel-backdrop-in fixed inset-0 bg-black/55"
+                        onClick={drawerSwipe.dismissAnimated}
+                        aria-hidden="true"
                     />
-                    <div className="relative z-10 flex h-full w-76 max-w-[84vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-4 pt-[max(1rem,env(safe-area-inset-top))] shadow-2xl">
-                        <div className="mb-3 flex items-center justify-between">
-                            <span className="text-sm font-bold">Conversations</span>
+                    <div
+                        ref={drawerSwipe.sheetRef}
+                        className="sentinel-sheet-in sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[84dvh] flex-col rounded-t-[26px] pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+                    >
+                        {/* Drag Handle + Sleek Sheet Header */}
+                        <div
+                            ref={drawerSwipe.handleRef}
+                            style={{ touchAction: "none" }}
+                            className="shrink-0 cursor-grab select-none active:cursor-grabbing"
+                        >
+                            <div className="flex justify-center pt-3 pb-2" aria-hidden="true">
+                                <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
+                            </div>
+                            <div className="flex items-center justify-between gap-2 px-4 pb-3">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <span className="text-[16px] font-bold tracking-tight text-[var(--text-primary)]">
+                                        Chats
+                                    </span>
+                                    <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--text-muted)]">
+                                        {sessions.length}
+                                    </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={createSessionMut.isPending}
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            createSessionMut.mutate();
+                                        }}
+                                        className="sentinel-btn sentinel-btn-primary inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold text-[var(--accent-fg)] active:scale-95 disabled:opacity-50"
+                                    >
+                                        <SquarePen className="h-3.5 w-3.5" />
+                                        <span>New Chat</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={drawerSwipe.dismissAnimated}
+                                        aria-label="Close conversations"
+                                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95"
+                                    >
+                                        <X className="h-4 w-4" />
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Search + Time-Grouped Conversations */}
+                        <div className="flex min-h-0 flex-1 flex-col px-4">{renderSessionList("sheet")}</div>
+
+                        {/* Quick Assistant Tools Footer */}
+                        <div className="mt-3 grid shrink-0 grid-cols-2 gap-2 border-t border-[var(--border-subtle)]/60 px-4 pt-3">
                             <button
                                 type="button"
-                                onClick={() => setMobileDrawerOpen(false)}
-                                className="cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)]"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    closeMobileDrawer();
+                                    setMemoryOpen(true);
+                                }}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-3 py-2.5 text-left transition hover:border-[var(--accent)]/50 active:scale-[0.98]"
                             >
-                                <X className="h-4 w-4" />
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                    <Brain className="h-4 w-4" />
+                                </span>
+                                <div className="min-w-0">
+                                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                        Memory
+                                    </div>
+                                    <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                        {memories.length} learned
+                                    </div>
+                                </div>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    closeMobileDrawer();
+                                    openSettings();
+                                }}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-3 py-2.5 text-left transition hover:border-[var(--accent)]/50 active:scale-[0.98]"
+                            >
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--accent)]">
+                                    <Settings2 className="h-4 w-4" />
+                                </span>
+                                <div className="min-w-0">
+                                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                        Models
+                                    </div>
+                                    <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                        {activeModelLabel}
+                                    </div>
+                                </div>
                             </button>
                         </div>
-                        {renderSessionList()}
                     </div>
                 </div>
             )}
