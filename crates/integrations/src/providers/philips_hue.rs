@@ -935,21 +935,28 @@ impl IntegrationProvider for PhilipsHueProvider {
                         .pointer("/dimming/brightness")
                         .and_then(Value::as_f64)
                         .map(|b| b.round() as i64);
+                    let prev = self.get_last_known(&ext_id);
+                    let changed = match prev {
+                        Some((po, pb)) => po != on || (bri.is_some() && pb != bri),
+                        None => true,
+                    };
                     self.set_last_known(&ext_id, on, bri);
-                    let mut patch = serde_json::Map::new();
-                    patch.insert("on".into(), json!(on));
-                    if let Some(b) = bri {
-                        patch.insert("brightness".into(), json!(b));
+                    if changed {
+                        let mut patch = serde_json::Map::new();
+                        patch.insert("on".into(), json!(on));
+                        if let Some(b) = bri {
+                            patch.insert("brightness".into(), json!(b));
+                        }
+                        let _ = tx
+                            .send(ProviderEvent {
+                                external_resource_id: Some(ext_id),
+                                event_type: "light.updated".into(),
+                                state_patch: Some(Value::Object(patch)),
+                                health: None,
+                                payload: l.clone(),
+                            })
+                            .await;
                     }
-                    let _ = tx
-                        .send(ProviderEvent {
-                            external_resource_id: Some(ext_id),
-                            event_type: "light.updated".into(),
-                            state_patch: Some(Value::Object(patch)),
-                            health: None,
-                            payload: l.clone(),
-                        })
-                        .await;
                 }
             }
             for gl in &init_grouped_lights {
@@ -964,21 +971,28 @@ impl IntegrationProvider for PhilipsHueProvider {
                         .and_then(Value::as_f64)
                         .map(|b| b.round() as i64)
                         .filter(|&b| on || b > 0);
+                    let prev = self.get_last_known(&ext_id);
+                    let changed = match prev {
+                        Some((po, pb)) => po != on || (bri.is_some() && pb != bri),
+                        None => true,
+                    };
                     self.set_last_known(&ext_id, on, bri);
-                    let mut patch = serde_json::Map::new();
-                    patch.insert("on".into(), json!(on));
-                    if let Some(b) = bri {
-                        patch.insert("brightness".into(), json!(b));
+                    if changed {
+                        let mut patch = serde_json::Map::new();
+                        patch.insert("on".into(), json!(on));
+                        if let Some(b) = bri {
+                            patch.insert("brightness".into(), json!(b));
+                        }
+                        let _ = tx
+                            .send(ProviderEvent {
+                                external_resource_id: Some(ext_id),
+                                event_type: "light.updated".into(),
+                                state_patch: Some(Value::Object(patch)),
+                                health: None,
+                                payload: gl.clone(),
+                            })
+                            .await;
                     }
-                    let _ = tx
-                        .send(ProviderEvent {
-                            external_resource_id: Some(ext_id),
-                            event_type: "light.updated".into(),
-                            state_patch: Some(Value::Object(patch)),
-                            health: None,
-                            payload: gl.clone(),
-                        })
-                        .await;
                 }
             }
             let init_zcs = Self::get_v2(&rest_client, &host, &cfg.api_key, "zigbee_connectivity")
@@ -1140,6 +1154,33 @@ impl IntegrationProvider for PhilipsHueProvider {
                                     patch.insert("on".into(), json!(on));
                                     if let Some(b) = bri {
                                         patch.insert("brightness".into(), json!(b));
+                                    }
+                                    if rtype == "light" {
+                                        let mirek_valid = item
+                                            .pointer("/color_temperature/mirek_valid")
+                                            .and_then(Value::as_bool);
+                                        let mirek_val = item
+                                            .pointer("/color_temperature/mirek")
+                                            .and_then(Value::as_i64);
+                                        let xy_val = item.pointer("/color/xy");
+                                        if let Some(m) = mirek_val {
+                                            patch.insert("mirek".into(), json!(m));
+                                            if m > 0 {
+                                                patch.insert("color_temp_k".into(), json!(1_000_000 / m));
+                                            }
+                                        }
+                                        if let Some(xy) = xy_val {
+                                            patch.insert("xy".into(), xy.clone());
+                                        }
+                                        if mirek_valid == Some(true)
+                                            || (mirek_val.is_some_and(|m| m > 0)
+                                                && mirek_valid != Some(false)
+                                                && xy_val.is_none())
+                                        {
+                                            patch.insert("color_mode".into(), json!("ct"));
+                                        } else if mirek_valid == Some(false) || xy_val.is_some() {
+                                            patch.insert("color_mode".into(), json!("xy"));
+                                        }
                                     }
                                     let _ = tx.send(ProviderEvent {
                                         external_resource_id: Some(ext_id),

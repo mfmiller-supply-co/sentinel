@@ -97,6 +97,9 @@ pub struct DiscoveredLifxBulb {
     /// True only when the bulb actually replied to `GetColor` (prevents fallback `"LIFX XXXX"` from overwriting real names).
     #[serde(default = "default_true")]
     pub label_confirmed: bool,
+    /// True only when the bulb actually replied to `GetColor` (prevents fallback `on=false, 3500K` from flickering real light state).
+    #[serde(default = "default_true")]
+    pub state_confirmed: bool,
     /// True only when the bulb actually replied to `GetGroup` (prevents timeout from dropping a bulb out of its room).
     #[serde(default = "default_true")]
     pub group_confirmed: bool,
@@ -564,105 +567,171 @@ pub async fn discover_lifx_bulbs(
         }
     }
 
-    // Query each discovered bulb's Color, Group, Version, and HostFirmware
-    let mut results = Vec::with_capacity(found.len());
+    // Query ALL discovered bulbs' Color, Group, Version, and HostFirmware in parallel
+    // so Wi-Fi replies for one bulb are never discarded while waiting on another bulb.
+    struct BulbQueryAcc {
+        target: [u8; 8],
+        addr: SocketAddr,
+        hue: u16,
+        sat: u16,
+        bri: u16,
+        kelvin: u16,
+        power: u16,
+        label: String,
+        group_id: String,
+        group_label: String,
+        product_id: Option<u32>,
+        firmware_version: Option<String>,
+        got_color: bool,
+        got_group: bool,
+        got_ver: bool,
+        got_fw: bool,
+    }
+
+    let mut accs: HashMap<String, BulbQueryAcc> = HashMap::with_capacity(found.len());
     for (serial, (target, addr)) in found {
-        let p_color = build_lifx_packet(MSG_GET_COLOR, false, target, source, 2, false, true, &[]);
-        let p_group = build_lifx_packet(MSG_GET_GROUP, false, target, source, 3, false, true, &[]);
-        let p_ver = build_lifx_packet(MSG_GET_VERSION, false, target, source, 4, false, true, &[]);
-        let p_fw = build_lifx_packet(
-            MSG_GET_HOST_FIRMWARE,
-            false,
-            target,
-            source,
-            5,
-            false,
-            true,
-            &[],
+        let fallback_label = format!("LIFX {}", &serial[serial.len().saturating_sub(4)..]);
+        accs.insert(
+            serial,
+            BulbQueryAcc {
+                target,
+                addr,
+                hue: 0,
+                sat: 0,
+                bri: 65535,
+                kelvin: 3500,
+                power: 0,
+                label: fallback_label,
+                group_id: String::new(),
+                group_label: String::new(),
+                product_id: None,
+                firmware_version: None,
+                got_color: false,
+                got_group: false,
+                got_ver: false,
+                got_fw: false,
+            },
         );
-        let _ = socket.send_to(&p_color, addr).await;
-        let _ = socket.send_to(&p_group, addr).await;
-        let _ = socket.send_to(&p_ver, addr).await;
-        let _ = socket.send_to(&p_fw, addr).await;
+    }
 
-        let mut hue = 0u16;
-        let mut sat = 0u16;
-        let mut bri = 65535u16;
-        let mut kelvin = 3500u16;
-        let mut power = 0u16;
-        let mut label = format!("LIFX {}", &serial[serial.len().saturating_sub(4)..]);
-        let mut group_id = String::new();
-        let mut group_label = String::new();
-        let mut product_id: Option<u32> = None;
-        let mut firmware_version: Option<String> = None;
-
-        let mut got_color = false;
-        let mut got_group = false;
-        let mut got_ver = false;
-        let mut got_fw = false;
-
-        // Retransmit missing queries up to 3 attempts (380ms each) so Wi-Fi UDP packet loss
-        // after SetLabel/SetGroup never drops the bulb's real name or room!
-        for attempt in 0..3 {
-            if attempt > 0 {
-                if !got_color {
-                    let _ = socket.send_to(&p_color, addr).await;
+    if !accs.is_empty() {
+        for attempt in 0..3u8 {
+            let mut any_pending = false;
+            for acc in accs.values() {
+                if !acc.got_color {
+                    any_pending = true;
+                    let pkt = build_lifx_packet(
+                        MSG_GET_COLOR,
+                        false,
+                        acc.target,
+                        source,
+                        2u8.wrapping_add(attempt * 4),
+                        false,
+                        true,
+                        &[],
+                    );
+                    let _ = socket.send_to(&pkt, acc.addr).await;
                 }
-                if !got_group {
-                    let _ = socket.send_to(&p_group, addr).await;
+                if !acc.got_group {
+                    any_pending = true;
+                    let pkt = build_lifx_packet(
+                        MSG_GET_GROUP,
+                        false,
+                        acc.target,
+                        source,
+                        3u8.wrapping_add(attempt * 4),
+                        false,
+                        true,
+                        &[],
+                    );
+                    let _ = socket.send_to(&pkt, acc.addr).await;
                 }
-                if !got_ver {
-                    let _ = socket.send_to(&p_ver, addr).await;
+                if !acc.got_ver {
+                    any_pending = true;
+                    let pkt = build_lifx_packet(
+                        MSG_GET_VERSION,
+                        false,
+                        acc.target,
+                        source,
+                        4u8.wrapping_add(attempt * 4),
+                        false,
+                        true,
+                        &[],
+                    );
+                    let _ = socket.send_to(&pkt, acc.addr).await;
                 }
-                if !got_fw {
-                    let _ = socket.send_to(&p_fw, addr).await;
+                if !acc.got_fw {
+                    any_pending = true;
+                    let pkt = build_lifx_packet(
+                        MSG_GET_HOST_FIRMWARE,
+                        false,
+                        acc.target,
+                        source,
+                        5u8.wrapping_add(attempt * 4),
+                        false,
+                        true,
+                        &[],
+                    );
+                    let _ = socket.send_to(&pkt, acc.addr).await;
                 }
             }
-            let q_deadline = Instant::now() + Duration::from_millis(380);
-            while Instant::now() < q_deadline && !(got_color && got_group && got_ver && got_fw) {
+            if !any_pending {
+                break;
+            }
+            let q_deadline = Instant::now() + Duration::from_millis(340);
+            while Instant::now() < q_deadline {
+                if accs
+                    .values()
+                    .all(|a| a.got_color && a.got_group && a.got_ver && a.got_fw)
+                {
+                    break;
+                }
                 let rem = q_deadline.saturating_duration_since(Instant::now());
                 match tokio::time::timeout(rem, socket.recv_from(&mut rx_buf)).await {
                     Ok(Ok((n, _))) => {
                         let Some(frame) = parse_lifx_packet(&rx_buf[..n]) else {
                             continue;
                         };
-                        if target_to_serial(&frame.target) != serial {
+                        let pkt_serial = target_to_serial(&frame.target);
+                        let Some(acc) = accs.get_mut(&pkt_serial) else {
                             continue;
-                        }
+                        };
                         match frame.pkt_type {
                             MSG_LIGHT_STATE if frame.payload.len() >= 44 => {
-                                hue = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
-                                sat = u16::from_le_bytes([frame.payload[2], frame.payload[3]]);
-                                bri = u16::from_le_bytes([frame.payload[4], frame.payload[5]]);
-                                kelvin = u16::from_le_bytes([frame.payload[6], frame.payload[7]]);
-                                power = u16::from_le_bytes([frame.payload[10], frame.payload[11]]);
+                                acc.hue = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                                acc.sat = u16::from_le_bytes([frame.payload[2], frame.payload[3]]);
+                                acc.bri = u16::from_le_bytes([frame.payload[4], frame.payload[5]]);
+                                acc.kelvin =
+                                    u16::from_le_bytes([frame.payload[6], frame.payload[7]]);
+                                acc.power =
+                                    u16::from_le_bytes([frame.payload[10], frame.payload[11]]);
                                 let decoded = decode_cstr32(&frame.payload[12..44]);
                                 if !decoded.is_empty() {
-                                    label = decoded;
+                                    acc.label = decoded;
                                 }
-                                got_color = true;
+                                acc.got_color = true;
                             }
                             MSG_STATE_GROUP if frame.payload.len() >= 48 => {
-                                group_id = bytes16_to_hex(&frame.payload[0..16]);
-                                group_label = decode_cstr32(&frame.payload[16..48]);
-                                got_group = true;
+                                acc.group_id = bytes16_to_hex(&frame.payload[0..16]);
+                                acc.group_label = decode_cstr32(&frame.payload[16..48]);
+                                acc.got_group = true;
                             }
                             MSG_STATE_VERSION if frame.payload.len() >= 8 => {
-                                product_id = Some(u32::from_le_bytes([
+                                acc.product_id = Some(u32::from_le_bytes([
                                     frame.payload[4],
                                     frame.payload[5],
                                     frame.payload[6],
                                     frame.payload[7],
                                 ]));
-                                got_ver = true;
+                                acc.got_ver = true;
                             }
                             MSG_STATE_HOST_FIRMWARE if frame.payload.len() >= 20 => {
                                 let minor =
                                     u16::from_le_bytes([frame.payload[16], frame.payload[17]]);
                                 let major =
                                     u16::from_le_bytes([frame.payload[18], frame.payload[19]]);
-                                firmware_version = Some(format!("{major}.{minor}"));
-                                got_fw = true;
+                                acc.firmware_version = Some(format!("{major}.{minor}"));
+                                acc.got_fw = true;
                             }
                             _ => {}
                         }
@@ -670,33 +739,35 @@ pub async fn discover_lifx_bulbs(
                     _ => break,
                 }
             }
-            if got_color && got_group && got_ver && got_fw {
-                break;
-            }
         }
+    }
 
-        let (model, supports_color) = product_id
+    let mut results = Vec::with_capacity(accs.len());
+    for (serial, acc) in accs {
+        let (model, supports_color) = acc
+            .product_id
             .map(lifx_product_info)
             .unwrap_or(("LIFX Wi-Fi Bulb", true));
 
         results.push(DiscoveredLifxBulb {
             serial,
-            ip: addr.ip().to_string(),
-            port: addr.port(),
-            label,
-            group_id,
-            group_label,
-            on: power > 0,
-            brightness: ((bri as f64 / 65535.0) * 100.0).round() as i64,
-            hue_deg: ((hue as f64 / 65535.0) * 360.0).round(),
-            saturation_pct: ((sat as f64 / 65535.0) * 100.0).round(),
-            kelvin: i64::from(kelvin.clamp(1500, 9000)),
-            product_id,
+            ip: acc.addr.ip().to_string(),
+            port: acc.addr.port(),
+            label: acc.label,
+            group_id: acc.group_id,
+            group_label: acc.group_label,
+            on: acc.power > 0,
+            brightness: ((acc.bri as f64 / 65535.0) * 100.0).round() as i64,
+            hue_deg: ((acc.hue as f64 / 65535.0) * 360.0).round(),
+            saturation_pct: ((acc.sat as f64 / 65535.0) * 100.0).round(),
+            kelvin: i64::from(acc.kelvin.clamp(1500, 9000)),
+            product_id: acc.product_id,
             model: model.into(),
-            firmware_version,
+            firmware_version: acc.firmware_version,
             supports_color,
-            label_confirmed: got_color,
-            group_confirmed: got_group,
+            label_confirmed: acc.got_color,
+            state_confirmed: acc.got_color,
+            group_confirmed: acc.got_group,
         });
     }
 
@@ -1020,6 +1091,13 @@ impl IntegrationProvider for LifxProvider {
                         b.label = prev.label.clone();
                         b.label_confirmed = true;
                     }
+                    if !b.state_confirmed {
+                        b.on = prev.power > 0;
+                        b.hue_deg = ((prev.hue as f64 / 65535.0) * 360.0).round();
+                        b.saturation_pct = ((prev.sat as f64 / 65535.0) * 100.0).round();
+                        b.brightness = ((prev.bri as f64 / 65535.0) * 100.0).round() as i64;
+                        b.kelvin = i64::from(prev.kelvin.clamp(1500, 9000));
+                    }
                     if !b.group_confirmed && !prev.group_label.trim().is_empty() {
                         b.group_label = prev.group_label.clone();
                         b.group_id = prev.group_id.clone();
@@ -1218,7 +1296,7 @@ impl IntegrationProvider for LifxProvider {
             .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
         let source: u32 = 0x5345_4e55;
 
-        let mut poll_tick = tokio::time::interval(Duration::from_secs(3));
+        let mut poll_tick = tokio::time::interval(Duration::from_secs(2));
         poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         poll_tick.tick().await;
 
@@ -1242,18 +1320,21 @@ impl IntegrationProvider for LifxProvider {
                         || last_state.values().any(|sig| !sig.5)
                         || (!cfg.target_ips.is_empty() && cached_list.len() < cfg.target_ips.len());
                     let should_rediscover = cached_list.is_empty()
-                        || (has_offline_or_missing && rediscover_counter.is_multiple_of(4))
-                        || rediscover_counter.is_multiple_of(10);
+                        || (has_offline_or_missing && rediscover_counter.is_multiple_of(5))
+                        || rediscover_counter.is_multiple_of(8);
 
-                    // Fast 12s rediscovery while any bulb is offline/moving VLANs (30s when all healthy)
+                    // Fast 10s rediscovery while any bulb is offline/moving VLANs (16s when all healthy)
                     // so manual wall-switch power cycles and DHCP/VLAN IP changes recover automatically!
                     if should_rediscover {
-                        if let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 900).await {
+                        if let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 800).await {
                             for mut b in fresh {
                                 let ext = format!("light:{}", b.serial);
-                                if let Ok(map) = self.bulbs.lock()
-                                    && let Some(prev) = map.get(&ext)
-                                {
+                                let prev_cached = self
+                                    .bulbs
+                                    .lock()
+                                    .ok()
+                                    .and_then(|map| map.get(&ext).cloned());
+                                if let Some(ref prev) = prev_cached {
                                     if !b.label_confirmed && !prev.label.trim().is_empty() {
                                         b.label = prev.label.clone();
                                     }
@@ -1273,6 +1354,35 @@ impl IntegrationProvider for LifxProvider {
                                 if let Ok(ip) = b.ip.parse::<Ipv4Addr>()
                                     && let Some(target) = serial_to_target(&b.serial)
                                 {
+                                    let new_addr = SocketAddr::V4(SocketAddrV4::new(ip, b.port));
+                                    // CRITICAL: If `GetColor` timed out during rediscovery (`!state_confirmed`),
+                                    // NEVER overwrite cached power/color or emit a fabricated `on=false, 3500K`
+                                    // event! Only refresh its socket address so the 2s unicast poll reads truth.
+                                    if !b.state_confirmed {
+                                        if let Some(mut prev) = prev_cached {
+                                            prev.addr = new_addr;
+                                            prev.label = b.label;
+                                            prev.group_id = b.group_id;
+                                            prev.group_label = b.group_label;
+                                            self.cache_bulb(prev);
+                                        } else {
+                                            self.cache_bulb(LifxBulbEndpoint {
+                                                serial: b.serial.clone(),
+                                                target,
+                                                addr: new_addr,
+                                                hue: 0,
+                                                sat: 0,
+                                                bri: 65535,
+                                                kelvin: 3500,
+                                                power: 0,
+                                                label: b.label,
+                                                group_id: b.group_id,
+                                                group_label: b.group_label,
+                                            });
+                                        }
+                                        continue;
+                                    }
+
                                     let hue = ((b.hue_deg / 360.0) * 65535.0).round() as u16;
                                     let sat = ((b.saturation_pct / 100.0) * 65535.0).round() as u16;
                                     let bri = ((b.brightness as f64 / 100.0) * 65535.0).round() as u16;
@@ -1280,7 +1390,7 @@ impl IntegrationProvider for LifxProvider {
                                     self.cache_bulb(LifxBulbEndpoint {
                                         serial: b.serial.clone(),
                                         target,
-                                        addr: SocketAddr::V4(SocketAddrV4::new(ip, b.port)),
+                                        addr: new_addr,
                                         hue,
                                         sat,
                                         bri,
@@ -1291,7 +1401,7 @@ impl IntegrationProvider for LifxProvider {
                                         group_label: b.group_label.clone(),
                                     });
                                     missed_counts.insert(ext.clone(), 0);
-                                    if !self.was_recently_commanded(&ext, Duration::from_secs(3)) {
+                                    if !self.was_recently_commanded(&ext, Duration::from_secs(2)) {
                                         let sig = lifx_state_sig(
                                             b.on, hue, sat, bri, kelvin, true, &b.ip,
                                         );
@@ -1338,7 +1448,7 @@ impl IntegrationProvider for LifxProvider {
                         .unwrap_or_default();
 
                     for (ext_id, ep) in cached_list {
-                        if self.was_recently_commanded(&ext_id, Duration::from_secs(3)) {
+                        if self.was_recently_commanded(&ext_id, Duration::from_secs(2)) {
                             continue;
                         }
                         let pkt = build_lifx_packet(
@@ -1371,7 +1481,7 @@ impl IntegrationProvider for LifxProvider {
                                 let ext_id = format!("light:{serial}");
                                 responded.insert(ext_id.clone());
                                 missed_counts.insert(ext_id.clone(), 0);
-                                if self.was_recently_commanded(&ext_id, Duration::from_secs(3)) {
+                                if self.was_recently_commanded(&ext_id, Duration::from_secs(2)) {
                                     continue;
                                 }
 
@@ -1424,7 +1534,7 @@ impl IntegrationProvider for LifxProvider {
                         }
                     }
 
-                    // Before marking a bulb unreachable after 3 consecutive missed polls (~9s),
+                    // Before marking a bulb unreachable after 3 consecutive missed polls (~6s),
                     // run a fast rediscovery sweep in case the bulb moved VLANs or renewed DHCP!
                     let tracked_keys: Vec<String> = self
                         .bulbs
@@ -1434,7 +1544,7 @@ impl IntegrationProvider for LifxProvider {
                     let mut newly_missing: Vec<String> = Vec::new();
                     for ext_id in &tracked_keys {
                         if responded.contains(ext_id)
-                            || self.was_recently_commanded(ext_id, Duration::from_secs(4))
+                            || self.was_recently_commanded(ext_id, Duration::from_secs(3))
                         {
                             continue;
                         }
@@ -1446,13 +1556,16 @@ impl IntegrationProvider for LifxProvider {
                     }
 
                     if !newly_missing.is_empty()
-                        && let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 900).await
+                        && let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 850).await
                     {
                         for mut b in fresh {
                             let ext = format!("light:{}", b.serial);
-                            if let Ok(map) = self.bulbs.lock()
-                                && let Some(prev) = map.get(&ext)
-                            {
+                            let prev_cached = self
+                                .bulbs
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&ext).cloned());
+                            if let Some(ref prev) = prev_cached {
                                 if !b.label_confirmed && !prev.label.trim().is_empty() {
                                     b.label = prev.label.clone();
                                 }
@@ -1464,6 +1577,16 @@ impl IntegrationProvider for LifxProvider {
                             if let Ok(ip) = b.ip.parse::<Ipv4Addr>()
                                 && let Some(target) = serial_to_target(&b.serial)
                             {
+                                let new_addr = SocketAddr::V4(SocketAddrV4::new(ip, b.port));
+                                responded.insert(ext.clone());
+                                missed_counts.insert(ext.clone(), 0);
+                                if !b.state_confirmed {
+                                    if let Some(mut prev) = prev_cached {
+                                        prev.addr = new_addr;
+                                        self.cache_bulb(prev);
+                                    }
+                                    continue;
+                                }
                                 let hue = ((b.hue_deg / 360.0) * 65535.0).round() as u16;
                                 let sat = ((b.saturation_pct / 100.0) * 65535.0).round() as u16;
                                 let bri = ((b.brightness as f64 / 100.0) * 65535.0).round() as u16;
@@ -1471,7 +1594,7 @@ impl IntegrationProvider for LifxProvider {
                                 self.cache_bulb(LifxBulbEndpoint {
                                     serial: b.serial.clone(),
                                     target,
-                                    addr: SocketAddr::V4(SocketAddrV4::new(ip, b.port)),
+                                    addr: new_addr,
                                     hue,
                                     sat,
                                     bri,
@@ -1481,8 +1604,6 @@ impl IntegrationProvider for LifxProvider {
                                     group_id: b.group_id.clone(),
                                     group_label: b.group_label.clone(),
                                 });
-                                responded.insert(ext.clone());
-                                missed_counts.insert(ext.clone(), 0);
                                 let sig = lifx_state_sig(b.on, hue, sat, bri, kelvin, true, &b.ip);
                                 if last_state.get(&ext) != Some(&sig) {
                                     last_state.insert(ext.clone(), sig);
@@ -1526,7 +1647,7 @@ impl IntegrationProvider for LifxProvider {
                             .send(ProviderEvent {
                                 external_resource_id: Some(ext_id),
                                 event_type: "light.unreachable".into(),
-                                state_patch: Some(json!({ "reachable": false })),
+                                state_patch: Some(json!({ "reachable": false, "on": false })),
                                 health: Some(ResourceHealth::Unreachable),
                                 payload: json!({ "reason": "udp_timeout" }),
                             })

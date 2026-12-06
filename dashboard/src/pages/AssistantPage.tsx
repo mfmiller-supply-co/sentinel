@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     ArrowUp,
@@ -486,7 +486,11 @@ export function AssistantPage() {
     const [isTranscribing, setIsTranscribing] = useState(false);
     const [recordingSecs, setRecordingSecs] = useState(0);
 
+    const scrollContainerRef = useRef<HTMLDivElement | null>(null);
     const scrollBottomRef = useRef<HTMLDivElement | null>(null);
+    const positionedSessionRef = useRef<string | null>(null);
+    const stickToBottomRef = useRef(true);
+    const prevMsgCountRef = useRef(0);
     const abortRef = useRef<AbortController | null>(null);
     const sendingRef = useRef(false);
     const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
@@ -562,11 +566,38 @@ export function AssistantPage() {
         },
     });
 
-    useEffect(() => {
-        if (messages.length > 0 || liveStream !== null) {
-            scrollBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    useLayoutEffect(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+
+        // Opening a conversation or switching sessions: position cleanly at the latest message
+        // BEFORE paint (instant, no jarring rapid scroll through the entire history).
+        if (effectiveSessionId && positionedSessionRef.current !== effectiveSessionId) {
+            if (messages.length > 0) {
+                el.scrollTop = el.scrollHeight;
+                positionedSessionRef.current = effectiveSessionId;
+                stickToBottomRef.current = true;
+                prevMsgCountRef.current = messages.length;
+            } else if (!loadingMessages) {
+                positionedSessionRef.current = effectiveSessionId;
+                stickToBottomRef.current = true;
+                prevMsgCountRef.current = 0;
+            }
+            return;
         }
-    }, [messages.length, liveStream]);
+
+        const grew = messages.length > prevMsgCountRef.current;
+        prevMsgCountRef.current = messages.length;
+
+        if (liveStream !== null) {
+            // Follow live streaming tokens only while user is near the bottom
+            if (stickToBottomRef.current) {
+                el.scrollTop = el.scrollHeight;
+            }
+        } else if (grew && stickToBottomRef.current) {
+            el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+        }
+    }, [effectiveSessionId, loadingMessages, messages.length, liveStream]);
 
     const stopStreaming = useCallback(() => {
         abortRef.current?.abort();
@@ -587,6 +618,7 @@ export function AssistantPage() {
 
             // Lock synchronously BEFORE any await so rapid taps or Enter+Submit can never send twice
             sendingRef.current = true;
+            stickToBottomRef.current = true;
             setInputText("");
             if (textareaRef.current) {
                 textareaRef.current.style.height = "auto";
@@ -1204,6 +1236,11 @@ export function AssistantPage() {
                 {/* Active Conversation Canvas */}
                 <section className="flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)]/80 lg:shadow-[var(--shadow-sm)] lg:backdrop-blur-md">
                     <div
+                        ref={scrollContainerRef}
+                        onScroll={(e) => {
+                            const el = e.currentTarget;
+                            stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+                        }}
                         onTouchStart={(e) => {
                             if (e.touches.length === 1 && e.touches[0]) {
                                 chatSwipeRef.current = { startY: e.touches[0].clientY };
