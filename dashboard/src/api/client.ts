@@ -2273,6 +2273,22 @@ export const api = {
         const qs = sp.toString();
         return apiFetch<WeatherRadarMetaResponse>(`/api/v1/weather/radar/meta${qs ? `?${qs}` : ""}`);
     },
+    getWeatherForecast: (lat: number, lon: number) =>
+        apiFetch<WeatherForecastResponse>(
+            `/api/v1/weather/forecast?lat=${encodeURIComponent(lat.toFixed(4))}&lon=${encodeURIComponent(lon.toFixed(4))}`,
+        ),
+    ingestWeatherStation: (payload: Record<string, unknown>) =>
+        apiFetch<{ ok: boolean; station_name: string; observed_at: string }>(
+            "/api/v1/weather/station/ingest",
+            {
+                method: "POST",
+                body: JSON.stringify(payload),
+            },
+        ),
+    clearWeatherStation: () =>
+        apiFetch<{ cleared: boolean }>("/api/v1/weather/station", {
+            method: "DELETE",
+        }),
     ftsSearch: (q: string, limit = 16) =>
         apiFetch<FtsSearchHit[]>(
             `/api/v1/search/fts?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(limit)}`,
@@ -3340,6 +3356,103 @@ export interface WeatherRadarMetaResponse {
     basemap_light_url: string;
     basemap_light_labels_url: string;
     alerts: WeatherAlertItem[];
+}
+
+export interface WeatherCurrentConditions {
+    temp_f: number;
+    feels_like_f: number;
+    humidity_pct: number;
+    dew_point_f?: number | null;
+    weather_code: number;
+    is_day: boolean;
+    wind_speed_mph: number;
+    wind_gust_mph?: number | null;
+    wind_dir_deg?: number | null;
+    pressure_hpa?: number | null;
+    pressure_inhg?: number | null;
+    visibility_mi?: number | null;
+    cloud_cover_pct?: number | null;
+    uv_index?: number | null;
+    precip_in?: number | null;
+}
+
+export interface WeatherHourlyPoint {
+    time: string;
+    temp_f: number;
+    feels_like_f?: number | null;
+    weather_code: number;
+    is_day: boolean;
+    precip_prob_pct?: number | null;
+    precip_in?: number | null;
+    wind_speed_mph?: number | null;
+    wind_dir_deg?: number | null;
+    humidity_pct?: number | null;
+    uv_index?: number | null;
+}
+
+export interface WeatherDailyPoint {
+    date: string;
+    weather_code: number;
+    temp_max_f: number;
+    temp_min_f: number;
+    feels_like_max_f?: number | null;
+    feels_like_min_f?: number | null;
+    sunrise?: string | null;
+    sunset?: string | null;
+    daylight_seconds?: number | null;
+    uv_index_max?: number | null;
+    precip_sum_in?: number | null;
+    precip_prob_max_pct?: number | null;
+    wind_speed_max_mph?: number | null;
+    wind_gust_max_mph?: number | null;
+    wind_dir_dominant_deg?: number | null;
+}
+
+export interface WeatherAirQuality {
+    us_aqi?: number | null;
+    pm2_5?: number | null;
+    pm10?: number | null;
+    ozone?: number | null;
+    nitrogen_dioxide?: number | null;
+    carbon_monoxide?: number | null;
+}
+
+export interface LocalWeatherStationReading {
+    station_name: string;
+    station_type: string;
+    source_kind: "pws_ingest" | "sentinel_sensor" | string;
+    is_fresh: boolean;
+    observed_at: string;
+    age_seconds: number;
+    temp_f?: number | null;
+    humidity_pct?: number | null;
+    dew_point_f?: number | null;
+    pressure_inhg?: number | null;
+    pressure_hpa?: number | null;
+    pressure_trend?: "rising" | "steady" | "falling" | string | null;
+    wind_speed_mph?: number | null;
+    wind_gust_mph?: number | null;
+    wind_dir_deg?: number | null;
+    rain_rate_in?: number | null;
+    rain_daily_in?: number | null;
+    uv_index?: number | null;
+    solar_radiation_wm2?: number | null;
+    regional_temp_delta_f?: number | null;
+}
+
+export interface WeatherForecastResponse {
+    fetched_at: string;
+    timezone: string;
+    latitude: number;
+    longitude: number;
+    current: WeatherCurrentConditions;
+    regional_current: WeatherCurrentConditions;
+    hourly: WeatherHourlyPoint[];
+    daily: WeatherDailyPoint[];
+    air_quality?: WeatherAirQuality | null;
+    alerts: WeatherAlertItem[];
+    local_station?: LocalWeatherStationReading | null;
+    outdoor_sensor_count: number;
 }
 
 // ── Shared TanStack Query Option Factories ───────────────────────────────────

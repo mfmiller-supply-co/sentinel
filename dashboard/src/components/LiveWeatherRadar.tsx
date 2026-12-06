@@ -25,12 +25,15 @@ import { useLocalWeather } from "../hooks/useLocalWeather";
 type RadarSourceKey = "nexrad" | "rainviewer";
 
 export interface LiveWeatherRadarProps {
-    /** Visual layout preset: compact popover preview, full Climate card, or Daily Brief slide. */
-    variant?: "popover" | "card" | "brief";
-    /** Optional initial zoom level (default: 7 for popover/brief, 8 for card). */
+    /** Visual layout preset: compact popover preview, full Climate card, Daily Brief slide, or Weather App hero. */
+    variant?: "popover" | "card" | "brief" | "hero";
+    /** Optional initial zoom level (default: 7 for popover/brief, 8 for card/hero). */
     initialZoom?: number;
     /** Optional className applied to the outer container. */
     className?: string;
+    /** Optional controlled fullscreen state so parent pages can launch edge-to-edge fullscreen radar. */
+    fullscreenOpen?: boolean;
+    onFullscreenChange?: (open: boolean) => void;
 }
 
 function readDomTheme(): "dark" | "light" {
@@ -201,11 +204,11 @@ function RadarMapCanvas({
             map.removeLayer(labelsLayerRef.current);
         }
 
-        const attribution =
-            '&copy; <a href="https://carto.com/" target="_blank" rel="noreferrer">CARTO</a> &middot; NOAA NEXRAD / RainViewer';
+        const attribution = "Tiles &copy; Esri &middot; NOAA NEXRAD / IEM / RainViewer";
 
         basemapLayerRef.current = L.tileLayer(basemapUrl, {
             tileSize: 256,
+            maxNativeZoom: 12,
             maxZoom: 12,
             minZoom: 2,
             attribution,
@@ -214,6 +217,7 @@ function RadarMapCanvas({
 
         labelsLayerRef.current = L.tileLayer(labelsUrl, {
             tileSize: 256,
+            maxNativeZoom: 12,
             maxZoom: 12,
             minZoom: 2,
             pane: "sentinelLabelsPane",
@@ -304,7 +308,9 @@ function RadarMapCanvas({
         const nextLayers = frames.map((frame) =>
             L.tileLayer(frame.tile_url, {
                 tileSize: 256,
-                maxNativeZoom: frame.id.startsWith("rv-") ? 10 : 12,
+                // RainViewer free tier supports native tiles up to zoom 7; Leaflet smoothly overscales z8-12.
+                // NOAA NEXRAD (IEM) natively supports all zooms through 12+.
+                maxNativeZoom: frame.id.startsWith("rv-") ? 7 : 12,
                 maxZoom: 12,
                 minZoom: 2,
                 opacity: 0,
@@ -438,7 +444,13 @@ function RadarAlertsDrawer({
     );
 }
 
-export function LiveWeatherRadar({ variant = "card", initialZoom, className = "" }: LiveWeatherRadarProps) {
+export function LiveWeatherRadar({
+    variant = "card",
+    initialZoom,
+    className = "",
+    fullscreenOpen,
+    onFullscreenChange,
+}: LiveWeatherRadarProps) {
     const { location, configured } = useLocalWeather();
     const [theme, setTheme] = useState<"dark" | "light">(readDomTheme);
     const [sourceOverride, setSourceOverride] = useState<RadarSourceKey | null>(null);
@@ -447,9 +459,17 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
     const [frameIdx, setFrameIdx] = useState<number>(-1);
     const [radarOpacity, setRadarOpacity] = useState(0.76);
     const [showSatellite, setShowSatellite] = useState(false);
-    const [showRangeRings, setShowRangeRings] = useState(variant === "card");
+    const [showRangeRings, setShowRangeRings] = useState(variant === "card" || variant === "hero");
     const [alertsOpen, setAlertsOpen] = useState(false);
-    const [fullscreen, setFullscreen] = useState(false);
+    const [internalFullscreen, setInternalFullscreen] = useState(false);
+    const fullscreen = fullscreenOpen ?? internalFullscreen;
+    const setFullscreen = (next: boolean) => {
+        if (onFullscreenChange) {
+            onFullscreenChange(next);
+        } else {
+            setInternalFullscreen(next);
+        }
+    };
 
     const inlineMapRef = useRef<L.Map | null>(null);
     const fullMapRef = useRef<L.Map | null>(null);
@@ -470,11 +490,17 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
     useEffect(() => {
         if (!fullscreen) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") setFullscreen(false);
+            if (e.key === "Escape") {
+                if (onFullscreenChange) {
+                    onFullscreenChange(false);
+                } else {
+                    setInternalFullscreen(false);
+                }
+            }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [fullscreen]);
+    }, [fullscreen, onFullscreenChange]);
 
     const {
         data: meta,
@@ -549,13 +575,14 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
 
     const basemapUrl =
         theme === "dark"
-            ? (meta?.basemap_dark_url ?? "/api/v1/weather/radar/tile/basemap-dark/{z}/{x}/{y}")
-            : (meta?.basemap_light_url ?? "/api/v1/weather/radar/tile/basemap-light/{z}/{x}/{y}");
+            ? (meta?.basemap_dark_url ?? "/api/v1/weather/radar/tile/basemap-dark/{z}/{x}/{y}?v=2")
+            : (meta?.basemap_light_url ?? "/api/v1/weather/radar/tile/basemap-light/{z}/{x}/{y}?v=2");
     const labelsUrl =
         theme === "dark"
-            ? (meta?.basemap_dark_labels_url ?? "/api/v1/weather/radar/tile/basemap-labels-dark/{z}/{x}/{y}")
+            ? (meta?.basemap_dark_labels_url ??
+              "/api/v1/weather/radar/tile/basemap-labels-dark/{z}/{x}/{y}?v=2")
             : (meta?.basemap_light_labels_url ??
-              "/api/v1/weather/radar/tile/basemap-labels-light/{z}/{x}/{y}");
+              "/api/v1/weather/radar/tile/basemap-labels-light/{z}/{x}/{y}?v=2");
     const satelliteUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}";
     const alerts = meta?.alerts ?? [];
     const primaryAlert = alerts[0];
@@ -578,7 +605,9 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
             ? "h-[188px]"
             : variant === "brief"
               ? "h-[248px] sm:h-[292px]"
-              : "h-[360px] sm:h-[440px]";
+              : variant === "hero"
+                ? "h-[380px] sm:h-[460px] lg:h-[520px]"
+                : "h-[360px] sm:h-[440px]";
 
     const renderRadarSurface = (isFull: boolean) => {
         const activeMapRef = isFull ? fullMapRef : inlineMapRef;
@@ -725,7 +754,11 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
                 <RadarAlertsDrawer alerts={alerts} open={alertsOpen} onClose={() => setAlertsOpen(false)} />
 
                 {/* Bottom Floating Playback Timeline + Layer Controls */}
-                <div className="absolute inset-x-2.5 bottom-2.5 z-[550] flex flex-col gap-2 rounded-2xl border border-white/15 bg-black/72 px-2.5 py-2 text-white shadow-lg backdrop-blur-md">
+                <div
+                    className={`absolute inset-x-2.5 z-[550] flex flex-col gap-2 rounded-2xl border border-white/15 bg-black/74 px-2.5 py-2 text-white shadow-lg backdrop-blur-md ${
+                        isFull ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]" : "bottom-2.5"
+                    }`}
+                >
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
@@ -873,7 +906,7 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
                       role="dialog"
                       aria-modal="true"
                       aria-label="Live Doppler Weather Radar"
-                      className="fixed inset-0 z-[120] flex flex-col bg-[#0d1117]"
+                      className="fixed inset-0 z-[120] flex h-[100dvh] w-screen flex-col bg-[#0d1117]"
                   >
                       <div className="safe-pt flex items-center justify-between gap-3 border-b border-white/10 bg-black/85 px-4 py-2.5 text-white backdrop-blur-md">
                           <div className="flex min-w-0 items-center gap-2">

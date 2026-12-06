@@ -61,7 +61,7 @@ import { KbdChord, StatusDot } from "./ui";
 const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     {
         title: "Home",
-        ids: ["launcher", "security", "lights", "climate", "reader"],
+        ids: ["launcher", "security", "lights", "climate", "weather", "reader"],
     },
     {
         title: "House",
@@ -76,6 +76,7 @@ const PRIMARY_NAV_IDS = [
     "security",
     "lights",
     "climate",
+    "weather",
     "reader",
     "house",
     "automations",

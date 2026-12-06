@@ -1185,7 +1185,10 @@ export function ClimatePage() {
                         </span>
                     )}
                     {weather && (
-                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 text-[var(--text-secondary)]">
+                        <Link
+                            to="/weather"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                        >
                             <CloudSun className="h-3.5 w-3.5 text-[var(--accent)]" />
                             <span className="font-mono font-semibold text-[var(--text-primary)]">
                                 <RollingNumber
@@ -1194,7 +1197,8 @@ export function ClimatePage() {
                                 />
                             </span>
                             <span className="text-[var(--text-muted)]">{weatherCond.label}</span>
-                        </span>
+                            <ArrowUpRight className="h-3 w-3 text-[var(--accent)]" />
+                        </Link>
                     )}
                 </div>
             </div>

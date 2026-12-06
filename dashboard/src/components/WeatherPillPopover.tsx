@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Droplets, LocateFixed, MapPin, Search, Wind } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowUpRight, Droplets, LocateFixed, MapPin, Search, Wind } from "lucide-react";
 import { api } from "../api/client";
 import {
     describeWmoCode,
@@ -26,6 +27,7 @@ export function WeatherPillPopover({
     rightRailDesktop?: boolean;
 }) {
     const queryClient = useQueryClient();
+    const navigate = useNavigate();
     const { location, configured, data, isLoading } = useLocalWeather();
     const setWeatherLocationStore = useUiStore((s) => s.setWeatherLocation);
     const setWeatherLocation = (next: WeatherLocationPref) => {
@@ -254,12 +256,23 @@ export function WeatherPillPopover({
                             </div>
                         )}
 
-                        <div className="mt-3 space-y-1.5">
+                        <div className="mt-3 space-y-2">
                             <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                 <span>Live Doppler Radar</span>
-                                <span>Tap expand for fullscreen</span>
+                                <span>NOAA NEXRAD</span>
                             </div>
                             <LiveWeatherRadar variant="popover" />
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    onClose();
+                                    void navigate({ to: "/weather" });
+                                }}
+                                className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-bold text-[var(--accent-fg)] shadow-sm transition hover:opacity-95 active:scale-[0.98]"
+                            >
+                                <span>Open Full Weather App</span>
+                                <ArrowUpRight className="h-3.5 w-3.5" />
+                            </button>
                         </div>
                     </>
                 )}

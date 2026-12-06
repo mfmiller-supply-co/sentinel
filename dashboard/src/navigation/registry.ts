@@ -6,6 +6,7 @@ import {
     Bot,
     Box,
     Camera,
+    CloudSun,
     Compass,
     Cpu,
     FlaskConical,
@@ -190,6 +191,18 @@ export const NAV_ITEMS: NavItem[] = [
         icon: Thermometer,
         description: "Local Ecobee thermostats, circular temperature dials, modes, and room sensors",
         shortcutHint: "G C",
+        mobilePrimary: true,
+    },
+    {
+        id: "weather",
+        path: "/weather",
+        label: "Weather",
+        shortLabel: "Weather",
+        group: "operations",
+        icon: CloudSun,
+        description:
+            "Full-screen NOAA NEXRAD Doppler radar, 10-day forecast, AQI, alerts & local weather station",
+        shortcutHint: "G W",
         mobilePrimary: true,
     },
     {
