@@ -736,7 +736,7 @@ export function WeatherPage() {
 
                     {/* Scrollable 48h Strip with Day Dividers */}
                     <div
-                        className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto overflow-y-hidden px-1 pb-1"
+                        className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto overflow-y-hidden px-1 pt-3 pb-1"
                         style={{ touchAction: "pan-x pan-y" }}
                         data-ptr-ignore="true"
                     >
@@ -766,7 +766,7 @@ export function WeatherPage() {
                                     }`}
                                 >
                                     {dayBadge && (
-                                        <span className="absolute -top-2 left-1/2 -translate-x-1/2 rounded-full bg-[var(--accent)] px-1.5 py-0.2 text-[8.5px] font-bold uppercase text-[var(--accent-fg)]">
+                                        <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--accent)] px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-[var(--accent-fg)] shadow-sm">
                                             {dayBadge}
                                         </span>
                                     )}

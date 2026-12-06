@@ -261,9 +261,19 @@ export function analyzeMinutelyNowcast(
         if (rateInHr >= 0.3) intensity = "heavy";
         else if (rateInHr >= 0.1) intensity = "moderate";
         else if (rateInHr >= 0.008) intensity = "light";
-        const pct = rateInHr <= 0 ? 0 : Math.max(12, Math.min(100, (rateInHr / 0.4) * 100));
+        const pct =
+            rateInHr <= 0 ? 0 : Math.max(18, Math.min(100, Math.round(Math.sqrt(rateInHr / 0.35) * 100)));
+        const mins = idx * 15;
+        const label =
+            mins === 0
+                ? "Now"
+                : mins < 60
+                  ? `+${mins}m`
+                  : mins % 60 === 0
+                    ? `${mins / 60}h`
+                    : `${Math.floor(mins / 60)}h${mins % 60}`;
         return {
-            label: idx === 0 ? "Now" : idx === 4 ? "1h" : `+${idx * 15}m`,
+            label,
             precipInHr: rateInHr,
             snowIn: snow,
             intensity,
