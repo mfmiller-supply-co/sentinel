@@ -31,8 +31,20 @@ export default defineConfig({
             output: {
                 manualChunks(id) {
                     if (!id.includes("node_modules")) return;
-                    if (id.includes("@xyflow") || id.includes("/d3-")) {
+                    if (id.includes("/d3-")) {
+                        return "vendor-d3";
+                    }
+                    if (id.includes("@xyflow")) {
                         return "vendor-flow";
+                    }
+                    if (
+                        id.includes("/recharts") ||
+                        id.includes("/victory-vendor") ||
+                        id.includes("/react-redux") ||
+                        id.includes("/@reduxjs/") ||
+                        id.includes("/immer/")
+                    ) {
+                        return "vendor-charts";
                     }
                     if (id.includes("@dnd-kit")) {
                         return "vendor-dnd";
