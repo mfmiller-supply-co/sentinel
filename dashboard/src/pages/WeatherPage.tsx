@@ -298,7 +298,6 @@ export function WeatherPage() {
     const reg = forecast?.regional_current;
     const today = forecast?.daily[0];
     const cond = describeWmoCode(cur?.weather_code ?? 0);
-    const CondIcon = cur && !cur.is_day && cur.weather_code <= 1 ? Moon : cond.Icon;
 
     const hourly48 = useMemo(() => (forecast?.hourly ?? []).slice(0, 48), [forecast?.hourly]);
     const safeHourIdx = Math.min(selectedHourIdx, Math.max(0, hourly48.length - 1));
@@ -468,7 +467,11 @@ export function WeatherPage() {
 
             {/* Atmospheric Dynamic Weather Hero */}
             <section className="sentinel-surface-card relative overflow-hidden rounded-3xl p-5 sm:p-6">
-                <WeatherHeroAtmosphere weatherCode={cur?.weather_code ?? 0} isDay={cur?.is_day ?? true} />
+                <WeatherHeroAtmosphere
+                    weatherCode={cur?.weather_code ?? 0}
+                    isDay={cur?.is_day ?? true}
+                    windSpeedMph={cur?.wind_speed_mph ?? 6}
+                />
 
                 {/* Top Location & Station Status Row */}
                 <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
@@ -613,57 +616,52 @@ export function WeatherPage() {
                 ) : (
                     <div className="relative z-10 mt-5 space-y-4">
                         <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-                            <div className="flex items-center gap-4">
-                                <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] shadow-inner sm:h-20 sm:w-20">
-                                    <CondIcon className="h-8 w-8 sm:h-10 sm:w-10" />
-                                </span>
-                                <div>
-                                    <div className="flex items-baseline gap-3">
-                                        <span className="font-mono text-5xl font-bold leading-none tracking-tight tabular-nums text-[var(--text-primary)] sm:text-6xl">
-                                            <RollingNumber
-                                                value={
-                                                    usingLocalStation
-                                                        ? toUnitTempPrecise(cur.temp_f, unit)
-                                                        : toUnitTemp(cur.temp_f, unit)
-                                                }
-                                                decimals={usingLocalStation ? 1 : 0}
-                                                suffix="°"
-                                            />
+                            <div className="min-w-0">
+                                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                                    <span className="font-mono text-6xl font-bold leading-none tracking-tight tabular-nums text-[var(--text-primary)] sm:text-7xl">
+                                        <RollingNumber
+                                            value={
+                                                usingLocalStation
+                                                    ? toUnitTempPrecise(cur.temp_f, unit)
+                                                    : toUnitTemp(cur.temp_f, unit)
+                                            }
+                                            decimals={usingLocalStation ? 1 : 0}
+                                            suffix="°"
+                                        />
+                                    </span>
+                                    <span className="text-lg font-semibold text-[var(--text-secondary)] sm:text-xl">
+                                        {cond.label}
+                                    </span>
+                                </div>
+                                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] sm:text-[13px]">
+                                    <span>Feels like {toUnitTemp(cur.feels_like_f, unit)}°</span>
+                                    {today && (
+                                        <span className="font-mono font-semibold text-[var(--text-secondary)]">
+                                            H {toUnitTemp(today.temp_max_f, unit)}° · L{" "}
+                                            {toUnitTemp(today.temp_min_f, unit)}°
                                         </span>
-                                        <span className="text-lg font-semibold text-[var(--text-secondary)] sm:text-xl">
-                                            {cond.label}
+                                    )}
+                                    {usingLocalStation && reg && (
+                                        <span className="rounded-md bg-[var(--status-ok-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--status-ok)]">
+                                            Regional {toUnitTemp(reg.temp_f, unit)}°
+                                            {typeof localStation?.regional_temp_delta_f === "number"
+                                                ? ` (${localStation.regional_temp_delta_f >= 0 ? "+" : ""}${
+                                                      unit === "C"
+                                                          ? (
+                                                                (localStation.regional_temp_delta_f * 5) /
+                                                                9
+                                                            ).toFixed(1)
+                                                          : localStation.regional_temp_delta_f.toFixed(1)
+                                                  }°)`
+                                                : ""}
                                         </span>
-                                    </div>
-                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] sm:text-[13px]">
-                                        <span>Feels like {toUnitTemp(cur.feels_like_f, unit)}°</span>
-                                        {today && (
-                                            <span className="font-mono font-semibold text-[var(--text-secondary)]">
-                                                H {toUnitTemp(today.temp_max_f, unit)}° · L{" "}
-                                                {toUnitTemp(today.temp_min_f, unit)}°
-                                            </span>
-                                        )}
-                                        {usingLocalStation && reg && (
-                                            <span className="rounded-md bg-[var(--status-ok-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--status-ok)]">
-                                                Regional {toUnitTemp(reg.temp_f, unit)}°
-                                                {typeof localStation?.regional_temp_delta_f === "number"
-                                                    ? ` (${localStation.regional_temp_delta_f >= 0 ? "+" : ""}${
-                                                          unit === "C"
-                                                              ? (
-                                                                    (localStation.regional_temp_delta_f * 5) /
-                                                                    9
-                                                                ).toFixed(1)
-                                                              : localStation.regional_temp_delta_f.toFixed(1)
-                                                      }°)`
-                                                    : ""}
-                                            </span>
-                                        )}
-                                    </div>
+                                    )}
                                 </div>
                             </div>
 
                             {/* Compact Glance Metrics */}
                             <div className="grid grid-cols-4 gap-1.5 sm:w-auto sm:gap-2">
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
                                     <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         Humidity
                                     </div>
@@ -671,7 +669,7 @@ export function WeatherPage() {
                                         {Math.round(cur.humidity_pct)}%
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
                                     <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         Wind
                                     </div>
@@ -682,7 +680,7 @@ export function WeatherPage() {
                                         </span>
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
                                     <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         UV
                                     </div>
@@ -690,7 +688,7 @@ export function WeatherPage() {
                                         {typeof cur.uv_index === "number" ? cur.uv_index.toFixed(0) : "—"}
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
                                     <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         AQI
                                     </div>
@@ -706,7 +704,7 @@ export function WeatherPage() {
 
                         {/* Plain-English Forecast Briefing */}
                         {plainEnglishSummary && (
-                            <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/50 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                            <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)] backdrop-blur-md">
                                 {plainEnglishSummary}
                             </div>
                         )}

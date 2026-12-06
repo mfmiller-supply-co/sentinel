@@ -48,6 +48,7 @@ import {
 import { SmoothCameraSnapshot, type CameraLens } from "../components/SmoothCameraSnapshot";
 import { useCameraOrder } from "../hooks/useCameraOrder";
 import { Badge, Button, StatusDot } from "../components/ui";
+import { WeatherHeroAtmosphere } from "../components/weather/WeatherParticleCanvas";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { AppIcon } from "../icons/iconCatalog";
 import {
@@ -781,34 +782,41 @@ function WeatherWidget({ widget }: { widget: WidgetInstance }) {
     }
 
     const cond = describeWmoCode(data.current.weatherCode);
-    const CondIcon = cond.Icon;
     const today = data.daily[0];
     const windUnit = location.unit === "C" ? "km/h" : "mph";
+    const windMph = location.unit === "C" ? data.current.windSpeed / 1.60934 : data.current.windSpeed;
+    const isDayNow = data.current.isDay ?? true;
 
     return (
         <Link
             to="/weather"
             aria-label={`Open Weather & Radar for ${location.label}`}
-            className="group block space-y-3 rounded-xl no-underline outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            className="group relative block space-y-3 overflow-hidden rounded-2xl border border-[var(--border-subtle)]/55 bg-[var(--bg-subtle)]/25 p-3 no-underline outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         >
-            <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] transition group-hover:scale-105">
-                        <CondIcon className="h-6 w-6" />
-                    </span>
-                    <div>
-                        <div className="text-[12.5px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
-                            {location.label}
-                        </div>
-                        <div className="tabular-nums font-mono text-3xl font-semibold leading-none text-[var(--text-primary)]">
+            <WeatherHeroAtmosphere
+                weatherCode={data.current.weatherCode}
+                isDay={isDayNow}
+                windSpeedMph={windMph}
+                variant="compact"
+            />
+            <div className="relative z-10 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                    <div className="truncate text-[12.5px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
+                        {location.label}
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-2">
+                        <span className="tabular-nums font-mono text-3xl font-bold leading-none text-[var(--text-primary)]">
                             {data.current.temperature}°{location.unit}
-                        </div>
-                        <div className="mt-1 text-[12px] text-[var(--text-muted)]">
-                            {cond.label} · Feels {data.current.apparentTemperature}°
-                        </div>
+                        </span>
+                        <span className="truncate text-[13px] font-semibold text-[var(--text-secondary)]">
+                            {cond.label}
+                        </span>
+                    </div>
+                    <div className="mt-1 text-[12px] text-[var(--text-muted)]">
+                        Feels {data.current.apparentTemperature}°
                     </div>
                 </div>
-                <div className="space-y-1 text-right text-[12.5px] text-[var(--text-secondary)]">
+                <div className="shrink-0 space-y-1 text-right text-[12.5px] text-[var(--text-secondary)]">
                     {today && (
                         <div className="tabular-nums font-mono font-medium">
                             H {today.max}° · L {today.min}°
@@ -821,7 +829,7 @@ function WeatherWidget({ widget }: { widget: WidgetInstance }) {
             </div>
 
             {data.daily.length > 1 && (
-                <div className="grid grid-cols-4 gap-1.5 border-t border-[var(--border-subtle)]/60 pt-2.5">
+                <div className="relative z-10 grid grid-cols-4 gap-1.5 border-t border-[var(--border-subtle)]/60 pt-2.5">
                     {data.daily.slice(0, 4).map((d, idx) => {
                         const DayIcon = describeWmoCode(d.weatherCode).Icon;
                         const label =
@@ -833,7 +841,7 @@ function WeatherWidget({ widget }: { widget: WidgetInstance }) {
                         return (
                             <div
                                 key={d.date}
-                                className="flex flex-col items-center rounded-xl bg-[var(--bg-subtle)]/60 py-1.5 text-center"
+                                className="flex flex-col items-center rounded-xl bg-[var(--bg-subtle)]/65 py-1.5 text-center backdrop-blur-sm"
                             >
                                 <span className="text-[10.5px] text-[var(--text-muted)]">{label}</span>
                                 <DayIcon className="my-1 h-3.5 w-3.5 text-[var(--accent)]" />

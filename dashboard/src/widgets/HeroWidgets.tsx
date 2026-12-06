@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { SentinelLogo } from "../components/SentinelLogo";
+import { WeatherHeroAtmosphere } from "../components/weather/WeatherParticleCanvas";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import type { WidgetInstance } from "../api/client";
 
@@ -274,32 +275,36 @@ export function HeroWeatherCard({
     }
 
     const cond = describeWmoCode(data.current.weatherCode);
-    const CondIcon = cond.Icon;
     const today = data.daily[0];
     const showDetails = widget.config.show_details !== false;
     const isCompact = widget.presentation === "compact";
     const isExpanded = widget.presentation === "expanded";
     const windUnit = location.unit === "C" ? "km/h" : "mph";
+    const windMph = location.unit === "C" ? data.current.windSpeed / 1.60934 : data.current.windSpeed;
+    const isDayNow = data.current.isDay ?? true;
 
     const content = (
-        <div className={`flex min-w-0 items-center ${isCompact ? "gap-2.5" : "gap-3"}`}>
-            <span
-                className={`flex shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] transition group-hover:border-[var(--accent)]/60 ${
-                    isCompact ? "h-10 w-10" : isExpanded ? "h-13 w-13" : "h-12 w-12"
-                }`}
-            >
-                <CondIcon className={isCompact ? "h-5 w-5" : "h-6 w-6"} />
-            </span>
-            <div className="min-w-0 flex-1 leading-tight">
-                <div className="flex items-baseline gap-1.5">
+        <div
+            className={`relative flex min-w-0 items-center overflow-hidden rounded-2xl border border-[var(--border-subtle)]/65 bg-[var(--bg-subtle)]/35 ${
+                isCompact ? "gap-2.5 px-3 py-2" : "gap-3 px-3.5 py-2.5"
+            }`}
+        >
+            <WeatherHeroAtmosphere
+                weatherCode={data.current.weatherCode}
+                isDay={isDayNow}
+                windSpeedMph={windMph}
+                variant="compact"
+            />
+            <div className="relative z-10 min-w-0 flex-1 leading-tight">
+                <div className="flex items-baseline gap-2">
                     <span
-                        className={`font-mono font-semibold tabular-nums text-[var(--text-primary)] ${
-                            isCompact ? "text-[18px]" : isExpanded ? "text-[23px]" : "text-[20px]"
+                        className={`font-mono font-bold tabular-nums text-[var(--text-primary)] ${
+                            isCompact ? "text-[20px]" : isExpanded ? "text-[26px]" : "text-[23px]"
                         }`}
                     >
                         {data.current.temperature}°{location.unit}
                     </span>
-                    <span className="truncate text-[12.5px] font-medium text-[var(--text-secondary)]">
+                    <span className="truncate text-[12.5px] font-semibold text-[var(--text-secondary)]">
                         {cond.label}
                     </span>
                 </div>
@@ -314,7 +319,7 @@ export function HeroWeatherCard({
                 )}
             </div>
             {!editMode && (
-                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50 transition group-hover:translate-x-0.5 group-hover:text-[var(--accent)] group-hover:opacity-100" />
+                <ChevronRight className="relative z-10 h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-60 transition group-hover:translate-x-0.5 group-hover:text-[var(--accent)] group-hover:opacity-100" />
             )}
         </div>
     );

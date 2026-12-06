@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import type { WeatherAirQuality, WeatherForecastResponse } from "../../api/client";
 import { RollingNumber } from "../RollingNumber";
+export { WeatherHeroAtmosphere } from "./WeatherParticleCanvas";
 import {
     analyzeMinutelyNowcast,
     computeActivityReadiness,
@@ -39,120 +40,6 @@ import {
     toUnitWind,
     type ActivityReadinessItem,
 } from "./WeatherHelpers";
-
-/**
- * Pure SVG/CSS subtle atmospheric weather backdrop for the Hero card.
- * Respects Sentinel's theme tokens and adapts smoothly to rain, snow, clear day, clear night, and storms.
- */
-export function WeatherHeroAtmosphere({ weatherCode, isDay }: { weatherCode: number; isDay: boolean }) {
-    const isRain = (weatherCode >= 51 && weatherCode <= 67) || (weatherCode >= 80 && weatherCode <= 82);
-    const isSnow = (weatherCode >= 71 && weatherCode <= 77) || weatherCode === 85 || weatherCode === 86;
-    const isStorm = weatherCode >= 95;
-    const isClearNight = !isDay && weatherCode <= 2;
-
-    const glowColor = isStorm
-        ? "rgba(168, 85, 247, 0.36)"
-        : isRain
-          ? "rgba(56, 189, 248, 0.32)"
-          : isSnow
-            ? "rgba(186, 230, 253, 0.32)"
-            : !isDay
-              ? "rgba(99, 102, 241, 0.32)"
-              : "var(--accent)";
-
-    return (
-        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-            <div
-                className="absolute -top-24 -right-20 h-80 w-80 rounded-full opacity-30 blur-3xl transition-colors duration-700"
-                style={{
-                    background: `radial-gradient(circle, ${glowColor} 0%, transparent 72%)`,
-                }}
-            />
-            <div
-                className="absolute -bottom-24 -left-16 h-56 w-56 rounded-full opacity-15 blur-3xl"
-                style={{
-                    background: "radial-gradient(circle, var(--status-info) 0%, transparent 72%)",
-                }}
-            />
-
-            {isClearNight && (
-                <svg
-                    className="absolute inset-0 h-full w-full opacity-45"
-                    viewBox="0 0 600 220"
-                    preserveAspectRatio="none"
-                >
-                    {[
-                        [82, 34, 1.3],
-                        [144, 62, 1.0],
-                        [235, 28, 1.6],
-                        [310, 52, 1.1],
-                        [392, 22, 1.4],
-                        [468, 46, 1.8],
-                        [525, 30, 1.2],
-                        [558, 72, 1.5],
-                        [422, 84, 1.0],
-                        [190, 96, 1.1],
-                    ].map(([cx, cy, r], i) => (
-                        <circle
-                            key={i}
-                            cx={cx}
-                            cy={cy}
-                            r={r}
-                            fill="currentColor"
-                            className="text-sky-200"
-                            opacity={0.4 + (i % 3) * 0.22}
-                        />
-                    ))}
-                </svg>
-            )}
-
-            {isRain && (
-                <svg
-                    className="absolute inset-0 h-full w-full opacity-25"
-                    viewBox="0 0 600 220"
-                    preserveAspectRatio="none"
-                >
-                    {Array.from({ length: 18 }).map((_, i) => {
-                        const x = 35 + i * 33;
-                        const y = (i * 37) % 140;
-                        return (
-                            <line
-                                key={i}
-                                x1={x}
-                                y1={y}
-                                x2={x - 9}
-                                y2={y + 26}
-                                stroke="#38bdf8"
-                                strokeWidth="1.2"
-                                strokeLinecap="round"
-                                opacity={0.45 + (i % 3) * 0.18}
-                            />
-                        );
-                    })}
-                </svg>
-            )}
-
-            {isSnow && (
-                <svg
-                    className="absolute inset-0 h-full w-full opacity-35"
-                    viewBox="0 0 600 220"
-                    preserveAspectRatio="none"
-                >
-                    {Array.from({ length: 16 }).map((_, i) => (
-                        <circle
-                            key={i}
-                            cx={30 + i * 37}
-                            cy={20 + ((i * 49) % 175)}
-                            r={1.6 + (i % 3) * 0.7}
-                            fill="#e0f2fe"
-                            opacity={0.5 + (i % 3) * 0.16}
-                        />
-                    ))}
-                </svg>
-            )}
-        </div>
-    );
-}
 
 /** Apple Weather / Dark Sky style 2-Hour Hyperlocal Precipitation Nowcast. */
 export function NextHourPrecipCard({

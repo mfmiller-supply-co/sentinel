@@ -11,6 +11,7 @@ export interface WeatherForecastData {
         humidity: number;
         windSpeed: number;
         weatherCode: number;
+        isDay?: boolean;
     };
     daily: Array<{
         date: string;
@@ -137,7 +138,7 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
         queryKey: ["sentinel-weather", loc.latitude, loc.longitude],
         enabled: configured,
         queryFn: async () => {
-            const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
+            const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
             const resp = await fetch(url);
             if (!resp.ok) throw new Error("Weather service unavailable");
             const raw = (await resp.json()) as {
@@ -147,6 +148,7 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
                     relative_humidity_2m?: number;
                     wind_speed_10m?: number;
                     weather_code?: number;
+                    is_day?: number;
                 };
                 daily?: {
                     time?: string[];
@@ -167,6 +169,10 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
                     humidity: Math.round(raw.current.relative_humidity_2m ?? 0),
                     windSpeed: raw.current.wind_speed_10m ?? 0,
                     weatherCode: raw.current.weather_code ?? 0,
+                    isDay:
+                        typeof raw.current.is_day === "number"
+                            ? raw.current.is_day === 1
+                            : new Date().getHours() >= 6 && new Date().getHours() < 19,
                 },
                 daily: times.map((date, idx) => ({
                     date,
