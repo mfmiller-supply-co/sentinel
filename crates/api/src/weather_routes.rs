@@ -1684,7 +1684,7 @@ async fn get_weather_forecast(
     Extension(radar_cache): Extension<Arc<WeatherRadarCache>>,
     headers: HeaderMap,
     Query(query): Query<ForecastQuery>,
-) -> Result<Json<WeatherForecastResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let (actor, correlation_id) = authenticate(&state, &headers, &Method::GET).await?;
 
     if !query.lat.is_finite()
@@ -1748,7 +1748,7 @@ async fn get_weather_forecast(
         }
     }
 
-    Ok(Json(WeatherForecastResponse {
+    let mut resp = Json(WeatherForecastResponse {
         fetched_at: Utc::now().to_rfc3339(),
         timezone: bundle.timezone,
         latitude: query.lat,
@@ -1763,7 +1763,13 @@ async fn get_weather_forecast(
         alerts,
         local_station,
         outdoor_sensor_count,
-    }))
+    })
+    .into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=180, stale-while-revalidate=300"),
+    );
+    Ok(resp)
 }
 
 async fn post_weather_station_ingest(
@@ -1841,7 +1847,7 @@ async fn get_weather_radar_meta(
     Extension(radar_cache): Extension<Arc<WeatherRadarCache>>,
     headers: HeaderMap,
     Query(query): Query<RadarMetaQuery>,
-) -> Result<Json<WeatherRadarMetaResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let (_actor, _correlation_id) = authenticate(&state, &headers, &Method::GET).await?;
 
     let now_sec = Utc::now().timestamp();
@@ -1874,7 +1880,7 @@ async fn get_weather_radar_meta(
     }
     .to_string();
 
-    Ok(Json(WeatherRadarMetaResponse {
+    let mut resp = Json(WeatherRadarMetaResponse {
         generated_at: now_sec,
         default_source,
         nexrad_available: in_conus,
@@ -1897,16 +1903,27 @@ async fn get_weather_radar_meta(
             .to_string(),
         basemap_topo_url: "/api/v1/weather/radar/tile/basemap-topo/{z}/{x}/{y}".to_string(),
         alerts,
-    }))
+    })
+    .into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=120, stale-while-revalidate=240"),
+    );
+    Ok(resp)
 }
 
 async fn get_weather_radar_warnings(
     State(state): State<ApiState>,
     Extension(radar_cache): Extension<Arc<WeatherRadarCache>>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let (_actor, _correlation_id) = authenticate(&state, &headers, &Method::GET).await?;
-    Ok(Json(radar_cache.get_storm_warnings_geojson().await))
+    let mut resp = Json(radar_cache.get_storm_warnings_geojson().await).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=60, stale-while-revalidate=120"),
+    );
+    Ok(resp)
 }
 
 async fn get_weather_radar_field(
@@ -2162,7 +2179,9 @@ async fn get_weather_radar_tile(
     let mut resp = (StatusCode::OK, bytes).into_response();
     let hdrs = resp.headers_mut();
     hdrs.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    if let Ok(cc) = HeaderValue::from_str(&format!("private, max-age={cache_max_age}")) {
+    if let Ok(cc) = HeaderValue::from_str(&format!(
+        "private, max-age={cache_max_age}, stale-while-revalidate=180"
+    )) {
         hdrs.insert(header::CACHE_CONTROL, cc);
     }
     Ok(resp)

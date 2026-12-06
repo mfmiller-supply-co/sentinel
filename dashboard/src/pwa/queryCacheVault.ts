@@ -18,9 +18,14 @@ const PERSISTABLE_ROOT_KEYS = new Set([
     "feeds",
     "ai-profiles",
     "local-weather",
+    "weather-full-forecast",
+    "weather-radar-meta",
+    "weather-radar-warnings",
     "adaptive-lighting",
     "launcher-apps",
 ]);
+
+const PERSISTABLE_PREF_KEYS = new Set(["home_location", "radar_locations", "radar_layer_prefs"]);
 
 interface CachedQueryEntry {
     keyHash: string;
@@ -32,7 +37,11 @@ interface CachedQueryEntry {
 function isPersistableQueryKey(queryKey: readonly unknown[]): boolean {
     const first = queryKey[0];
     if (typeof first !== "string") return false;
-    return PERSISTABLE_ROOT_KEYS.has(first);
+    if (PERSISTABLE_ROOT_KEYS.has(first)) return true;
+    if (first === "preference" && typeof queryKey[1] === "string") {
+        return PERSISTABLE_PREF_KEYS.has(queryKey[1]);
+    }
+    return false;
 }
 
 function openCacheDb(): Promise<IDBDatabase> {

@@ -1,6 +1,11 @@
-const CACHE_NAME = "sentinel-shell-v142";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v64";
+const CACHE_NAME = "sentinel-shell-v143";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v65";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
+const MAP_TILE_CACHE = "sentinel-map-tiles-v1";
+const RADAR_TILE_CACHE = "sentinel-radar-tiles-v1";
+const RADAR_TILE_FRESH_MS = 150_000;
+const MAP_TILE_MAX_ENTRIES = 450;
+const RADAR_TILE_MAX_ENTRIES = 320;
 
 const SHELL_ASSETS = [
     "/offline.html",
@@ -40,8 +45,54 @@ function isPinnedManualFile(url) {
     );
 }
 
+function isOpenFreeMapAsset(url) {
+    return url.origin === "https://tiles.openfreemap.org";
+}
+
+function isWeatherRadarTile(url) {
+    return url.origin === self.location.origin && url.pathname.startsWith("/api/v1/weather/radar/tile/");
+}
+
+function isStaticBasemapTile(url) {
+    return (
+        isWeatherRadarTile(url) &&
+        url.pathname.startsWith("/api/v1/weather/radar/tile/basemap-")
+    );
+}
+
+async function pruneCache(cacheName, maxEntries) {
+    try {
+        const cache = await caches.open(cacheName);
+        const keys = await cache.keys();
+        if (keys.length > maxEntries + 40) {
+            const excess = keys.length - maxEntries;
+            await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+        }
+    } catch {
+        // ignore cache eviction errors
+    }
+}
+
+async function putStampedResponse(cache, req, resp) {
+    try {
+        const buf = await resp.clone().arrayBuffer();
+        const headers = new Headers(resp.headers);
+        headers.set("X-Sentinel-Cached-At", String(Date.now()));
+        await cache.put(
+            req,
+            new Response(buf, {
+                status: resp.status,
+                statusText: resp.statusText,
+                headers,
+            }),
+        );
+    } catch {
+        // ignore quota or opaque response errors
+    }
+}
+
 function isSensitiveRequest(url) {
-    if (isPinnedManualFile(url)) {
+    if (isPinnedManualFile(url) || isWeatherRadarTile(url)) {
         return false;
     }
     if (NEVER_CACHE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) {
@@ -108,7 +159,11 @@ self.addEventListener("activate", (event) => {
                     keys
                         .filter(
                             (k) =>
-                                k !== CACHE_NAME && k !== RUNTIME_ASSET_CACHE && k !== OFFLINE_MANUALS_CACHE,
+                                k !== CACHE_NAME &&
+                                k !== RUNTIME_ASSET_CACHE &&
+                                k !== OFFLINE_MANUALS_CACHE &&
+                                k !== MAP_TILE_CACHE &&
+                                k !== RADAR_TILE_CACHE,
                         )
                         .map((k) => caches.delete(k)),
                 ),
@@ -281,11 +336,87 @@ self.addEventListener("fetch", (event) => {
         return;
     }
     const url = new URL(req.url);
+
+    // 0a. OpenFreeMap 3x Retina vector styles, fonts, sprites & vector PBF tiles:
+    // Cache-first for instant 0ms map rendering on repeat visits to /weather and /radar.
+    if (isOpenFreeMapAsset(url)) {
+        event.respondWith(
+            caches.open(MAP_TILE_CACHE).then(async (cache) => {
+                const cached = await cache.match(req);
+                const isStyleJson = url.pathname.startsWith("/styles/");
+                if (cached) {
+                    if (isStyleJson) {
+                        void fetch(req)
+                            .then((fresh) => {
+                                if (fresh.ok) {
+                                    void cache.put(req, fresh.clone());
+                                }
+                            })
+                            .catch(() => undefined);
+                    }
+                    return cached;
+                }
+                const resp = await fetch(req);
+                if (resp.ok) {
+                    void cache.put(req, resp.clone()).then(() => pruneCache(MAP_TILE_CACHE, MAP_TILE_MAX_ENTRIES));
+                }
+                return resp;
+            }),
+        );
+        return;
+    }
+
     if (url.origin !== self.location.origin || isSensitiveRequest(url)) {
         return;
     }
 
-    // 0. Pinned offline house manuals PDFs: serve offline cache if pinned, else network
+    // 0b. Sentinel radar & satellite tiles:
+    // - Static basemaps (satellite/topo/dark/light): cache-first for instant map loads
+    // - Live radar / HRRR / GOES / MRMS tiles: instant hit for 150s, fresh network after TTL
+    if (isWeatherRadarTile(url)) {
+        if (isStaticBasemapTile(url)) {
+            event.respondWith(
+                caches.open(MAP_TILE_CACHE).then(async (cache) => {
+                    const cached = await cache.match(req);
+                    if (cached) return cached;
+                    const resp = await fetch(req);
+                    if (resp.ok) {
+                        void cache
+                            .put(req, resp.clone())
+                            .then(() => pruneCache(MAP_TILE_CACHE, MAP_TILE_MAX_ENTRIES));
+                    }
+                    return resp;
+                }),
+            );
+            return;
+        }
+        event.respondWith(
+            caches.open(RADAR_TILE_CACHE).then(async (cache) => {
+                const cached = await cache.match(req);
+                if (cached) {
+                    const cachedAt = Number(cached.headers.get("X-Sentinel-Cached-At") || "0");
+                    if (Number.isFinite(cachedAt) && Date.now() - cachedAt < RADAR_TILE_FRESH_MS) {
+                        return cached;
+                    }
+                }
+                try {
+                    const resp = await fetch(req);
+                    if (resp.ok) {
+                        void putStampedResponse(cache, req, resp).then(() =>
+                            pruneCache(RADAR_TILE_CACHE, RADAR_TILE_MAX_ENTRIES),
+                        );
+                    }
+                    return resp;
+                } catch {
+                    if (cached) return cached;
+                    throw new Error("Radar tile network error");
+                }
+            }),
+        );
+        return;
+    }
+
+    // 0c. Pinned offline house manuals PDFs: serve offline cache if pinned, else network
     if (isPinnedManualFile(url)) {
         event.respondWith(
             caches.open(OFFLINE_MANUALS_CACHE).then(async (cache) => {

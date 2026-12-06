@@ -8,6 +8,7 @@ import { AlertTriangle, Crosshair, Expand, Minus, Pause, Play, Plus, Radio, X } 
 import { api, type RadarFrame, type WeatherAlertItem } from "../api/client";
 import { useOptionalSession } from "../auth/useSession";
 import { useLocalWeather } from "../hooks/useLocalWeather";
+import { useRadarPreferences } from "../hooks/useRadarPreferences";
 import {
     buildGeodesicRingGeoJson,
     createHomeAvatarMarkerElement,
@@ -15,6 +16,7 @@ import {
     ensureMapLibreWorker,
     findFirstSymbolLayerId,
     resolveRadarMapStyle,
+    type RadarBasemapStyle,
 } from "./radarMapStyles";
 
 export interface LiveWeatherRadarProps {
@@ -33,11 +35,6 @@ export interface LiveWeatherRadarProps {
         label: string;
         tempLabel?: string;
     } | null;
-}
-
-function readDomTheme(): "dark" | "light" {
-    if (typeof document === "undefined") return "dark";
-    return document.documentElement.dataset.theme === "light" ? "light" : "dark";
 }
 
 function formatFrameClock(unixSeconds: number): string {
@@ -103,46 +100,55 @@ export function LiveWeatherRadar({
     const sessionCtx = useOptionalSession();
     const session = sessionCtx?.session ?? null;
     const { location: homeLocation, configured, data: localWeather } = useLocalWeather();
+    const { prefs, updatePrefs } = useRadarPreferences();
     const activeLat = centerOverride?.latitude ?? homeLocation.latitude;
     const activeLon = centerOverride?.longitude ?? homeLocation.longitude;
     const activeLabel = centerOverride?.label ?? homeLocation.label;
-    const [theme, setTheme] = useState<"dark" | "light">(readDomTheme);
-    const [playing, setPlaying] = useState(true);
-    const [fastSpeed, setFastSpeed] = useState(false);
+    const hasLocation = configured || Boolean(centerOverride);
+    const activeBasemap: RadarBasemapStyle = prefs.basemap;
+    const radarOpacity = prefs.radarOpacity;
+    const [playing, setPlaying] = useState(prefs.playing);
+    const fastSpeed = prefs.fastSpeed;
+    const setFastSpeed = (next: boolean | ((f: boolean) => boolean)) =>
+        updatePrefs((prev) => ({
+            fastSpeed: typeof next === "function" ? next(prev.fastSpeed) : next,
+        }));
     const [frameIdx, setFrameIdx] = useState<number>(-1);
     const [alertsOpen, setAlertsOpen] = useState(false);
     const [styleRevision, setStyleRevision] = useState(0);
     const activeIdxRef = useRef(0);
+    const activeOpacityRef = useRef(radarOpacity);
+    const radarLayersSigRef = useRef<string>("");
+    const goesLayersSigRef = useRef<string>("");
 
     const containerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<MapLibreMap | null>(null);
     const radarLayerIdsRef = useRef<string[]>([]);
     const homeMarkerRef = useRef<Marker | null>(null);
 
-    useEffect(() => {
-        const obs = new MutationObserver(() => setTheme(readDomTheme()));
-        obs.observe(document.documentElement, {
-            attributes: true,
-            attributeFilter: ["data-theme"],
-        });
-        return () => obs.disconnect();
-    }, []);
-
     const { data: meta, isLoading } = useQuery({
         queryKey: ["weather-radar-meta", activeLat.toFixed(3), activeLon.toFixed(3)],
         queryFn: () => api.getWeatherRadarMeta(activeLat, activeLon),
-        enabled: configured || Boolean(centerOverride),
-        staleTime: 2 * 60_000,
+        enabled: hasLocation,
+        staleTime: 3 * 60_000,
+        gcTime: 30 * 60_000,
         refetchInterval: 4 * 60_000,
+        placeholderData: (prev) => prev,
     });
 
     const frames: RadarFrame[] = useMemo(() => {
         if (!meta) return [];
+        if (prefs.timelineMode === "global" && meta.rainviewer_frames.length > 0) {
+            return meta.rainviewer_frames;
+        }
+        if (prefs.timelineMode === "forecast" && meta.forecast_frames.length > 0) {
+            return meta.forecast_frames;
+        }
         if (meta.default_source === "rainviewer" && meta.rainviewer_frames.length > 0) {
             return meta.rainviewer_frames;
         }
         return meta.nexrad_frames;
-    }, [meta]);
+    }, [meta, prefs.timelineMode]);
 
     const safeIdx = useMemo(() => {
         if (frames.length === 0) return 0;
@@ -152,7 +158,7 @@ export function LiveWeatherRadar({
 
     const currentFrame = frames[safeIdx];
     const resolvedZoom = initialZoom ?? (variant === "hero" ? 7.4 : variant === "card" ? 7.2 : 6.5);
-    const showRangeRings = variant === "card" || variant === "hero";
+    const showRangeRings = (variant === "card" || variant === "hero") && prefs.showRangeRings;
     const isPopover = variant === "popover";
 
     // Smooth playback loop
@@ -170,23 +176,28 @@ export function LiveWeatherRadar({
         return () => window.clearTimeout(timer);
     }, [fastSpeed, frames.length, playing, safeIdx]);
 
-    const themeRef = useRef<"dark" | "light">(theme);
+    const basemapRef = useRef<RadarBasemapStyle>(activeBasemap);
+    const initCenterRef = useRef({ lat: activeLat, lon: activeLon, zoom: resolvedZoom });
+    const prevCenterRef = useRef({ lat: activeLat, lon: activeLon, zoom: resolvedZoom });
 
-    // Mount crisp 3x Retina MapLibre GL vector map
+    // Mount crisp 3x Retina MapLibre GL vector map ONCE (never tear down WebGL on refetches or city switches!)
     useEffect(() => {
-        if (!configured && !centerOverride) return;
+        if (!hasLocation) return;
         const el = containerRef.current;
         if (!el) return;
 
         ensureMapLibreWorker();
-        const initialTheme = readDomTheme();
-        themeRef.current = initialTheme;
+        const initialStyle = basemapRef.current;
+        const { lat, lon, zoom } = initCenterRef.current;
 
         const map = new MapLibreMap({
             container: el,
-            style: resolveRadarMapStyle(initialTheme),
-            center: [activeLon, activeLat],
-            zoom: resolvedZoom,
+            style: resolveRadarMapStyle(
+                initialStyle,
+                "/api/v1/weather/radar/tile/basemap-satellite/{z}/{x}/{y}",
+            ),
+            center: [lon, lat],
+            zoom,
             minZoom: 3,
             maxZoom: 13,
             scrollZoom: false,
@@ -195,9 +206,11 @@ export function LiveWeatherRadar({
         mapRef.current = map;
 
         map.on("style.load", () => {
-            if (themeRef.current === "dark") {
+            if (basemapRef.current === "dark") {
                 enhanceDarkRadarStyle(map);
             }
+            radarLayersSigRef.current = "";
+            goesLayersSigRef.current = "";
             setStyleRevision((r) => r + 1);
         });
 
@@ -209,21 +222,42 @@ export function LiveWeatherRadar({
             homeMarkerRef.current?.remove();
             homeMarkerRef.current = null;
             radarLayerIdsRef.current = [];
+            radarLayersSigRef.current = "";
+            goesLayersSigRef.current = "";
             mapRef.current = null;
             map.remove();
         };
-    }, [activeLat, activeLon, centerOverride, configured, resolvedZoom]);
+    }, [hasLocation]);
 
-    // Sync dark/light OpenFreeMap vector theme
-    const prevThemeRef = useRef<"dark" | "light">(theme);
+    // Smoothly fly to new coordinates when switching cities or updating home location (zero re-mount!)
     useEffect(() => {
-        themeRef.current = theme;
+        initCenterRef.current = { lat: activeLat, lon: activeLon, zoom: resolvedZoom };
         const map = mapRef.current;
-        if (!map || prevThemeRef.current === theme) return;
-        prevThemeRef.current = theme;
+        if (!map) return;
+        const prev = prevCenterRef.current;
+        if (
+            Math.abs(prev.lat - activeLat) < 0.0005 &&
+            Math.abs(prev.lon - activeLon) < 0.0005 &&
+            Math.abs(prev.zoom - resolvedZoom) < 0.05
+        ) {
+            return;
+        }
+        prevCenterRef.current = { lat: activeLat, lon: activeLon, zoom: resolvedZoom };
+        map.flyTo({ center: [activeLon, activeLat], zoom: resolvedZoom, duration: 500 });
+    }, [activeLat, activeLon, resolvedZoom]);
+
+    // Sync saved basemap style cleanly only when basemap actually changes
+    const prevBasemapRef = useRef<RadarBasemapStyle>(activeBasemap);
+    useEffect(() => {
+        basemapRef.current = activeBasemap;
+        const map = mapRef.current;
+        if (!map || prevBasemapRef.current === activeBasemap) return;
+        prevBasemapRef.current = activeBasemap;
         radarLayerIdsRef.current = [];
-        map.setStyle(resolveRadarMapStyle(theme));
-    }, [theme]);
+        radarLayersSigRef.current = "";
+        goesLayersSigRef.current = "";
+        map.setStyle(resolveRadarMapStyle(activeBasemap, meta?.basemap_satellite_url));
+    }, [activeBasemap, meta?.basemap_satellite_url]);
 
     // Sync Home Profile Avatar Pin + optional Range Rings
     const homeTempLabel =
@@ -238,7 +272,7 @@ export function LiveWeatherRadar({
 
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || (!configured && !centerOverride) || styleRevision === 0 || !map.getStyle()) return;
+        if (!map || !hasLocation || styleRevision === 0 || !map.getStyle()) return;
 
         homeMarkerRef.current?.remove();
         const pin = createHomeAvatarMarkerElement({
@@ -262,31 +296,70 @@ export function LiveWeatherRadar({
                 type: "line",
                 source: "sentinel-preview-rings",
                 paint: {
-                    "line-color": theme === "light" ? "rgba(30, 41, 59, 0.30)" : "rgba(226, 232, 240, 0.25)",
+                    "line-color":
+                        activeBasemap === "light" || activeBasemap === "streets"
+                            ? "rgba(30, 41, 59, 0.30)"
+                            : "rgba(226, 232, 240, 0.25)",
                     "line-width": 1,
                     "line-dasharray": [4, 5],
                 },
             });
         }
     }, [
+        activeBasemap,
         activeLabel,
         activeLat,
         activeLon,
         avatarUrl,
-        centerOverride,
-        configured,
         displayName,
+        hasLocation,
         homeTempLabel,
         navigate,
         showRangeRings,
         styleRevision,
-        theme,
     ]);
 
-    // Mount GPU-smoothed radar frames beneath crisp Retina vector labels
+    // Optional GOES IR satellite clouds synced with user's saved radar preferences
+    const irTileUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
     useEffect(() => {
         const map = mapRef.current;
         if (!map || styleRevision === 0 || !map.getStyle()) return;
+        const sig = `${styleRevision}|${prefs.showGoesIr ? irTileUrl : "off"}`;
+        if (goesLayersSigRef.current === sig) return;
+        goesLayersSigRef.current = sig;
+
+        safeRemoveLayerAndSource(map, "sentinel-preview-goes-ir");
+        if (!prefs.showGoesIr) return;
+        const beforeId = findFirstSymbolLayerId(map);
+        map.addSource("sentinel-preview-goes-ir", {
+            type: "raster",
+            tiles: [irTileUrl],
+            tileSize: 256,
+            maxzoom: 8,
+        });
+        map.addLayer(
+            {
+                id: "sentinel-preview-goes-ir",
+                type: "raster",
+                source: "sentinel-preview-goes-ir",
+                paint: {
+                    "raster-opacity": 0.42,
+                    "raster-resampling": "linear",
+                    "raster-fade-duration": 0,
+                },
+            },
+            beforeId,
+        );
+    }, [irTileUrl, prefs.showGoesIr, styleRevision]);
+
+    // Mount GPU-smoothed radar frames beneath crisp Retina vector labels (signature-guarded!)
+    const framesTileSig = useMemo(() => frames.map((f) => f.tile_url).join("|"), [frames]);
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
+        const sig = `${styleRevision}|${framesTileSig}`;
+        if (radarLayersSigRef.current === sig) return;
+        radarLayersSigRef.current = sig;
 
         for (const id of radarLayerIdsRef.current) {
             safeRemoveLayerAndSource(map, id);
@@ -304,7 +377,7 @@ export function LiveWeatherRadar({
                 type: "raster",
                 tiles: [f.tile_url],
                 tileSize: 256,
-                maxzoom: f.id.startsWith("rv-") ? 7 : 11,
+                maxzoom: f.id.startsWith("rv-") ? 7 : f.id.startsWith("hrrr-") ? 9 : 11,
             });
             map.addLayer(
                 {
@@ -312,7 +385,7 @@ export function LiveWeatherRadar({
                     type: "raster",
                     source: id,
                     paint: {
-                        "raster-opacity": i === clamped ? 0.78 : 0,
+                        "raster-opacity": i === clamped ? activeOpacityRef.current : 0,
                         "raster-resampling": "linear",
                         "raster-fade-duration": 0,
                     },
@@ -322,11 +395,12 @@ export function LiveWeatherRadar({
             ids.push(id);
         }
         radarLayerIdsRef.current = ids;
-    }, [frames, styleRevision]);
+    }, [frames, framesTileSig, styleRevision]);
 
     // Crossfade active radar frame
     useEffect(() => {
         activeIdxRef.current = safeIdx;
+        activeOpacityRef.current = radarOpacity;
         const map = mapRef.current;
         if (!map || styleRevision === 0 || !map.getStyle()) return;
         const ids = radarLayerIdsRef.current;
@@ -335,10 +409,10 @@ export function LiveWeatherRadar({
         for (let i = 0; i < ids.length; i += 1) {
             const id = ids[i];
             if (id && map.getLayer(id)) {
-                map.setPaintProperty(id, "raster-opacity", i === clamped ? 0.78 : 0);
+                map.setPaintProperty(id, "raster-opacity", i === clamped ? radarOpacity : 0);
             }
         }
-    }, [safeIdx, styleRevision]);
+    }, [radarOpacity, safeIdx, styleRevision]);
 
     if (!configured) {
         return (

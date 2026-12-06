@@ -197,7 +197,9 @@ export function WeatherPage() {
         queryFn: () => api.getWeatherForecast(activeLat, activeLon, isViewingHome),
         enabled: activeConfigured,
         staleTime: 3 * 60_000,
+        gcTime: 30 * 60_000,
         refetchInterval: 5 * 60_000,
+        placeholderData: (prev) => prev,
     });
 
     const simulateStationMut = useMutation({

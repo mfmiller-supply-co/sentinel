@@ -61,9 +61,14 @@ import {
 import { UserAvatar } from "../components/UserAvatar";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { useRadarLocations } from "../hooks/useRadarLocations";
+import {
+    useRadarPreferences,
+    type RadarPrimaryLayerMode,
+    type RadarTimelineMode,
+} from "../hooks/useRadarPreferences";
 
-type PrimaryLayerMode = "radar" | "echo_tops" | "precip_1h" | "precip_24h";
-type TimelineMode = "combined" | "live" | "forecast" | "global";
+type PrimaryLayerMode = RadarPrimaryLayerMode;
+type TimelineMode = RadarTimelineMode;
 
 interface ViewportBounds {
     south: number;
@@ -370,13 +375,6 @@ function AlertsModalOverlay({
     );
 }
 
-function readInitialBasemap(): RadarBasemapStyle {
-    if (typeof document !== "undefined" && document.documentElement.dataset.theme === "light") {
-        return "light";
-    }
-    return "dark";
-}
-
 function safeRemoveLayerAndSource(map: MapLibreMap, id: string) {
     if (map.getLayer(id)) map.removeLayer(id);
     if (map.getSource(id)) map.removeSource(id);
@@ -392,21 +390,75 @@ export function RadarPage() {
         updateLocation: updateSavedLocation,
         removeLocation: removeSavedLocation,
     } = useRadarLocations();
-    const [basemap, setBasemap] = useState<RadarBasemapStyle>(readInitialBasemap);
-    const [primaryMode, setPrimaryMode] = useState<PrimaryLayerMode>("radar");
-    const [timelineMode, setTimelineMode] = useState<TimelineMode>("combined");
-    const [playing, setPlaying] = useState(true);
-    const [fastSpeed, setFastSpeed] = useState(false);
-    const [frameIdx, setFrameIdx] = useState<number>(-1);
-    const [radarOpacity, setRadarOpacity] = useState(0.8);
 
-    // Stackable overlays — clean by default (no muddy county boxes cluttering the map!)
-    const [showWarnings, setShowWarnings] = useState(false);
-    const [showWindFlow, setShowWindFlow] = useState(false);
-    const [showTemps, setShowTemps] = useState(false);
-    const [showGoesIr, setShowGoesIr] = useState(false);
-    const [showGoesVis, setShowGoesVis] = useState(false);
-    const [showRangeRings, setShowRangeRings] = useState(true);
+    // Persistent, household-synced layer & display preferences (0ms localStorage + server sync)
+    const { prefs, updatePrefs } = useRadarPreferences();
+    const {
+        basemap,
+        primaryMode,
+        timelineMode,
+        playing,
+        fastSpeed,
+        radarOpacity,
+        showWarnings,
+        showWindFlow,
+        showTemps,
+        showGoesIr,
+        showGoesVis,
+        showRangeRings,
+    } = prefs;
+
+    const setBasemap = useCallback((v: RadarBasemapStyle) => updatePrefs({ basemap: v }), [updatePrefs]);
+    const setPrimaryMode = useCallback(
+        (v: PrimaryLayerMode) => updatePrefs({ primaryMode: v }),
+        [updatePrefs],
+    );
+    const setTimelineMode = useCallback((v: TimelineMode) => updatePrefs({ timelineMode: v }), [updatePrefs]);
+    const setPlaying = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({ playing: typeof v === "function" ? v(prev.playing) : v })),
+        [updatePrefs],
+    );
+    const setFastSpeed = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({ fastSpeed: typeof v === "function" ? v(prev.fastSpeed) : v })),
+        [updatePrefs],
+    );
+    const setRadarOpacity = useCallback((v: number) => updatePrefs({ radarOpacity: v }), [updatePrefs]);
+    const setShowWarnings = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({ showWarnings: typeof v === "function" ? v(prev.showWarnings) : v })),
+        [updatePrefs],
+    );
+    const setShowWindFlow = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({ showWindFlow: typeof v === "function" ? v(prev.showWindFlow) : v })),
+        [updatePrefs],
+    );
+    const setShowTemps = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({ showTemps: typeof v === "function" ? v(prev.showTemps) : v })),
+        [updatePrefs],
+    );
+    const setShowGoesIr = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({ showGoesIr: typeof v === "function" ? v(prev.showGoesIr) : v })),
+        [updatePrefs],
+    );
+    const setShowGoesVis = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({ showGoesVis: typeof v === "function" ? v(prev.showGoesVis) : v })),
+        [updatePrefs],
+    );
+    const setShowRangeRings = useCallback(
+        (v: boolean | ((p: boolean) => boolean)) =>
+            updatePrefs((prev) => ({
+                showRangeRings: typeof v === "function" ? v(prev.showRangeRings) : v,
+            })),
+        [updatePrefs],
+    );
+
+    const [frameIdx, setFrameIdx] = useState<number>(-1);
 
     // UI panels & map lifecycle
     const [layersOpen, setLayersOpen] = useState(false);
@@ -419,8 +471,12 @@ export function RadarPage() {
     const [bounds, setBounds] = useState<ViewportBounds | null>(null);
     const [styleRevision, setStyleRevision] = useState(0);
     const activeIdxRef = useRef(0);
-    const activeOpacityRef = useRef(0.8);
+    const activeOpacityRef = useRef(radarOpacity);
     const basemapRef = useRef<RadarBasemapStyle>(basemap);
+    const radarLayersSigRef = useRef<string>("");
+    const goesLayersSigRef = useRef<string>("");
+    const warningsLayersSigRef = useRef<string>("");
+    const hasCenteredHomeRef = useRef(configured);
 
     const mapContainerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<MapLibreMap | null>(null);
@@ -433,6 +489,10 @@ export function RadarPage() {
     const homeLat = configured ? location.latitude : 39.8283;
     const homeLon = configured ? location.longitude : -98.5795;
     const defaultZoom = configured ? 7.2 : 4.2;
+    const homeCoordsRef = useRef({ lat: homeLat, lon: homeLon, zoom: defaultZoom });
+    useEffect(() => {
+        homeCoordsRef.current = { lat: homeLat, lon: homeLon, zoom: defaultZoom };
+    }, [defaultZoom, homeLat, homeLon]);
 
     const {
         data: meta,
@@ -442,8 +502,10 @@ export function RadarPage() {
     } = useQuery({
         queryKey: ["weather-radar-meta", homeLat.toFixed(3), homeLon.toFixed(3)],
         queryFn: () => api.getWeatherRadarMeta(homeLat, homeLon),
-        staleTime: 2 * 60_000,
+        staleTime: 3 * 60_000,
+        gcTime: 30 * 60_000,
         refetchInterval: 4 * 60_000,
+        placeholderData: (prev) => prev,
     });
 
     const { data: warningsGeoJson } = useQuery({
@@ -451,7 +513,9 @@ export function RadarPage() {
         queryFn: api.getWeatherRadarWarnings,
         enabled: showWarnings,
         staleTime: 90_000,
+        gcTime: 15 * 60_000,
         refetchInterval: 2 * 60_000,
+        placeholderData: (prev) => prev,
     });
 
     const needSurfaceField = (showWindFlow || showTemps) && bounds !== null;
@@ -474,6 +538,8 @@ export function RadarPage() {
         },
         enabled: needSurfaceField,
         staleTime: 4 * 60_000,
+        gcTime: 20 * 60_000,
+        placeholderData: (prev) => prev,
     });
 
     const frames: RadarFrame[] = useMemo(() => {
@@ -538,20 +604,23 @@ export function RadarPage() {
         });
     }, []);
 
-    // Mount MapLibre GL 3x Retina Vector Map once
+    // Mount MapLibre GL 3x Retina Vector Map ONCE (never tear down WebGL on hydration or refetches!)
     useEffect(() => {
         const el = mapContainerRef.current;
         if (!el) return;
 
         ensureMapLibreWorker();
-        const initialStyle = readInitialBasemap();
-        basemapRef.current = initialStyle;
+        const initialStyle = basemapRef.current;
+        const { lat: initLat, lon: initLon, zoom: initZoom } = homeCoordsRef.current;
 
         const map = new MapLibreMap({
             container: el,
-            style: resolveRadarMapStyle(initialStyle),
-            center: [homeLon, homeLat],
-            zoom: defaultZoom,
+            style: resolveRadarMapStyle(
+                initialStyle,
+                "/api/v1/weather/radar/tile/basemap-satellite/{z}/{x}/{y}",
+            ),
+            center: [initLon, initLat],
+            zoom: initZoom,
             minZoom: 2.5,
             maxZoom: 14,
             attributionControl: { compact: true },
@@ -562,6 +631,9 @@ export function RadarPage() {
             if (basemapRef.current === "dark") {
                 enhanceDarkRadarStyle(map);
             }
+            radarLayersSigRef.current = "";
+            goesLayersSigRef.current = "";
+            warningsLayersSigRef.current = "";
             setStyleRevision((r) => r + 1);
             syncViewportBounds(map);
         };
@@ -570,13 +642,19 @@ export function RadarPage() {
         map.on("click", (ev: MapMouseEvent) => {
             setSelectedTarget(null);
             setLocationsOpen(false);
+            const { lat: curHomeLat, lon: curHomeLon } = homeCoordsRef.current;
             // Check if user clicked an active NWS warning polygon
             if (map.getLayer("sentinel-sbw-fill")) {
                 const hits = map.queryRenderedFeatures(ev.point, { layers: ["sentinel-sbw-fill"] });
                 const firstHit = hits[0];
                 if (firstHit?.properties) {
                     const props = firstHit.properties as Record<string, unknown>;
-                    const dist = haversineMilesAndBearing(homeLat, homeLon, ev.lngLat.lat, ev.lngLat.lng);
+                    const dist = haversineMilesAndBearing(
+                        curHomeLat,
+                        curHomeLon,
+                        ev.lngLat.lat,
+                        ev.lngLat.lng,
+                    );
                     setInspected({
                         lat: ev.lngLat.lat,
                         lon: ev.lngLat.lng,
@@ -593,7 +671,7 @@ export function RadarPage() {
             }
 
             const { lat, lng } = ev.lngLat;
-            const dist = haversineMilesAndBearing(homeLat, homeLon, lat, lng);
+            const dist = haversineMilesAndBearing(curHomeLat, curHomeLon, lat, lng);
             setInspected({
                 lat,
                 lon: lng,
@@ -626,12 +704,23 @@ export function RadarPage() {
             inspectMarkerRef.current?.remove();
             inspectMarkerRef.current = null;
             radarLayerIdsRef.current = [];
+            radarLayersSigRef.current = "";
+            goesLayersSigRef.current = "";
+            warningsLayersSigRef.current = "";
             mapRef.current = null;
             map.remove();
         };
-    }, [defaultZoom, homeLat, homeLon, syncViewportBounds]);
+    }, [syncViewportBounds]);
 
-    // Switch vector / satellite basemap style cleanly when user picks one
+    // Smoothly center on Home once home_location hydrates without destroying the WebGL map
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!map || !configured || hasCenteredHomeRef.current) return;
+        hasCenteredHomeRef.current = true;
+        map.jumpTo({ center: [homeLon, homeLat], zoom: defaultZoom });
+    }, [configured, defaultZoom, homeLat, homeLon]);
+
+    // Switch vector / satellite basemap style cleanly ONLY when basemap actually changes
     const prevBasemapRef = useRef<RadarBasemapStyle>(basemap);
     useEffect(() => {
         basemapRef.current = basemap;
@@ -639,6 +728,9 @@ export function RadarPage() {
         if (!map || prevBasemapRef.current === basemap) return;
         prevBasemapRef.current = basemap;
         radarLayerIdsRef.current = [];
+        radarLayersSigRef.current = "";
+        goesLayersSigRef.current = "";
+        warningsLayersSigRef.current = "";
         map.setStyle(resolveRadarMapStyle(basemap, meta?.basemap_satellite_url));
     }, [basemap, meta?.basemap_satellite_url]);
 
@@ -741,20 +833,25 @@ export function RadarPage() {
         }
     }, [savedLocations, selectedTarget, styleRevision]);
 
-    // Sync GOES IR & Visible Satellite Clouds (rendered UNDER crisp vector labels!)
+    // Sync GOES IR & Visible Satellite Clouds (signature-guarded so meta refetches never blink)
+    const irTileUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
+    const visTileUrl = meta?.satellite_vis_tile_url ?? "/api/v1/weather/radar/tile/goes-vis/{z}/{x}/{y}";
     useEffect(() => {
         const map = mapRef.current;
         if (!map || styleRevision === 0 || !map.getStyle()) return;
+
+        const sig = `${styleRevision}|${showGoesIr ? irTileUrl : ""}|${showGoesVis ? visTileUrl : ""}`;
+        if (goesLayersSigRef.current === sig) return;
+        goesLayersSigRef.current = sig;
 
         const beforeId = findFirstSymbolLayerId(map);
         safeRemoveLayerAndSource(map, "sentinel-goes-ir");
         safeRemoveLayerAndSource(map, "sentinel-goes-vis");
 
         if (showGoesIr) {
-            const irUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
             map.addSource("sentinel-goes-ir", {
                 type: "raster",
-                tiles: [irUrl],
+                tiles: [irTileUrl],
                 tileSize: 256,
                 maxzoom: 8,
             });
@@ -774,10 +871,9 @@ export function RadarPage() {
         }
 
         if (showGoesVis) {
-            const visUrl = meta?.satellite_vis_tile_url ?? "/api/v1/weather/radar/tile/goes-vis/{z}/{x}/{y}";
             map.addSource("sentinel-goes-vis", {
                 type: "raster",
-                tiles: [visUrl],
+                tiles: [visTileUrl],
                 tileSize: 256,
                 maxzoom: 8,
             });
@@ -795,12 +891,27 @@ export function RadarPage() {
                 beforeId,
             );
         }
-    }, [meta, showGoesIr, showGoesVis, styleRevision]);
+    }, [irTileUrl, showGoesIr, showGoesVis, styleRevision, visTileUrl]);
 
-    // Sync Primary Radar / HRRR Animated Frames OR Echo Tops / MRMS Rainfall (GPU-smoothed UNDER labels!)
+    // Sync Primary Radar / HRRR Animated Frames OR Echo Tops / MRMS Rainfall (signature-guarded!)
+    const staticProductUrl =
+        primaryMode === "echo_tops"
+            ? (meta?.echo_tops_tile_url ?? "/api/v1/weather/radar/tile/nexrad-eet/{z}/{x}/{y}")
+            : primaryMode === "precip_1h"
+              ? (meta?.precip_1h_tile_url ?? "/api/v1/weather/radar/tile/mrms-p1h/{z}/{x}/{y}")
+              : (meta?.precip_24h_tile_url ?? "/api/v1/weather/radar/tile/mrms-p24h/{z}/{x}/{y}");
+    const framesTileSig = useMemo(() => frames.map((f) => f.tile_url).join("|"), [frames]);
+
     useEffect(() => {
         const map = mapRef.current;
         if (!map || styleRevision === 0 || !map.getStyle()) return;
+
+        const sig =
+            primaryMode === "radar"
+                ? `${styleRevision}|radar|${framesTileSig}`
+                : `${styleRevision}|${primaryMode}|${staticProductUrl}`;
+        if (radarLayersSigRef.current === sig) return;
+        radarLayersSigRef.current = sig;
 
         for (const id of radarLayerIdsRef.current) {
             safeRemoveLayerAndSource(map, id);
@@ -841,16 +952,9 @@ export function RadarPage() {
             }
             radarLayerIdsRef.current = createdIds;
         } else {
-            const staticUrl =
-                primaryMode === "echo_tops"
-                    ? (meta?.echo_tops_tile_url ?? "/api/v1/weather/radar/tile/nexrad-eet/{z}/{x}/{y}")
-                    : primaryMode === "precip_1h"
-                      ? (meta?.precip_1h_tile_url ?? "/api/v1/weather/radar/tile/mrms-p1h/{z}/{x}/{y}")
-                      : (meta?.precip_24h_tile_url ?? "/api/v1/weather/radar/tile/mrms-p24h/{z}/{x}/{y}");
-
             map.addSource("sentinel-static-product", {
                 type: "raster",
-                tiles: [staticUrl],
+                tiles: [staticProductUrl],
                 tileSize: 256,
                 maxzoom: 10,
             });
@@ -868,7 +972,7 @@ export function RadarPage() {
                 beforeId,
             );
         }
-    }, [frames, meta, primaryMode, styleRevision]);
+    }, [frames, framesTileSig, primaryMode, staticProductUrl, styleRevision]);
 
     // Zero-flicker GPU opacity crossfade when frame index or opacity changes
     useEffect(() => {
@@ -895,48 +999,48 @@ export function RadarPage() {
         }
     }, [primaryMode, radarOpacity, safeIdx, styleRevision]);
 
-    // Sync Opt-In NWS Hazards County Map + Interactive Severe Warning Polygons
+    // Sync Opt-In NWS Hazards County Map + Interactive Severe Warning Polygons (in-place updates!)
+    const hazardsTileUrl = meta?.nws_hazards_tile_url ?? "/api/v1/weather/radar/tile/nws-hazards/{z}/{x}/{y}";
     useEffect(() => {
         const map = mapRef.current;
         if (!map || styleRevision === 0 || !map.getStyle()) return;
 
-        const beforeId = findFirstSymbolLayerId(map);
-        safeRemoveLayerAndSource(map, "sentinel-nws-hazards");
-        if (map.getLayer("sentinel-sbw-outline")) map.removeLayer("sentinel-sbw-outline");
-        if (map.getLayer("sentinel-sbw-fill")) map.removeLayer("sentinel-sbw-fill");
-        if (map.getSource("sentinel-sbw")) map.removeSource("sentinel-sbw");
+        const sig = `${styleRevision}|${showWarnings ? hazardsTileUrl : "off"}`;
+        if (warningsLayersSigRef.current !== sig) {
+            warningsLayersSigRef.current = sig;
+            const beforeId = findFirstSymbolLayerId(map);
+            safeRemoveLayerAndSource(map, "sentinel-nws-hazards");
+            if (map.getLayer("sentinel-sbw-outline")) map.removeLayer("sentinel-sbw-outline");
+            if (map.getLayer("sentinel-sbw-fill")) map.removeLayer("sentinel-sbw-fill");
+            if (map.getSource("sentinel-sbw")) map.removeSource("sentinel-sbw");
 
-        if (!showWarnings) return;
+            if (!showWarnings) return;
 
-        const hazardsUrl = meta?.nws_hazards_tile_url ?? "/api/v1/weather/radar/tile/nws-hazards/{z}/{x}/{y}";
-        map.addSource("sentinel-nws-hazards", {
-            type: "raster",
-            tiles: [hazardsUrl],
-            tileSize: 256,
-            maxzoom: 11,
-        });
-        map.addLayer(
-            {
-                id: "sentinel-nws-hazards",
+            map.addSource("sentinel-nws-hazards", {
                 type: "raster",
-                source: "sentinel-nws-hazards",
-                paint: {
-                    "raster-opacity": 0.38,
-                    "raster-fade-duration": 0,
+                tiles: [hazardsTileUrl],
+                tileSize: 256,
+                maxzoom: 11,
+            });
+            map.addLayer(
+                {
+                    id: "sentinel-nws-hazards",
+                    type: "raster",
+                    source: "sentinel-nws-hazards",
+                    paint: {
+                        "raster-opacity": 0.38,
+                        "raster-fade-duration": 0,
+                    },
                 },
-            },
-            beforeId,
-        );
+                beforeId,
+            );
 
-        const data = (warningsGeoJson ?? {
-            type: "FeatureCollection",
-            features: [],
-        }) as unknown as Parameters<GeoJSONSource["setData"]>[0];
+            const initialData = (warningsGeoJson ?? {
+                type: "FeatureCollection",
+                features: [],
+            }) as unknown as Parameters<GeoJSONSource["setData"]>[0];
 
-        if (map.getSource("sentinel-sbw")) {
-            (map.getSource("sentinel-sbw") as GeoJSONSource).setData(data);
-        } else {
-            map.addSource("sentinel-sbw", { type: "geojson", data });
+            map.addSource("sentinel-sbw", { type: "geojson", data: initialData });
             map.addLayer(
                 {
                     id: "sentinel-sbw-fill",
@@ -993,8 +1097,15 @@ export function RadarPage() {
                 },
                 beforeId,
             );
+            return;
         }
-    }, [meta, showWarnings, styleRevision, warningsGeoJson]);
+
+        if (showWarnings && map.getSource("sentinel-sbw") && warningsGeoJson) {
+            (map.getSource("sentinel-sbw") as GeoJSONSource).setData(
+                warningsGeoJson as unknown as Parameters<GeoJSONSource["setData"]>[0],
+            );
+        }
+    }, [hazardsTileUrl, showWarnings, styleRevision, warningsGeoJson]);
 
     // Sync Live Regional Surface Temperature Pills
     useEffect(() => {
