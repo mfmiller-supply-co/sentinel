@@ -5441,13 +5441,90 @@ impl AppService {
                     .registry
                     .get(&provider_key)
                     .ok_or_else(|| DomainError::IntegrationUnavailable(provider_key.clone()))?;
+
+                // For LIFX rooms (`LightGroup`), pass authoritative member light endpoints from
+                // Sentinel's DB so bulbs whose UDP GetGroup reply timed out (e.g. lifx_group_confirmed=false)
+                // are ALWAYS included in room toggles, dimming, color, and scene commands.
+                let mut effective_input = request.input.clone();
+                if provider_key == "lifx"
+                    && res.kind == ResourceKind::LightGroup
+                    && let Some(obj) = effective_input.as_object_mut()
+                {
+                    let mut wanted_exts: std::collections::BTreeSet<String> = res
+                        .metadata
+                        .get("member_light_external_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(ToOwned::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let group_id = res
+                        .metadata
+                        .get("lifx_group_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let room_name_lower = res.name.trim().to_ascii_lowercase();
+
+                    if let Ok(all_resources) = self.store.list_resources().await {
+                        let mut members_meta = Vec::new();
+                        for r in all_resources {
+                            if r.integration_instance_id != res.integration_instance_id
+                                || r.kind != ResourceKind::Light
+                            {
+                                continue;
+                            }
+                            if r.metadata
+                                .get("sentinel_room_cleared")
+                                .and_then(Value::as_bool)
+                                == Some(true)
+                            {
+                                continue;
+                            }
+                            let r_gid = r
+                                .metadata
+                                .get("lifx_group_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            let r_room = r
+                                .metadata
+                                .get("lifx_room")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_ascii_lowercase();
+                            let is_member = wanted_exts.contains(&r.external_id)
+                                || (!group_id.is_empty() && r_gid == group_id)
+                                || (!room_name_lower.is_empty() && r_room == room_name_lower);
+                            if is_member {
+                                wanted_exts.insert(r.external_id.clone());
+                                members_meta.push(json!({
+                                    "external_id": r.external_id,
+                                    "serial": r.metadata.get("lifx_serial").and_then(Value::as_str),
+                                    "ip": r.metadata.get("lifx_ip").and_then(Value::as_str),
+                                    "port": r.metadata.get("lifx_port").and_then(Value::as_u64),
+                                    "label": r.name,
+                                }));
+                            }
+                        }
+                        if !members_meta.is_empty() {
+                            obj.insert("_sentinel_group_members".into(), Value::Array(members_meta));
+                        }
+                    }
+                }
+
                 let result = provider
                     .execute_command(
                         inst.id,
                         &cfg,
                         &res.external_id,
                         &request.command_name,
-                        &request.input,
+                        &effective_input,
                     )
                     .await
                     .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;

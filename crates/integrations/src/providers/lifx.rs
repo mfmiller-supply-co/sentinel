@@ -1676,37 +1676,102 @@ impl IntegrationProvider for LifxProvider {
         let is_group = external_resource_id.starts_with("group:");
 
         if is_group {
-            let member_exts = self
+            let mut member_exts = self
                 .group_members
                 .lock()
                 .ok()
                 .and_then(|gm| gm.get(external_resource_id).cloned())
                 .unwrap_or_default();
-            if let Ok(map) = self.bulbs.lock() {
-                for mext in &member_exts {
-                    if let Some(ep) = map.get(mext) {
-                        target_eps.push(ep.clone());
+
+            // Merge authoritative Sentinel DB group members (recovers bulbs whose UDP GetGroup
+            // timed out or had `lifx_group_confirmed=false` during discovery).
+            let mut db_hints: HashMap<String, (String, Ipv4Addr, u16, String)> = HashMap::new();
+            if let Some(arr) = input
+                .get("_sentinel_group_members")
+                .and_then(Value::as_array)
+            {
+                for item in arr {
+                    let Some(ext) = item.get("external_id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if !member_exts.iter().any(|existing| existing == ext) {
+                        member_exts.push(ext.to_string());
+                    }
+                    if let (Some(serial), Some(ip_s)) = (
+                        item.get("serial").and_then(Value::as_str),
+                        item.get("ip").and_then(Value::as_str),
+                    ) && let Ok(ip) = ip_s.parse::<Ipv4Addr>()
+                    {
+                        let port = item
+                            .get("port")
+                            .and_then(Value::as_u64)
+                            .and_then(|p| u16::try_from(p).ok())
+                            .unwrap_or(LIFX_PORT);
+                        let label = item
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or(serial)
+                            .to_string();
+                        db_hints.insert(ext.to_string(), (serial.to_string(), ip, port, label));
                     }
                 }
             }
+
+            let resolve_group_eps = |exts: &[String]| -> Vec<LifxBulbEndpoint> {
+                let mut resolved = Vec::new();
+                let cached = self.bulbs.lock().ok().map(|m| m.clone()).unwrap_or_default();
+                for mext in exts {
+                    if let Some(ep) = cached.get(mext) {
+                        resolved.push(ep.clone());
+                    } else if let Some((serial, ip, port, label)) = db_hints.get(mext)
+                        && let Some(target) = serial_to_target(serial)
+                    {
+                        let ep = LifxBulbEndpoint {
+                            serial: serial.clone(),
+                            target,
+                            addr: SocketAddr::V4(SocketAddrV4::new(*ip, *port)),
+                            hue: 0,
+                            sat: 0,
+                            bri: 65535,
+                            kelvin: 3500,
+                            power: 0,
+                            label: label.clone(),
+                            group_id: external_resource_id
+                                .strip_prefix("group:")
+                                .unwrap_or("")
+                                .to_string(),
+                            group_label: String::new(),
+                        };
+                        self.cache_bulb(ep.clone());
+                        resolved.push(ep);
+                    }
+                }
+                resolved
+            };
+
+            target_eps = resolve_group_eps(&member_exts);
             if target_eps.is_empty() {
                 // Lazy rediscovery if cache wasn't primed yet
                 let _ = self
                     .discover_and_sync(IntegrationInstanceId::new(), config)
                     .await;
-                let member_exts = self
+                if let Some(fresh) = self
                     .group_members
                     .lock()
                     .ok()
                     .and_then(|gm| gm.get(external_resource_id).cloned())
-                    .unwrap_or_default();
-                if let Ok(map) = self.bulbs.lock() {
-                    for mext in &member_exts {
-                        if let Some(ep) = map.get(mext) {
-                            target_eps.push(ep.clone());
+                {
+                    for f in fresh {
+                        if !member_exts.iter().any(|existing| existing == &f) {
+                            member_exts.push(f);
                         }
                     }
                 }
+                target_eps = resolve_group_eps(&member_exts);
+            }
+
+            if !member_exts.is_empty() {
+                self.update_group_membership(external_resource_id, &member_exts);
             }
         } else {
             if let Some(ep) = self
