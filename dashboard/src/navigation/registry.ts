@@ -19,6 +19,7 @@ import {
     Palette,
     Plug,
     PlugZap,
+    Radio,
     Rss,
     Server,
     ShieldCheck,
@@ -203,6 +204,18 @@ export const NAV_ITEMS: NavItem[] = [
         description:
             "Full-screen NOAA NEXRAD Doppler radar, 10-day forecast, AQI, alerts & local weather station",
         shortcutHint: "G W",
+        mobilePrimary: true,
+    },
+    {
+        id: "radar",
+        path: "/radar",
+        label: "Radar",
+        shortLabel: "Radar",
+        group: "operations",
+        icon: Radio,
+        description:
+            "Dedicated full-screen NOAA NEXRAD + HRRR future forecast radar, wind streamlines, warnings & overlays",
+        shortcutHint: "G R",
         mobilePrimary: true,
     },
     {

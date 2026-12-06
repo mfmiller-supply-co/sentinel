@@ -262,17 +262,30 @@ export function WeatherPillPopover({
                                 <span>NOAA NEXRAD</span>
                             </div>
                             <LiveWeatherRadar variant="popover" />
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    onClose();
-                                    void navigate({ to: "/weather" });
-                                }}
-                                className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-bold text-[var(--accent-fg)] shadow-sm transition hover:opacity-95 active:scale-[0.98]"
-                            >
-                                <span>Open Full Weather App</span>
-                                <ArrowUpRight className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        onClose();
+                                        void navigate({ to: "/weather" });
+                                    }}
+                                    className="flex cursor-pointer items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-2.5 py-2 text-xs font-bold text-[var(--accent-fg)] shadow-sm transition hover:opacity-95 active:scale-[0.98]"
+                                >
+                                    <span>Weather App</span>
+                                    <ArrowUpRight className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        onClose();
+                                        void navigate({ to: "/radar" });
+                                    }}
+                                    className="flex cursor-pointer items-center justify-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-2 text-xs font-bold text-[var(--text-primary)] shadow-sm transition hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-[0.98]"
+                                >
+                                    <span>Full Radar</span>
+                                    <ArrowUpRight className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
                         </div>
                     </>
                 )}

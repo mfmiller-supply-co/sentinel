@@ -2273,6 +2273,11 @@ export const api = {
         const qs = sp.toString();
         return apiFetch<WeatherRadarMetaResponse>(`/api/v1/weather/radar/meta${qs ? `?${qs}` : ""}`);
     },
+    getWeatherRadarWarnings: () => apiFetch<RadarWarningsGeoJson>("/api/v1/weather/radar/warnings"),
+    getWeatherRadarField: (bounds: { south: number; west: number; north: number; east: number }) =>
+        apiFetch<RadarFieldResponse>(
+            `/api/v1/weather/radar/field?south=${bounds.south.toFixed(3)}&west=${bounds.west.toFixed(3)}&north=${bounds.north.toFixed(3)}&east=${bounds.east.toFixed(3)}`,
+        ),
     getWeatherForecast: (lat: number, lon: number) =>
         apiFetch<WeatherForecastResponse>(
             `/api/v1/weather/forecast?lat=${encodeURIComponent(lat.toFixed(4))}&lon=${encodeURIComponent(lon.toFixed(4))}`,
@@ -3349,13 +3354,64 @@ export interface WeatherRadarMetaResponse {
     default_source: "nexrad" | "rainviewer" | string;
     nexrad_available: boolean;
     nexrad_frames: RadarFrame[];
+    forecast_frames: RadarFrame[];
     rainviewer_frames: RadarFrame[];
     satellite_tile_url: string;
+    satellite_vis_tile_url: string;
+    echo_tops_tile_url: string;
+    precip_1h_tile_url: string;
+    precip_24h_tile_url: string;
+    nws_hazards_tile_url: string;
     basemap_dark_url: string;
     basemap_dark_labels_url: string;
     basemap_light_url: string;
     basemap_light_labels_url: string;
+    basemap_satellite_url: string;
+    basemap_topo_url: string;
     alerts: WeatherAlertItem[];
+}
+
+export interface RadarFieldPoint {
+    lat: number;
+    lon: number;
+    temp_f: number;
+    wind_speed_mph: number;
+    wind_dir_deg: number;
+    wind_gust_mph?: number | null;
+    weather_code: number;
+}
+
+export interface RadarFieldResponse {
+    south: number;
+    west: number;
+    north: number;
+    east: number;
+    rows: number;
+    cols: number;
+    points: RadarFieldPoint[];
+}
+
+export interface RadarWarningFeature {
+    id?: string;
+    type: "Feature";
+    geometry: {
+        type: string;
+        coordinates: unknown;
+    };
+    properties: {
+        ps?: string;
+        phenomena?: string;
+        significance?: string;
+        wfo?: string;
+        expire?: string;
+        issue?: string;
+        [key: string]: unknown;
+    };
+}
+
+export interface RadarWarningsGeoJson {
+    type: "FeatureCollection";
+    features: RadarWarningFeature[];
 }
 
 export interface WeatherCurrentConditions {

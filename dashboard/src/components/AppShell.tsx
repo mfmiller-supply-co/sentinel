@@ -61,7 +61,7 @@ import { KbdChord, StatusDot } from "./ui";
 const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     {
         title: "Home",
-        ids: ["launcher", "security", "lights", "climate", "weather", "reader"],
+        ids: ["launcher", "security", "lights", "climate", "weather", "radar", "reader"],
     },
     {
         title: "House",
@@ -77,6 +77,7 @@ const PRIMARY_NAV_IDS = [
     "lights",
     "climate",
     "weather",
+    "radar",
     "reader",
     "house",
     "automations",
@@ -447,6 +448,7 @@ export function AppShell({
         item.path === "/" ? pathname === "/" : pathname === item.path || pathname.startsWith(`${item.path}/`);
 
     const isAssistantRoute = pathname === "/assistant" || pathname.startsWith("/assistant/");
+    const isRadarRoute = pathname === "/radar" || pathname.startsWith("/radar/");
     const mainRef = useRef<HTMLElement | null>(null);
     const mobilePrefs = useMobilePrefs();
     const { keyboardOpen } = useVisualViewportKeyboard();
@@ -481,7 +483,12 @@ export function AppShell({
 
     const ptr = usePullToRefresh({
         scrollRef: mainRef,
-        enabled: mobilePrefs.pullToRefreshEnabled && !isAssistantRoute && !kioskMode && !mobileMenuOpen,
+        enabled:
+            mobilePrefs.pullToRefreshEnabled &&
+            !isAssistantRoute &&
+            !isRadarRoute &&
+            !kioskMode &&
+            !mobileMenuOpen,
         onRefresh: handlePullRefresh,
     });
 
@@ -1509,17 +1516,23 @@ export function AppShell({
                     ref={mainRef}
                     data-skin-slot="main"
                     className={`relative min-h-0 min-w-0 flex-1 overflow-x-hidden ${
-                        isAssistantRoute
-                            ? `flex flex-col overflow-hidden px-0 pt-0 ${
-                                  keyboardOpen ? "pb-1" : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
-                              } md:px-6 md:pt-3 ${showDesktopDock ? "md:pb-24" : "md:pb-4"}`
-                            : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
-                                  keyboardOpen ? "pb-6" : "pb-28"
-                              } sm:px-6 md:pt-4 ${showDesktopDock ? "md:pb-24" : "md:pb-8"}`
+                        isRadarRoute
+                            ? "flex flex-col overflow-hidden p-0"
+                            : isAssistantRoute
+                              ? `flex flex-col overflow-hidden px-0 pt-0 ${
+                                    keyboardOpen
+                                        ? "pb-1"
+                                        : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
+                                } md:px-6 md:pt-3 ${showDesktopDock ? "md:pb-24" : "md:pb-4"}`
+                              : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
+                                    keyboardOpen ? "pb-6" : "pb-28"
+                                } sm:px-6 md:pt-4 ${showDesktopDock ? "md:pb-24" : "md:pb-8"}`
                     } ${
-                        !showTopNavBar && headerStyle !== "minimal"
-                            ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
-                            : "lg:px-8"
+                        isRadarRoute
+                            ? ""
+                            : !showTopNavBar && headerStyle !== "minimal"
+                              ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
+                              : "lg:px-8"
                     }`}
                 >
                     {/* Rubber-band Pull-to-Refresh Pill (Mobile PWA) */}
@@ -1584,9 +1597,13 @@ export function AppShell({
 
                     <div
                         data-skin-slot="main-inner"
-                        className={`mx-auto w-full max-w-[1600px] ${
-                            isAssistantRoute ? "flex min-h-0 flex-1 flex-col" : ""
-                        }`}
+                        className={
+                            isRadarRoute
+                                ? "flex h-full min-h-0 w-full flex-1 flex-col"
+                                : `mx-auto w-full max-w-[1600px] ${
+                                      isAssistantRoute ? "flex min-h-0 flex-1 flex-col" : ""
+                                  }`
+                        }
                     >
                         {children}
                     </div>

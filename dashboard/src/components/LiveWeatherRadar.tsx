@@ -583,7 +583,7 @@ export function LiveWeatherRadar({
               "/api/v1/weather/radar/tile/basemap-labels-dark/{z}/{x}/{y}?v=2")
             : (meta?.basemap_light_labels_url ??
               "/api/v1/weather/radar/tile/basemap-labels-light/{z}/{x}/{y}?v=2");
-    const satelliteUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}";
+    const satelliteUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
     const alerts = meta?.alerts ?? [];
     const primaryAlert = alerts[0];
     const hasGlobal = (meta?.rainviewer_frames.length ?? 0) > 0;

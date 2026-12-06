@@ -97,6 +97,7 @@ const SecurityPage = lazyRoute(() =>
 );
 const ClimatePage = lazyRoute(() => import("./pages/ClimatePage").then((m) => ({ default: m.ClimatePage })));
 const WeatherPage = lazyRoute(() => import("./pages/WeatherPage").then((m) => ({ default: m.WeatherPage })));
+const RadarPage = lazyRoute(() => import("./pages/RadarPage").then((m) => ({ default: m.RadarPage })));
 const LightsPage = lazyRoute(() => import("./pages/LightsPage").then((m) => ({ default: m.LightsPage })));
 const AppliancesPage = lazyRoute(() =>
     import("./pages/AppliancesPage").then((m) => ({ default: m.AppliancesPage })),
@@ -495,6 +496,11 @@ function buildRouter(onLogout: () => void) {
         path: "/weather",
         component: WeatherPage,
     });
+    const radarRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/radar",
+        component: RadarPage,
+    });
 
     const children = [
         workspaceRoute,
@@ -516,6 +522,7 @@ function buildRouter(onLogout: () => void) {
         securityRoute,
         climateRoute,
         weatherRoute,
+        radarRoute,
         lightsRoute,
         appliancesRoute,
         networkRoute,

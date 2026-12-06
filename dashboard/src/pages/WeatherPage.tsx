@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
     AlertTriangle,
     ArrowDown,
@@ -595,14 +596,13 @@ export function WeatherPage() {
                             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
                         </button>
                         {configured && (
-                            <button
-                                type="button"
-                                onClick={() => setRadarFullscreen(true)}
+                            <Link
+                                to="/radar"
                                 className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-slate-900 shadow-md transition hover:bg-sky-50 active:scale-95"
                             >
                                 <Expand className="h-3.5 w-3.5" />
                                 <span>Full-Screen Radar</span>
-                            </button>
+                            </Link>
                         )}
                     </div>
                 </div>
@@ -794,14 +794,13 @@ export function WeatherPage() {
                                 </p>
                             </div>
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => setRadarFullscreen(true)}
+                        <Link
+                            to="/radar"
                             className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                         >
                             <Expand className="h-3.5 w-3.5" />
-                            Full Screen
-                        </button>
+                            Open Radar Studio
+                        </Link>
                     </div>
 
                     <LiveWeatherRadar

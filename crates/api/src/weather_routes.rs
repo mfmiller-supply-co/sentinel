@@ -61,6 +61,20 @@ const NEXRAD_STEPS: &[(&str, &str, i64)] = &[
     ("nexrad-current", "nexrad-n0q-900913", 0),
 ];
 
+/// NOAA HRRR (3km High-Resolution Rapid Refresh) simulated future composite reflectivity steps.
+const HRRR_FORECAST_STEPS: &[(&str, &str, i64, &str)] = &[
+    ("hrrr-f0015", "hrrr::refd-F0015-0", 15, "+15m"),
+    ("hrrr-f0030", "hrrr::refd-F0030-0", 30, "+30m"),
+    ("hrrr-f0045", "hrrr::refd-F0045-0", 45, "+45m"),
+    ("hrrr-f0060", "hrrr::refd-F0060-0", 60, "+1h"),
+    ("hrrr-f0120", "hrrr::refd-F0120-0", 120, "+2h"),
+    ("hrrr-f0180", "hrrr::refd-F0180-0", 180, "+3h"),
+    ("hrrr-f0240", "hrrr::refd-F0240-0", 240, "+4h"),
+    ("hrrr-f0360", "hrrr::refd-F0360-0", 360, "+6h"),
+    ("hrrr-f0480", "hrrr::refd-F0480-0", 480, "+8h"),
+    ("hrrr-f0720", "hrrr::refd-F0720-0", 720, "+12h"),
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RadarFrame {
     pub id: String,
@@ -92,13 +106,43 @@ pub struct WeatherRadarMetaResponse {
     pub default_source: String,
     pub nexrad_available: bool,
     pub nexrad_frames: Vec<RadarFrame>,
+    pub forecast_frames: Vec<RadarFrame>,
     pub rainviewer_frames: Vec<RadarFrame>,
     pub satellite_tile_url: String,
+    pub satellite_vis_tile_url: String,
+    pub echo_tops_tile_url: String,
+    pub precip_1h_tile_url: String,
+    pub precip_24h_tile_url: String,
+    pub nws_hazards_tile_url: String,
     pub basemap_dark_url: String,
     pub basemap_dark_labels_url: String,
     pub basemap_light_url: String,
     pub basemap_light_labels_url: String,
+    pub basemap_satellite_url: String,
+    pub basemap_topo_url: String,
     pub alerts: Vec<WeatherAlertItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RadarFieldPoint {
+    pub lat: f64,
+    pub lon: f64,
+    pub temp_f: f64,
+    pub wind_speed_mph: f64,
+    pub wind_dir_deg: f64,
+    pub wind_gust_mph: Option<f64>,
+    pub weather_code: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RadarFieldResponse {
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+    pub rows: usize,
+    pub cols: usize,
+    pub points: Vec<RadarFieldPoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -238,6 +282,14 @@ struct ForecastQuery {
 }
 
 #[derive(Debug, Deserialize)]
+struct RadarFieldQuery {
+    south: f64,
+    west: f64,
+    north: f64,
+    east: f64,
+}
+
+#[derive(Debug, Deserialize)]
 struct TilePathParams {
     layer: String,
     z: u8,
@@ -294,11 +346,23 @@ struct TileCacheEntry {
     ttl: Duration,
 }
 
+struct WarningsCacheEntry {
+    fetched_at: Instant,
+    geojson: Value,
+}
+
+struct FieldCacheEntry {
+    fetched_at: Instant,
+    response: RadarFieldResponse,
+}
+
 pub struct WeatherRadarCache {
     client: reqwest::Client,
     rainviewer: tokio::sync::Mutex<Option<RainViewerCacheEntry>>,
     alerts: tokio::sync::Mutex<HashMap<(i32, i32), AlertsCacheEntry>>,
     forecasts: tokio::sync::Mutex<HashMap<(i32, i32), ForecastCacheEntry>>,
+    warnings: tokio::sync::Mutex<Option<WarningsCacheEntry>>,
+    fields: tokio::sync::Mutex<HashMap<(i32, i32, i32, i32), FieldCacheEntry>>,
     tiles: tokio::sync::Mutex<HashMap<String, TileCacheEntry>>,
 }
 
@@ -312,11 +376,14 @@ impl WeatherRadarCache {
     const RAINVIEWER_TTL: Duration = Duration::from_secs(120);
     const ALERTS_TTL: Duration = Duration::from_secs(180);
     const FORECAST_TTL: Duration = Duration::from_secs(300);
+    const WARNINGS_TTL: Duration = Duration::from_secs(90);
+    const FIELD_TTL: Duration = Duration::from_secs(300);
     const RADAR_TILE_TTL: Duration = Duration::from_secs(180);
     const BASEMAP_TILE_TTL: Duration = Duration::from_secs(3600);
-    const MAX_TILE_ENTRIES: usize = 1200;
+    const MAX_TILE_ENTRIES: usize = 1600;
     const MAX_ALERT_CELLS: usize = 32;
     const MAX_FORECAST_CELLS: usize = 24;
+    const MAX_FIELD_CELLS: usize = 16;
 
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
@@ -330,8 +397,166 @@ impl WeatherRadarCache {
             rainviewer: tokio::sync::Mutex::new(None),
             alerts: tokio::sync::Mutex::new(HashMap::new()),
             forecasts: tokio::sync::Mutex::new(HashMap::new()),
+            warnings: tokio::sync::Mutex::new(None),
+            fields: tokio::sync::Mutex::new(HashMap::new()),
             tiles: tokio::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn get_storm_warnings_geojson(&self) -> Value {
+        {
+            let guard = self.warnings.lock().await;
+            if let Some(entry) = guard.as_ref()
+                && entry.fetched_at.elapsed() < Self::WARNINGS_TTL
+            {
+                return entry.geojson.clone();
+            }
+        }
+        let empty = json!({ "type": "FeatureCollection", "features": [] });
+        let geojson = match self
+            .client
+            .get("https://mesonet.agron.iastate.edu/geojson/sbw.geojson")
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.unwrap_or(empty),
+            _ => empty,
+        };
+        let mut guard = self.warnings.lock().await;
+        *guard = Some(WarningsCacheEntry {
+            fetched_at: Instant::now(),
+            geojson: geojson.clone(),
+        });
+        geojson
+    }
+
+    async fn get_surface_field(
+        &self,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+    ) -> Result<RadarFieldResponse, String> {
+        let s = south.clamp(-80.0, 80.0);
+        let n = north.clamp(-80.0, 80.0);
+        let w = west.clamp(-179.5, 179.5);
+        let e = east.clamp(-179.5, 179.5);
+        if n <= s || e <= w {
+            return Err("invalid_bounds".to_string());
+        }
+
+        let key = (
+            (s * 2.0).round() as i32,
+            (w * 2.0).round() as i32,
+            (n * 2.0).round() as i32,
+            (e * 2.0).round() as i32,
+        );
+        {
+            let guard = self.fields.lock().await;
+            if let Some(entry) = guard.get(&key)
+                && entry.fetched_at.elapsed() < Self::FIELD_TTL
+            {
+                return Ok(entry.response.clone());
+            }
+        }
+
+        const ROWS: usize = 5;
+        const COLS: usize = 5;
+        let mut lats = Vec::with_capacity(ROWS * COLS);
+        let mut lons = Vec::with_capacity(ROWS * COLS);
+        let mut coords = Vec::with_capacity(ROWS * COLS);
+
+        for r in 0..ROWS {
+            let lat = s + (n - s) * (r as f64 / (ROWS - 1) as f64);
+            for c in 0..COLS {
+                let lon = w + (e - w) * (c as f64 / (COLS - 1) as f64);
+                lats.push(format!("{lat:.3}"));
+                lons.push(format!("{lon:.3}"));
+                coords.push((lat, lon));
+            }
+        }
+
+        let url = format!(
+            "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}\
+             &current=temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code\
+             &temperature_unit=fahrenheit&wind_speed_unit=mph",
+            lats.join(","),
+            lons.join(",")
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|err| format!("field_request_failed: {err}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("field_status_{}", resp.status().as_u16()));
+        }
+        let body = resp
+            .json::<Value>()
+            .await
+            .map_err(|err| format!("field_json_failed: {err}"))?;
+
+        let arr = body
+            .as_array()
+            .ok_or_else(|| "field_expected_array".to_string())?;
+        let mut points = Vec::with_capacity(coords.len());
+        for (idx, (lat, lon)) in coords.into_iter().enumerate() {
+            let item = arr.get(idx);
+            let cur = item.and_then(|v| v.get("current"));
+            points.push(RadarFieldPoint {
+                lat,
+                lon,
+                temp_f: cur
+                    .and_then(|c| c.get("temperature_2m"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(50.0),
+                wind_speed_mph: cur
+                    .and_then(|c| c.get("wind_speed_10m"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                wind_dir_deg: cur
+                    .and_then(|c| c.get("wind_direction_10m"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                wind_gust_mph: cur
+                    .and_then(|c| c.get("wind_gusts_10m"))
+                    .and_then(Value::as_f64),
+                weather_code: cur
+                    .and_then(|c| c.get("weather_code"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0) as i32,
+            });
+        }
+
+        let response = RadarFieldResponse {
+            south: s,
+            west: w,
+            north: n,
+            east: e,
+            rows: ROWS,
+            cols: COLS,
+            points,
+        };
+
+        let mut guard = self.fields.lock().await;
+        if guard.len() >= Self::MAX_FIELD_CELLS
+            && let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.fetched_at)
+                .map(|(k, _)| *k)
+        {
+            guard.remove(&oldest);
+        }
+        guard.insert(
+            key,
+            FieldCacheEntry {
+                fetched_at: Instant::now(),
+                response: response.clone(),
+            },
+        );
+        Ok(response)
     }
 
     async fn get_forecast_bundle(
@@ -1147,12 +1372,40 @@ fn build_nexrad_frames(now_sec: i64) -> Vec<RadarFrame> {
         .collect()
 }
 
+fn build_hrrr_forecast_frames(now_sec: i64) -> Vec<RadarFrame> {
+    let snapped = (now_sec / 900) * 900;
+    HRRR_FORECAST_STEPS
+        .iter()
+        .map(|(id, _iem_layer, mins_ahead, label)| RadarFrame {
+            id: (*id).to_string(),
+            timestamp: snapped + mins_ahead * 60,
+            kind: "forecast".to_string(),
+            label: (*label).to_string(),
+            tile_url: format!("/api/v1/weather/radar/tile/{id}/{{z}}/{{x}}/{{y}}"),
+        })
+        .collect()
+}
+
+/// Convert Web Mercator XYZ tile indices into an EPSG:3857 `(minx, miny, maxx, maxy)` bounding box.
+fn tile_to_mercator_bbox(z: u8, x: u32, y: u32) -> (f64, f64, f64, f64) {
+    const ORIGIN_SHIFT: f64 = 20_037_508.342789244;
+    let n = f64::from(1u32 << z);
+    let tile_span = (2.0 * ORIGIN_SHIFT) / n;
+    let minx = -ORIGIN_SHIFT + f64::from(x) * tile_span;
+    let maxx = minx + tile_span;
+    let maxy = ORIGIN_SHIFT - f64::from(y) * tile_span;
+    let miny = maxy - tile_span;
+    (minx, miny, maxx, maxy)
+}
+
 pub fn weather_router() -> Router<ApiState> {
     Router::new()
         .route("/weather/forecast", get(get_weather_forecast))
         .route("/weather/station/ingest", post(post_weather_station_ingest))
         .route("/weather/station", delete(delete_weather_station))
         .route("/weather/radar/meta", get(get_weather_radar_meta))
+        .route("/weather/radar/warnings", get(get_weather_radar_warnings))
+        .route("/weather/radar/field", get(get_weather_radar_field))
         .route(
             "/weather/radar/tile/{layer}/{z}/{x}/{y}",
             get(get_weather_radar_tile),
@@ -1467,6 +1720,7 @@ async fn get_weather_radar_meta(
 
     let now_sec = Utc::now().timestamp();
     let nexrad_frames = build_nexrad_frames(now_sec);
+    let forecast_frames = build_hrrr_forecast_frames(now_sec);
 
     let (rainviewer_frames, alerts) = match (query.lat, query.lon) {
         (Some(lat), Some(lon))
@@ -1499,16 +1753,58 @@ async fn get_weather_radar_meta(
         default_source,
         nexrad_available: in_conus,
         nexrad_frames,
+        forecast_frames,
         rainviewer_frames,
-        satellite_tile_url: "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}".to_string(),
+        satellite_tile_url: "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2".to_string(),
+        satellite_vis_tile_url: "/api/v1/weather/radar/tile/goes-vis/{z}/{x}/{y}".to_string(),
+        echo_tops_tile_url: "/api/v1/weather/radar/tile/nexrad-eet/{z}/{x}/{y}".to_string(),
+        precip_1h_tile_url: "/api/v1/weather/radar/tile/mrms-p1h/{z}/{x}/{y}".to_string(),
+        precip_24h_tile_url: "/api/v1/weather/radar/tile/mrms-p24h/{z}/{x}/{y}".to_string(),
+        nws_hazards_tile_url: "/api/v1/weather/radar/tile/nws-hazards/{z}/{x}/{y}".to_string(),
         basemap_dark_url: "/api/v1/weather/radar/tile/basemap-dark/{z}/{x}/{y}?v=2".to_string(),
         basemap_dark_labels_url: "/api/v1/weather/radar/tile/basemap-labels-dark/{z}/{x}/{y}?v=2"
             .to_string(),
         basemap_light_url: "/api/v1/weather/radar/tile/basemap-light/{z}/{x}/{y}?v=2".to_string(),
         basemap_light_labels_url: "/api/v1/weather/radar/tile/basemap-labels-light/{z}/{x}/{y}?v=2"
             .to_string(),
+        basemap_satellite_url: "/api/v1/weather/radar/tile/basemap-satellite/{z}/{x}/{y}"
+            .to_string(),
+        basemap_topo_url: "/api/v1/weather/radar/tile/basemap-topo/{z}/{x}/{y}".to_string(),
         alerts,
     }))
+}
+
+async fn get_weather_radar_warnings(
+    State(state): State<ApiState>,
+    Extension(radar_cache): Extension<Arc<WeatherRadarCache>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, _correlation_id) = authenticate(&state, &headers, &Method::GET).await?;
+    Ok(Json(radar_cache.get_storm_warnings_geojson().await))
+}
+
+async fn get_weather_radar_field(
+    State(state): State<ApiState>,
+    Extension(radar_cache): Extension<Arc<WeatherRadarCache>>,
+    headers: HeaderMap,
+    Query(query): Query<RadarFieldQuery>,
+) -> Result<Json<RadarFieldResponse>, ApiError> {
+    let (_actor, correlation_id) = authenticate(&state, &headers, &Method::GET).await?;
+    if !query.south.is_finite()
+        || !query.west.is_finite()
+        || !query.north.is_finite()
+        || !query.east.is_finite()
+    {
+        return Err(ApiError::bad_request(
+            "Invalid viewport bounds",
+            correlation_id,
+        ));
+    }
+    let field = radar_cache
+        .get_surface_field(query.south, query.west, query.north, query.east)
+        .await
+        .map_err(|e| ApiError::internal(e, correlation_id))?;
+    Ok(Json(field))
 }
 
 async fn get_weather_radar_tile(
@@ -1579,15 +1875,101 @@ async fn get_weather_radar_tile(
             true,
             "image/png",
         ),
+        "basemap-satellite" => (
+            format!(
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+            ),
+            WeatherRadarCache::BASEMAP_TILE_TTL,
+            3600u32,
+            false,
+            "image/jpeg",
+        ),
+        "basemap-topo" => (
+            format!(
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}"
+            ),
+            WeatherRadarCache::BASEMAP_TILE_TTL,
+            3600u32,
+            false,
+            "image/jpeg",
+        ),
         "goes-ir" => (
             format!(
-                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/goes_east_ir/{z}/{x}/{y}.png"
+                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/goes-ir-4km-900913/{z}/{x}/{y}.png"
             ),
             WeatherRadarCache::RADAR_TILE_TTL,
             180u32,
             true,
             "image/png",
         ),
+        "goes-vis" => (
+            format!(
+                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/goes-vis-1km-900913/{z}/{x}/{y}.png"
+            ),
+            WeatherRadarCache::RADAR_TILE_TTL,
+            180u32,
+            true,
+            "image/png",
+        ),
+        "nexrad-eet" => (
+            format!(
+                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-eet-900913/{z}/{x}/{y}.png"
+            ),
+            WeatherRadarCache::RADAR_TILE_TTL,
+            180u32,
+            true,
+            "image/png",
+        ),
+        "mrms-p1h" => (
+            format!(
+                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/q2-n1p-900913/{z}/{x}/{y}.png"
+            ),
+            WeatherRadarCache::RADAR_TILE_TTL,
+            180u32,
+            true,
+            "image/png",
+        ),
+        "mrms-p24h" => (
+            format!(
+                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/q2-p24h-900913/{z}/{x}/{y}.png"
+            ),
+            WeatherRadarCache::RADAR_TILE_TTL,
+            180u32,
+            true,
+            "image/png",
+        ),
+        "nws-hazards" => {
+            let (minx, miny, maxx, maxy) = tile_to_mercator_bbox(z, x, y);
+            (
+                format!(
+                    "https://mapservices.weather.noaa.gov/eventdriven/rest/services/WWA/watch_warn_adv/MapServer/export?bbox={minx:.2},{miny:.2},{maxx:.2},{maxy:.2}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image"
+                ),
+                WeatherRadarCache::RADAR_TILE_TTL,
+                180u32,
+                true,
+                "image/png",
+            )
+        }
+        layer if layer.starts_with("hrrr-") => {
+            let Some((_, iem_layer, _, _)) = HRRR_FORECAST_STEPS
+                .iter()
+                .find(|(id, _, _, _)| *id == layer)
+            else {
+                return Err(ApiError::not_found(
+                    format!("Unknown HRRR forecast layer: {layer}"),
+                    correlation_id,
+                ));
+            };
+            (
+                format!(
+                    "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/{iem_layer}/{z}/{x}/{y}.png"
+                ),
+                WeatherRadarCache::RADAR_TILE_TTL,
+                300u32,
+                true,
+                "image/png",
+            )
+        }
         layer if layer.starts_with("nexrad-") => {
             let Some((_, iem_layer, _)) = NEXRAD_STEPS.iter().find(|(id, _, _)| *id == layer)
             else {
