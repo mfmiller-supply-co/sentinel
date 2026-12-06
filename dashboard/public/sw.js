@@ -1,5 +1,5 @@
-const CACHE_NAME = "sentinel-shell-v121";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v43";
+const CACHE_NAME = "sentinel-shell-v122";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v44";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
 const SHELL_ASSETS = [

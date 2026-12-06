@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Lightbulb, Minus, Network, PlugZap, Plus, Thermometer, Timer } from "lucide-react";
+import { ChevronDown, Lightbulb, Minus, Network, PlugZap, Plus, Thermometer, Timer } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
 import {
     LuminousBrightnessBar,
@@ -81,8 +81,8 @@ export function ClimateControlWidget() {
     }
 
     return (
-        <div className="flex flex-1 flex-col justify-between gap-3">
-            <div className="space-y-2.5">
+        <div className="space-y-3">
+            <div className="space-y-2">
                 {thermostats.map((t) => {
                     const st = asState(t);
                     const curF = asNum(st.current_temp_f);
@@ -218,10 +218,13 @@ export function ClimateControlWidget() {
                 )}
             </div>
 
-            <div className="flex justify-end pt-1 text-[12px]">
+            <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 pt-2.5 text-[12px]">
                 <Link to="/climate" className="font-medium text-[var(--accent)] hover:underline">
                     Climate →
                 </Link>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    {thermostats.length} {thermostats.length === 1 ? "zone" : "zones"}
+                </span>
             </div>
         </div>
     );
@@ -241,6 +244,7 @@ export function LightsControlWidget() {
         (r) => (r.kind as string) === "light" || (r.kind as string) === "floodlight",
     );
     const [view, setView] = useState<"rooms" | "lights">("rooms");
+    const [expandedId, setExpandedId] = useState<string | null>(null);
     const effectiveView = view === "rooms" && groups.length > 0 ? "rooms" : "lights";
     const items = effectiveView === "rooms" ? groups : singles;
 
@@ -292,38 +296,49 @@ export function LightsControlWidget() {
         );
     }
 
-    return (
-        <div className="flex flex-1 flex-col justify-between gap-3">
-            <div className="space-y-2.5">
-                {groups.length > 0 && singles.length > 0 && (
-                    <div className="flex items-center justify-between gap-2">
-                        <div className="inline-flex rounded-xl bg-[var(--bg-subtle)] p-0.5 text-[11.5px]">
-                            <button
-                                type="button"
-                                onClick={() => setView("rooms")}
-                                className={`cursor-pointer rounded-lg px-3 py-1 font-semibold transition ${
-                                    effectiveView === "rooms"
-                                        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                Rooms ({groups.length})
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setView("lights")}
-                                className={`cursor-pointer rounded-lg px-3 py-1 font-semibold transition ${
-                                    effectiveView === "lights"
-                                        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                Lights ({singles.length})
-                            </button>
-                        </div>
-                    </div>
-                )}
+    const litCount = singles.filter((s) => isLightReachable(s) && asBool(asState(s).on) === true).length;
 
+    return (
+        <div className="space-y-2.5">
+            {groups.length > 0 && singles.length > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex rounded-xl bg-[var(--bg-subtle)] p-0.5 text-[11.5px]">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setView("rooms");
+                                setExpandedId(null);
+                            }}
+                            className={`cursor-pointer rounded-lg px-2.5 py-1 font-semibold transition ${
+                                effectiveView === "rooms"
+                                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            Rooms ({groups.length})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setView("lights");
+                                setExpandedId(null);
+                            }}
+                            className={`cursor-pointer rounded-lg px-2.5 py-1 font-semibold transition ${
+                                effectiveView === "lights"
+                                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            Lights ({singles.length})
+                        </button>
+                    </div>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {litCount}/{singles.length} on
+                    </span>
+                </div>
+            )}
+
+            <div className="space-y-1.5">
                 {items.slice(0, 6).map((item) => {
                     const st = asState(item);
                     const isGroup = (item.kind as string) === "light_group";
@@ -342,37 +357,50 @@ export function LightsControlWidget() {
                             ? groupMembers.some((m) => isLightReachable(m) && asBool(asState(m).on) === true)
                             : (asBool(st.on) ?? false);
                     const effectiveOn = reachable && isOn;
-                    const brightness = asNum(st.brightness) ?? (effectiveOn ? 100 : 0);
+                    const brightness = Math.round(asNum(st.brightness) ?? (effectiveOn ? 100 : 0));
                     const activeScene = asStr(st.active_scene);
                     const scenes = Array.isArray(st.scenes)
                         ? (st.scenes as Array<{ id: string; name: string; colors?: string[] }>)
                         : [];
                     const rgb = resolveLightRgb(item, singles);
                     const [r, g, b] = rgb;
-                    const glowAlpha = effectiveOn ? Math.max(0.06, (brightness / 100) * 0.16) : 0;
+                    const glowAlpha = effectiveOn ? Math.max(0.07, (brightness / 100) * 0.16) : 0;
+                    const isExpanded = reachable && expandedId === item.id;
 
                     return (
                         <div
                             key={item.id}
-                            className={`rounded-xl border p-3 transition-all ${
+                            className={`relative overflow-hidden rounded-xl border transition-all ${
                                 !reachable
-                                    ? "border-dashed border-[var(--status-warn)]/40 bg-[var(--bg-subtle)]/35 opacity-80"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50"
+                                    ? "border-dashed border-[var(--status-warn)]/35 bg-[var(--bg-subtle)]/30 opacity-80"
+                                    : "border-[var(--border-subtle)]/85 bg-[var(--bg-subtle)]/45 hover:border-[var(--border-strong)]"
                             }`}
                             style={
                                 effectiveOn
                                     ? {
-                                          borderColor: `rgba(${r},${g},${b},0.45)`,
-                                          backgroundImage: `radial-gradient(ellipse at 14% 0%, rgba(${r},${g},${b},${glowAlpha.toFixed(2)}), transparent 72%)`,
+                                          borderColor: `rgba(${r},${g},${b},0.42)`,
+                                          backgroundImage: `linear-gradient(95deg, rgba(${r},${g},${b},${glowAlpha.toFixed(2)}), transparent 68%)`,
                                       }
                                     : undefined
                             }
                         >
-                            <div className="flex items-center justify-between gap-2">
-                                <Link
-                                    to="/resources/$resourceId"
-                                    params={{ resourceId: item.id }}
-                                    className="group/item flex min-w-0 flex-1 items-center gap-2"
+                            {/* Subtle live brightness edge indicator when lit */}
+                            {effectiveOn && !isExpanded && (
+                                <div
+                                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] opacity-85 transition-all"
+                                    style={{
+                                        width: `${Math.max(6, Math.min(100, brightness))}%`,
+                                        backgroundColor: `rgb(${r},${g},${b})`,
+                                    }}
+                                />
+                            )}
+
+                            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                                <button
+                                    type="button"
+                                    disabled={!reachable}
+                                    onClick={() => setExpandedId((cur) => (cur === item.id ? null : item.id))}
+                                    className="group/item flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left disabled:cursor-default"
                                 >
                                     <span
                                         className="h-2.5 w-2.5 shrink-0 rounded-full transition-colors"
@@ -382,16 +410,26 @@ export function LightsControlWidget() {
                                                 : effectiveOn
                                                   ? {
                                                         backgroundColor: `rgb(${r},${g},${b})`,
-                                                        boxShadow: `0 0 10px rgba(${r},${g},${b},0.85)`,
+                                                        boxShadow: `0 0 9px rgba(${r},${g},${b},0.85)`,
                                                     }
                                                   : { backgroundColor: "var(--border-strong)" }
                                         }
                                     />
-                                    <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors group-hover/item:text-[var(--accent)]">
+                                    <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors group-hover/item:text-[var(--accent)]">
                                         {item.name}
                                     </span>
                                     {!reachable && <Badge tone="warn">No Power</Badge>}
-                                </Link>
+                                    {reachable && (
+                                        <span className="ml-auto flex shrink-0 items-center gap-1 pr-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                                            <span>{effectiveOn ? `${brightness}%` : "Off"}</span>
+                                            <ChevronDown
+                                                className={`h-3 w-3 opacity-60 transition-transform ${
+                                                    isExpanded ? "rotate-180 opacity-100" : ""
+                                                }`}
+                                            />
+                                        </span>
+                                    )}
+                                </button>
                                 <IosSwitch
                                     size="sm"
                                     checked={effectiveOn}
@@ -408,8 +446,8 @@ export function LightsControlWidget() {
                                 />
                             </div>
 
-                            {reachable && (
-                                <div className="mt-2.5">
+                            {isExpanded && (
+                                <div className="space-y-2 border-t border-[var(--border-subtle)]/55 px-3 pt-2 pb-2.5">
                                     <LuminousBrightnessBar
                                         value={brightness}
                                         isOn={effectiveOn}
@@ -424,39 +462,39 @@ export function LightsControlWidget() {
                                             })
                                         }
                                     />
-                                </div>
-                            )}
 
-                            {reachable && scenes.length > 0 && (
-                                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                                    {scenes.slice(0, 4).map((sc) => {
-                                        const isActive = activeScene === sc.id;
-                                        const dotColor = sc.colors?.[0] ?? "#fabd2f";
-                                        return (
-                                            <button
-                                                key={sc.id}
-                                                type="button"
-                                                onClick={() =>
-                                                    cmdMut.mutate({
-                                                        command_name: "scene.activate",
-                                                        resource_id: item.id,
-                                                        input: { scene_id: sc.id },
-                                                    })
-                                                }
-                                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                                                    isActive
-                                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                                }`}
-                                            >
-                                                <span
-                                                    className="h-2 w-2 rounded-full"
-                                                    style={{ backgroundColor: dotColor }}
-                                                />
-                                                {sc.name}
-                                            </button>
-                                        );
-                                    })}
+                                    {scenes.length > 0 && (
+                                        <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+                                            {scenes.slice(0, 6).map((sc) => {
+                                                const isActive = activeScene === sc.id;
+                                                const dotColor = sc.colors?.[0] ?? "#fabd2f";
+                                                return (
+                                                    <button
+                                                        key={sc.id}
+                                                        type="button"
+                                                        onClick={() =>
+                                                            cmdMut.mutate({
+                                                                command_name: "scene.activate",
+                                                                resource_id: item.id,
+                                                                input: { scene_id: sc.id },
+                                                            })
+                                                        }
+                                                        className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                                            isActive
+                                                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                                        }`}
+                                                    >
+                                                        <span
+                                                            className="h-2 w-2 rounded-full"
+                                                            style={{ backgroundColor: dotColor }}
+                                                        />
+                                                        {sc.name}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -464,10 +502,13 @@ export function LightsControlWidget() {
                 })}
             </div>
 
-            <div className="flex justify-end pt-1 text-[12px]">
+            <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 pt-2.5 text-[12px]">
                 <Link to="/lights" className="font-medium text-[var(--accent)] hover:underline">
                     All Lights →
                 </Link>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    Tap a room for dimmer &amp; scenes
+                </span>
             </div>
         </div>
     );
@@ -712,7 +753,7 @@ export function NetworkStatusWidget() {
     const totalPoe = devices.reduce((acc, d) => acc + (asNum(asState(d).poe_watts) ?? 0), 0);
 
     return (
-        <div className="flex flex-1 flex-col justify-between gap-3">
+        <div className="space-y-3">
             <div className="space-y-2.5">
                 <div className="grid grid-cols-3 gap-2">
                     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3 py-2.5">
@@ -774,10 +815,11 @@ export function NetworkStatusWidget() {
                     })}
                 </div>
             </div>
-            <div className="flex justify-end pt-1 text-[12px]">
+            <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 pt-2.5 text-[12px]">
                 <Link to="/network" className="font-medium text-[var(--accent)] hover:underline">
                     Network →
                 </Link>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">{totalClients} online</span>
             </div>
         </div>
     );

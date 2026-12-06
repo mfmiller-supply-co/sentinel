@@ -1596,7 +1596,7 @@ export function WorkspacePage() {
                                     ))}
 
                                 {!section.collapsed && (
-                                    <div className="grid grid-cols-12 items-stretch gap-3.5">
+                                    <div className="grid grid-cols-12 items-start gap-4">
                                         {section.widgets.map((widget, index) => (
                                             <SortableWidgetCard
                                                 key={widget.id}
