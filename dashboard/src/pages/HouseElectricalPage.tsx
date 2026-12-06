@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CheckCircle2, LayoutGrid, List, Plus, Search, Trash2, WifiOff, Zap } from "lucide-react";
+import { CheckCircle2, GitBranch, LayoutGrid, List, Plus, Search, Trash2, WifiOff, Zap } from "lucide-react";
 import { api, sentinelQueries, type HouseCircuit } from "../api/client";
+import { HomeElectricalGridDiagram } from "../components/house/HomeElectricalGridDiagram";
 import { HouseSubNav } from "../components/house/HouseShared";
 import { Badge, Button, IosSwitch, ModalDialog, PageHeader, SegmentedControl } from "../components/ui";
 import { readOfflineAssets, readOfflineCircuits, saveOfflineCircuits } from "../pwa/offlineVault";
@@ -78,6 +79,14 @@ export function HouseElectricalPage() {
         isError: circuitsError,
     } = useQuery(sentinelQueries.houseCircuits(null));
     const { data: liveAssets } = useQuery(sentinelQueries.houseAssets("sys-electrical"));
+    const { data: allHouseAssets = [] } = useQuery(sentinelQueries.houseAssets(null));
+    const { data: houseRelationships = [] } = useQuery(sentinelQueries.houseRelationships(null));
+    const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: energy } = useQuery({
+        queryKey: ["stats-energy"],
+        queryFn: api.getEnergyInsights,
+        staleTime: 60_000,
+    });
 
     const { data: offlineCircuits = [] } = useQuery({
         queryKey: ["offline-circuits-vault"],
@@ -108,7 +117,7 @@ export function HouseElectricalPage() {
     const isLoading = liveLoading && !usingOfflineVault;
 
     const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
-    const [viewMode, setViewMode] = useState<"panel" | "list">("panel");
+    const [viewMode, setViewMode] = useState<"grid" | "panel" | "list">("grid");
     const [poleFilter, setPoleFilter] = useState<"all" | "1p" | "2p" | "verified">("all");
     const [searchFilter, setSearchFilter] = useState("");
     const [customSlotCap, setCustomSlotCap] = useState<Record<string, number>>({});
@@ -421,27 +430,37 @@ export function HouseElectricalPage() {
             {/* Panel Switcher + Toolbar */}
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                 <div className="flex flex-wrap items-center gap-2">
-                    {panels.map((p) => {
-                        const count = circuits.filter((c) => c.panel_asset_id === p.id).length;
-                        const active = p.id === activePanelId;
-                        return (
-                            <button
-                                key={p.id}
-                                type="button"
-                                onClick={() => setSelectedPanelId(p.id)}
-                                className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition ${
-                                    active
-                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <Zap className="h-3.5 w-3.5" />
-                                <span>{p.name}</span>
-                                <span className="font-mono opacity-80">{count}</span>
-                            </button>
-                        );
-                    })}
-                    {activePanelAsset && (
+                    {viewMode !== "grid" &&
+                        panels.map((p) => {
+                            const count = circuits.filter((c) => c.panel_asset_id === p.id).length;
+                            const active = p.id === activePanelId;
+                            return (
+                                <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() => setSelectedPanelId(p.id)}
+                                    className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition ${
+                                        active
+                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <Zap className="h-3.5 w-3.5" />
+                                    <span>{p.name}</span>
+                                    <span className="font-mono opacity-80">{count}</span>
+                                </button>
+                            );
+                        })}
+                    {viewMode === "grid" && (
+                        <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-medium text-[var(--text-secondary)]">
+                                <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                {panels.length} panels · {circuits.length} circuits · Tap any node to inspect
+                                or edit
+                            </span>
+                        </div>
+                    )}
+                    {viewMode !== "grid" && activePanelAsset && (
                         <Link
                             to="/house/assets/$assetId"
                             params={{ assetId: activePanelAsset.id }}
@@ -453,39 +472,43 @@ export function HouseElectricalPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative min-w-[200px] flex-1 sm:flex-none">
-                        <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                        <input
-                            type="search"
-                            value={searchFilter}
-                            onChange={(e) => setSearchFilter(e.target.value)}
-                            placeholder="Search breaker or room…"
-                            className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                        />
-                    </div>
+                    {viewMode !== "grid" && (
+                        <>
+                            <div className="relative min-w-[200px] flex-1 sm:flex-none">
+                                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                                <input
+                                    type="search"
+                                    value={searchFilter}
+                                    onChange={(e) => setSearchFilter(e.target.value)}
+                                    placeholder="Search breaker or room…"
+                                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                                />
+                            </div>
 
-                    <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
-                        {(
-                            [
-                                { id: "all", label: "All" },
-                                { id: "2p", label: "240V (2P)" },
-                                { id: "verified", label: "Verified" },
-                            ] as const
-                        ).map((f) => (
-                            <button
-                                key={f.id}
-                                type="button"
-                                onClick={() => setPoleFilter(f.id)}
-                                className={`cursor-pointer rounded-lg px-2.5 py-1 font-medium transition ${
-                                    poleFilter === f.id
-                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                {f.label}
-                            </button>
-                        ))}
-                    </div>
+                            <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
+                                {(
+                                    [
+                                        { id: "all", label: "All" },
+                                        { id: "2p", label: "240V (2P)" },
+                                        { id: "verified", label: "Verified" },
+                                    ] as const
+                                ).map((f) => (
+                                    <button
+                                        key={f.id}
+                                        type="button"
+                                        onClick={() => setPoleFilter(f.id)}
+                                        className={`cursor-pointer rounded-lg px-2.5 py-1 font-medium transition ${
+                                            poleFilter === f.id
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {f.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </>
+                    )}
 
                     <SegmentedControl
                         ariaLabel="Electrical panel view mode"
@@ -493,8 +516,17 @@ export function HouseElectricalPage() {
                         onChange={setViewMode}
                         tone="accent"
                         size="sm"
-                        className="w-[176px]"
+                        className="w-full sm:w-[258px]"
                         options={[
+                            {
+                                value: "grid",
+                                label: (
+                                    <>
+                                        <GitBranch className="h-3.5 w-3.5" />
+                                        <span>Grid</span>
+                                    </>
+                                ),
+                            },
                             {
                                 value: "panel",
                                 label: (
@@ -520,8 +552,17 @@ export function HouseElectricalPage() {
 
             {isLoading ? (
                 <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-                    Loading breaker panel…
+                    Loading electrical grid…
                 </div>
+            ) : viewMode === "grid" ? (
+                <HomeElectricalGridDiagram
+                    circuits={circuits}
+                    assets={allHouseAssets.length > 0 ? allHouseAssets : assets}
+                    relationships={houseRelationships}
+                    resources={resources}
+                    energy={energy}
+                    onEditCircuit={openEditCircuit}
+                />
             ) : viewMode === "panel" ? (
                 /* ── Realistic Physical 2-Column Breaker Panel Enclosure ── */
                 <div className="sentinel-surface-card overflow-hidden rounded-2xl border-2 border-[var(--border-strong)]/80">

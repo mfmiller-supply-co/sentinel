@@ -1406,6 +1406,25 @@ select:focus-visible {
     will-change: box-shadow;
 }
 
+@keyframes sentinelPowerFlow {
+    from {
+        stroke-dashoffset: 32;
+    }
+    to {
+        stroke-dashoffset: 0;
+    }
+}
+
+.sentinel-power-flow-edge {
+    stroke-dasharray: 8 8;
+    animation: sentinelPowerFlow 1.15s linear infinite;
+}
+
+.sentinel-power-flow-edge-fast {
+    stroke-dasharray: 10 6;
+    animation: sentinelPowerFlow 0.55s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
