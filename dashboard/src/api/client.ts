@@ -674,6 +674,68 @@ export interface ClimateRuntimeReport {
     thermostats: ThermostatRuntimeTimeline[];
 }
 
+export interface ClimateSeriesPoint {
+    timestamp: string;
+    temp_f: number;
+    target_f: number | null;
+    humidity_pct: number | null;
+    hvac_state: string;
+}
+
+export interface ThermostatTelemetrySeries {
+    resource_id: string;
+    name: string;
+    current_temp_f: number | null;
+    points: ClimateSeriesPoint[];
+}
+
+export interface WanProbePoint {
+    timestamp: string;
+    status: string;
+    cloudflare_ms: number | null;
+    google_ms: number | null;
+    avg_latency_ms: number | null;
+    dns_ms: number | null;
+    jitter_ms: number | null;
+    packet_loss_pct: number;
+    clients: number;
+    poe_watts: number;
+}
+
+export interface WanHealthSummary {
+    current_status: string;
+    uptime_pct: number;
+    probe_count: number;
+    latest_latency_ms: number | null;
+    avg_latency_ms: number | null;
+    min_latency_ms: number | null;
+    max_latency_ms: number | null;
+    latest_dns_ms: number | null;
+    avg_dns_ms: number | null;
+    latest_jitter_ms: number | null;
+    points: WanProbePoint[];
+}
+
+export interface TelemetrySeriesReport {
+    hours: number;
+    window_start: string;
+    window_end: string;
+    thermostats: ThermostatTelemetrySeries[];
+    active_bands: HvacRuntimeSegment[];
+    wan: WanHealthSummary;
+}
+
+export interface FtsSearchHit {
+    kind: "manual" | "asset" | "maintenance" | "chat" | "memory" | "article" | string;
+    item_id: string;
+    title: string;
+    subtitle: string;
+    snippet: string;
+    route: string;
+    score: number;
+    updated_at: string;
+}
+
 export interface EnergyInsightsReport {
     generated_at: string;
     settings: EnergySettings;
@@ -2155,6 +2217,12 @@ export const api = {
     getEnergyInsights: () => apiFetch<EnergyInsightsReport>("/api/v1/stats/energy"),
     getClimateRuntime: (hours = 24) =>
         apiFetch<ClimateRuntimeReport>(`/api/v1/stats/climate-runtime?hours=${encodeURIComponent(hours)}`),
+    getTelemetrySeries: (hours = 24) =>
+        apiFetch<TelemetrySeriesReport>(`/api/v1/stats/telemetry-series?hours=${encodeURIComponent(hours)}`),
+    ftsSearch: (q: string, limit = 16) =>
+        apiFetch<FtsSearchHit[]>(
+            `/api/v1/search/fts?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(limit)}`,
+        ),
     updateEnergySettings: (body: EnergySettings) =>
         apiFetch<EnergySettings>("/api/v1/stats/energy/settings", {
             method: "PUT",

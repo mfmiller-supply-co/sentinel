@@ -1,5 +1,6 @@
 pub mod ai_repo;
 pub mod crypto;
+pub mod fts_repo;
 pub mod house_repo;
 pub mod intelligence_repo;
 pub mod launcher_repo;
@@ -15,6 +16,7 @@ pub use ai_repo::{
     NewCameraEventCaption, UpsertAiMemory, UpsertAiMemoryModule, UpsertAiModelProfile,
 };
 pub use crypto::{CryptoError, MasterKey, SecretBox, redact_json};
+pub use fts_repo::FtsSearchHit;
 pub use intelligence_repo::{
     CameraBookmarkRecord, GuestPassRecord, NewCameraBookmarkRecord, NewGuestPassRecord,
 };

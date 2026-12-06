@@ -118,6 +118,12 @@ export function CommandPalette({
         enabled: open && manualPageQueryTerm.length >= 2 && (!activeChip || activeChip.prefix === "manual"),
         staleTime: 15_000,
     });
+    const { data: ftsHits = [] } = useQuery({
+        queryKey: ["cmd-fts-search", manualPageQueryTerm],
+        queryFn: () => api.ftsSearch(manualPageQueryTerm, 10),
+        enabled: open && manualPageQueryTerm.length >= 2 && !activeChip,
+        staleTime: 15_000,
+    });
 
     const close = useCallback(() => {
         onOpenChange(false);
@@ -470,6 +476,39 @@ export function CommandPalette({
                     onSelect: () => go(`/resources/${r.id}`),
                 });
             }
+        }
+    }
+
+    // SQLite FTS5 Universal Deep Search (Manuals, Maintenance, AI Chats, Memories & Articles)
+    if (!prefix && term.length >= 2 && ftsHits.length > 0) {
+        const seen = new Set<string>();
+        for (const hit of ftsHits) {
+            // Avoid duplicating PDF page matches already shown right below
+            if (hit.kind === "manual") continue;
+            const key = `${hit.kind}:${hit.item_id}:${hit.title}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const cleanSnippet = hit.snippet.replace(/[«»]/g, "");
+            const badgeLabel =
+                hit.kind === "chat"
+                    ? "AI Chat"
+                    : hit.kind === "memory"
+                      ? "Memory"
+                      : hit.kind === "maintenance"
+                        ? "Service"
+                        : hit.kind === "article"
+                          ? "Reader"
+                          : "House";
+            actions.push({
+                id: `fts-${hit.kind}-${hit.item_id}-${seen.size}`,
+                group: "Deep Search (FTS5)",
+                title: hit.title,
+                subtitle: cleanSnippet || hit.subtitle,
+                badge: badgeLabel,
+                score: 74,
+                icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
+                onSelect: () => go(hit.route),
+            });
         }
     }
 

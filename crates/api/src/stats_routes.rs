@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use utoipa::ToSchema;
 
 use sentinel_core::{DomainEvent, PermissionScope, ResourceId, ResourceKind};
-use sentinel_storage::{HouseholdStatsReport, Store};
+use sentinel_storage::{FtsSearchHit, HouseholdStatsReport, Store};
 
 use crate::{ApiError, ApiState, authenticate};
 
@@ -88,6 +88,68 @@ pub struct ClimateRuntimeQuery {
     pub hours: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FtsSearchQuery {
+    pub q: String,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ClimateSeriesPoint {
+    pub timestamp: DateTime<Utc>,
+    pub temp_f: f64,
+    pub target_f: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub hvac_state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ThermostatTelemetrySeries {
+    pub resource_id: String,
+    pub name: String,
+    pub current_temp_f: Option<f64>,
+    pub points: Vec<ClimateSeriesPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WanProbePoint {
+    pub timestamp: DateTime<Utc>,
+    pub status: String,
+    pub cloudflare_ms: Option<f64>,
+    pub google_ms: Option<f64>,
+    pub avg_latency_ms: Option<f64>,
+    pub dns_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+    pub packet_loss_pct: f64,
+    pub clients: i64,
+    pub poe_watts: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WanHealthSummary {
+    pub current_status: String,
+    pub uptime_pct: f64,
+    pub probe_count: usize,
+    pub latest_latency_ms: Option<f64>,
+    pub avg_latency_ms: Option<f64>,
+    pub min_latency_ms: Option<f64>,
+    pub max_latency_ms: Option<f64>,
+    pub latest_dns_ms: Option<f64>,
+    pub avg_dns_ms: Option<f64>,
+    pub latest_jitter_ms: Option<f64>,
+    pub points: Vec<WanProbePoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TelemetrySeriesReport {
+    pub hours: i64,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+    pub thermostats: Vec<ThermostatTelemetrySeries>,
+    pub active_bands: Vec<HvacRuntimeSegment>,
+    pub wan: WanHealthSummary,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct HvacRuntimeSegment {
     pub state: String,
@@ -134,6 +196,8 @@ pub fn stats_router() -> Router<ApiState> {
         .route("/stats/refresh", post(post_stats_refresh))
         .route("/stats/energy", get(get_energy_insights))
         .route("/stats/climate-runtime", get(get_climate_runtime))
+        .route("/stats/telemetry-series", get(get_telemetry_series))
+        .route("/search/fts", get(get_fts_search))
         .route(
             "/stats/energy/settings",
             get(get_energy_settings).put(put_energy_settings),
@@ -813,6 +877,257 @@ async fn get_climate_runtime(
         total_cooling_minutes: (total_cooling_minutes * 10.0).round() / 10.0,
         thermostats: timelines,
     }))
+}
+
+fn extract_event_target_f(payload: &Value) -> Option<f64> {
+    payload
+        .get("state_patch")
+        .and_then(|v| v.get("target_temp_f"))
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            payload
+                .get("raw")
+                .and_then(|v| v.get("target_temp_f"))
+                .and_then(Value::as_f64)
+        })
+        .or_else(|| payload.get("target_temp_f").and_then(Value::as_f64))
+}
+
+fn extract_event_humidity(payload: &Value) -> Option<f64> {
+    payload
+        .get("state_patch")
+        .and_then(|v| v.get("humidity_pct"))
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            payload
+                .get("raw")
+                .and_then(|v| v.get("humidity_pct"))
+                .and_then(Value::as_f64)
+        })
+        .or_else(|| payload.get("humidity_pct").and_then(Value::as_f64))
+}
+
+fn downsample_evenly<T: Clone>(items: &[T], max_points: usize) -> Vec<T> {
+    if items.len() <= max_points || max_points < 2 {
+        return items.to_vec();
+    }
+    let mut out = Vec::with_capacity(max_points);
+    let last = items.len() - 1;
+    for i in 0..max_points {
+        let idx = (i * last) / (max_points - 1);
+        out.push(items[idx].clone());
+    }
+    out
+}
+
+async fn get_telemetry_series(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<ClimateRuntimeQuery>,
+) -> Result<Json<TelemetrySeriesReport>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let hours = q.hours.unwrap_or(24).clamp(1, 168);
+    let now = Utc::now();
+    let window_start = now - Duration::hours(hours);
+
+    let resources = state
+        .app
+        .store()
+        .list_resources()
+        .await
+        .map_err(|e| ApiError::internal(corr.clone(), e.to_string()))?;
+    let thermostats: Vec<_> = resources
+        .iter()
+        .filter(|r| r.kind == ResourceKind::Thermostat)
+        .cloned()
+        .collect();
+
+    let climate_events = state
+        .app
+        .store()
+        .list_events_by_type_since("climate.updated", window_start, 8_000)
+        .await
+        .map_err(|e| ApiError::internal(corr.clone(), e.to_string()))?;
+
+    let mut by_resource: HashMap<ResourceId, Vec<&DomainEvent>> = HashMap::new();
+    for ev in &climate_events {
+        if let Some(rid) = ev.resource_id {
+            by_resource.entry(rid).or_default().push(ev);
+        }
+    }
+
+    let mut thermo_series = Vec::with_capacity(thermostats.len());
+    let mut active_bands = Vec::new();
+    for t in thermostats {
+        let live_hvac = t
+            .state
+            .get("hvac_state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let live_mode = t
+            .state
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("off")
+            .to_string();
+        let live_temp = t.state.get("current_temp_f").and_then(Value::as_f64);
+        let live_target = t.state.get("target_temp_f").and_then(Value::as_f64);
+        let live_hum = t.state.get("humidity_pct").and_then(Value::as_f64);
+
+        let evs = by_resource.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
+
+        let tl = build_thermostat_runtime_timeline(
+            t.id.to_string(),
+            t.name.clone(),
+            live_hvac,
+            live_mode,
+            live_temp,
+            evs,
+            (window_start, now),
+        );
+        for seg in tl.segments {
+            if seg.state == "heating" || seg.state == "cooling" {
+                active_bands.push(seg);
+            }
+        }
+
+        let mut pts: Vec<ClimateSeriesPoint> = Vec::with_capacity(evs.len() + 1);
+        for ev in evs {
+            if let Some(tf) = extract_event_temp_f(&ev.payload) {
+                pts.push(ClimateSeriesPoint {
+                    timestamp: ev.timestamp,
+                    temp_f: (tf * 10.0).round() / 10.0,
+                    target_f: extract_event_target_f(&ev.payload)
+                        .map(|v| (v * 10.0).round() / 10.0),
+                    humidity_pct: extract_event_humidity(&ev.payload).map(f64::round),
+                    hvac_state: extract_event_hvac_state(&ev.payload)
+                        .unwrap_or("idle")
+                        .to_string(),
+                });
+            }
+        }
+        if let Some(tf) = live_temp {
+            pts.push(ClimateSeriesPoint {
+                timestamp: now,
+                temp_f: (tf * 10.0).round() / 10.0,
+                target_f: live_target.map(|v| (v * 10.0).round() / 10.0),
+                humidity_pct: live_hum.map(f64::round),
+                hvac_state: normalize_hvac_state(Some(live_hvac)).to_string(),
+            });
+        }
+        thermo_series.push(ThermostatTelemetrySeries {
+            resource_id: t.id.to_string(),
+            name: t.name,
+            current_temp_f: live_temp.map(|v| (v * 10.0).round() / 10.0),
+            points: downsample_evenly(&pts, 96),
+        });
+    }
+
+    // WAN & ISP health history from `network.wan_probe`
+    let wan_events = state
+        .app
+        .store()
+        .list_events_by_type_since("network.wan_probe", window_start, 4_000)
+        .await
+        .map_err(|e| ApiError::internal(corr, e.to_string()))?;
+
+    let mut raw_wan: Vec<WanProbePoint> = Vec::with_capacity(wan_events.len());
+    let mut up_count = 0usize;
+    let mut lat_sum = 0.0f64;
+    let mut lat_n = 0usize;
+    let mut lat_min: Option<f64> = None;
+    let mut lat_max: Option<f64> = None;
+    let mut dns_sum = 0.0f64;
+    let mut dns_n = 0usize;
+
+    for ev in &wan_events {
+        let p = &ev.payload;
+        let status = p
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("up")
+            .to_string();
+        if status != "down" {
+            up_count += 1;
+        }
+        let avg_lat = p.get("avg_latency_ms").and_then(Value::as_f64);
+        if let Some(l) = avg_lat {
+            lat_sum += l;
+            lat_n += 1;
+            lat_min = Some(lat_min.map_or(l, |m| m.min(l)));
+            lat_max = Some(lat_max.map_or(l, |m| m.max(l)));
+        }
+        let dns = p.get("dns_ms").and_then(Value::as_f64);
+        if let Some(d) = dns {
+            dns_sum += d;
+            dns_n += 1;
+        }
+        raw_wan.push(WanProbePoint {
+            timestamp: ev.timestamp,
+            status,
+            cloudflare_ms: p.get("cloudflare_ms").and_then(Value::as_f64),
+            google_ms: p.get("google_ms").and_then(Value::as_f64),
+            avg_latency_ms: avg_lat,
+            dns_ms: dns,
+            jitter_ms: p.get("jitter_ms").and_then(Value::as_f64),
+            packet_loss_pct: p
+                .get("packet_loss_pct")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            clients: p.get("clients").and_then(Value::as_i64).unwrap_or(0),
+            poe_watts: p.get("poe_watts").and_then(Value::as_f64).unwrap_or(0.0),
+        });
+    }
+
+    let probe_count = raw_wan.len();
+    let uptime_pct = if probe_count > 0 {
+        ((up_count as f64 / probe_count as f64) * 1000.0).round() / 10.0
+    } else {
+        100.0
+    };
+    let latest = raw_wan.last();
+    let wan = WanHealthSummary {
+        current_status: latest
+            .map(|p| p.status.clone())
+            .unwrap_or_else(|| "up".into()),
+        uptime_pct,
+        probe_count,
+        latest_latency_ms: latest.and_then(|p| p.avg_latency_ms),
+        avg_latency_ms: (lat_n > 0).then(|| (lat_sum / lat_n as f64 * 10.0).round() / 10.0),
+        min_latency_ms: lat_min.map(|v| (v * 10.0).round() / 10.0),
+        max_latency_ms: lat_max.map(|v| (v * 10.0).round() / 10.0),
+        latest_dns_ms: latest.and_then(|p| p.dns_ms),
+        avg_dns_ms: (dns_n > 0).then(|| (dns_sum / dns_n as f64 * 10.0).round() / 10.0),
+        latest_jitter_ms: latest.and_then(|p| p.jitter_ms),
+        points: downsample_evenly(&raw_wan, 96),
+    };
+
+    Ok(Json(TelemetrySeriesReport {
+        hours,
+        window_start,
+        window_end: now,
+        thermostats: thermo_series,
+        active_bands,
+        wan,
+    }))
+}
+
+async fn get_fts_search(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<FtsSearchQuery>,
+) -> Result<Json<Vec<FtsSearchHit>>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let limit = q.limit.unwrap_or(20).clamp(1, 50);
+    let hits = state
+        .app
+        .store()
+        .universal_fts_search(&q.q, limit)
+        .await
+        .map_err(|e| ApiError::internal(corr, e.to_string()))?;
+    Ok(Json(hits))
 }
 
 #[cfg(test)]

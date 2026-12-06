@@ -288,6 +288,111 @@ impl RuntimeSupervisor {
                 .await;
         });
 
+        // 6b. Spawn ISP WAN & DNS health probe (measures Cloudflare/Google TCP RTT, DNS ms, PoE & clients every 60s)
+        let app_wan = self.app.clone();
+        let cancel_wan = self.cancel.clone();
+        self.tasks.spawn(async move {
+            app_wan
+                .runtime()
+                .upsert_task(
+                    "wan-health-probe",
+                    "network",
+                    TaskLifecycleState::Running,
+                    vec!["storage".into()],
+                    None,
+                    false,
+                )
+                .await;
+            tokio::select! {
+                _ = cancel_wan.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(4)) => {}
+            }
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut prev_avg_ms: Option<f64> = None;
+            loop {
+                tokio::select! {
+                    _ = cancel_wan.cancelled() => break,
+                    _ = interval.tick() => {
+                        let (cf_ms, gg_ms, dns_ms) = tokio::join!(
+                            probe_tcp_ms("1.1.1.1:443"),
+                            probe_tcp_ms("8.8.8.8:443"),
+                            probe_dns_ms("cloudflare.com:443"),
+                        );
+                        let successes = usize::from(cf_ms.is_some()) + usize::from(gg_ms.is_some());
+                        let status = match successes {
+                            2 if dns_ms.is_some() => "up",
+                            1 | 2 => "degraded",
+                            _ => "down",
+                        };
+                        let avg_ms = match (cf_ms, gg_ms) {
+                            (Some(a), Some(b)) => Some(((a + b) / 2.0 * 10.0).round() / 10.0),
+                            (Some(a), None) | (None, Some(a)) => Some((a * 10.0).round() / 10.0),
+                            (None, None) => None,
+                        };
+                        let jitter_ms = match (avg_ms, prev_avg_ms) {
+                            (Some(cur), Some(prev)) => Some(((cur - prev).abs() * 10.0).round() / 10.0),
+                            _ => Some(0.0),
+                        };
+                        if let Some(cur) = avg_ms {
+                            prev_avg_ms = Some(cur);
+                        }
+                        let packet_loss_pct = match successes {
+                            2 => 0.0,
+                            1 => 50.0,
+                            _ => 100.0,
+                        };
+                        let mut clients_total: i64 = 0;
+                        let mut poe_total: f64 = 0.0;
+                        if let Ok(resources) = app_wan.store().list_resources().await {
+                            for r in resources
+                                .into_iter()
+                                .filter(|r| r.kind == sentinel_core::ResourceKind::NetworkDevice)
+                            {
+                                if let Some(c) = r.state.get("connected_clients").and_then(|v| v.as_i64()) {
+                                    clients_total += c;
+                                }
+                                if let Some(w) = r.state.get("poe_watts").and_then(|v| v.as_f64()) {
+                                    poe_total += w;
+                                }
+                            }
+                        }
+                        let payload = json!({
+                            "status": status,
+                            "cloudflare_ms": cf_ms.map(|v| (v * 10.0).round() / 10.0),
+                            "google_ms": gg_ms.map(|v| (v * 10.0).round() / 10.0),
+                            "avg_latency_ms": avg_ms,
+                            "dns_ms": dns_ms.map(|v| (v * 10.0).round() / 10.0),
+                            "jitter_ms": jitter_ms,
+                            "packet_loss_pct": packet_loss_pct,
+                            "clients": clients_total,
+                            "poe_watts": (poe_total * 10.0).round() / 10.0,
+                        });
+                        app_wan
+                            .events()
+                            .publish(DomainEvent::new(
+                                "network.wan_probe",
+                                "wan-health-probe",
+                                None,
+                                payload,
+                            ))
+                            .await;
+                    }
+                }
+            }
+            app_wan
+                .runtime()
+                .upsert_task(
+                    "wan-health-probe",
+                    "network",
+                    TaskLifecycleState::Stopped,
+                    vec![],
+                    None,
+                    false,
+                )
+                .await;
+        });
+
         // 7. Spawn retention pruner (runs hourly)
         let app_prune = self.app.clone();
         let ev_days = self.config.event_retention_days;
@@ -1381,4 +1486,23 @@ async fn maybe_dispatch_scheduled_briefing(app: &AppService) {
         delivered,
         "Dispatched scheduled daily home briefing"
     );
+}
+
+async fn probe_tcp_ms(addr: &str) -> Option<f64> {
+    let start = Instant::now();
+    match tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(addr)).await {
+        Ok(Ok(stream)) => {
+            drop(stream);
+            Some(start.elapsed().as_secs_f64() * 1000.0)
+        }
+        _ => None,
+    }
+}
+
+async fn probe_dns_ms(host_port: &str) -> Option<f64> {
+    let start = Instant::now();
+    match tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host(host_port)).await {
+        Ok(Ok(mut addrs)) => addrs.next().map(|_| start.elapsed().as_secs_f64() * 1000.0),
+        _ => None,
+    }
 }

@@ -47,6 +47,8 @@ import {
     readAssignedUserIds,
 } from "../components/DeviceAssignmentEditor";
 import { ClimateRuntimeTimelineCard } from "../components/ClimateRuntimeTimelineCard";
+import { ClimateTelemetryChartCard } from "../components/ClimateTelemetryChartCard";
+import { RollingNumber } from "../components/RollingNumber";
 import {
     CLIMATE_MAX_TEMP_F,
     CLIMATE_MIN_TEMP_F,
@@ -1157,7 +1159,7 @@ export function ClimatePage() {
                         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 font-medium text-[var(--text-secondary)]">
                             <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />
                             <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                {avgIndoorF.toFixed(1)}°F
+                                <RollingNumber value={avgIndoorF} decimals={1} suffix="°F" />
                             </span>
                             <span className="text-[var(--text-muted)]">indoor</span>
                         </span>
@@ -1177,14 +1179,17 @@ export function ClimatePage() {
                     {avgHumidity !== null && (
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 font-mono text-[var(--text-secondary)]">
                             <Droplets className="h-3 w-3 text-[var(--status-info)]" />
-                            {avgHumidity}%
+                            <RollingNumber value={avgHumidity} suffix="%" />
                         </span>
                     )}
                     {weather && (
                         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 text-[var(--text-secondary)]">
                             <CloudSun className="h-3.5 w-3.5 text-[var(--accent)]" />
                             <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                {weather.current.temperature}°{weatherLoc.unit}
+                                <RollingNumber
+                                    value={weather.current.temperature}
+                                    suffix={`°${weatherLoc.unit}`}
+                                />
                             </span>
                             <span className="text-[var(--text-muted)]">{weatherCond.label}</span>
                         </span>
@@ -1613,6 +1618,9 @@ export function ClimatePage() {
 
                     {/* Live 24h / 3d / 7d HVAC Runtime Timeline */}
                     <ClimateRuntimeTimelineCard orderedThermostatIds={thermostats.map((t) => t.id)} />
+
+                    {/* Interactive Multi-Zone Temperature & Humidity Chart with HVAC Overlay */}
+                    <ClimateTelemetryChartCard orderedThermostatIds={thermostats.map((t) => t.id)} />
 
                     {/* Climate Activity Feed ("Who changed the temps") */}
                     <section className="space-y-2.5 pt-1">

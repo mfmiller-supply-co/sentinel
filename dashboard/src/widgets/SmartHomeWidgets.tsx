@@ -11,6 +11,7 @@ import {
     resolveLightRgb,
 } from "../components/LightControls";
 import { Badge, Button, IosSwitch, StatusDot } from "../components/ui";
+import { RollingNumber } from "../components/RollingNumber";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 
 function asState(r: Resource): Record<string, unknown> {
@@ -164,7 +165,11 @@ export function ClimateControlWidget() {
 
                             <div className="flex shrink-0 items-center gap-2.5">
                                 <span className="font-mono text-[21px] font-light tracking-tight tabular-nums text-[var(--text-primary)]">
-                                    {curF !== null ? `${curF.toFixed(1)}°` : "--°"}
+                                    {curF !== null ? (
+                                        <RollingNumber value={curF} decimals={1} suffix="°" />
+                                    ) : (
+                                        "--°"
+                                    )}
                                 </span>
 
                                 <div className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-0.5">
@@ -181,7 +186,7 @@ export function ClimateControlWidget() {
                                         className="min-w-[32px] text-center font-mono text-[13px] font-semibold tabular-nums"
                                         style={{ color: accent }}
                                     >
-                                        {targetF}°
+                                        <RollingNumber value={targetF} suffix="°" />
                                     </span>
                                     <button
                                         type="button"
@@ -333,7 +338,7 @@ export function LightsControlWidget() {
                         </button>
                     </div>
                     <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        {litCount}/{singles.length} on
+                        <RollingNumber value={litCount} />/{singles.length} on
                     </span>
                 </div>
             )}
@@ -421,7 +426,13 @@ export function LightsControlWidget() {
                                     {!reachable && <Badge tone="warn">No Power</Badge>}
                                     {reachable && (
                                         <span className="ml-auto flex shrink-0 items-center gap-1 pr-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                                            <span>{effectiveOn ? `${brightness}%` : "Off"}</span>
+                                            <span>
+                                                {effectiveOn ? (
+                                                    <RollingNumber value={brightness} suffix="%" />
+                                                ) : (
+                                                    "Off"
+                                                )}
+                                            </span>
                                             <ChevronDown
                                                 className={`h-3 w-3 opacity-60 transition-transform ${
                                                     isExpanded ? "rotate-180 opacity-100" : ""
@@ -761,7 +772,7 @@ export function NetworkStatusWidget() {
                             Devices
                         </div>
                         <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-                            {devices.length}
+                            <RollingNumber value={devices.length} />
                         </div>
                     </div>
                     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3 py-2.5">
@@ -769,7 +780,7 @@ export function NetworkStatusWidget() {
                             Clients
                         </div>
                         <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-                            {totalClients}
+                            <RollingNumber value={totalClients} />
                         </div>
                     </div>
                     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3 py-2.5">
@@ -777,7 +788,7 @@ export function NetworkStatusWidget() {
                             PoE Draw
                         </div>
                         <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-[var(--accent)]">
-                            {totalPoe.toFixed(1)}W
+                            <RollingNumber value={totalPoe} decimals={1} suffix="W" />
                         </div>
                     </div>
                 </div>

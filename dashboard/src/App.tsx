@@ -526,6 +526,7 @@ function buildRouter(onLogout: () => void) {
     return createRouter({
         routeTree: rootRoute.addChildren(children),
         defaultPreload: "intent",
+        defaultViewTransition: true,
         defaultPendingComponent: RouteSkeleton,
         defaultNotFoundComponent: NotFoundScreen,
         defaultErrorComponent: ({ error, reset }) => (

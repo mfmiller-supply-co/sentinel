@@ -35,6 +35,8 @@ import {
 import { api, sentinelQueries, type DiscoveredNetworkDevice, type Resource } from "../api/client";
 import { GuestWifiCard } from "../components/GuestWifiCard";
 import { HouseholdPresenceCard, extractUniFiClients } from "../components/HouseholdPresenceCard";
+import { NetworkTelemetryChartCard } from "../components/NetworkTelemetryChartCard";
+import { RollingNumber } from "../components/RollingNumber";
 import { Badge, Button, EmptyState, StatusDot } from "../components/ui";
 
 function asState(r: Resource): Record<string, unknown> {
@@ -607,6 +609,7 @@ export function NetworkPage() {
 
             {viewMode === "overview" && (
                 <div className="space-y-4">
+                    <NetworkTelemetryChartCard />
                     <GuestWifiCard />
                     <HouseholdPresenceCard />
                 </div>
@@ -631,7 +634,7 @@ export function NetworkPage() {
                             <Users className="h-3.5 w-3.5 text-[var(--accent)]" /> Clients
                         </div>
                         <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-[var(--text-primary)]">
-                            {totalClients}
+                            <RollingNumber value={totalClients} />
                         </div>
                     </div>
                     <div className="sentinel-surface-card rounded-2xl p-4">
