@@ -9,6 +9,7 @@ import {
     type GeocodingMatch,
 } from "../hooks/useLocalWeather";
 import { useUiStore, type WeatherLocationPref } from "../store/uiStore";
+import { LiveWeatherRadar } from "./LiveWeatherRadar";
 import { SegmentedControl } from "./ui";
 
 function formatShortDay(isoDate: string, idx: number): string {
@@ -87,7 +88,7 @@ export function WeatherPillPopover({
         <>
             <div className="fixed inset-0 z-[84]" onClick={onClose} aria-hidden="true" />
             <div
-                className={`sentinel-modal-in sentinel-elevated-panel fixed top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] right-4 z-[86] w-[min(328px,calc(100vw-24px))] overflow-hidden rounded-2xl p-4 ${
+                className={`sentinel-modal-in sentinel-elevated-panel fixed top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] right-4 z-[86] max-h-[calc(100dvh-5.5rem)] w-[min(352px,calc(100vw-24px))] overflow-y-auto rounded-2xl p-4 ${
                     rightRailDesktop ? "md:top-4 md:right-[4.5rem]" : "md:right-8"
                 }`}
             >
@@ -252,6 +253,14 @@ export function WeatherPillPopover({
                                 })}
                             </div>
                         )}
+
+                        <div className="mt-3 space-y-1.5">
+                            <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                <span>Live Doppler Radar</span>
+                                <span>Tap expand for fullscreen</span>
+                            </div>
+                            <LiveWeatherRadar variant="popover" />
+                        </div>
                     </>
                 )}
             </div>

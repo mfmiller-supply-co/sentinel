@@ -2266,6 +2266,13 @@ export const api = {
         apiFetch<ClimateRuntimeReport>(`/api/v1/stats/climate-runtime?hours=${encodeURIComponent(hours)}`),
     getTelemetrySeries: (hours = 24) =>
         apiFetch<TelemetrySeriesReport>(`/api/v1/stats/telemetry-series?hours=${encodeURIComponent(hours)}`),
+    getWeatherRadarMeta: (lat?: number, lon?: number) => {
+        const sp = new URLSearchParams();
+        if (typeof lat === "number" && Number.isFinite(lat)) sp.set("lat", lat.toFixed(4));
+        if (typeof lon === "number" && Number.isFinite(lon)) sp.set("lon", lon.toFixed(4));
+        const qs = sp.toString();
+        return apiFetch<WeatherRadarMetaResponse>(`/api/v1/weather/radar/meta${qs ? `?${qs}` : ""}`);
+    },
     ftsSearch: (q: string, limit = 16) =>
         apiFetch<FtsSearchHit[]>(
             `/api/v1/search/fts?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(limit)}`,
@@ -3298,6 +3305,41 @@ export interface AccessMatrixSummary {
     pending_devices_count: number;
     active_policies_count: number;
     services: AccessMatrixServiceEntry[];
+}
+
+export interface RadarFrame {
+    id: string;
+    timestamp: number;
+    kind: "past" | "live" | "nowcast" | string;
+    label: string;
+    tile_url: string;
+}
+
+export interface WeatherAlertItem {
+    id: string;
+    event: string;
+    severity: string;
+    urgency: string;
+    headline: string;
+    description: string;
+    instruction?: string | null;
+    area_desc: string;
+    effective?: string | null;
+    expires?: string | null;
+}
+
+export interface WeatherRadarMetaResponse {
+    generated_at: number;
+    default_source: "nexrad" | "rainviewer" | string;
+    nexrad_available: boolean;
+    nexrad_frames: RadarFrame[];
+    rainviewer_frames: RadarFrame[];
+    satellite_tile_url: string;
+    basemap_dark_url: string;
+    basemap_dark_labels_url: string;
+    basemap_light_url: string;
+    basemap_light_labels_url: string;
+    alerts: WeatherAlertItem[];
 }
 
 // ── Shared TanStack Query Option Factories ───────────────────────────────────

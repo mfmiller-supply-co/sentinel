@@ -7,6 +7,7 @@ mod launcher_routes;
 mod lighting_routes;
 mod policy_routes;
 mod stats_routes;
+mod weather_routes;
 
 pub use guest_routes::GuestListenerInfo;
 mod ws;
@@ -1028,6 +1029,7 @@ pub fn build_router_with_guest_info(
     let clip_cache = Arc::new(ClipCache::default());
     let snapshot_cache = Arc::new(SnapshotFrameCache::default());
     let login_limiter = Arc::new(LoginRateLimiter::default());
+    let weather_radar_cache = Arc::new(weather_routes::WeatherRadarCache::new());
 
     // Always-warm primary camera fMP4 keeper: keeps up to 6 healthy cameras hot in RAM
     // (-c:v copy uses <0.5% CPU/camera) so opening Cameras or Wall View plays live video in <200ms.
@@ -1139,12 +1141,14 @@ pub fn build_router_with_guest_info(
         .merge(lighting_routes::lighting_router())
         .merge(policy_routes::policy_router())
         .merge(stats_routes::stats_router())
+        .merge(weather_routes::weather_router())
         .merge(guest_routes::guest_public_router())
         .merge(guest_routes::guest_admin_router())
         .layer(Extension(camera_hub))
         .layer(Extension(clip_cache))
         .layer(Extension(snapshot_cache))
         .layer(Extension(login_limiter))
+        .layer(Extension(weather_radar_cache))
         .layer(Extension(GuestListenerInfo {
             listen_addr: guest_listen_addr,
         }))

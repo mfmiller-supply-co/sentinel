@@ -23,6 +23,7 @@ import {
     Minus,
     Plus,
     Power,
+    Radio,
     RotateCcw,
     SlidersHorizontal,
     Snowflake,
@@ -48,6 +49,7 @@ import {
 } from "../components/DeviceAssignmentEditor";
 import { ClimateRuntimeTimelineCard } from "../components/ClimateRuntimeTimelineCard";
 import { ClimateTelemetryChartCard } from "../components/ClimateTelemetryChartCard";
+import { LiveWeatherRadar } from "../components/LiveWeatherRadar";
 import { RollingNumber } from "../components/RollingNumber";
 import {
     CLIMATE_MAX_TEMP_F,
@@ -927,7 +929,7 @@ export function ClimatePage() {
     const { data: weather, location: weatherLoc } = useLocalWeather();
     const weatherCond = describeWmoCode(weather?.current.weatherCode ?? 0);
 
-    const [tab, setTab] = useState<"controls" | "comfort" | "schedules">("controls");
+    const [tab, setTab] = useState<"controls" | "radar" | "comfort" | "schedules">("controls");
     const [reorderMode, setReorderMode] = useState(false);
     const [activePreset, setActivePreset] = useState<string | null>(null);
     const [scheduleSeed, setScheduleSeed] = useState<{ comfortId: string; nonce: number } | null>(null);
@@ -1220,6 +1222,15 @@ export function ClimatePage() {
                             ),
                         },
                         {
+                            value: "radar",
+                            label: (
+                                <>
+                                    <Radio className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Radar</span>
+                                </>
+                            ),
+                        },
+                        {
                             value: "comfort",
                             label: (
                                 <>
@@ -1322,7 +1333,59 @@ export function ClimatePage() {
                 )}
             </div>
 
-            {thermostats.length === 0 ? (
+            {tab === "radar" ? (
+                <div className="space-y-4">
+                    <LiveWeatherRadar variant="card" initialZoom={8} />
+                    {weather && weather.daily.length > 0 && (
+                        <section className="sentinel-surface-card space-y-3 rounded-2xl p-4 sm:p-5">
+                            <div className="flex items-center justify-between gap-2">
+                                <h2 className="text-[13px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    5-Day Local Forecast · {weatherLoc.label}
+                                </h2>
+                                <span className="font-mono text-xs text-[var(--text-secondary)]">
+                                    Feels {weather.current.apparentTemperature}° · {weather.current.humidity}%
+                                    RH · {weather.current.windSpeed}{" "}
+                                    {weatherLoc.unit === "C" ? "km/h" : "mph"}
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                                {weather.daily.slice(0, 5).map((d, idx) => {
+                                    const info = describeWmoCode(d.weatherCode);
+                                    const DayIcon = info.Icon;
+                                    const dayLabel =
+                                        idx === 0
+                                            ? "Today"
+                                            : new Date(`${d.date}T12:00:00`).toLocaleDateString([], {
+                                                  weekday: "short",
+                                                  month: "short",
+                                                  day: "numeric",
+                                              });
+                                    return (
+                                        <div
+                                            key={d.date}
+                                            className="flex flex-col items-center gap-1 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/50 px-3 py-3 text-center"
+                                        >
+                                            <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                                                {dayLabel}
+                                            </span>
+                                            <DayIcon className="my-1 h-5 w-5 text-[var(--accent)]" />
+                                            <span className="text-[11px] text-[var(--text-muted)]">
+                                                {info.label}
+                                            </span>
+                                            <div className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[var(--text-primary)]">
+                                                {d.max}°{" "}
+                                                <span className="font-normal text-[var(--text-muted)]">
+                                                    / {d.min}°
+                                                </span>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </section>
+                    )}
+                </div>
+            ) : thermostats.length === 0 ? (
                 <EmptyState
                     title="No thermostats paired yet"
                     description="Pair your Ecobee locally via its 8-digit HomeKit code in Integrations."
@@ -1618,6 +1681,9 @@ export function ClimatePage() {
 
                     {/* Live 24h / 3d / 7d HVAC Runtime Timeline */}
                     <ClimateRuntimeTimelineCard orderedThermostatIds={thermostats.map((t) => t.id)} />
+
+                    {/* Live Doppler Weather Radar */}
+                    <LiveWeatherRadar variant="card" initialZoom={8} />
 
                     {/* Interactive Multi-Zone Temperature & Humidity Chart with HVAC Overlay */}
                     <ClimateTelemetryChartCard orderedThermostatIds={thermostats.map((t) => t.id)} />

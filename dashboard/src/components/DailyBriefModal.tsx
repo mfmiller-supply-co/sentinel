@@ -30,6 +30,7 @@ import {
 import { api, sentinelQueries } from "../api/client";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { hapticTap } from "../pwa/nativeCapabilities";
+import { LiveWeatherRadar } from "./LiveWeatherRadar";
 import { RollingNumber } from "./RollingNumber";
 
 const DAILY_BRIEF_SEEN_KEY = "sentinel.daily_brief.seen_day_v1";
@@ -512,6 +513,15 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                     </p>
                                 )}
                             </section>
+
+                            {weather && weather.daily.length > 0 && (
+                                <section className="space-y-3 border-t border-[var(--border-subtle)]/60 pt-6">
+                                    <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                                        Live Doppler Radar
+                                    </h2>
+                                    <LiveWeatherRadar variant="brief" initialZoom={7} />
+                                </section>
+                            )}
 
                             {weather && weather.daily.length > 0 && (
                                 <section className="space-y-3 border-t border-[var(--border-subtle)]/60 pt-6">

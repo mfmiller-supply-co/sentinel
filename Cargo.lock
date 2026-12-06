@@ -3085,6 +3085,7 @@ dependencies = [
  "futures-util",
  "http",
  "mime_guess",
+ "reqwest",
  "rust-embed",
  "sentinel-application",
  "sentinel-core",
