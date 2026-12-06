@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -165,7 +166,7 @@ export function NotificationCenterDrawer({
         void navigate({ to: item.route });
     };
 
-    return (
+    const drawerContent = (
         <div
             role="dialog"
             aria-modal="true"
@@ -397,4 +398,7 @@ export function NotificationCenterDrawer({
             </aside>
         </div>
     );
+
+    if (typeof document === "undefined") return drawerContent;
+    return createPortal(drawerContent, document.body);
 }

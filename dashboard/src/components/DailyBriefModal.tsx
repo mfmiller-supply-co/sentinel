@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -266,7 +267,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
     const highlights = briefing?.security.recent_highlights ?? [];
     const wan = telemetry?.wan;
 
-    return (
+    const modalContent = (
         <div
             role="dialog"
             aria-modal="true"
@@ -918,4 +919,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
             </footer>
         </div>
     );
+
+    if (typeof document === "undefined") return modalContent;
+    return createPortal(modalContent, document.body);
 }
