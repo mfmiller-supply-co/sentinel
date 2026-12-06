@@ -165,6 +165,15 @@ pub struct WeatherCurrentConditions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WeatherMinutelyPoint {
+    pub time: String,
+    pub precip_in: f64,
+    pub rain_in: Option<f64>,
+    pub snowfall_in: Option<f64>,
+    pub weather_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct WeatherHourlyPoint {
     pub time: String,
     pub temp_f: f64,
@@ -173,9 +182,14 @@ pub struct WeatherHourlyPoint {
     pub is_day: bool,
     pub precip_prob_pct: Option<f64>,
     pub precip_in: Option<f64>,
+    pub snowfall_in: Option<f64>,
     pub wind_speed_mph: Option<f64>,
+    pub wind_gust_mph: Option<f64>,
     pub wind_dir_deg: Option<f64>,
     pub humidity_pct: Option<f64>,
+    pub dew_point_f: Option<f64>,
+    pub cloud_cover_pct: Option<f64>,
+    pub pressure_hpa: Option<f64>,
     pub uv_index: Option<f64>,
 }
 
@@ -190,8 +204,11 @@ pub struct WeatherDailyPoint {
     pub sunrise: Option<String>,
     pub sunset: Option<String>,
     pub daylight_seconds: Option<f64>,
+    pub sunshine_seconds: Option<f64>,
     pub uv_index_max: Option<f64>,
     pub precip_sum_in: Option<f64>,
+    pub snowfall_sum_in: Option<f64>,
+    pub precip_hours: Option<f64>,
     pub precip_prob_max_pct: Option<f64>,
     pub wind_speed_max_mph: Option<f64>,
     pub wind_gust_max_mph: Option<f64>,
@@ -199,13 +216,24 @@ pub struct WeatherDailyPoint {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WeatherAqiHourlyPoint {
+    pub time: String,
+    pub us_aqi: Option<i32>,
+    pub pm2_5: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct WeatherAirQuality {
     pub us_aqi: Option<i32>,
+    pub european_aqi: Option<i32>,
     pub pm2_5: Option<f64>,
     pub pm10: Option<f64>,
     pub ozone: Option<f64>,
     pub nitrogen_dioxide: Option<f64>,
+    pub sulphur_dioxide: Option<f64>,
     pub carbon_monoxide: Option<f64>,
+    #[serde(default)]
+    pub hourly_aqi: Vec<WeatherAqiHourlyPoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -261,6 +289,11 @@ pub struct WeatherForecastResponse {
     /// When a fresh local PWS or outdoor sensor is present, overrides current measurements
     /// with your backyard data while preserving regional values in `regional_current`.
     pub regional_current: WeatherCurrentConditions,
+    /// Hyperlocal 15-minute precipitation nowcast buckets for the next 2 hours.
+    #[serde(default)]
+    pub minutely_15: Vec<WeatherMinutelyPoint>,
+    /// Regional 3-hour barometric tendency (`"rising"` | `"steady"` | `"falling"`).
+    pub regional_pressure_trend: Option<String>,
     pub hourly: Vec<WeatherHourlyPoint>,
     pub daily: Vec<WeatherDailyPoint>,
     pub air_quality: Option<WeatherAirQuality>,
@@ -279,6 +312,8 @@ struct RadarMetaQuery {
 struct ForecastQuery {
     lat: f64,
     lon: f64,
+    #[serde(default)]
+    use_local_station: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -331,13 +366,20 @@ struct AlertsCacheEntry {
     alerts: Vec<WeatherAlertItem>,
 }
 
-struct ForecastCacheEntry {
-    fetched_at: Instant,
+#[derive(Clone)]
+struct ForecastBundle {
     timezone: String,
     current: WeatherCurrentConditions,
+    minutely_15: Vec<WeatherMinutelyPoint>,
+    regional_pressure_trend: Option<String>,
     hourly: Vec<WeatherHourlyPoint>,
     daily: Vec<WeatherDailyPoint>,
     air_quality: Option<WeatherAirQuality>,
+}
+
+struct ForecastCacheEntry {
+    fetched_at: Instant,
+    bundle: ForecastBundle,
 }
 
 struct TileCacheEntry {
@@ -559,46 +601,29 @@ impl WeatherRadarCache {
         Ok(response)
     }
 
-    async fn get_forecast_bundle(
-        &self,
-        lat: f64,
-        lon: f64,
-    ) -> Result<
-        (
-            String,
-            WeatherCurrentConditions,
-            Vec<WeatherHourlyPoint>,
-            Vec<WeatherDailyPoint>,
-            Option<WeatherAirQuality>,
-        ),
-        String,
-    > {
+    async fn get_forecast_bundle(&self, lat: f64, lon: f64) -> Result<ForecastBundle, String> {
         let cell_key = ((lat * 20.0).round() as i32, (lon * 20.0).round() as i32);
         {
             let guard = self.forecasts.lock().await;
             if let Some(entry) = guard.get(&cell_key)
                 && entry.fetched_at.elapsed() < Self::FORECAST_TTL
             {
-                return Ok((
-                    entry.timezone.clone(),
-                    entry.current.clone(),
-                    entry.hourly.clone(),
-                    entry.daily.clone(),
-                    entry.air_quality.clone(),
-                ));
+                return Ok(entry.bundle.clone());
             }
         }
 
         let forecast_url = format!(
             "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
              &current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,dew_point_2m,visibility,uv_index\
-             &hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,relative_humidity_2m,uv_index,is_day\
-             &daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,daylight_duration,uv_index_max,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant\
+             &minutely_15=precipitation,rain,snowfall,weather_code&forecast_minutely_15=12\
+             &hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,snowfall,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,relative_humidity_2m,dew_point_2m,cloud_cover,pressure_msl,uv_index,is_day\
+             &daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,daylight_duration,sunshine_duration,uv_index_max,precipitation_sum,snowfall_sum,precipitation_hours,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant\
              &temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=auto&forecast_days=10"
         );
         let aqi_url = format!(
             "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat:.4}&longitude={lon:.4}\
-             &current=us_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,ozone&timezone=auto"
+             &current=us_aqi,european_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone\
+             &hourly=us_aqi,pm2_5&forecast_days=2&timezone=auto"
         );
 
         let (forecast_res, aqi_res) = tokio::join!(
@@ -615,9 +640,9 @@ impl WeatherRadarCache {
             .await
             .map_err(|e| format!("open_meteo_json_failed: {e}"))?;
 
-        let (timezone, current, hourly, daily) = parse_open_meteo_forecast(&forecast_json)?;
+        let mut bundle = parse_open_meteo_forecast(&forecast_json)?;
 
-        let air_quality = match aqi_res {
+        bundle.air_quality = match aqi_res {
             Ok(r) if r.status().is_success() => r
                 .json::<Value>()
                 .await
@@ -639,15 +664,11 @@ impl WeatherRadarCache {
             cell_key,
             ForecastCacheEntry {
                 fetched_at: Instant::now(),
-                timezone: timezone.clone(),
-                current: current.clone(),
-                hourly: hourly.clone(),
-                daily: daily.clone(),
-                air_quality: air_quality.clone(),
+                bundle: bundle.clone(),
             },
         );
 
-        Ok((timezone, current, hourly, daily, air_quality))
+        Ok(bundle)
     }
 
     async fn get_rainviewer_frames(&self) -> Vec<RadarFrame> {
@@ -885,17 +906,7 @@ impl WeatherRadarCache {
     }
 }
 
-fn parse_open_meteo_forecast(
-    json: &Value,
-) -> Result<
-    (
-        String,
-        WeatherCurrentConditions,
-        Vec<WeatherHourlyPoint>,
-        Vec<WeatherDailyPoint>,
-    ),
-    String,
-> {
+fn parse_open_meteo_forecast(json: &Value) -> Result<ForecastBundle, String> {
     let timezone = json
         .get("timezone")
         .and_then(Value::as_str)
@@ -982,7 +993,7 @@ fn parse_open_meteo_forecast(
             0
         };
 
-        for idx in start_idx..(start_idx + 36).min(times.len()) {
+        for idx in start_idx..(start_idx + 48).min(times.len()) {
             let Some(t_str) = times.get(idx).and_then(Value::as_str) else {
                 continue;
             };
@@ -994,13 +1005,75 @@ fn parse_open_meteo_forecast(
                 is_day: arr_i64("is_day", idx).unwrap_or(1) == 1,
                 precip_prob_pct: arr_f64("precipitation_probability", idx),
                 precip_in: arr_f64("precipitation", idx),
+                snowfall_in: arr_f64("snowfall", idx),
                 wind_speed_mph: arr_f64("wind_speed_10m", idx),
+                wind_gust_mph: arr_f64("wind_gusts_10m", idx),
                 wind_dir_deg: arr_f64("wind_direction_10m", idx),
                 humidity_pct: arr_f64("relative_humidity_2m", idx),
+                dew_point_f: arr_f64("dew_point_2m", idx),
+                cloud_cover_pct: arr_f64("cloud_cover", idx),
+                pressure_hpa: arr_f64("pressure_msl", idx),
                 uv_index: arr_f64("uv_index", idx),
             });
         }
     }
+
+    let mut minutely_15 = Vec::new();
+    if let Some(m) = json.get("minutely_15")
+        && let Some(times) = m.get("time").and_then(Value::as_array)
+    {
+        let arr_f64 = |key: &str, idx: usize| -> Option<f64> {
+            m.get(key)
+                .and_then(Value::as_array)
+                .and_then(|a| a.get(idx))
+                .and_then(Value::as_f64)
+        };
+        let arr_i64 = |key: &str, idx: usize| -> Option<i64> {
+            m.get(key)
+                .and_then(Value::as_array)
+                .and_then(|a| a.get(idx))
+                .and_then(Value::as_i64)
+        };
+        let start_idx = if current_time_str.len() >= 16 {
+            let prefix = &current_time_str[..16];
+            times
+                .iter()
+                .position(|t| t.as_str().is_some_and(|s| s.len() >= 16 && &s[..16] >= prefix))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        for idx in start_idx..(start_idx + 8).min(times.len()) {
+            let Some(t_str) = times.get(idx).and_then(Value::as_str) else {
+                continue;
+            };
+            minutely_15.push(WeatherMinutelyPoint {
+                time: t_str.to_string(),
+                precip_in: arr_f64("precipitation", idx).unwrap_or(0.0).max(0.0),
+                rain_in: arr_f64("rain", idx),
+                snowfall_in: arr_f64("snowfall", idx),
+                weather_code: arr_i64("weather_code", idx).map(|v| v as i32),
+            });
+        }
+    }
+
+    // Compute 3-hour regional barometric tendency from hourly pressure_msl
+    let regional_pressure_trend = match (
+        current.pressure_hpa.or_else(|| hourly.first().and_then(|h| h.pressure_hpa)),
+        hourly.get(3).and_then(|h| h.pressure_hpa),
+    ) {
+        (Some(now_hpa), Some(later_hpa)) => {
+            let delta = later_hpa - now_hpa;
+            if delta >= 1.2 {
+                Some("rising".to_string())
+            } else if delta <= -1.2 {
+                Some("falling".to_string())
+            } else {
+                Some("steady".to_string())
+            }
+        }
+        _ => None,
+    };
 
     let mut daily = Vec::new();
     if let Some(d) = json.get("daily")
@@ -1040,8 +1113,11 @@ fn parse_open_meteo_forecast(
                 sunrise: arr_str("sunrise", idx),
                 sunset: arr_str("sunset", idx),
                 daylight_seconds: arr_f64("daylight_duration", idx),
+                sunshine_seconds: arr_f64("sunshine_duration", idx),
                 uv_index_max: arr_f64("uv_index_max", idx),
                 precip_sum_in: arr_f64("precipitation_sum", idx),
+                snowfall_sum_in: arr_f64("snowfall_sum", idx),
+                precip_hours: arr_f64("precipitation_hours", idx),
                 precip_prob_max_pct: arr_f64("precipitation_probability_max", idx),
                 wind_speed_max_mph: arr_f64("wind_speed_10m_max", idx),
                 wind_gust_max_mph: arr_f64("wind_gusts_10m_max", idx),
@@ -1050,18 +1126,62 @@ fn parse_open_meteo_forecast(
         }
     }
 
-    Ok((timezone, current, hourly, daily))
+    Ok(ForecastBundle {
+        timezone,
+        current,
+        minutely_15,
+        regional_pressure_trend,
+        hourly,
+        daily,
+        air_quality: None,
+    })
 }
 
 fn parse_open_meteo_aqi(json: &Value) -> Option<WeatherAirQuality> {
     let cur = json.get("current")?;
+    let cur_time = cur.get("time").and_then(Value::as_str).unwrap_or("");
+    let mut hourly_aqi = Vec::new();
+    if let Some(h) = json.get("hourly")
+        && let Some(times) = h.get("time").and_then(Value::as_array)
+    {
+        let start_idx = if cur_time.len() >= 13 {
+            let prefix = &cur_time[..13];
+            times
+                .iter()
+                .position(|t| t.as_str().is_some_and(|s| s.len() >= 13 && &s[..13] >= prefix))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let aqi_arr = h.get("us_aqi").and_then(Value::as_array);
+        let pm25_arr = h.get("pm2_5").and_then(Value::as_array);
+        for idx in start_idx..(start_idx + 24).min(times.len()) {
+            let Some(t_str) = times.get(idx).and_then(Value::as_str) else {
+                continue;
+            };
+            hourly_aqi.push(WeatherAqiHourlyPoint {
+                time: t_str.to_string(),
+                us_aqi: aqi_arr
+                    .and_then(|a| a.get(idx))
+                    .and_then(Value::as_i64)
+                    .map(|v| v as i32),
+                pm2_5: pm25_arr.and_then(|a| a.get(idx)).and_then(Value::as_f64),
+            });
+        }
+    }
     Some(WeatherAirQuality {
         us_aqi: cur.get("us_aqi").and_then(Value::as_i64).map(|v| v as i32),
+        european_aqi: cur
+            .get("european_aqi")
+            .and_then(Value::as_i64)
+            .map(|v| v as i32),
         pm2_5: cur.get("pm2_5").and_then(Value::as_f64),
         pm10: cur.get("pm10").and_then(Value::as_f64),
         ozone: cur.get("ozone").and_then(Value::as_f64),
         nitrogen_dioxide: cur.get("nitrogen_dioxide").and_then(Value::as_f64),
+        sulphur_dioxide: cur.get("sulphur_dioxide").and_then(Value::as_f64),
         carbon_monoxide: cur.get("carbon_monoxide").and_then(Value::as_f64),
+        hourly_aqi,
     })
 }
 
@@ -1583,11 +1703,15 @@ async fn get_weather_forecast(
         radar_cache.get_nws_alerts(query.lat, query.lon)
     );
 
-    let (timezone, regional_current, hourly, daily, air_quality) =
-        forecast_res.map_err(|e| ApiError::internal(e, correlation_id))?;
+    let bundle = forecast_res.map_err(|e| ApiError::internal(e, correlation_id))?;
+    let regional_current = bundle.current.clone();
 
-    let (local_station, outdoor_sensor_count) =
-        resolve_local_station_and_sensors(&state, &actor, regional_current.temp_f).await;
+    let allow_local = query.use_local_station.unwrap_or(true);
+    let (local_station, outdoor_sensor_count) = if allow_local {
+        resolve_local_station_and_sensors(&state, &actor, regional_current.temp_f).await
+    } else {
+        (None, 0)
+    };
 
     // Blend hyper-local station telemetry into `current` whenever the local station is fresh
     let mut current = regional_current.clone();
@@ -1626,14 +1750,16 @@ async fn get_weather_forecast(
 
     Ok(Json(WeatherForecastResponse {
         fetched_at: Utc::now().to_rfc3339(),
-        timezone,
+        timezone: bundle.timezone,
         latitude: query.lat,
         longitude: query.lon,
         current,
         regional_current,
-        hourly,
-        daily,
-        air_quality,
+        minutely_15: bundle.minutely_15,
+        regional_pressure_trend: bundle.regional_pressure_trend,
+        hourly: bundle.hourly,
+        daily: bundle.daily,
+        air_quality: bundle.air_quality,
         alerts,
         local_station,
         outdoor_sensor_count,

@@ -26,6 +26,13 @@ export interface LiveWeatherRadarProps {
     className?: string;
     fullscreenOpen?: boolean;
     onFullscreenChange?: (open: boolean) => void;
+    /** Optional location override (e.g. when viewing a saved city on WeatherPage). */
+    centerOverride?: {
+        latitude: number;
+        longitude: number;
+        label: string;
+        tempLabel?: string;
+    } | null;
 }
 
 function readDomTheme(): "dark" | "light" {
@@ -86,11 +93,19 @@ function RadarAlertsDrawer({
     );
 }
 
-export function LiveWeatherRadar({ variant = "card", initialZoom, className = "" }: LiveWeatherRadarProps) {
+export function LiveWeatherRadar({
+    variant = "card",
+    initialZoom,
+    className = "",
+    centerOverride = null,
+}: LiveWeatherRadarProps) {
     const navigate = useNavigate();
     const sessionCtx = useOptionalSession();
     const session = sessionCtx?.session ?? null;
-    const { location, configured, data: localWeather } = useLocalWeather();
+    const { location: homeLocation, configured, data: localWeather } = useLocalWeather();
+    const activeLat = centerOverride?.latitude ?? homeLocation.latitude;
+    const activeLon = centerOverride?.longitude ?? homeLocation.longitude;
+    const activeLabel = centerOverride?.label ?? homeLocation.label;
     const [theme, setTheme] = useState<"dark" | "light">(readDomTheme);
     const [playing, setPlaying] = useState(true);
     const [fastSpeed, setFastSpeed] = useState(false);
@@ -114,9 +129,9 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
     }, []);
 
     const { data: meta, isLoading } = useQuery({
-        queryKey: ["weather-radar-meta", location.latitude.toFixed(3), location.longitude.toFixed(3)],
-        queryFn: () => api.getWeatherRadarMeta(location.latitude, location.longitude),
-        enabled: configured,
+        queryKey: ["weather-radar-meta", activeLat.toFixed(3), activeLon.toFixed(3)],
+        queryFn: () => api.getWeatherRadarMeta(activeLat, activeLon),
+        enabled: configured || Boolean(centerOverride),
         staleTime: 2 * 60_000,
         refetchInterval: 4 * 60_000,
     });
@@ -159,7 +174,7 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
 
     // Mount crisp 3x Retina MapLibre GL vector map
     useEffect(() => {
-        if (!configured) return;
+        if (!configured && !centerOverride) return;
         const el = containerRef.current;
         if (!el) return;
 
@@ -170,7 +185,7 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
         const map = new MapLibreMap({
             container: el,
             style: resolveRadarMapStyle(initialTheme),
-            center: [location.longitude, location.latitude],
+            center: [activeLon, activeLat],
             zoom: resolvedZoom,
             minZoom: 3,
             maxZoom: 13,
@@ -197,7 +212,7 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
             mapRef.current = null;
             map.remove();
         };
-    }, [configured, location.latitude, location.longitude, resolvedZoom]);
+    }, [activeLat, activeLon, centerOverride, configured, resolvedZoom]);
 
     // Sync dark/light OpenFreeMap vector theme
     const prevThemeRef = useRef<"dark" | "light">(theme);
@@ -212,30 +227,35 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
 
     // Sync Home Profile Avatar Pin + optional Range Rings
     const homeTempLabel =
-        localWeather?.current !== undefined ? `${Math.round(localWeather.current.temperature)}°` : undefined;
-    const displayName = session?.display_name || session?.username || "Home";
-    const avatarUrl = session?.avatar_data_url ?? null;
+        centerOverride?.tempLabel ??
+        (localWeather?.current !== undefined
+            ? `${Math.round(localWeather.current.temperature)}°`
+            : undefined);
+    const displayName = centerOverride
+        ? centerOverride.label
+        : session?.display_name || session?.username || "Home";
+    const avatarUrl = centerOverride ? null : (session?.avatar_data_url ?? null);
 
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || !configured || styleRevision === 0 || !map.getStyle()) return;
+        if (!map || (!configured && !centerOverride) || styleRevision === 0 || !map.getStyle()) return;
 
         homeMarkerRef.current?.remove();
         const pin = createHomeAvatarMarkerElement({
             avatarUrl,
             displayName,
-            title: location.label,
+            title: activeLabel,
             tempLabel: homeTempLabel,
             compact: true,
             onClick: () => void navigate({ to: "/radar" }),
         });
         homeMarkerRef.current = new Marker({ element: pin, anchor: "center" })
-            .setLngLat([location.longitude, location.latitude])
+            .setLngLat([activeLon, activeLat])
             .addTo(map);
 
         safeRemoveLayerAndSource(map, "sentinel-preview-rings");
         if (showRangeRings) {
-            const rings = buildGeodesicRingGeoJson(location.latitude, location.longitude, [25, 50]);
+            const rings = buildGeodesicRingGeoJson(activeLat, activeLon, [25, 50]);
             map.addSource("sentinel-preview-rings", { type: "geojson", data: rings });
             map.addLayer({
                 id: "sentinel-preview-rings",
@@ -249,13 +269,14 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
             });
         }
     }, [
+        activeLabel,
+        activeLat,
+        activeLon,
         avatarUrl,
+        centerOverride,
         configured,
         displayName,
         homeTempLabel,
-        location.label,
-        location.latitude,
-        location.longitude,
         navigate,
         showRangeRings,
         styleRevision,
@@ -441,12 +462,12 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
                             type="button"
                             onClick={() =>
                                 mapRef.current?.flyTo({
-                                    center: [location.longitude, location.latitude],
+                                    center: [activeLon, activeLat],
                                     zoom: resolvedZoom,
                                     duration: 500,
                                 })
                             }
-                            aria-label="Re-center on home"
+                            aria-label="Re-center radar"
                             className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] ${hudPill}`}
                         >
                             <Crosshair className="h-3.5 w-3.5" />

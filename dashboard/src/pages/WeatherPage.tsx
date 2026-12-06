@@ -3,330 +3,124 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
     AlertTriangle,
-    ArrowDown,
-    ArrowRight,
-    ArrowUp,
     Check,
     ChevronDown,
     ChevronUp,
-    Cloud,
-    CloudDrizzle,
-    CloudSun,
-    Compass,
     Copy,
-    Droplets,
     Expand,
-    Eye,
-    Gauge,
+    Home,
     LocateFixed,
     MapPin,
     Moon,
+    Plus,
     Radio,
     RefreshCw,
     Search,
-    Sun,
-    Sunrise,
-    Sunset,
+    Snowflake,
     Trash2,
-    Wind,
+    X,
     Zap,
 } from "lucide-react";
-import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, type WeatherAlertItem } from "../api/client";
 import { LiveWeatherRadar } from "../components/LiveWeatherRadar";
 import { RollingNumber } from "../components/RollingNumber";
 import { Button, SegmentedControl } from "../components/ui";
+import {
+    buildPlainEnglishSummary,
+    buildTempBarGradient,
+    describeAqi,
+    formatDayShort,
+    formatDurationHM,
+    formatHourShort,
+    formatIsoClock,
+    toCardinal,
+    toUnitPrecip,
+    toUnitTemp,
+    toUnitTempPrecise,
+    toUnitWind,
+} from "../components/weather/WeatherHelpers";
+import {
+    ActivityReadinessStrip,
+    AirQualityCard,
+    BarometerGaugeCard,
+    HumidityComfortCard,
+    NextHourPrecipCard,
+    SolarMoonCard,
+    UvVisibilityCard,
+    WeatherHeroAtmosphere,
+    WindCompassCard,
+} from "../components/weather/WeatherInstruments";
 import {
     describeWmoCode,
     searchWeatherLocations,
     useLocalWeather,
     type GeocodingMatch,
 } from "../hooks/useLocalWeather";
+import { useRadarLocations } from "../hooks/useRadarLocations";
 import { toast } from "../store/toastStore";
 import { useUiStore, type WeatherLocationPref } from "../store/uiStore";
 
-function toUnitTemp(tempF: number, unit: "F" | "C"): number {
-    return unit === "C" ? Math.round(((tempF - 32) * 5) / 9) : Math.round(tempF);
-}
-
-function toUnitTempPrecise(tempF: number, unit: "F" | "C"): number {
-    const val = unit === "C" ? ((tempF - 32) * 5) / 9 : tempF;
-    return Math.round(val * 10) / 10;
-}
-
-function toUnitWind(mph: number, unit: "F" | "C"): number {
-    return unit === "C" ? Math.round(mph * 1.60934) : Math.round(mph);
-}
-
-function toCardinal(deg?: number | null): string {
-    if (typeof deg !== "number" || !Number.isFinite(deg)) return "—";
-    const dirs = [
-        "N",
-        "NNE",
-        "NE",
-        "ENE",
-        "E",
-        "ESE",
-        "SE",
-        "SSE",
-        "S",
-        "SSW",
-        "SW",
-        "WSW",
-        "W",
-        "WNW",
-        "NW",
-        "NNW",
-    ];
-    const idx = Math.round((((deg % 360) + 360) % 360) / 22.5) % 16;
-    return dirs[idx] ?? "N";
-}
-
-function describeAqi(aqi?: number | null): { label: string; color: string; pct: number } {
-    if (typeof aqi !== "number" || !Number.isFinite(aqi)) {
-        return { label: "Unavailable", color: "#94a3b8", pct: 0 };
-    }
-    const pct = Math.max(4, Math.min(100, (aqi / 200) * 100));
-    if (aqi <= 50) return { label: "Good", color: "#22c55e", pct };
-    if (aqi <= 100) return { label: "Moderate", color: "#eab308", pct };
-    if (aqi <= 150) return { label: "Sensitive Groups", color: "#f97316", pct };
-    if (aqi <= 200) return { label: "Unhealthy", color: "#ef4444", pct };
-    return { label: "Very Unhealthy", color: "#a855f7", pct };
-}
-
-function describeUv(uv?: number | null): { label: string; color: string; pct: number } {
-    if (typeof uv !== "number" || !Number.isFinite(uv)) {
-        return { label: "—", color: "#94a3b8", pct: 0 };
-    }
-    const pct = Math.max(4, Math.min(100, (uv / 11) * 100));
-    if (uv < 3) return { label: "Low", color: "#22c55e", pct };
-    if (uv < 6) return { label: "Moderate", color: "#eab308", pct };
-    if (uv < 8) return { label: "High", color: "#f97316", pct };
-    if (uv < 11) return { label: "Very High", color: "#ef4444", pct };
-    return { label: "Extreme", color: "#a855f7", pct };
-}
-
-function describeDewPoint(dpF?: number | null): string {
-    if (typeof dpF !== "number" || !Number.isFinite(dpF)) return "—";
-    if (dpF < 35) return "Very dry, crisp air";
-    if (dpF < 50) return "Dry & comfortable";
-    if (dpF < 60) return "Comfortable";
-    if (dpF < 66) return "Slightly humid";
-    if (dpF < 72) return "Muggy";
-    return "Oppressive humidity";
-}
-
-function formatIsoClock(iso?: string | null): string {
-    if (!iso) return "—";
-    const parsed = new Date(iso);
-    if (!Number.isFinite(parsed.getTime())) return "—";
-    return parsed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-function formatHourShort(iso: string, idx: number): string {
-    if (idx === 0) return "Now";
-    const parsed = new Date(iso);
-    if (!Number.isFinite(parsed.getTime())) return iso.slice(11, 16);
-    return parsed.toLocaleTimeString([], { hour: "numeric" });
-}
-
-function formatDayShort(dateStr: string, idx: number): { main: string; sub: string } {
-    const parsed = new Date(`${dateStr}T12:00:00`);
-    const sub = parsed.toLocaleDateString([], { month: "short", day: "numeric" });
-    if (idx === 0) return { main: "Today", sub };
-    return { main: parsed.toLocaleDateString([], { weekday: "short" }), sub };
-}
-
-function SolarArcWidget({
-    sunrise,
-    sunset,
-    daylightSeconds,
-    fetchedAt,
-}: {
-    sunrise?: string | null;
-    sunset?: string | null;
-    daylightSeconds?: number | null;
-    fetchedAt: string;
-}) {
-    const progress = useMemo(() => {
-        if (!sunrise || !sunset) return 0.5;
-        const sr = Date.parse(sunrise);
-        const ss = Date.parse(sunset);
-        const now = Date.parse(fetchedAt);
-        if (!Number.isFinite(sr) || !Number.isFinite(ss) || !Number.isFinite(now) || ss <= sr) {
-            return 0.5;
-        }
-        return Math.max(0, Math.min(1, (now - sr) / (ss - sr)));
-    }, [fetchedAt, sunrise, sunset]);
-
-    // Quadratic bezier arc from (12, 56) through (100, -10) to (188, 56)
-    const t = progress;
-    const oneMinus = 1 - t;
-    const sunX = oneMinus * oneMinus * 12 + 2 * oneMinus * t * 100 + t * t * 188;
-    const sunY = oneMinus * oneMinus * 56 + 2 * oneMinus * t * -10 + t * t * 56;
-    const daylightHrs =
-        typeof daylightSeconds === "number" && Number.isFinite(daylightSeconds)
-            ? `${Math.floor(daylightSeconds / 3600)}h ${Math.round((daylightSeconds % 3600) / 60)}m`
-            : "—";
-
-    return (
-        <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                <span className="inline-flex items-center gap-1.5">
-                    <Sun className="h-3.5 w-3.5 text-amber-400" />
-                    Daylight
-                </span>
-                <span className="font-mono text-[var(--text-secondary)]">{daylightHrs}</span>
-            </div>
-
-            <svg viewBox="0 0 200 68" className="my-1 h-16 w-full overflow-visible">
-                <line
-                    x1="8"
-                    y1="56"
-                    x2="192"
-                    y2="56"
-                    stroke="currentColor"
-                    strokeOpacity="0.18"
-                    strokeDasharray="3 4"
-                    strokeWidth="1"
-                />
-                <path
-                    d="M 12 56 Q 100 -10 188 56"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeOpacity="0.2"
-                    strokeWidth="2.5"
-                />
-                <path
-                    d="M 12 56 Q 100 -10 188 56"
-                    fill="none"
-                    stroke="#f59e0b"
-                    strokeWidth="2.5"
-                    strokeDasharray="220"
-                    strokeDashoffset={220 * (1 - progress)}
-                    strokeLinecap="round"
-                />
-                <circle cx={sunX} cy={sunY} r="7" fill="rgba(251, 191, 36, 0.28)" />
-                <circle cx={sunX} cy={sunY} r="4.2" fill="#fbbf24" stroke="#ffffff" strokeWidth="1.5" />
-            </svg>
-
-            <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-1 text-[var(--text-secondary)]">
-                    <Sunrise className="h-3.5 w-3.5 text-amber-400" />
-                    <span className="font-mono font-semibold text-[var(--text-primary)]">
-                        {formatIsoClock(sunrise)}
-                    </span>
-                </div>
-                <div className="flex items-center gap-1 text-[var(--text-secondary)]">
-                    <Sunset className="h-3.5 w-3.5 text-orange-400" />
-                    <span className="font-mono font-semibold text-[var(--text-primary)]">
-                        {formatIsoClock(sunset)}
-                    </span>
-                </div>
-            </div>
-        </div>
-    );
-}
-
-function WindCompassCard({
-    windSpeedMph,
-    windGustMph,
-    windDirDeg,
-    unit,
-}: {
-    windSpeedMph: number;
-    windGustMph?: number | null;
-    windDirDeg?: number | null;
-    unit: "F" | "C";
-}) {
-    const speed = toUnitWind(windSpeedMph, unit);
-    const gust = typeof windGustMph === "number" ? toUnitWind(windGustMph, unit) : null;
-    const speedUnit = unit === "C" ? "km/h" : "mph";
-    const rot = typeof windDirDeg === "number" && Number.isFinite(windDirDeg) ? windDirDeg : 0;
-
-    return (
-        <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                <span className="inline-flex items-center gap-1.5">
-                    <Wind className="h-3.5 w-3.5 text-sky-400" />
-                    Wind
-                </span>
-                <span className="font-mono text-[var(--text-secondary)]">{toCardinal(windDirDeg)}</span>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-1">
-                <div>
-                    <div className="font-mono text-2xl font-bold tabular-nums text-[var(--text-primary)]">
-                        <RollingNumber value={speed} />{" "}
-                        <span className="text-xs font-medium text-[var(--text-muted)]">{speedUnit}</span>
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-                        {gust !== null ? `Gusts up to ${gust} ${speedUnit}` : "Steady surface wind"}
-                    </p>
-                </div>
-
-                <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60">
-                    <span className="absolute top-0.5 text-[8px] font-bold text-[var(--text-muted)]">N</span>
-                    <span className="absolute right-1 text-[8px] font-bold text-[var(--text-muted)]">E</span>
-                    <span className="absolute bottom-0.5 text-[8px] font-bold text-[var(--text-muted)]">
-                        S
-                    </span>
-                    <span className="absolute left-1 text-[8px] font-bold text-[var(--text-muted)]">W</span>
-                    <div
-                        className="flex h-8 w-8 items-center justify-center transition-transform duration-500"
-                        style={{ transform: `rotate(${rot}deg)` }}
-                    >
-                        <Compass className="h-5 w-5 text-sky-400" />
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-}
+type HourlyChartMetric = "temp" | "precip" | "wind" | "uv" | "humidity";
 
 function AlertBanner({ alerts }: { alerts: WeatherAlertItem[] }) {
     const [expanded, setExpanded] = useState(false);
     const first = alerts[0];
     if (!first) return null;
 
+    const isSevere =
+        first.severity.toLowerCase() === "extreme" ||
+        first.severity.toLowerCase() === "severe" ||
+        first.event.toLowerCase().includes("warning");
+
     return (
-        <div className="rounded-2xl border border-amber-400/50 bg-amber-950/65 text-amber-100 shadow-lg backdrop-blur-md">
+        <div
+            className={`rounded-2xl border shadow-lg backdrop-blur-md ${
+                isSevere
+                    ? "border-rose-400/55 bg-rose-950/70 text-rose-100"
+                    : "border-amber-400/50 bg-amber-950/65 text-amber-100"
+            }`}
+        >
             <button
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
                 className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left"
             >
                 <div className="flex min-w-0 items-center gap-2.5">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                    <AlertTriangle
+                        className={`h-4 w-4 shrink-0 ${isSevere ? "text-rose-400" : "text-amber-400"}`}
+                    />
                     <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
+                        <div
+                            className={`flex flex-wrap items-center gap-1.5 text-xs font-bold uppercase tracking-wider ${
+                                isSevere ? "text-rose-300" : "text-amber-300"
+                            }`}
+                        >
                             <span>{first.event}</span>
                             {alerts.length > 1 && (
-                                <span className="rounded-full bg-amber-400/20 px-1.5 py-0.2 text-[10px]">
+                                <span className="rounded-full bg-white/15 px-1.5 py-0.2 text-[10px]">
                                     +{alerts.length - 1} more
                                 </span>
                             )}
                         </div>
-                        <p className="truncate text-[12.5px] text-amber-50/95">{first.headline}</p>
+                        <p className="truncate text-[12.5px] opacity-95">{first.headline}</p>
                     </div>
                 </div>
                 {expanded ? (
-                    <ChevronUp className="h-4 w-4 shrink-0 text-amber-300" />
+                    <ChevronUp className="h-4 w-4 shrink-0 opacity-80" />
                 ) : (
-                    <ChevronDown className="h-4 w-4 shrink-0 text-amber-300" />
+                    <ChevronDown className="h-4 w-4 shrink-0 opacity-80" />
                 )}
             </button>
 
             {expanded && (
-                <div className="space-y-3 border-t border-amber-400/25 px-4 py-3 text-xs">
+                <div className="space-y-3 border-t border-white/15 px-4 py-3 text-xs">
                     {alerts.map((a) => (
                         <div key={a.id} className="space-y-1">
-                            <div className="font-bold text-amber-300">{a.event}</div>
-                            {a.area_desc && (
-                                <p className="text-[11px] text-amber-200/80">Areas: {a.area_desc}</p>
-                            )}
+                            <div className="font-bold">{a.event}</div>
+                            {a.area_desc && <p className="text-[11px] opacity-80">Areas: {a.area_desc}</p>}
                             {a.description && (
-                                <p className="whitespace-pre-line leading-relaxed text-amber-50/90">
+                                <p className="whitespace-pre-line leading-relaxed opacity-90">
                                     {a.description}
                                 </p>
                             )}
@@ -345,7 +139,13 @@ function AlertBanner({ alerts }: { alerts: WeatherAlertItem[] }) {
 
 export function WeatherPage() {
     const qc = useQueryClient();
-    const { location, configured } = useLocalWeather();
+    const { location: homeLocation, configured } = useLocalWeather();
+    const {
+        locations: savedLocations,
+        addLocation: addSavedLocation,
+        removeLocation: removeSavedLocation,
+    } = useRadarLocations();
+
     const setWeatherLocationStore = useUiStore((s) => s.setWeatherLocation);
     const setWeatherLocation = (next: WeatherLocationPref) => {
         setWeatherLocationStore(next);
@@ -353,15 +153,34 @@ export function WeatherPage() {
         void api.putPreference("home_location", next).catch(() => {});
     };
 
-    const [radarFullscreen, setRadarFullscreen] = useState(false);
-    const [editingLoc, setEditingLoc] = useState(!configured);
+    // Active location: "home" or a saved location ID
+    const [selectedLocId, setSelectedLocId] = useState<string>("home");
+    const [locPickerMode, setLocPickerMode] = useState<"closed" | "edit-home" | "add-saved">(
+        !configured ? "edit-home" : "closed",
+    );
     const [locQuery, setLocQuery] = useState("");
     const [locMatches, setLocMatches] = useState<GeocodingMatch[]>([]);
     const [locSearching, setLocSearching] = useState(false);
     const [locError, setLocError] = useState<string | null>(null);
+
+    const [hourlyMetric, setHourlyMetric] = useState<HourlyChartMetric>("temp");
+    const [selectedHourIdx, setSelectedHourIdx] = useState<number>(0);
     const [expandedDay, setExpandedDay] = useState<string | null>(null);
+    const [radarFullscreen, setRadarFullscreen] = useState(false);
     const [pwsGuideOpen, setPwsGuideOpen] = useState(false);
     const [copiedUrl, setCopiedUrl] = useState(false);
+
+    const activeSavedLoc = useMemo(
+        () =>
+            selectedLocId === "home" ? null : (savedLocations.find((l) => l.id === selectedLocId) ?? null),
+        [savedLocations, selectedLocId],
+    );
+
+    const isViewingHome = !activeSavedLoc;
+    const activeLat = activeSavedLoc ? activeSavedLoc.latitude : homeLocation.latitude;
+    const activeLon = activeSavedLoc ? activeSavedLoc.longitude : homeLocation.longitude;
+    const activeLabel = activeSavedLoc ? activeSavedLoc.name : homeLocation.label;
+    const activeConfigured = configured || Boolean(activeSavedLoc);
 
     const {
         data: forecast,
@@ -369,9 +188,14 @@ export function WeatherPage() {
         isFetching,
         refetch,
     } = useQuery({
-        queryKey: ["weather-full-forecast", location.latitude.toFixed(3), location.longitude.toFixed(3)],
-        queryFn: () => api.getWeatherForecast(location.latitude, location.longitude),
-        enabled: configured,
+        queryKey: [
+            "weather-full-forecast",
+            activeLat.toFixed(3),
+            activeLon.toFixed(3),
+            isViewingHome ? "home" : "remote",
+        ],
+        queryFn: () => api.getWeatherForecast(activeLat, activeLon, isViewingHome),
+        enabled: activeConfigured,
         staleTime: 3 * 60_000,
         refetchInterval: 5 * 60_000,
     });
@@ -440,9 +264,10 @@ export function WeatherPage() {
                     label: "Current Location",
                     latitude: Number(pos.coords.latitude.toFixed(4)),
                     longitude: Number(pos.coords.longitude.toFixed(4)),
-                    unit: location.unit,
+                    unit: homeLocation.unit,
                 });
-                setEditingLoc(false);
+                setSelectedLocId("home");
+                setLocPickerMode("closed");
             },
             () => setLocError("Location permission denied — search by city name instead."),
             { timeout: 8_000 },
@@ -465,23 +290,47 @@ export function WeatherPage() {
         }
     };
 
-    const unit = location.unit;
+    const unit = homeLocation.unit;
+    const speedUnit = unit === "C" ? "km/h" : "mph";
     const cur = forecast?.current;
     const reg = forecast?.regional_current;
     const today = forecast?.daily[0];
     const cond = describeWmoCode(cur?.weather_code ?? 0);
     const CondIcon = cur && !cur.is_day && cur.weather_code <= 1 ? Moon : cond.Icon;
 
-    const hourly24 = useMemo(() => (forecast?.hourly ?? []).slice(0, 24), [forecast?.hourly]);
+    const hourly48 = useMemo(() => (forecast?.hourly ?? []).slice(0, 48), [forecast?.hourly]);
+    const safeHourIdx = Math.min(selectedHourIdx, Math.max(0, hourly48.length - 1));
+    const inspectedHour = hourly48[safeHourIdx] ?? null;
+
     const hourlyChartData = useMemo(
         () =>
-            hourly24.map((h, idx) => ({
+            hourly48.slice(0, 24).map((h, idx) => ({
                 label: formatHourShort(h.time, idx),
                 temp: toUnitTemp(h.temp_f, unit),
+                feelsLike: toUnitTemp(h.feels_like_f ?? h.temp_f, unit),
                 precipProb: Math.round(h.precip_prob_pct ?? 0),
+                precipIn: Number((h.precip_in ?? 0).toFixed(2)),
+                wind: toUnitWind(h.wind_speed_mph ?? 0, unit),
+                gust: toUnitWind(h.wind_gust_mph ?? h.wind_speed_mph ?? 0, unit),
+                uv: Number((h.uv_index ?? 0).toFixed(1)),
+                humidity: Math.round(h.humidity_pct ?? 0),
+                dewPoint: typeof h.dew_point_f === "number" ? toUnitTemp(h.dew_point_f, unit) : null,
             })),
-        [hourly24, unit],
+        [hourly48, unit],
     );
+
+    const peakUvToday = useMemo(() => {
+        let best = 0;
+        let clock: string | null = null;
+        for (const h of hourly48.slice(0, 18)) {
+            const u = h.uv_index ?? 0;
+            if (u > best) {
+                best = u;
+                clock = formatIsoClock(h.time);
+            }
+        }
+        return { value: best > 0 ? best : (today?.uv_index_max ?? null), clock };
+    }, [hourly48, today?.uv_index_max]);
 
     const tenDay = useMemo(() => (forecast?.daily ?? []).slice(0, 10), [forecast?.daily]);
     const tenDayRange = useMemo(() => {
@@ -497,36 +346,141 @@ export function WeatherPage() {
         return { min, max: Math.max(min + 1, max) };
     }, [tenDay, unit]);
 
+    const plainEnglishSummary = useMemo(
+        () => (forecast ? buildPlainEnglishSummary(forecast, unit) : ""),
+        [forecast, unit],
+    );
+
     const aqiInfo = describeAqi(forecast?.air_quality?.us_aqi);
-    const uvInfo = describeUv(cur?.uv_index);
-    const localStation = forecast?.local_station;
+    const localStation = isViewingHome ? forecast?.local_station : null;
     const usingLocalStation = Boolean(localStation?.is_fresh);
+    const effectivePressureTrend = localStation?.pressure_trend ?? forecast?.regional_pressure_trend ?? null;
+
+    const radarCenterOverride = useMemo(() => {
+        if (!activeSavedLoc) return null;
+        return {
+            latitude: activeSavedLoc.latitude,
+            longitude: activeSavedLoc.longitude,
+            label: activeSavedLoc.name,
+            tempLabel: cur ? `${toUnitTemp(cur.temp_f, unit)}°` : undefined,
+        };
+    }, [activeSavedLoc, cur, unit]);
 
     return (
         <div className="w-full space-y-4 pb-6">
-            {/* Native Sentinel Theme Weather Hero */}
-            <section className="sentinel-surface-card relative overflow-hidden rounded-3xl p-5 sm:p-6">
+            {/* Household-Synced Multi-Location Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
-                    className="pointer-events-none absolute -top-24 -right-20 h-72 w-72 rounded-full opacity-25 blur-3xl"
-                    style={{
-                        background:
-                            cur?.is_day === false
-                                ? "radial-gradient(circle, var(--status-info) 0%, transparent 70%)"
-                                : "radial-gradient(circle, var(--accent) 0%, transparent 70%)",
-                    }}
-                />
+                    className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5"
+                    data-ptr-ignore="true"
+                >
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setSelectedLocId("home");
+                            setSelectedHourIdx(0);
+                            setExpandedDay(null);
+                        }}
+                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${
+                            isViewingHome
+                                ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <Home className="h-3.5 w-3.5" />
+                        <span className="max-w-[160px] truncate">{homeLocation.label}</span>
+                    </button>
 
-                {/* Top Action Bar */}
-                <div className="relative z-10 flex flex-wrap items-center justify-between gap-2.5">
+                    {savedLocations.map((loc) => {
+                        const active = selectedLocId === loc.id;
+                        return (
+                            <div
+                                key={loc.id}
+                                className={`inline-flex h-8 shrink-0 items-center rounded-full border transition ${
+                                    active
+                                        ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedLocId(loc.id);
+                                        setSelectedHourIdx(0);
+                                        setExpandedDay(null);
+                                    }}
+                                    className="inline-flex h-full cursor-pointer items-center gap-1.5 pl-3 pr-2 text-xs font-semibold"
+                                >
+                                    <span>{loc.icon}</span>
+                                    <span className="max-w-[130px] truncate">{loc.name}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label={`Remove ${loc.name}`}
+                                    onClick={() => {
+                                        if (active) setSelectedLocId("home");
+                                        removeSavedLocation(loc.id);
+                                    }}
+                                    className="mr-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full opacity-60 transition hover:bg-black/15 hover:opacity-100"
+                                >
+                                    <X className="h-3 w-3" />
+                                </button>
+                            </div>
+                        );
+                    })}
+
+                    <button
+                        type="button"
+                        onClick={() => setLocPickerMode((m) => (m === "add-saved" ? "closed" : "add-saved"))}
+                        className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/55 px-2.5 text-xs font-semibold text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add City</span>
+                    </button>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                    <SegmentedControl
+                        ariaLabel="Temperature unit"
+                        value={unit}
+                        onChange={(u) => setWeatherLocation({ ...homeLocation, unit: u })}
+                        tone="accent"
+                        size="xs"
+                        pill
+                        className="w-[74px] shrink-0"
+                        options={[
+                            { value: "F", label: "°F" },
+                            { value: "C", label: "°C" },
+                        ]}
+                    />
+                    <button
+                        type="button"
+                        onClick={() => void refetch()}
+                        aria-label="Refresh weather"
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                        <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+                    </button>
+                </div>
+            </div>
+
+            {/* Atmospheric Dynamic Weather Hero */}
+            <section className="sentinel-surface-card relative overflow-hidden rounded-3xl p-5 sm:p-6">
+                <WeatherHeroAtmosphere weatherCode={cur?.weather_code ?? 0} isDay={cur?.is_day ?? true} />
+
+                {/* Top Location & Station Status Row */}
+                <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                         <button
                             type="button"
-                            onClick={() => setEditingLoc((v) => !v)}
-                            className="inline-flex min-h-[34px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
+                            onClick={() =>
+                                setLocPickerMode((m) => (m === "edit-home" ? "closed" : "edit-home"))
+                            }
+                            className="inline-flex min-h-[32px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
                         >
                             <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                            <span className="truncate">{location.label}</span>
-                            <span className="text-[var(--text-muted)]">· Edit</span>
+                            <span className="truncate">{activeLabel}</span>
+                            {isViewingHome && <span className="text-[var(--text-muted)]">· Edit Home</span>}
                         </button>
 
                         {usingLocalStation && (
@@ -537,34 +491,31 @@ export function WeatherPage() {
                         )}
                     </div>
 
-                    <div className="flex items-center gap-2">
-                        <SegmentedControl
-                            ariaLabel="Temperature unit"
-                            value={unit}
-                            onChange={(u) => setWeatherLocation({ ...location, unit: u })}
-                            tone="accent"
-                            size="xs"
-                            pill
-                            className="w-[74px] shrink-0"
-                            options={[
-                                { value: "F", label: "°F" },
-                                { value: "C", label: "°C" },
-                            ]}
-                        />
-                        <button
-                            type="button"
-                            onClick={() => void refetch()}
-                            aria-label="Refresh weather"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                        >
-                            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-                        </button>
-                    </div>
+                    {forecast && (
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                            {forecast.timezone} · Updated {formatIsoClock(forecast.fetched_at)}
+                        </span>
+                    )}
                 </div>
 
-                {/* Inline City Picker */}
-                {editingLoc && (
-                    <div className="relative z-10 mt-4 max-w-md space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-3">
+                {/* Inline City Picker (Edit Home or Add Saved City) */}
+                {locPickerMode !== "closed" && (
+                    <div className="relative z-10 mt-4 max-w-md space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 p-3 backdrop-blur-md">
+                        <div className="flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
+                            <span>
+                                {locPickerMode === "add-saved"
+                                    ? "Pin a City (syncs with Radar)"
+                                    : "Set Home Weather Location"}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setLocPickerMode("closed")}
+                                aria-label="Close location search"
+                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </button>
+                        </div>
                         <div className="flex items-center gap-2">
                             <input
                                 value={locQuery}
@@ -575,7 +526,7 @@ export function WeatherPage() {
                                         void handleSearchCity();
                                     }
                                 }}
-                                placeholder="Search city or town (e.g. Boston, Austin)…"
+                                placeholder="Search city or town (e.g. Boston, Austin, Tokyo)…"
                                 className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                             />
                             <button
@@ -587,139 +538,176 @@ export function WeatherPage() {
                                 <Search className="h-4 w-4" />
                             </button>
                         </div>
-                        <button
-                            type="button"
-                            onClick={handleUseBrowserGeo}
-                            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline"
-                        >
-                            <LocateFixed className="h-3.5 w-3.5" />
-                            Use my current GPS location
-                        </button>
+                        {locPickerMode === "edit-home" && (
+                            <button
+                                type="button"
+                                onClick={handleUseBrowserGeo}
+                                className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline"
+                            >
+                                <LocateFixed className="h-3.5 w-3.5" />
+                                Use my current GPS location
+                            </button>
+                        )}
                         {locError && <p className="text-[11.5px] text-[var(--status-warn)]">{locError}</p>}
                         {locMatches.length > 0 && (
                             <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                                {locMatches.map((m) => (
-                                    <button
-                                        key={m.id}
-                                        type="button"
-                                        onClick={() => {
-                                            setWeatherLocation({
-                                                label: m.admin1 ? `${m.name}, ${m.admin1}` : m.name,
-                                                latitude: Number(m.latitude.toFixed(4)),
-                                                longitude: Number(m.longitude.toFixed(4)),
-                                                unit,
-                                            });
-                                            setLocMatches([]);
-                                            setLocQuery("");
-                                            setEditingLoc(false);
-                                        }}
-                                        className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                                    >
-                                        <span className="truncate font-medium">
-                                            {m.name}
-                                            {m.admin1 ? `, ${m.admin1}` : ""}
-                                        </span>
-                                        <span className="ml-2 font-mono text-[10.5px] text-[var(--text-muted)]">
-                                            {m.country_code}
-                                        </span>
-                                    </button>
-                                ))}
+                                {locMatches.map((m) => {
+                                    const fullLabel = m.admin1 ? `${m.name}, ${m.admin1}` : m.name;
+                                    return (
+                                        <button
+                                            key={m.id}
+                                            type="button"
+                                            onClick={() => {
+                                                if (locPickerMode === "add-saved") {
+                                                    const created = addSavedLocation({
+                                                        name: m.name,
+                                                        label: fullLabel,
+                                                        latitude: Number(m.latitude.toFixed(4)),
+                                                        longitude: Number(m.longitude.toFixed(4)),
+                                                        kind: "location",
+                                                        icon: "📍",
+                                                    });
+                                                    setSelectedLocId(created.id);
+                                                    toast.ok(`Pinned ${fullLabel} to Weather & Radar`);
+                                                } else {
+                                                    setWeatherLocation({
+                                                        label: fullLabel,
+                                                        latitude: Number(m.latitude.toFixed(4)),
+                                                        longitude: Number(m.longitude.toFixed(4)),
+                                                        unit,
+                                                    });
+                                                    setSelectedLocId("home");
+                                                }
+                                                setLocMatches([]);
+                                                setLocQuery("");
+                                                setLocPickerMode("closed");
+                                            }}
+                                            className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                        >
+                                            <span className="truncate font-medium">{fullLabel}</span>
+                                            <span className="ml-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                {m.country_code}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
                             </div>
                         )}
                     </div>
                 )}
 
                 {/* Main Conditions Readout */}
-                {!configured ? (
+                {!activeConfigured ? (
                     <div className="relative z-10 mt-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-5 text-sm text-[var(--text-secondary)]">
-                        Search for your city above or use GPS to unlock live radar, 10-day forecast, hourly
-                        outlook, air quality, and local weather station aggregation.
+                        Search for your city above or use GPS to unlock live Doppler radar, 15-minute
+                        precipitation nowcasts, 48-hour charts, 10-day forecast, air quality, and local
+                        weather station aggregation.
                     </div>
                 ) : isLoading || !cur ? (
                     <div className="relative z-10 mt-6 space-y-3">
-                        <div className="sentinel-shimmer h-16 w-40 rounded-2xl" />
-                        <div className="sentinel-shimmer h-6 w-64 rounded-xl" />
+                        <div className="sentinel-shimmer h-16 w-44 rounded-2xl" />
+                        <div className="sentinel-shimmer h-6 w-72 rounded-xl" />
                     </div>
                 ) : (
-                    <div className="relative z-10 mt-5 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-                        <div className="flex items-center gap-4">
-                            <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] sm:h-18 sm:w-18">
-                                <CondIcon className="h-8 w-8 sm:h-9 sm:w-9" />
-                            </span>
-                            <div>
-                                <div className="flex items-baseline gap-2.5">
-                                    <span className="font-mono text-5xl font-bold leading-none tracking-tight tabular-nums text-[var(--text-primary)] sm:text-6xl">
-                                        <RollingNumber
-                                            value={
-                                                usingLocalStation
-                                                    ? toUnitTempPrecise(cur.temp_f, unit)
-                                                    : toUnitTemp(cur.temp_f, unit)
-                                            }
-                                            decimals={usingLocalStation ? 1 : 0}
-                                            suffix="°"
-                                        />
-                                    </span>
-                                    <span className="text-lg font-semibold text-[var(--text-secondary)]">
-                                        {cond.label}
-                                    </span>
+                    <div className="relative z-10 mt-5 space-y-4">
+                        <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+                            <div className="flex items-center gap-4">
+                                <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] shadow-inner sm:h-20 sm:w-20">
+                                    <CondIcon className="h-8 w-8 sm:h-10 sm:w-10" />
+                                </span>
+                                <div>
+                                    <div className="flex items-baseline gap-3">
+                                        <span className="font-mono text-5xl font-bold leading-none tracking-tight tabular-nums text-[var(--text-primary)] sm:text-6xl">
+                                            <RollingNumber
+                                                value={
+                                                    usingLocalStation
+                                                        ? toUnitTempPrecise(cur.temp_f, unit)
+                                                        : toUnitTemp(cur.temp_f, unit)
+                                                }
+                                                decimals={usingLocalStation ? 1 : 0}
+                                                suffix="°"
+                                            />
+                                        </span>
+                                        <span className="text-lg font-semibold text-[var(--text-secondary)] sm:text-xl">
+                                            {cond.label}
+                                        </span>
+                                    </div>
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] sm:text-[13px]">
+                                        <span>Feels like {toUnitTemp(cur.feels_like_f, unit)}°</span>
+                                        {today && (
+                                            <span className="font-mono font-semibold text-[var(--text-secondary)]">
+                                                H {toUnitTemp(today.temp_max_f, unit)}° · L{" "}
+                                                {toUnitTemp(today.temp_min_f, unit)}°
+                                            </span>
+                                        )}
+                                        {usingLocalStation && reg && (
+                                            <span className="rounded-md bg-[var(--status-ok-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--status-ok)]">
+                                                Regional {toUnitTemp(reg.temp_f, unit)}°
+                                                {typeof localStation?.regional_temp_delta_f === "number"
+                                                    ? ` (${localStation.regional_temp_delta_f >= 0 ? "+" : ""}${
+                                                          unit === "C"
+                                                              ? (
+                                                                    (localStation.regional_temp_delta_f * 5) /
+                                                                    9
+                                                                ).toFixed(1)
+                                                              : localStation.regional_temp_delta_f.toFixed(1)
+                                                      }°)`
+                                                    : ""}
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
-                                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] sm:text-[13px]">
-                                    <span>Feels like {toUnitTemp(cur.feels_like_f, unit)}°</span>
-                                    {today && (
-                                        <span className="font-mono text-[var(--text-secondary)]">
-                                            H {toUnitTemp(today.temp_max_f, unit)}° · L{" "}
-                                            {toUnitTemp(today.temp_min_f, unit)}°
+                            </div>
+
+                            {/* Compact Glance Metrics */}
+                            <div className="grid grid-cols-4 gap-2 sm:w-auto">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
+                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        Humidity
+                                    </div>
+                                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
+                                        {Math.round(cur.humidity_pct)}%
+                                    </div>
+                                </div>
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
+                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        Wind
+                                    </div>
+                                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
+                                        {toUnitWind(cur.wind_speed_mph, unit)}{" "}
+                                        <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                                            {toCardinal(cur.wind_dir_deg)}
                                         </span>
-                                    )}
-                                    {usingLocalStation && reg && (
-                                        <span className="rounded-md bg-[var(--status-ok-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--status-ok)]">
-                                            Regional {toUnitTemp(reg.temp_f, unit)}°
-                                            {typeof localStation?.regional_temp_delta_f === "number"
-                                                ? ` (${localStation.regional_temp_delta_f >= 0 ? "+" : ""}${
-                                                      unit === "C"
-                                                          ? (
-                                                                (localStation.regional_temp_delta_f * 5) /
-                                                                9
-                                                            ).toFixed(1)
-                                                          : localStation.regional_temp_delta_f.toFixed(1)
-                                                  }°)`
-                                                : ""}
-                                        </span>
-                                    )}
+                                    </div>
+                                </div>
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
+                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        UV
+                                    </div>
+                                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
+                                        {typeof cur.uv_index === "number" ? cur.uv_index.toFixed(0) : "—"}
+                                    </div>
+                                </div>
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
+                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        AQI
+                                    </div>
+                                    <div
+                                        className="mt-0.5 font-mono text-base font-bold tabular-nums"
+                                        style={{ color: aqiInfo.color }}
+                                    >
+                                        {forecast?.air_quality?.us_aqi ?? "—"}
+                                    </div>
                                 </div>
                             </div>
                         </div>
 
-                        {/* Quick Summary Tiles */}
-                        <div className="grid grid-cols-3 gap-2 sm:w-auto">
-                            <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
-                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    Humidity
-                                </div>
-                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
-                                    {Math.round(cur.humidity_pct)}%
-                                </div>
+                        {/* Plain-English Forecast Briefing */}
+                        {plainEnglishSummary && (
+                            <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/50 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                                {plainEnglishSummary}
                             </div>
-                            <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
-                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    Wind
-                                </div>
-                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
-                                    {toUnitWind(cur.wind_speed_mph, unit)}{" "}
-                                    <span className="text-[10.5px] font-normal text-[var(--text-muted)]">
-                                        {toCardinal(cur.wind_dir_deg)}
-                                    </span>
-                                </div>
-                            </div>
-                            <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
-                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    AQI
-                                </div>
-                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
-                                    {forecast?.air_quality?.us_aqi ?? "—"}
-                                </div>
-                            </div>
-                        </div>
+                        )}
                     </div>
                 )}
 
@@ -731,14 +719,22 @@ export function WeatherPage() {
                 )}
             </section>
 
-            {/* Seamless Live Radar Preview */}
-            {configured && (
+            {/* Next-2-Hour Hyperlocal Precipitation Nowcast + Activity Readiness */}
+            {forecast && (
+                <>
+                    <NextHourPrecipCard forecast={forecast} unit={unit} />
+                    <ActivityReadinessStrip forecast={forecast} unit={unit} />
+                </>
+            )}
+
+            {/* Seamless Live Radar Preview (Synced to Selected Location) */}
+            {activeConfigured && (
                 <section className="sentinel-surface-card space-y-3 rounded-3xl p-4 sm:p-5">
                     <div className="flex items-center justify-between gap-2 px-0.5">
                         <div className="flex items-center gap-2">
                             <Radio className="h-4 w-4 text-[var(--accent)]" />
                             <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                                Live Radar
+                                Live Radar · {activeLabel}
                             </h2>
                         </div>
                         <Link
@@ -755,38 +751,77 @@ export function WeatherPage() {
                         initialZoom={8}
                         fullscreenOpen={radarFullscreen}
                         onFullscreenChange={setRadarFullscreen}
+                        centerOverride={radarCenterOverride}
                     />
                 </section>
             )}
 
-            {/* 24-Hour Hourly Forecast Carousel + Temperature Curve */}
-            {hourly24.length > 0 && (
+            {/* 48-Hour Interactive Forecast Carousel + Multi-Metric Chart */}
+            {hourly48.length > 0 && (
                 <section className="sentinel-surface-card space-y-3.5 rounded-3xl p-4 sm:p-5">
-                    <div className="flex items-center justify-between">
-                        <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                            24-Hour Forecast
-                        </h2>
-                        <span className="text-[11px] text-[var(--text-muted)]">Swipe for hourly outlook</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                                48-Hour Outlook
+                            </h2>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                                Tap any hour for telemetry · Switch graph metric
+                            </p>
+                        </div>
+
+                        <SegmentedControl
+                            ariaLabel="Hourly chart metric"
+                            value={hourlyMetric}
+                            onChange={setHourlyMetric}
+                            tone="accent"
+                            size="xs"
+                            pill
+                            options={[
+                                { value: "temp", label: "Temp" },
+                                { value: "precip", label: "Precip" },
+                                { value: "wind", label: "Wind" },
+                                { value: "uv", label: "UV" },
+                                { value: "humidity", label: "Hum" },
+                            ]}
+                        />
                     </div>
 
+                    {/* Scrollable 48h Strip with Day Dividers */}
                     <div
                         className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto overflow-y-hidden px-1 pb-1"
                         style={{ touchAction: "pan-x pan-y" }}
                         data-ptr-ignore="true"
                     >
-                        {hourly24.map((h, idx) => {
+                        {hourly48.map((h, idx) => {
                             const hc = describeWmoCode(h.weather_code);
                             const HIcon = !h.is_day && h.weather_code <= 1 ? Moon : hc.Icon;
                             const prob = Math.round(h.precip_prob_pct ?? 0);
+                            const isSelected = idx === safeHourIdx;
+                            const prevDay = idx > 0 ? hourly48[idx - 1]?.time.slice(0, 10) : null;
+                            const curDay = h.time.slice(0, 10);
+                            const isNewDay = Boolean(prevDay && curDay !== prevDay);
+                            const dayBadge = isNewDay
+                                ? new Date(`${curDay}T12:00:00`).toLocaleDateString([], { weekday: "short" })
+                                : null;
+
                             return (
-                                <div
+                                <button
                                     key={h.time}
-                                    className={`flex w-[70px] shrink-0 flex-col items-center justify-between gap-1.5 rounded-2xl border px-2 py-2.5 text-center ${
-                                        idx === 0
-                                            ? "border-[var(--accent)]/50 bg-[var(--accent-soft)]/55"
-                                            : "border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/45"
+                                    type="button"
+                                    onClick={() => setSelectedHourIdx(idx)}
+                                    className={`relative flex w-[72px] shrink-0 cursor-pointer flex-col items-center justify-between gap-1.5 rounded-2xl border px-2 py-2.5 text-center transition ${
+                                        isSelected
+                                            ? "border-[var(--accent)] bg-[var(--accent-soft)]/70 shadow-sm"
+                                            : idx === 0
+                                              ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 hover:border-[var(--accent)]/60"
+                                              : "border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/45 hover:border-[var(--border-strong)]"
                                     }`}
                                 >
+                                    {dayBadge && (
+                                        <span className="absolute -top-2 left-1/2 -translate-x-1/2 rounded-full bg-[var(--accent)] px-1.5 py-0.2 text-[8.5px] font-bold uppercase text-[var(--accent-fg)]">
+                                            {dayBadge}
+                                        </span>
+                                    )}
                                     <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
                                         {formatHourShort(h.time, idx)}
                                     </span>
@@ -803,21 +838,107 @@ export function WeatherPage() {
                                             {unit === "C" ? "k" : "m"}
                                         </span>
                                     )}
-                                </div>
+                                </button>
                             );
                         })}
                     </div>
 
-                    <div className="h-[116px] w-full pt-1">
+                    {/* Selected Hour Inspector Strip */}
+                    {inspectedHour && (
+                        <div className="grid grid-cols-3 gap-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/45 px-3 py-2.5 text-xs sm:grid-cols-6">
+                            <div>
+                                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                    {safeHourIdx === 0 ? "Now" : formatIsoClock(inspectedHour.time)}
+                                </div>
+                                <div className="mt-0.5 truncate font-semibold text-[var(--text-primary)]">
+                                    {describeWmoCode(inspectedHour.weather_code).label}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                    Feels Like
+                                </div>
+                                <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                                    {toUnitTemp(inspectedHour.feels_like_f ?? inspectedHour.temp_f, unit)}°
+                                    {unit}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="text-[10px] uppercase text-[var(--text-muted)]">Precip</div>
+                                <div className="mt-0.5 font-mono font-semibold text-sky-400">
+                                    {Math.round(inspectedHour.precip_prob_pct ?? 0)}% ·{" "}
+                                    {toUnitPrecip(inspectedHour.precip_in ?? 0, unit)}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                    Wind / Gust
+                                </div>
+                                <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                                    {toUnitWind(inspectedHour.wind_speed_mph ?? 0, unit)}
+                                    {typeof inspectedHour.wind_gust_mph === "number"
+                                        ? ` / ${toUnitWind(inspectedHour.wind_gust_mph, unit)}`
+                                        : ""}{" "}
+                                    {toCardinal(inspectedHour.wind_dir_deg)}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="text-[10px] uppercase text-[var(--text-muted)]">Humidity</div>
+                                <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                                    {Math.round(inspectedHour.humidity_pct ?? 0)}%
+                                </div>
+                            </div>
+                            <div>
+                                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                    Clouds · UV
+                                </div>
+                                <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                                    {Math.round(inspectedHour.cloud_cover_pct ?? 0)}% · UV{" "}
+                                    {(inspectedHour.uv_index ?? 0).toFixed(0)}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Multi-Metric 24h Curve */}
+                    <div className="h-[136px] w-full pt-1">
                         <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart
+                            <ComposedChart
                                 data={hourlyChartData}
-                                margin={{ top: 8, right: 8, left: -24, bottom: 0 }}
+                                margin={{ top: 8, right: 8, left: -20, bottom: 0 }}
                             >
                                 <defs>
-                                    <linearGradient id="sentinelWeatherTempGrad" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.38} />
-                                        <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.02} />
+                                    <linearGradient id="sentinelWeatherGrad" x1="0" y1="0" x2="0" y2="1">
+                                        <stop
+                                            offset="0%"
+                                            stopColor={
+                                                hourlyMetric === "precip"
+                                                    ? "#38bdf8"
+                                                    : hourlyMetric === "wind"
+                                                      ? "#22d3ee"
+                                                      : hourlyMetric === "uv"
+                                                        ? "#f59e0b"
+                                                        : hourlyMetric === "humidity"
+                                                          ? "#818cf8"
+                                                          : "var(--accent)"
+                                            }
+                                            stopOpacity={0.38}
+                                        />
+                                        <stop
+                                            offset="100%"
+                                            stopColor={
+                                                hourlyMetric === "precip"
+                                                    ? "#38bdf8"
+                                                    : hourlyMetric === "wind"
+                                                      ? "#22d3ee"
+                                                      : hourlyMetric === "uv"
+                                                        ? "#f59e0b"
+                                                        : hourlyMetric === "humidity"
+                                                          ? "#818cf8"
+                                                          : "var(--accent)"
+                                            }
+                                            stopOpacity={0.02}
+                                        />
                                     </linearGradient>
                                 </defs>
                                 <XAxis
@@ -828,11 +949,23 @@ export function WeatherPage() {
                                     tickLine={false}
                                 />
                                 <YAxis
-                                    domain={["dataMin - 2", "dataMax + 2"]}
+                                    domain={
+                                        hourlyMetric === "precip" || hourlyMetric === "humidity"
+                                            ? [0, 100]
+                                            : hourlyMetric === "uv"
+                                              ? [0, 11]
+                                              : ["dataMin - 2", "dataMax + 2"]
+                                    }
                                     tick={{ fontSize: 10, fill: "var(--text-muted)" }}
                                     axisLine={false}
                                     tickLine={false}
-                                    tickFormatter={(v: number) => `${v}°`}
+                                    tickFormatter={(v: number) =>
+                                        hourlyMetric === "temp"
+                                            ? `${v}°`
+                                            : hourlyMetric === "precip" || hourlyMetric === "humidity"
+                                              ? `${v}%`
+                                              : `${v}`
+                                    }
                                 />
                                 <Tooltip
                                     contentStyle={{
@@ -841,37 +974,108 @@ export function WeatherPage() {
                                         borderRadius: "12px",
                                         fontSize: "12px",
                                     }}
-                                    formatter={(val: unknown, name: unknown) =>
-                                        name === "temp"
-                                            ? [`${String(val)}°${unit}`, "Temp"]
-                                            : [`${String(val)}%`, "Precip"]
-                                    }
+                                    formatter={(val: unknown, name: unknown) => {
+                                        if (name === "temp") return [`${String(val)}°${unit}`, "Temp"];
+                                        if (name === "feelsLike")
+                                            return [`${String(val)}°${unit}`, "Feels Like"];
+                                        if (name === "precipProb") return [`${String(val)}%`, "Chance"];
+                                        if (name === "wind") return [`${String(val)} ${speedUnit}`, "Wind"];
+                                        if (name === "gust") return [`${String(val)} ${speedUnit}`, "Gusts"];
+                                        if (name === "uv") return [String(val), "UV Index"];
+                                        if (name === "humidity") return [`${String(val)}%`, "Humidity"];
+                                        return [String(val), String(name)];
+                                    }}
                                 />
-                                <Area
-                                    type="monotone"
-                                    dataKey="temp"
-                                    stroke="var(--accent)"
-                                    strokeWidth={2.2}
-                                    fill="url(#sentinelWeatherTempGrad)"
-                                    isAnimationActive={false}
-                                />
-                            </AreaChart>
+
+                                {hourlyMetric === "temp" && (
+                                    <>
+                                        <Area
+                                            type="monotone"
+                                            dataKey="temp"
+                                            stroke="var(--accent)"
+                                            strokeWidth={2.3}
+                                            fill="url(#sentinelWeatherGrad)"
+                                            isAnimationActive={false}
+                                        />
+                                        <Line
+                                            type="monotone"
+                                            dataKey="feelsLike"
+                                            stroke="var(--text-muted)"
+                                            strokeWidth={1.5}
+                                            strokeDasharray="4 4"
+                                            dot={false}
+                                            isAnimationActive={false}
+                                        />
+                                    </>
+                                )}
+                                {hourlyMetric === "precip" && (
+                                    <Area
+                                        type="monotone"
+                                        dataKey="precipProb"
+                                        stroke="#38bdf8"
+                                        strokeWidth={2.3}
+                                        fill="url(#sentinelWeatherGrad)"
+                                        isAnimationActive={false}
+                                    />
+                                )}
+                                {hourlyMetric === "wind" && (
+                                    <>
+                                        <Area
+                                            type="monotone"
+                                            dataKey="wind"
+                                            stroke="#22d3ee"
+                                            strokeWidth={2.3}
+                                            fill="url(#sentinelWeatherGrad)"
+                                            isAnimationActive={false}
+                                        />
+                                        <Line
+                                            type="monotone"
+                                            dataKey="gust"
+                                            stroke="#f59e0b"
+                                            strokeWidth={1.6}
+                                            strokeDasharray="4 4"
+                                            dot={false}
+                                            isAnimationActive={false}
+                                        />
+                                    </>
+                                )}
+                                {hourlyMetric === "uv" && (
+                                    <Area
+                                        type="monotone"
+                                        dataKey="uv"
+                                        stroke="#f59e0b"
+                                        strokeWidth={2.3}
+                                        fill="url(#sentinelWeatherGrad)"
+                                        isAnimationActive={false}
+                                    />
+                                )}
+                                {hourlyMetric === "humidity" && (
+                                    <Area
+                                        type="monotone"
+                                        dataKey="humidity"
+                                        stroke="#818cf8"
+                                        strokeWidth={2.3}
+                                        fill="url(#sentinelWeatherGrad)"
+                                        isAnimationActive={false}
+                                    />
+                                )}
+                            </ComposedChart>
                         </ResponsiveContainer>
                     </div>
                 </section>
             )}
 
-            {/* 10-Day Forecast + Telemetry Grid */}
+            {/* 10-Day Forecast + Precision Meteorological Bento Grid */}
             {forecast && (
                 <div className="grid gap-4 lg:grid-cols-12">
-                    {/* 10-Day Extended Forecast with Range Bars */}
+                    {/* 10-Day Extended Forecast with Temperature-Spectrum Bars & Current-Temp Marker */}
                     <section className="sentinel-surface-card space-y-2 rounded-3xl p-4 sm:p-5 lg:col-span-6">
                         <div className="flex items-center justify-between pb-1">
                             <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
                                 10-Day Forecast
                             </h2>
                             <span className="text-[11px] text-[var(--text-muted)]">
-                                Tap a day for details
+                                Tap a day for breakdown
                             </span>
                         </div>
 
@@ -885,8 +1089,23 @@ export function WeatherPage() {
                                 const span = tenDayRange.max - tenDayRange.min;
                                 const leftPct = ((lo - tenDayRange.min) / span) * 100;
                                 const widthPct = Math.max(8, ((hi - lo) / span) * 100);
+                                const currentDotPct =
+                                    idx === 0 && cur
+                                        ? Math.max(
+                                              leftPct,
+                                              Math.min(
+                                                  leftPct + widthPct,
+                                                  ((toUnitTemp(cur.temp_f, unit) - tenDayRange.min) / span) *
+                                                      100,
+                                              ),
+                                          )
+                                        : null;
                                 const precipProb = Math.round(d.precip_prob_max_pct ?? 0);
+                                const hasSnow = (d.snowfall_sum_in ?? 0) >= 0.05;
                                 const isOpen = expandedDay === d.date;
+                                const dayHours = isOpen
+                                    ? hourly48.filter((h) => h.time.startsWith(d.date))
+                                    : [];
 
                                 return (
                                     <div key={d.date} className="py-1.5">
@@ -895,7 +1114,7 @@ export function WeatherPage() {
                                             onClick={() => setExpandedDay(isOpen ? null : d.date)}
                                             className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left transition hover:bg-[var(--bg-subtle)]/60"
                                         >
-                                            <div className="w-16 shrink-0">
+                                            <div className="w-18 shrink-0">
                                                 <div className="text-[13px] font-bold text-[var(--text-primary)]">
                                                     {dayTitle.main}
                                                 </div>
@@ -904,7 +1123,7 @@ export function WeatherPage() {
                                                 </div>
                                             </div>
 
-                                            <div className="flex w-14 shrink-0 items-center gap-1">
+                                            <div className="flex w-15 shrink-0 items-center gap-1">
                                                 <DayIcon className="h-4.5 w-4.5 shrink-0 text-[var(--accent)]" />
                                                 <span className="font-mono text-[10.5px] font-bold text-sky-400">
                                                     {precipProb >= 15 ? `${precipProb}%` : ""}
@@ -915,16 +1134,25 @@ export function WeatherPage() {
                                                 {lo}°
                                             </span>
 
-                                            <div className="relative h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                            <div className="relative h-2 min-w-0 flex-1 rounded-full bg-[var(--bg-subtle)]">
                                                 <div
                                                     className="absolute inset-y-0 rounded-full"
                                                     style={{
                                                         left: `${leftPct}%`,
                                                         width: `${widthPct}%`,
-                                                        background:
-                                                            "linear-gradient(90deg, #38bdf8 0%, #f59e0b 65%, #f97316 100%)",
+                                                        background: buildTempBarGradient(
+                                                            d.temp_min_f,
+                                                            d.temp_max_f,
+                                                        ),
                                                     }}
                                                 />
+                                                {currentDotPct !== null && (
+                                                    <span
+                                                        className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--bg-surface)] bg-white shadow"
+                                                        style={{ left: `${currentDotPct}%` }}
+                                                        title={`Now: ${cur ? toUnitTemp(cur.temp_f, unit) : ""}°`}
+                                                    />
+                                                )}
                                             </div>
 
                                             <span className="w-8 shrink-0 font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
@@ -933,46 +1161,112 @@ export function WeatherPage() {
                                         </button>
 
                                         {isOpen && (
-                                            <div className="mt-1.5 grid grid-cols-2 gap-2 rounded-2xl border border-[var(--border-subtle)]/60 bg-[var(--bg-subtle)]/45 p-3 text-xs sm:grid-cols-4">
-                                                <div>
-                                                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                                                        Condition
+                                            <div className="mt-1.5 space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/60 bg-[var(--bg-subtle)]/45 p-3 text-xs">
+                                                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                                                    <div>
+                                                        <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                                            Condition
+                                                        </div>
+                                                        <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                                                            {info.label}
+                                                        </div>
+                                                        {typeof d.feels_like_max_f === "number" &&
+                                                            typeof d.feels_like_min_f === "number" && (
+                                                                <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                                    Feels{" "}
+                                                                    {toUnitTemp(d.feels_like_min_f, unit)}° /{" "}
+                                                                    {toUnitTemp(d.feels_like_max_f, unit)}°
+                                                                </div>
+                                                            )}
                                                     </div>
-                                                    <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                                                        {info.label}
+                                                    <div>
+                                                        <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                                            Precipitation
+                                                        </div>
+                                                        <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                                                            {toUnitPrecip(d.precip_sum_in ?? 0, unit)}
+                                                        </div>
+                                                        <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                            {hasSnow ? (
+                                                                <span className="inline-flex items-center gap-0.5 text-sky-300">
+                                                                    <Snowflake className="h-3 w-3" />
+                                                                    {toUnitPrecip(
+                                                                        d.snowfall_sum_in ?? 0,
+                                                                        unit,
+                                                                    )}{" "}
+                                                                    snow
+                                                                </span>
+                                                            ) : typeof d.precip_hours === "number" &&
+                                                              d.precip_hours > 0 ? (
+                                                                `${d.precip_hours.toFixed(0)}h wet`
+                                                            ) : (
+                                                                "Mostly dry"
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <div>
+                                                        <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                                            Wind · Gusts
+                                                        </div>
+                                                        <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                                                            {typeof d.wind_speed_max_mph === "number"
+                                                                ? `${toUnitWind(d.wind_speed_max_mph, unit)} ${speedUnit}`
+                                                                : "—"}
+                                                        </div>
+                                                        <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                            {typeof d.wind_gust_max_mph === "number"
+                                                                ? `Gusts ${toUnitWind(d.wind_gust_max_mph, unit)} · ${toCardinal(d.wind_dir_dominant_deg)}`
+                                                                : toCardinal(d.wind_dir_dominant_deg)}
+                                                        </div>
+                                                    </div>
+                                                    <div>
+                                                        <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                                                            Sun · UV
+                                                        </div>
+                                                        <div className="mt-0.5 font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                                                            {formatIsoClock(d.sunrise)} –{" "}
+                                                            {formatIsoClock(d.sunset)}
+                                                        </div>
+                                                        <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                            UV{" "}
+                                                            {typeof d.uv_index_max === "number"
+                                                                ? d.uv_index_max.toFixed(0)
+                                                                : "—"}{" "}
+                                                            ·{" "}
+                                                            {formatDurationHM(
+                                                                d.sunshine_seconds ?? d.daylight_seconds,
+                                                            )}
+                                                        </div>
                                                     </div>
                                                 </div>
-                                                <div>
-                                                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                                                        Precip Total
+
+                                                {dayHours.length > 0 && (
+                                                    <div className="no-scrollbar flex gap-1.5 overflow-x-auto border-t border-[var(--border-subtle)]/50 pt-2">
+                                                        {dayHours
+                                                            .filter((_, i) => i % 2 === 0)
+                                                            .map((dh) => {
+                                                                const dhc = describeWmoCode(dh.weather_code);
+                                                                const DhIcon =
+                                                                    !dh.is_day && dh.weather_code <= 1
+                                                                        ? Moon
+                                                                        : dhc.Icon;
+                                                                return (
+                                                                    <div
+                                                                        key={dh.time}
+                                                                        className="flex w-13 shrink-0 flex-col items-center gap-1 rounded-xl bg-[var(--bg-surface)]/70 py-1.5 text-center"
+                                                                    >
+                                                                        <span className="text-[9.5px] text-[var(--text-muted)]">
+                                                                            {formatHourShort(dh.time, 1)}
+                                                                        </span>
+                                                                        <DhIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                                        <span className="font-mono text-[11px] font-bold text-[var(--text-primary)]">
+                                                                            {toUnitTemp(dh.temp_f, unit)}°
+                                                                        </span>
+                                                                    </div>
+                                                                );
+                                                            })}
                                                     </div>
-                                                    <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
-                                                        {typeof d.precip_sum_in === "number"
-                                                            ? `${d.precip_sum_in.toFixed(2)} in`
-                                                            : "0.00 in"}
-                                                    </div>
-                                                </div>
-                                                <div>
-                                                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                                                        Peak Wind
-                                                    </div>
-                                                    <div className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
-                                                        {typeof d.wind_speed_max_mph === "number"
-                                                            ? `${toUnitWind(d.wind_speed_max_mph, unit)} ${unit === "C" ? "km/h" : "mph"}`
-                                                            : "—"}
-                                                    </div>
-                                                </div>
-                                                <div>
-                                                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                                                        Sun · UV
-                                                    </div>
-                                                    <div className="mt-0.5 font-mono text-[11px] font-semibold text-[var(--text-primary)]">
-                                                        {formatIsoClock(d.sunrise)} / UV{" "}
-                                                        {typeof d.uv_index_max === "number"
-                                                            ? d.uv_index_max.toFixed(0)
-                                                            : "—"}
-                                                    </div>
-                                                </div>
+                                                )}
                                             </div>
                                         )}
                                     </div>
@@ -981,8 +1275,8 @@ export function WeatherPage() {
                         </div>
                     </section>
 
-                    {/* Meteorological Telemetry Bento Grid */}
-                    <div className="grid grid-cols-2 gap-3.5 lg:col-span-6">
+                    {/* Precision Meteorological Instruments Bento Grid */}
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:col-span-6">
                         <WindCompassCard
                             windSpeedMph={cur?.wind_speed_mph ?? 0}
                             windGustMph={cur?.wind_gust_mph}
@@ -990,348 +1284,237 @@ export function WeatherPage() {
                             unit={unit}
                         />
 
-                        {/* Barometric Pressure */}
-                        <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span className="inline-flex items-center gap-1.5">
-                                    <Gauge className="h-3.5 w-3.5 text-violet-400" />
-                                    Pressure
-                                </span>
-                                {localStation?.pressure_trend && (
-                                    <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] capitalize text-[var(--text-secondary)]">
-                                        {localStation.pressure_trend === "rising" ? (
-                                            <ArrowUp className="h-3 w-3 text-emerald-400" />
-                                        ) : localStation.pressure_trend === "falling" ? (
-                                            <ArrowDown className="h-3 w-3 text-amber-400" />
-                                        ) : (
-                                            <ArrowRight className="h-3 w-3 text-sky-400" />
-                                        )}
-                                        {localStation.pressure_trend}
-                                    </span>
-                                )}
-                            </div>
-                            <div>
-                                <div className="font-mono text-2xl font-bold tabular-nums text-[var(--text-primary)]">
-                                    {typeof cur?.pressure_inhg === "number"
-                                        ? cur.pressure_inhg.toFixed(2)
-                                        : "—"}
-                                    <span className="ml-1 text-xs font-medium text-[var(--text-muted)]">
-                                        inHg
-                                    </span>
-                                </div>
-                                <p className="mt-1 font-mono text-[11.5px] text-[var(--text-muted)]">
-                                    {typeof cur?.pressure_hpa === "number"
-                                        ? `${cur.pressure_hpa.toFixed(1)} hPa (MSL)`
-                                        : "Mean sea-level pressure"}
-                                </p>
-                            </div>
-                        </div>
+                        <BarometerGaugeCard
+                            pressureInhg={cur?.pressure_inhg}
+                            pressureHpa={cur?.pressure_hpa}
+                            trend={effectivePressureTrend}
+                        />
 
-                        {/* Air Quality Index */}
-                        <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span className="inline-flex items-center gap-1.5">
-                                    <CloudSun className="h-3.5 w-3.5 text-emerald-400" />
-                                    Air Quality
-                                </span>
-                                <span className="font-semibold" style={{ color: aqiInfo.color }}>
-                                    {aqiInfo.label}
-                                </span>
-                            </div>
-                            <div className="space-y-2">
-                                <div className="font-mono text-2xl font-bold tabular-nums text-[var(--text-primary)]">
-                                    {forecast.air_quality?.us_aqi ?? "—"}
-                                    <span className="ml-1 text-xs font-medium text-[var(--text-muted)]">
-                                        US AQI
-                                    </span>
-                                </div>
-                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                                    <div
-                                        className="h-full rounded-full"
-                                        style={{ width: `${aqiInfo.pct}%`, backgroundColor: aqiInfo.color }}
-                                    />
-                                </div>
-                                <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--text-muted)]">
-                                    <span>PM2.5 {forecast.air_quality?.pm2_5?.toFixed(1) ?? "—"}</span>
-                                    <span>O₃ {forecast.air_quality?.ozone?.toFixed(0) ?? "—"}</span>
-                                </div>
-                            </div>
-                        </div>
+                        <AirQualityCard airQuality={forecast.air_quality} />
 
-                        {/* Sun & Daylight Arc */}
-                        <SolarArcWidget
+                        <SolarMoonCard
                             sunrise={today?.sunrise}
                             sunset={today?.sunset}
                             daylightSeconds={today?.daylight_seconds}
                             fetchedAt={forecast.fetched_at}
                         />
 
-                        {/* Humidity & Dew Point */}
-                        <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span className="inline-flex items-center gap-1.5">
-                                    <Droplets className="h-3.5 w-3.5 text-sky-400" />
-                                    Humidity
-                                </span>
-                                {typeof cur?.dew_point_f === "number" && (
-                                    <span className="font-mono text-[var(--text-secondary)]">
-                                        Dew {toUnitTemp(cur.dew_point_f, unit)}°
-                                    </span>
-                                )}
-                            </div>
-                            <div>
-                                <div className="font-mono text-2xl font-bold tabular-nums text-[var(--text-primary)]">
-                                    {Math.round(cur?.humidity_pct ?? 0)}%
-                                </div>
-                                <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">
-                                    {describeDewPoint(cur?.dew_point_f)}
-                                </p>
-                            </div>
-                        </div>
+                        <HumidityComfortCard
+                            humidityPct={cur?.humidity_pct ?? 0}
+                            dewPointF={cur?.dew_point_f}
+                            unit={unit}
+                        />
 
-                        {/* UV Index & Visibility */}
-                        <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
-                            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span className="inline-flex items-center gap-1.5">
-                                    <Eye className="h-3.5 w-3.5 text-amber-400" />
-                                    UV &amp; Visibility
-                                </span>
-                                <span className="font-semibold" style={{ color: uvInfo.color }}>
-                                    UV {uvInfo.label}
-                                </span>
-                            </div>
-                            <div className="space-y-1.5">
-                                <div className="flex items-baseline justify-between">
-                                    <span className="font-mono text-2xl font-bold tabular-nums text-[var(--text-primary)]">
-                                        {typeof cur?.uv_index === "number" ? cur.uv_index.toFixed(1) : "—"}
-                                    </span>
-                                    <span className="font-mono text-xs text-[var(--text-secondary)]">
-                                        {typeof cur?.visibility_mi === "number"
-                                            ? unit === "C"
-                                                ? `${(cur.visibility_mi * 1.609).toFixed(0)} km`
-                                                : `${cur.visibility_mi.toFixed(0)} mi`
-                                            : "—"}
-                                    </span>
-                                </div>
-                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                                    <div
-                                        className="h-full rounded-full"
-                                        style={{ width: `${uvInfo.pct}%`, backgroundColor: uvInfo.color }}
-                                    />
-                                </div>
-                                <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
-                                    <span className="inline-flex items-center gap-1">
-                                        <Cloud className="h-3 w-3" />
-                                        Clouds {Math.round(cur?.cloud_cover_pct ?? 0)}%
-                                    </span>
-                                    {typeof cur?.precip_in === "number" && (
-                                        <span className="inline-flex items-center gap-1 font-mono">
-                                            <CloudDrizzle className="h-3 w-3 text-sky-400" />
-                                            {cur.precip_in.toFixed(2)} in
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
+                        <UvVisibilityCard
+                            uvIndex={cur?.uv_index}
+                            peakUv={peakUvToday.value}
+                            peakUvClock={peakUvToday.clock}
+                            visibilityMi={cur?.visibility_mi}
+                            cloudCoverPct={cur?.cloud_cover_pct}
+                            precipIn={cur?.precip_in}
+                            unit={unit}
+                        />
                     </div>
                 </div>
             )}
 
             {/* Personal Weather Station (PWS) Local Aggregation Hub */}
-            <section className="sentinel-surface-card space-y-3.5 rounded-3xl p-4 sm:p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5">
-                        <span
-                            className={`flex h-9 w-9 items-center justify-center rounded-xl ${
-                                usingLocalStation
-                                    ? "bg-emerald-500/18 text-emerald-400"
-                                    : "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            }`}
-                        >
-                            <Zap className="h-4.5 w-4.5" />
-                        </span>
-                        <div>
-                            <div className="flex items-center gap-2">
-                                <h2 className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
-                                    Local Personal Weather Station
-                                </h2>
-                                {usingLocalStation ? (
-                                    <span className="rounded-full bg-emerald-500/18 px-2 py-0.5 text-[10.5px] font-bold text-emerald-400">
-                                        Live Aggregating
-                                    </span>
-                                ) : (
-                                    <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
-                                        Ready to Plug In
-                                    </span>
-                                )}
-                            </div>
-                            <p className="text-[11.5px] text-[var(--text-muted)]">
-                                {usingLocalStation
-                                    ? `${localStation?.station_name} (${localStation?.station_type}) · Updated ${localStation?.age_seconds ?? 0}s ago`
-                                    : "Auto-aggregates WeatherFlow Tempest, Ecowitt, Ambient Weather & HomeKit outdoor sensors"}
-                            </p>
-                        </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        {localStation && (
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={clearStationMut.isPending}
-                                onClick={() => clearStationMut.mutate()}
+            {isViewingHome && (
+                <section className="sentinel-surface-card space-y-3.5 rounded-3xl p-4 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5">
+                            <span
+                                className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                                    usingLocalStation
+                                        ? "bg-emerald-500/18 text-emerald-400"
+                                        : "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                }`}
                             >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Clear
-                            </Button>
-                        )}
-                        <Button variant="secondary" size="sm" onClick={() => setPwsGuideOpen((v) => !v)}>
-                            {pwsGuideOpen ? "Hide Setup" : "Connect Station"}
-                        </Button>
-                    </div>
-                </div>
-
-                {/* Live Local Station Telemetry Strip */}
-                {localStation && (
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
-                        {typeof localStation.temp_f === "number" && (
-                            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/8 p-3">
-                                <div className="text-[10.5px] text-[var(--text-muted)]">Backyard Temp</div>
-                                <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
-                                    {toUnitTempPrecise(localStation.temp_f, unit)}°{unit}
+                                <Zap className="h-4.5 w-4.5" />
+                            </span>
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h2 className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
+                                        Local Personal Weather Station
+                                    </h2>
+                                    {usingLocalStation ? (
+                                        <span className="rounded-full bg-emerald-500/18 px-2 py-0.5 text-[10.5px] font-bold text-emerald-400">
+                                            Live Aggregating
+                                        </span>
+                                    ) : (
+                                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                                            Ready to Plug In
+                                        </span>
+                                    )}
                                 </div>
-                            </div>
-                        )}
-                        {typeof localStation.humidity_pct === "number" && (
-                            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
-                                <div className="text-[10.5px] text-[var(--text-muted)]">Humidity</div>
-                                <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
-                                    {Math.round(localStation.humidity_pct)}%
-                                </div>
-                            </div>
-                        )}
-                        {typeof localStation.pressure_inhg === "number" && (
-                            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
-                                <div className="text-[10.5px] text-[var(--text-muted)]">Barometer</div>
-                                <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
-                                    {localStation.pressure_inhg.toFixed(2)} inHg
-                                </div>
-                            </div>
-                        )}
-                        {typeof localStation.wind_speed_mph === "number" && (
-                            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
-                                <div className="text-[10.5px] text-[var(--text-muted)]">Wind / Gust</div>
-                                <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
-                                    {toUnitWind(localStation.wind_speed_mph, unit)}
-                                    {typeof localStation.wind_gust_mph === "number"
-                                        ? ` / ${toUnitWind(localStation.wind_gust_mph, unit)}`
-                                        : ""}
-                                </div>
-                            </div>
-                        )}
-                        {typeof localStation.rain_daily_in === "number" && (
-                            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
-                                <div className="text-[10.5px] text-[var(--text-muted)]">Daily Rain</div>
-                                <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
-                                    {localStation.rain_daily_in.toFixed(2)} in
-                                </div>
-                            </div>
-                        )}
-                        {typeof localStation.solar_radiation_wm2 === "number" && (
-                            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
-                                <div className="text-[10.5px] text-[var(--text-muted)]">Solar</div>
-                                <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
-                                    {Math.round(localStation.solar_radiation_wm2)} W/m²
-                                </div>
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {/* Plug-and-Play Hardware Setup Guide */}
-                {pwsGuideOpen && (
-                    <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-4 text-xs">
-                        <div className="grid gap-2.5 sm:grid-cols-3">
-                            <div className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-3">
-                                <div className="font-bold text-[var(--text-primary)]">
-                                    Ecowitt / Ambient Weather
-                                </div>
-                                <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
-                                    Point your gateway&apos;s Custom Server directly to Sentinel using the
-                                    Ecowitt protocol — Sentinel parses{" "}
-                                    <code className="font-mono">tempf</code>,{" "}
-                                    <code className="font-mono">baromrelin</code>,{" "}
-                                    <code className="font-mono">windspeedmph</code>, and{" "}
-                                    <code className="font-mono">dailyrainin</code> natively.
-                                </p>
-                            </div>
-                            <div className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-3">
-                                <div className="font-bold text-[var(--text-primary)]">
-                                    WeatherFlow Tempest
-                                </div>
-                                <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
-                                    POST JSON readings (local UDP bridge or webhook) with{" "}
-                                    <code className="font-mono">temp_f</code>,{" "}
-                                    <code className="font-mono">pressure_hpa</code>,{" "}
-                                    <code className="font-mono">wind_speed_mph</code>, and{" "}
-                                    <code className="font-mono">uv_index</code>.
-                                </p>
-                            </div>
-                            <div className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-3">
-                                <div className="font-bold text-[var(--text-primary)]">
-                                    DIY ESP32 / Pi / HomeKit Sensors
-                                </div>
-                                <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
-                                    Build your own (ESP32 + BME280/SHT45/Anemometer) and POST JSON with{" "}
-                                    <code className="font-mono">Authorization: Bearer &lt;token&gt;</code>, or
-                                    pair any HomeKit/Matter outdoor sensor for automatic aggregation.
+                                <p className="text-[11.5px] text-[var(--text-muted)]">
+                                    {usingLocalStation
+                                        ? `${localStation?.station_name} (${localStation?.station_type}) · Updated ${localStation?.age_seconds ?? 0}s ago`
+                                        : "Auto-aggregates WeatherFlow Tempest, Ecowitt, Ambient Weather & HomeKit outdoor sensors"}
                                 </p>
                             </div>
                         </div>
 
-                        <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                            {`curl -X POST "${ingestUrl}" \\
+                        <div className="flex items-center gap-2">
+                            {localStation && (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={clearStationMut.isPending}
+                                    onClick={() => clearStationMut.mutate()}
+                                >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Clear
+                                </Button>
+                            )}
+                            <Button variant="secondary" size="sm" onClick={() => setPwsGuideOpen((v) => !v)}>
+                                {pwsGuideOpen ? "Hide Setup" : "Connect Station"}
+                            </Button>
+                        </div>
+                    </div>
+
+                    {localStation && (
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
+                            {typeof localStation.temp_f === "number" && (
+                                <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/8 p-3">
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        Backyard Temp
+                                    </div>
+                                    <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                                        {toUnitTempPrecise(localStation.temp_f, unit)}°{unit}
+                                    </div>
+                                </div>
+                            )}
+                            {typeof localStation.humidity_pct === "number" && (
+                                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">Humidity</div>
+                                    <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                                        {Math.round(localStation.humidity_pct)}%
+                                    </div>
+                                </div>
+                            )}
+                            {typeof localStation.pressure_inhg === "number" && (
+                                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">Barometer</div>
+                                    <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                                        {localStation.pressure_inhg.toFixed(2)} inHg
+                                    </div>
+                                </div>
+                            )}
+                            {typeof localStation.wind_speed_mph === "number" && (
+                                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">Wind / Gust</div>
+                                    <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                                        {toUnitWind(localStation.wind_speed_mph, unit)}
+                                        {typeof localStation.wind_gust_mph === "number"
+                                            ? ` / ${toUnitWind(localStation.wind_gust_mph, unit)}`
+                                            : ""}
+                                    </div>
+                                </div>
+                            )}
+                            {typeof localStation.rain_daily_in === "number" && (
+                                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">Daily Rain</div>
+                                    <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                                        {localStation.rain_daily_in.toFixed(2)} in
+                                    </div>
+                                </div>
+                            )}
+                            {typeof localStation.solar_radiation_wm2 === "number" && (
+                                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">Solar</div>
+                                    <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                                        {Math.round(localStation.solar_radiation_wm2)} W/m²
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {pwsGuideOpen && (
+                        <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-4 text-xs">
+                            <div className="grid gap-2.5 sm:grid-cols-3">
+                                <div className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-3">
+                                    <div className="font-bold text-[var(--text-primary)]">
+                                        Ecowitt / Ambient Weather
+                                    </div>
+                                    <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
+                                        Point your gateway&apos;s Custom Server directly to Sentinel using the
+                                        Ecowitt protocol — Sentinel parses{" "}
+                                        <code className="font-mono">tempf</code>,{" "}
+                                        <code className="font-mono">baromrelin</code>,{" "}
+                                        <code className="font-mono">windspeedmph</code>, and{" "}
+                                        <code className="font-mono">dailyrainin</code> natively.
+                                    </p>
+                                </div>
+                                <div className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-3">
+                                    <div className="font-bold text-[var(--text-primary)]">
+                                        WeatherFlow Tempest
+                                    </div>
+                                    <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
+                                        POST JSON readings (local UDP bridge or webhook) with{" "}
+                                        <code className="font-mono">temp_f</code>,{" "}
+                                        <code className="font-mono">pressure_hpa</code>,{" "}
+                                        <code className="font-mono">wind_speed_mph</code>, and{" "}
+                                        <code className="font-mono">uv_index</code>.
+                                    </p>
+                                </div>
+                                <div className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-3">
+                                    <div className="font-bold text-[var(--text-primary)]">
+                                        DIY ESP32 / Pi / HomeKit Sensors
+                                    </div>
+                                    <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
+                                        Build your own (ESP32 + BME280/SHT45/Anemometer) and POST JSON with{" "}
+                                        <code className="font-mono">Authorization: Bearer &lt;token&gt;</code>
+                                        , or pair any HomeKit/Matter outdoor sensor for automatic aggregation.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                {`curl -X POST "${ingestUrl}" \\
   -H "Authorization: Bearer YOUR_SENTINEL_TOKEN" \\
   -H "Content-Type: application/json" \\
   -d '{"station_name":"Backyard ESP32","station_type":"DIY BME280","temp_f":46.2,"humidity_pct":62,"pressure_hpa":1016.4,"wind_speed_mph":7.5,"rain_daily_in":0.02}'`}
-                        </pre>
+                            </pre>
 
-                        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3 py-2">
-                            <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--accent)]">
-                                POST
-                            </span>
-                            <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--text-primary)]">
-                                {ingestUrl}
-                            </code>
-                            <button
-                                type="button"
-                                onClick={() => void handleCopyIngestUrl()}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
-                            >
-                                {copiedUrl ? (
-                                    <>
-                                        <Check className="h-3 w-3 text-emerald-400" />
-                                        Copied
-                                    </>
-                                ) : (
-                                    <>
-                                        <Copy className="h-3 w-3" />
-                                        Copy URL
-                                    </>
-                                )}
-                            </button>
-                            <Button
-                                variant="primary"
-                                size="sm"
-                                disabled={simulateStationMut.isPending}
-                                onClick={() => simulateStationMut.mutate()}
-                            >
-                                Send Test Reading
-                            </Button>
+                            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3 py-2">
+                                <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--accent)]">
+                                    POST
+                                </span>
+                                <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--text-primary)]">
+                                    {ingestUrl}
+                                </code>
+                                <button
+                                    type="button"
+                                    onClick={() => void handleCopyIngestUrl()}
+                                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                >
+                                    {copiedUrl ? (
+                                        <>
+                                            <Check className="h-3 w-3 text-emerald-400" />
+                                            Copied
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Copy className="h-3 w-3" />
+                                            Copy URL
+                                        </>
+                                    )}
+                                </button>
+                                <Button
+                                    variant="primary"
+                                    size="sm"
+                                    disabled={simulateStationMut.isPending}
+                                    onClick={() => simulateStationMut.mutate()}
+                                >
+                                    Send Test Reading
+                                </Button>
+                            </div>
                         </div>
-                    </div>
-                )}
-            </section>
+                    )}
+                </section>
+            )}
         </div>
     );
 }

@@ -2317,9 +2317,9 @@ export const api = {
         apiFetch<RadarFieldResponse>(
             `/api/v1/weather/radar/field?south=${bounds.south.toFixed(3)}&west=${bounds.west.toFixed(3)}&north=${bounds.north.toFixed(3)}&east=${bounds.east.toFixed(3)}`,
         ),
-    getWeatherForecast: (lat: number, lon: number) =>
+    getWeatherForecast: (lat: number, lon: number, useLocalStation = true) =>
         apiFetch<WeatherForecastResponse>(
-            `/api/v1/weather/forecast?lat=${encodeURIComponent(lat.toFixed(4))}&lon=${encodeURIComponent(lon.toFixed(4))}`,
+            `/api/v1/weather/forecast?lat=${encodeURIComponent(lat.toFixed(4))}&lon=${encodeURIComponent(lon.toFixed(4))}${useLocalStation ? "" : "&use_local_station=false"}`,
         ),
     ingestWeatherStation: (payload: Record<string, unknown>) =>
         apiFetch<{ ok: boolean; station_name: string; observed_at: string }>(
@@ -3471,6 +3471,14 @@ export interface WeatherCurrentConditions {
     precip_in?: number | null;
 }
 
+export interface WeatherMinutelyPoint {
+    time: string;
+    precip_in: number;
+    rain_in?: number | null;
+    snowfall_in?: number | null;
+    weather_code?: number | null;
+}
+
 export interface WeatherHourlyPoint {
     time: string;
     temp_f: number;
@@ -3479,9 +3487,14 @@ export interface WeatherHourlyPoint {
     is_day: boolean;
     precip_prob_pct?: number | null;
     precip_in?: number | null;
+    snowfall_in?: number | null;
     wind_speed_mph?: number | null;
+    wind_gust_mph?: number | null;
     wind_dir_deg?: number | null;
     humidity_pct?: number | null;
+    dew_point_f?: number | null;
+    cloud_cover_pct?: number | null;
+    pressure_hpa?: number | null;
     uv_index?: number | null;
 }
 
@@ -3495,21 +3508,33 @@ export interface WeatherDailyPoint {
     sunrise?: string | null;
     sunset?: string | null;
     daylight_seconds?: number | null;
+    sunshine_seconds?: number | null;
     uv_index_max?: number | null;
     precip_sum_in?: number | null;
+    snowfall_sum_in?: number | null;
+    precip_hours?: number | null;
     precip_prob_max_pct?: number | null;
     wind_speed_max_mph?: number | null;
     wind_gust_max_mph?: number | null;
     wind_dir_dominant_deg?: number | null;
 }
 
+export interface WeatherAqiHourlyPoint {
+    time: string;
+    us_aqi?: number | null;
+    pm2_5?: number | null;
+}
+
 export interface WeatherAirQuality {
     us_aqi?: number | null;
+    european_aqi?: number | null;
     pm2_5?: number | null;
     pm10?: number | null;
     ozone?: number | null;
     nitrogen_dioxide?: number | null;
+    sulphur_dioxide?: number | null;
     carbon_monoxide?: number | null;
+    hourly_aqi?: WeatherAqiHourlyPoint[];
 }
 
 export interface LocalWeatherStationReading {
@@ -3542,6 +3567,8 @@ export interface WeatherForecastResponse {
     longitude: number;
     current: WeatherCurrentConditions;
     regional_current: WeatherCurrentConditions;
+    minutely_15?: WeatherMinutelyPoint[];
+    regional_pressure_trend?: "rising" | "steady" | "falling" | string | null;
     hourly: WeatherHourlyPoint[];
     daily: WeatherDailyPoint[];
     air_quality?: WeatherAirQuality | null;
