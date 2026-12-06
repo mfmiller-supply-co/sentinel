@@ -572,6 +572,16 @@ function SentinelBootstrap() {
 
     const activeSession = manualSession ?? authStatus?.session ?? null;
 
+    // Strip transient ?cf_auth=1 query param once Zero Trust edge login returns to Sentinel
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("cf_auth")) {
+            url.searchParams.delete("cf_auth");
+            window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        }
+    }, []);
+
     // Smoothly dissolve the frame-0 branded Sentinel launch splash once auth settles & React has painted
     useEffect(() => {
         if (isLoading || pwa.isApplyingUpdate) return;

@@ -1,5 +1,5 @@
-const CACHE_NAME = "sentinel-shell-v136";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v58";
+const CACHE_NAME = "sentinel-shell-v137";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v59";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
 const SHELL_ASSETS = [
@@ -25,6 +25,7 @@ const NEVER_CACHE_PREFIXES = [
     "/api/v1/events",
     "/api/v1/pwa",
     "/mcp",
+    "/cdn-cgi/",
 ];
 
 let unreadBadgeCount = 0;
@@ -298,7 +299,11 @@ self.addEventListener("fetch", (event) => {
 
     // 1. HTML document navigations: Cache-first from the active SW's versioned shell cache
     // so mobile/PWA launches ALWAYS render the cached version instantaneously at 0ms.
+    // Bypass cache when completing Zero Trust edge authentication (e.g. Cloudflare Access).
     if (req.mode === "navigate") {
+        if (url.searchParams.has("cf_auth") || url.pathname.startsWith("/cdn-cgi/")) {
+            return;
+        }
         event.respondWith(
             caches.open(CACHE_NAME).then(async (cache) => {
                 const cachedShell = await cache.match("/");
