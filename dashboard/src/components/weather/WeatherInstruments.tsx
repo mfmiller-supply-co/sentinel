@@ -269,17 +269,17 @@ export function ActivityReadinessStrip({
                 return (
                     <div
                         key={item.id}
-                        className="sentinel-surface-card flex flex-col justify-between gap-1.5 rounded-2xl p-3"
+                        className="sentinel-surface-card flex min-w-0 flex-col justify-between gap-1.5 rounded-2xl p-3"
                     >
                         <div className="flex items-center justify-between gap-1.5">
-                            <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span style={{ color: toneColor }}>
+                            <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                <span className="shrink-0" style={{ color: toneColor }}>
                                     <ActivityIcon id={item.id} />
                                 </span>
-                                {item.label}
+                                <span className="truncate">{item.label}</span>
                             </span>
                             <span
-                                className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold"
                                 style={{
                                     color: toneColor,
                                     backgroundColor: `color-mix(in srgb, ${toneColor} 15%, transparent)`,
@@ -484,7 +484,7 @@ export function BarometerGaugeCard({
                     </p>
                 </div>
 
-                <svg viewBox="0 0 120 68" className="h-12 w-22 shrink-0 overflow-visible">
+                <svg viewBox="0 0 120 68" className="h-12 w-[88px] shrink-0 overflow-visible">
                     <path
                         d="M 14 58 A 46 46 0 0 1 106 58"
                         fill="none"

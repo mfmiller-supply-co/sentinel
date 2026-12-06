@@ -492,7 +492,7 @@ export function WeatherPage() {
                     </div>
 
                     {forecast && (
-                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        <span className="hidden font-mono text-[11px] text-[var(--text-muted)] sm:inline">
                             {forecast.timezone} · Updated {formatIsoClock(forecast.fetched_at)}
                         </span>
                     )}
@@ -660,40 +660,40 @@ export function WeatherPage() {
                             </div>
 
                             {/* Compact Glance Metrics */}
-                            <div className="grid grid-cols-4 gap-2 sm:w-auto">
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
-                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            <div className="grid grid-cols-4 gap-1.5 sm:w-auto sm:gap-2">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         Humidity
                                     </div>
-                                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
+                                    <div className="mt-0.5 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-[var(--text-primary)] sm:text-base">
                                         {Math.round(cur.humidity_pct)}%
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
-                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         Wind
                                     </div>
-                                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
+                                    <div className="mt-0.5 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-[var(--text-primary)] sm:text-base">
                                         {toUnitWind(cur.wind_speed_mph, unit)}{" "}
                                         <span className="text-[10px] font-normal text-[var(--text-muted)]">
                                             {toCardinal(cur.wind_dir_deg)}
                                         </span>
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
-                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         UV
                                     </div>
-                                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
+                                    <div className="mt-0.5 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-[var(--text-primary)] sm:text-base">
                                         {typeof cur.uv_index === "number" ? cur.uv_index.toFixed(0) : "—"}
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
-                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-2.5 py-2 sm:px-3">
+                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
                                         AQI
                                     </div>
                                     <div
-                                        className="mt-0.5 font-mono text-base font-bold tabular-nums"
+                                        className="mt-0.5 whitespace-nowrap font-mono text-sm font-bold tabular-nums sm:text-base"
                                         style={{ color: aqiInfo.color }}
                                     >
                                         {forecast?.air_quality?.us_aqi ?? "—"}
@@ -719,71 +719,17 @@ export function WeatherPage() {
                 )}
             </section>
 
-            {/* Next-2-Hour Hyperlocal Precipitation Nowcast + Activity Readiness */}
-            {forecast && (
-                <>
-                    <NextHourPrecipCard forecast={forecast} unit={unit} />
-                    <ActivityReadinessStrip forecast={forecast} unit={unit} />
-                </>
-            )}
-
-            {/* Seamless Live Radar Preview (Synced to Selected Location) */}
-            {activeConfigured && (
-                <section className="sentinel-surface-card space-y-3 rounded-3xl p-4 sm:p-5">
-                    <div className="flex items-center justify-between gap-2 px-0.5">
-                        <div className="flex items-center gap-2">
-                            <Radio className="h-4 w-4 text-[var(--accent)]" />
-                            <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                                Live Radar · {activeLabel}
-                            </h2>
-                        </div>
-                        <Link
-                            to="/radar"
-                            className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                        >
-                            <Expand className="h-3.5 w-3.5" />
-                            <span>Full Screen</span>
-                        </Link>
-                    </div>
-
-                    <LiveWeatherRadar
-                        variant="hero"
-                        initialZoom={8}
-                        fullscreenOpen={radarFullscreen}
-                        onFullscreenChange={setRadarFullscreen}
-                        centerOverride={radarCenterOverride}
-                    />
-                </section>
-            )}
+            {/* Next-2-Hour Hyperlocal Precipitation Nowcast */}
+            {forecast && <NextHourPrecipCard forecast={forecast} unit={unit} />}
 
             {/* 48-Hour Interactive Forecast Carousel + Multi-Metric Chart */}
             {hourly48.length > 0 && (
-                <section className="sentinel-surface-card space-y-3.5 rounded-3xl p-4 sm:p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                            <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                                48-Hour Outlook
-                            </h2>
-                            <p className="text-[11px] text-[var(--text-muted)]">
-                                Tap any hour for telemetry · Switch graph metric
-                            </p>
-                        </div>
-
-                        <SegmentedControl
-                            ariaLabel="Hourly chart metric"
-                            value={hourlyMetric}
-                            onChange={setHourlyMetric}
-                            tone="accent"
-                            size="xs"
-                            pill
-                            options={[
-                                { value: "temp", label: "Temp" },
-                                { value: "precip", label: "Precip" },
-                                { value: "wind", label: "Wind" },
-                                { value: "uv", label: "UV" },
-                                { value: "humidity", label: "Hum" },
-                            ]}
-                        />
+                <section className="sentinel-surface-card space-y-3 rounded-3xl p-4 sm:p-5">
+                    <div className="flex items-center justify-between gap-2">
+                        <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                            Hourly Forecast
+                        </h2>
+                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">Next 48h</span>
                     </div>
 
                     {/* Scrollable 48h Strip with Day Dividers */}
@@ -899,6 +845,28 @@ export function WeatherPage() {
                             </div>
                         </div>
                     )}
+
+                    {/* Metric Switcher Directly Over 24h Curve */}
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                            24h Trend
+                        </span>
+                        <SegmentedControl
+                            ariaLabel="Hourly chart metric"
+                            value={hourlyMetric}
+                            onChange={setHourlyMetric}
+                            tone="accent"
+                            size="xs"
+                            pill
+                            options={[
+                                { value: "temp", label: "Temp" },
+                                { value: "precip", label: "Precip" },
+                                { value: "wind", label: "Wind" },
+                                { value: "uv", label: "UV" },
+                                { value: "humidity", label: "Hum" },
+                            ]}
+                        />
+                    </div>
 
                     {/* Multi-Metric 24h Curve */}
                     <div className="h-[136px] w-full pt-1">
@@ -1065,6 +1033,39 @@ export function WeatherPage() {
                 </section>
             )}
 
+            {/* Seamless Live Radar Preview (Synced to Selected Location) */}
+            {activeConfigured && (
+                <section className="sentinel-surface-card space-y-3 rounded-3xl p-4 sm:p-5">
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <Radio className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            <h2 className="truncate text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                                Live Radar
+                                <span className="hidden font-semibold sm:inline"> · {activeLabel}</span>
+                            </h2>
+                        </div>
+                        <Link
+                            to="/radar"
+                            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                        >
+                            <Expand className="h-3.5 w-3.5 shrink-0" />
+                            <span>Full Screen</span>
+                        </Link>
+                    </div>
+
+                    <LiveWeatherRadar
+                        variant="hero"
+                        initialZoom={8}
+                        fullscreenOpen={radarFullscreen}
+                        onFullscreenChange={setRadarFullscreen}
+                        centerOverride={radarCenterOverride}
+                    />
+                </section>
+            )}
+
+            {/* Outdoor & Home Activity Readiness Strip */}
+            {forecast && <ActivityReadinessStrip forecast={forecast} unit={unit} />}
+
             {/* 10-Day Forecast + Precision Meteorological Bento Grid */}
             {forecast && (
                 <div className="grid gap-4 lg:grid-cols-12">
@@ -1074,9 +1075,6 @@ export function WeatherPage() {
                             <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
                                 10-Day Forecast
                             </h2>
-                            <span className="text-[11px] text-[var(--text-muted)]">
-                                Tap a day for breakdown
-                            </span>
                         </div>
 
                         <div className="divide-y divide-[var(--border-subtle)]/55">
@@ -1114,7 +1112,7 @@ export function WeatherPage() {
                                             onClick={() => setExpandedDay(isOpen ? null : d.date)}
                                             className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left transition hover:bg-[var(--bg-subtle)]/60"
                                         >
-                                            <div className="w-18 shrink-0">
+                                            <div className="w-[68px] shrink-0">
                                                 <div className="text-[13px] font-bold text-[var(--text-primary)]">
                                                     {dayTitle.main}
                                                 </div>
@@ -1123,7 +1121,7 @@ export function WeatherPage() {
                                                 </div>
                                             </div>
 
-                                            <div className="flex w-15 shrink-0 items-center gap-1">
+                                            <div className="flex w-[54px] shrink-0 items-center gap-1">
                                                 <DayIcon className="h-4.5 w-4.5 shrink-0 text-[var(--accent)]" />
                                                 <span className="font-mono text-[10.5px] font-bold text-sky-400">
                                                     {precipProb >= 15 ? `${precipProb}%` : ""}
@@ -1253,7 +1251,7 @@ export function WeatherPage() {
                                                                 return (
                                                                     <div
                                                                         key={dh.time}
-                                                                        className="flex w-13 shrink-0 flex-col items-center gap-1 rounded-xl bg-[var(--bg-surface)]/70 py-1.5 text-center"
+                                                                        className="flex w-[52px] shrink-0 flex-col items-center gap-1 rounded-xl bg-[var(--bg-surface)]/70 py-1.5 text-center"
                                                                     >
                                                                         <span className="text-[9.5px] text-[var(--text-muted)]">
                                                                             {formatHourShort(dh.time, 1)}

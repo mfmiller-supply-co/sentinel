@@ -435,10 +435,10 @@ export function computeActivityReadiness(
     // 3. Home Windows / HVAC Ventilation
     let winTone: "ok" | "warn" | "err" = "ok";
     let winStatus = "Open";
-    let winDetail = "Fresh natural breeze";
+    let winDetail = "Fresh breeze";
     if (isWet || aqi > 100 || tempF < 55 || tempF > 78 || dewF > 63) {
         winTone = tempF < 40 || tempF > 88 || aqi > 150 ? "err" : "warn";
-        winStatus = "Keep Closed";
+        winStatus = "Closed";
         winDetail =
             aqi > 100
                 ? "Filter indoor air"
@@ -454,15 +454,15 @@ export function computeActivityReadiness(
     // 4. Stargazing / Sky Viewing
     const moon = computeMoonPhase();
     let skyTone: "ok" | "warn" | "err" = "ok";
-    let skyStatus = "Clear Skies";
+    let skyStatus = "Clear";
     let skyDetail = `${Math.round(100 - clouds)}% clear · ${moon.illuminationPct}% moon`;
     if (clouds > 65 || isWet) {
         skyTone = "err";
-        skyStatus = "Clouded";
+        skyStatus = "Cloudy";
         skyDetail = `${Math.round(clouds)}% cloud cover`;
     } else if (clouds > 30) {
         skyTone = "warn";
-        skyStatus = "Partly Clear";
+        skyStatus = "Partly";
         skyDetail = `${Math.round(clouds)}% cloud cover`;
     }
 
