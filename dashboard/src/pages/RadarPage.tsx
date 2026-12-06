@@ -66,6 +66,7 @@ import {
     type RadarPrimaryLayerMode,
     type RadarTimelineMode,
 } from "../hooks/useRadarPreferences";
+import { useTheme } from "../theme/useTheme";
 
 type PrimaryLayerMode = RadarPrimaryLayerMode;
 type TimelineMode = RadarTimelineMode;
@@ -383,6 +384,7 @@ function safeRemoveLayerAndSource(map: MapLibreMap, id: string) {
 export function RadarPage() {
     const sessionCtx = useOptionalSession();
     const session = sessionCtx?.session ?? null;
+    const { activeSkin } = useTheme();
     const { location, configured, data: localWeather } = useLocalWeather();
     const {
         locations: savedLocations,
@@ -1168,6 +1170,9 @@ export function RadarPage() {
 
     const hudSurface =
         "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/88 text-[var(--text-primary)] shadow-[var(--shadow-md)] backdrop-blur-xl";
+    const shellLayout = activeSkin.layout.shell;
+    const showTopNavBar = shellLayout === "topbar" || shellLayout === "compact-strip";
+    const hasDesktopRightRail = !zenFullscreen && !showTopNavBar && activeSkin.layout.header !== "minimal";
 
     return (
         <div
@@ -1201,11 +1206,11 @@ export function RadarPage() {
                 </div>
             )}
 
-            {/* TOP FLOATING HUD BAR — Strictly single-row, never wraps */}
+            {/* TOP FLOATING HUD BAR — Strictly single-row, clears desktop right Command Rail */}
             <div
-                className={`pointer-events-none absolute inset-x-3 z-[25] flex flex-nowrap items-center justify-between gap-2 ${
-                    zenFullscreen ? "top-[max(0.75rem,env(safe-area-inset-top))]" : "top-3"
-                }`}
+                className={`pointer-events-none absolute left-3 right-3 z-[25] flex flex-nowrap items-center justify-between gap-2 ${
+                    hasDesktopRightRail ? "md:right-[4.75rem]" : ""
+                } ${zenFullscreen ? "top-[max(0.75rem,env(safe-area-inset-top))]" : "top-3"}`}
             >
                 <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5">
                     {!zenFullscreen && (
@@ -1342,7 +1347,11 @@ export function RadarPage() {
             </div>
 
             {/* RIGHT FLOATING MAP ZOOM & RECENTER CONTROLS */}
-            <div className="pointer-events-auto absolute top-1/2 right-2.5 z-[22] flex -translate-y-1/2 flex-col gap-1.5 sm:right-3">
+            <div
+                className={`pointer-events-auto absolute top-1/2 right-2.5 z-[22] flex -translate-y-1/2 flex-col gap-1.5 sm:right-3 ${
+                    hasDesktopRightRail ? "md:right-[4.75rem]" : ""
+                }`}
+            >
                 <button
                     type="button"
                     onClick={() => zoomBy(1)}
@@ -1495,7 +1504,9 @@ export function RadarPage() {
             {/* LAYERS & OVERLAYS DRAWER */}
             {layersOpen && (
                 <div
-                    className={`pointer-events-auto absolute inset-x-3 z-[30] max-h-[60dvh] overflow-y-auto rounded-3xl p-4 sm:inset-x-auto sm:top-15 sm:right-3 sm:bottom-auto sm:w-[320px] ${hudSurface} ${
+                    className={`pointer-events-auto absolute inset-x-3 z-[30] max-h-[60dvh] overflow-y-auto rounded-3xl p-4 sm:inset-x-auto sm:top-15 sm:right-3 sm:bottom-auto sm:w-[320px] ${
+                        hasDesktopRightRail ? "md:right-[4.75rem]" : ""
+                    } ${hudSurface} ${
                         zenFullscreen
                             ? "bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+6.75rem)]"
                             : "bottom-[calc(max(0.6rem,env(safe-area-inset-bottom,0px))+10.75rem)]"
