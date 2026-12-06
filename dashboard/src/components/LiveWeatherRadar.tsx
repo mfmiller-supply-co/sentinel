@@ -6,8 +6,16 @@ import { useNavigate } from "@tanstack/react-router";
 import { Map as MapLibreMap, Marker } from "maplibre-gl";
 import { AlertTriangle, Crosshair, Expand, Minus, Pause, Play, Plus, Radio, X } from "lucide-react";
 import { api, type RadarFrame, type WeatherAlertItem } from "../api/client";
+import { useOptionalSession } from "../auth/useSession";
 import { useLocalWeather } from "../hooks/useLocalWeather";
-import { buildGeodesicRingGeoJson, findFirstSymbolLayerId, resolveRadarMapStyle } from "./radarMapStyles";
+import {
+    buildGeodesicRingGeoJson,
+    createHomeAvatarMarkerElement,
+    enhanceDarkRadarStyle,
+    ensureMapLibreWorker,
+    findFirstSymbolLayerId,
+    resolveRadarMapStyle,
+} from "./radarMapStyles";
 
 export interface LiveWeatherRadarProps {
     /** Visual layout preset: compact popover preview, Climate card, Daily Brief slide, or Weather hero. */
@@ -80,7 +88,9 @@ function RadarAlertsDrawer({
 
 export function LiveWeatherRadar({ variant = "card", initialZoom, className = "" }: LiveWeatherRadarProps) {
     const navigate = useNavigate();
-    const { location, configured } = useLocalWeather();
+    const sessionCtx = useOptionalSession();
+    const session = sessionCtx?.session ?? null;
+    const { location, configured, data: localWeather } = useLocalWeather();
     const [theme, setTheme] = useState<"dark" | "light">(readDomTheme);
     const [playing, setPlaying] = useState(true);
     const [fastSpeed, setFastSpeed] = useState(false);
@@ -145,15 +155,21 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
         return () => window.clearTimeout(timer);
     }, [fastSpeed, frames.length, playing, safeIdx]);
 
+    const themeRef = useRef<"dark" | "light">(theme);
+
     // Mount crisp 3x Retina MapLibre GL vector map
     useEffect(() => {
         if (!configured) return;
         const el = containerRef.current;
         if (!el) return;
 
+        ensureMapLibreWorker();
+        const initialTheme = readDomTheme();
+        themeRef.current = initialTheme;
+
         const map = new MapLibreMap({
             container: el,
-            style: resolveRadarMapStyle(readDomTheme()),
+            style: resolveRadarMapStyle(initialTheme),
             center: [location.longitude, location.latitude],
             zoom: resolvedZoom,
             minZoom: 3,
@@ -163,7 +179,12 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
         });
         mapRef.current = map;
 
-        map.on("style.load", () => setStyleRevision((r) => r + 1));
+        map.on("style.load", () => {
+            if (themeRef.current === "dark") {
+                enhanceDarkRadarStyle(map);
+            }
+            setStyleRevision((r) => r + 1);
+        });
 
         const ro = new ResizeObserver(() => map.resize());
         ro.observe(el);
@@ -181,6 +202,7 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
     // Sync dark/light OpenFreeMap vector theme
     const prevThemeRef = useRef<"dark" | "light">(theme);
     useEffect(() => {
+        themeRef.current = theme;
         const map = mapRef.current;
         if (!map || prevThemeRef.current === theme) return;
         prevThemeRef.current = theme;
@@ -188,16 +210,26 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
         map.setStyle(resolveRadarMapStyle(theme));
     }, [theme]);
 
-    // Sync Home Pin + optional Range Rings
+    // Sync Home Profile Avatar Pin + optional Range Rings
+    const homeTempLabel =
+        localWeather?.current !== undefined ? `${Math.round(localWeather.current.temperature)}°` : undefined;
+    const displayName = session?.display_name || session?.username || "Home";
+    const avatarUrl = session?.avatar_data_url ?? null;
+
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || !configured || styleRevision === 0 || !map.isStyleLoaded()) return;
+        if (!map || !configured || styleRevision === 0 || !map.getStyle()) return;
 
         homeMarkerRef.current?.remove();
-        const pin = document.createElement("div");
-        pin.className = "sentinel-radar-home-pin";
-        pin.title = location.label;
-        homeMarkerRef.current = new Marker({ element: pin })
+        const pin = createHomeAvatarMarkerElement({
+            avatarUrl,
+            displayName,
+            title: location.label,
+            tempLabel: homeTempLabel,
+            compact: true,
+            onClick: () => void navigate({ to: "/radar" }),
+        });
+        homeMarkerRef.current = new Marker({ element: pin, anchor: "center" })
             .setLngLat([location.longitude, location.latitude])
             .addTo(map);
 
@@ -217,10 +249,14 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
             });
         }
     }, [
+        avatarUrl,
         configured,
+        displayName,
+        homeTempLabel,
         location.label,
         location.latitude,
         location.longitude,
+        navigate,
         showRangeRings,
         styleRevision,
         theme,
@@ -229,7 +265,7 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
     // Mount GPU-smoothed radar frames beneath crisp Retina vector labels
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
 
         for (const id of radarLayerIdsRef.current) {
             safeRemoveLayerAndSource(map, id);
@@ -271,7 +307,7 @@ export function LiveWeatherRadar({ variant = "card", initialZoom, className = ""
     useEffect(() => {
         activeIdxRef.current = safeIdx;
         const map = mapRef.current;
-        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
         const ids = radarLayerIdsRef.current;
         if (ids.length === 0) return;
         const clamped = Math.max(0, Math.min(safeIdx, ids.length - 1));

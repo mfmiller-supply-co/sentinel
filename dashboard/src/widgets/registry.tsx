@@ -786,14 +786,18 @@ function WeatherWidget({ widget }: { widget: WidgetInstance }) {
     const windUnit = location.unit === "C" ? "km/h" : "mph";
 
     return (
-        <div className="space-y-3">
+        <Link
+            to="/weather"
+            aria-label={`Open Weather & Radar for ${location.label}`}
+            className="group block space-y-3 rounded-xl no-underline outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+        >
             <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] transition group-hover:scale-105">
                         <CondIcon className="h-6 w-6" />
                     </span>
                     <div>
-                        <div className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                        <div className="text-[12.5px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">
                             {location.label}
                         </div>
                         <div className="tabular-nums font-mono text-3xl font-semibold leading-none text-[var(--text-primary)]">
@@ -842,7 +846,7 @@ function WeatherWidget({ widget }: { widget: WidgetInstance }) {
                     })}
                 </div>
             )}
-        </div>
+        </Link>
     );
 }
 

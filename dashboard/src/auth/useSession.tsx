@@ -336,6 +336,10 @@ export function useSession(): SessionContextValue {
     return ctx;
 }
 
+export function useOptionalSession(): SessionContextValue | null {
+    return useContext(SessionContext);
+}
+
 export const ROLE_BADGE_COLORS: ReadonlyArray<{
     id: RoleBadgeColor;
     label: string;

@@ -1494,6 +1494,155 @@ select:focus-visible {
     box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 75%, transparent);
 }
 
+/* Profile Avatar Home Pin on Radar Maps */
+.sentinel-radar-avatar-pin {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    outline: none;
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sentinel-radar-avatar-pin:hover,
+.sentinel-radar-avatar-pin.is-selected {
+    transform: scale(1.08);
+    z-index: 6;
+}
+
+.sentinel-radar-avatar-pulse {
+    position: absolute;
+    top: -4px;
+    left: 50%;
+    width: 48px;
+    height: 48px;
+    margin-left: -24px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--accent) 42%, transparent);
+    animation: sentinelRadarPulse 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    pointer-events: none;
+}
+
+.sentinel-radar-avatar-pin.is-compact .sentinel-radar-avatar-pulse {
+    width: 38px;
+    height: 38px;
+    margin-left: -19px;
+    top: -3px;
+}
+
+.sentinel-radar-avatar-frame {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 9999px;
+    overflow: hidden;
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 65%, #0f172a));
+    border: 2.5px solid #ffffff;
+    box-shadow:
+        0 0 0 2px color-mix(in srgb, var(--accent) 85%, transparent),
+        0 6px 18px rgba(0, 0, 0, 0.55);
+}
+
+.sentinel-radar-avatar-pin.is-compact .sentinel-radar-avatar-frame {
+    width: 32px;
+    height: 32px;
+    border-width: 2px;
+}
+
+.sentinel-radar-avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.sentinel-radar-avatar-initials {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--accent-fg, #ffffff);
+    letter-spacing: -0.02em;
+}
+
+.sentinel-radar-avatar-pin.is-compact .sentinel-radar-avatar-initials {
+    font-size: 11px;
+}
+
+.sentinel-radar-avatar-temp {
+    position: relative;
+    margin-top: -7px;
+    padding: 1px 6px;
+    border-radius: 9999px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1.5px solid var(--accent);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1.3;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+    white-space: nowrap;
+}
+
+/* Saved Locations & Future Weather Station Pins */
+.sentinel-radar-saved-pin {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px 3px 4px;
+    border-radius: 9999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.35);
+    background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+    color: var(--text-primary);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(10px);
+    cursor: pointer;
+    outline: none;
+    transition:
+        transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 150ms ease;
+}
+
+.sentinel-radar-saved-pin:hover,
+.sentinel-radar-saved-pin.is-selected {
+    transform: scale(1.06);
+    border-color: var(--accent);
+    z-index: 5;
+}
+
+.sentinel-radar-saved-pin.is-station {
+    border-color: color-mix(in srgb, var(--status-ok) 75%, transparent);
+}
+
+.sentinel-radar-saved-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    background: var(--bg-subtle);
+    font-size: 12px;
+    line-height: 1;
+}
+
+.sentinel-radar-saved-label {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 700;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

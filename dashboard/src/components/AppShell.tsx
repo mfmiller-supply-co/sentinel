@@ -38,11 +38,13 @@ import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { formatRouteLabel, getLocalDeviceIdentity } from "../pwa/deviceIdentity";
 import { hydrateMobilePrefsFromServer, useMobilePrefs } from "../pwa/mobilePreferences";
 import { promptNativeInstall, usePwa } from "../pwa/usePwa";
+import { useAiDockStore } from "../store/aiDockStore";
 import { toast } from "../store/toastStore";
 import { useUiStore } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
 import { CommandPalette } from "./CommandPalette";
 import { DailyBriefModal } from "./DailyBriefModal";
+import { DesktopAiChatWindow, DesktopAiFooterBar } from "./DesktopAiChatDock";
 import { GuestWifiPassModal } from "./GuestWifiCard";
 import { MobileNavSheet } from "./MobileNavSheet";
 import { NotificationCenterDrawer } from "./NotificationCenterDrawer";
@@ -384,13 +386,24 @@ export function AppShell({
         return () => window.removeEventListener("sentinel:device-command", onDeviceCommand);
     }, [navigate, onLogout]);
 
+    const aiDockOpen = useAiDockStore((s) => s.open);
+    const toggleAiDock = useAiDockStore((s) => s.toggleChat);
+
     // Centralized keyboard shortcuts via @tanstack/react-hotkeys
     useHotkey(resolveShortcutKey("command_palette.open", overrides), () => togglePalette(), {
         ignoreInputs: false,
     });
-    useHotkey(resolveShortcutKey("assistant.open", overrides), () => void navigate({ to: "/assistant" }), {
-        ignoreInputs: false,
-    });
+    useHotkey(
+        resolveShortcutKey("assistant.open", overrides),
+        () => {
+            if (typeof window !== "undefined" && window.innerWidth >= 768) {
+                toggleAiDock();
+            } else {
+                void navigate({ to: "/assistant" });
+            }
+        },
+        { ignoreInputs: false },
+    );
     useHotkey(resolveShortcutKey("shortcuts.help", overrides), () => toggleShortcuts(), {
         ignoreInputs: true,
     });
@@ -525,7 +538,13 @@ export function AppShell({
     const isRightSidebar = shellLayout === "sidebar-right";
     const showTopNavBar = shellLayout === "topbar" || shellLayout === "compact-strip";
     const showDesktopDock = shellLayout === "dock-bottom" || shellLayout === "compact-strip";
+    const showDesktopAiFooter = !kioskMode && !showDesktopDock && canAccessPath("/assistant");
     const showLcdMarquee = headerStyle === "lcd-marquee" || activeSkin.layout.showTicker;
+    const desktopAiShortcutLabel = formatShortcutParts(resolveShortcutKey("assistant.open", overrides)).join(
+        "",
+    );
+    const aiWindowOffsetClass =
+        showSidebar && !isRightSidebar ? (effectiveRail ? "left-[96px]" : "left-[276px]") : "left-4";
 
     return (
         <div
@@ -541,9 +560,11 @@ export function AppShell({
                 <aside
                     data-skin-slot="sidebar"
                     className={`hidden shrink-0 flex-col bg-[var(--bg-surface)]/92 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-xl transition-[width] duration-200 md:flex ${
-                        isRightSidebar
-                            ? "border-l border-[var(--border-subtle)]/80 shadow-[inset_1px_0_0_rgba(255,255,255,0.03)]"
-                            : "border-r border-[var(--border-subtle)]/80 shadow-[inset_-1px_0_0_rgba(255,255,255,0.03)]"
+                        showDesktopAiFooter
+                            ? ""
+                            : isRightSidebar
+                              ? "border-l border-[var(--border-subtle)]/80 shadow-[inset_1px_0_0_rgba(255,255,255,0.03)]"
+                              : "border-r border-[var(--border-subtle)]/80 shadow-[inset_-1px_0_0_rgba(255,255,255,0.03)]"
                     } ${effectiveRail ? "w-[84px]" : "w-[264px]"}`}
                 >
                     {/* Brand Row */}
@@ -628,11 +649,12 @@ export function AppShell({
                                     />
                                 </button>
                                 {canAccessPath("/assistant") && (
-                                    <Link
-                                        to="/assistant"
-                                        aria-current={isAssistantRoute ? "page" : undefined}
-                                        className={`group flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 active:scale-[0.99] ${
-                                            isAssistantRoute
+                                    <button
+                                        type="button"
+                                        onClick={toggleAiDock}
+                                        aria-pressed={aiDockOpen}
+                                        className={`group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 active:scale-[0.99] ${
+                                            aiDockOpen || isAssistantRoute
                                                 ? "sentinel-nav-pill-active border-[var(--accent)]/40 shadow-sm"
                                                 : "border-[var(--accent)]/25 bg-[var(--accent-soft)]/55 text-[var(--text-primary)] hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)]"
                                         }`}
@@ -640,7 +662,7 @@ export function AppShell({
                                         <span className="flex min-w-0 items-center gap-2.5">
                                             <span
                                                 className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                                                    isAssistantRoute
+                                                    aiDockOpen || isAssistantRoute
                                                         ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                                         : "bg-[var(--accent)]/15 text-[var(--accent)] group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)]"
                                                 } transition-colors`}
@@ -652,7 +674,7 @@ export function AppShell({
                                                     Sentinel AI
                                                 </span>
                                                 <span className="block truncate text-[11px] text-[var(--text-muted)]">
-                                                    Ask or control home
+                                                    {aiDockOpen ? "Chat window open" : "Ask or control home"}
                                                 </span>
                                             </span>
                                         </span>
@@ -662,7 +684,7 @@ export function AppShell({
                                             )}
                                             size="sm"
                                         />
-                                    </Link>
+                                    </button>
                                 )}
                             </div>
                         )}
@@ -693,7 +715,32 @@ export function AppShell({
                                     : item.id === "system"
                                       ? "People"
                                       : item.shortLabel;
-                                const active = isItemActive(item);
+                                const active =
+                                    item.id === "assistant"
+                                        ? aiDockOpen || isItemActive(item)
+                                        : isItemActive(item);
+                                if (item.id === "assistant" && showDesktopAiFooter) {
+                                    return (
+                                        <button
+                                            key={item.id}
+                                            type="button"
+                                            onClick={toggleAiDock}
+                                            title={label}
+                                            aria-label={label}
+                                            aria-pressed={aiDockOpen}
+                                            className={`group relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 transition-all duration-150 active:scale-95 ${
+                                                active
+                                                    ? "sentinel-nav-pill-active font-semibold"
+                                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            <Icon className="h-[18px] w-[18px] shrink-0 text-[var(--accent)]" />
+                                            <span className="max-w-full truncate text-[10.5px] font-medium leading-none">
+                                                {shortLabel}
+                                            </span>
+                                        </button>
+                                    );
+                                }
                                 return (
                                     <Link
                                         key={item.id}
@@ -1096,7 +1143,11 @@ export function AppShell({
             )}
 
             {/* Main Content Shell */}
-            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+                className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${
+                    showDesktopAiFooter && showSidebar ? "md:bg-[var(--bg-surface)]/92" : ""
+                }`}
+            >
                 {/* Winamp / Cyberdeck Recessed LCD Telemetry Marquee (desktop & tablet) */}
                 {showLcdMarquee && !kioskMode && (
                     <div
@@ -1152,7 +1203,28 @@ export function AppShell({
                         >
                             {primaryItems.slice(0, 9).map((item) => {
                                 const Icon = item.id === "system" ? Users : item.icon;
-                                const active = isItemActive(item);
+                                const active =
+                                    item.id === "assistant"
+                                        ? aiDockOpen || isItemActive(item)
+                                        : isItemActive(item);
+                                if (item.id === "assistant" && showDesktopAiFooter) {
+                                    return (
+                                        <button
+                                            key={item.id}
+                                            type="button"
+                                            onClick={toggleAiDock}
+                                            aria-pressed={aiDockOpen}
+                                            className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                                                active
+                                                    ? "sentinel-nav-pill-active font-semibold"
+                                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                            <span>{item.shortLabel}</span>
+                                        </button>
+                                    );
+                                }
                                 return (
                                     <Link
                                         key={item.id}
@@ -1516,6 +1588,14 @@ export function AppShell({
                     ref={mainRef}
                     data-skin-slot="main"
                     className={`relative min-h-0 min-w-0 flex-1 overflow-x-hidden ${
+                        showDesktopAiFooter
+                            ? showSidebar
+                                ? isRightSidebar
+                                    ? "md:rounded-br-[16px] md:border-r md:border-b md:border-[var(--border-subtle)]/85 md:bg-[var(--bg-canvas)]"
+                                    : "md:rounded-bl-[16px] md:border-b md:border-l md:border-[var(--border-subtle)]/85 md:bg-[var(--bg-canvas)]"
+                                : "md:border-b md:border-[var(--border-subtle)]/85"
+                            : ""
+                    } ${
                         isRadarRoute
                             ? "flex flex-col overflow-hidden p-0"
                             : isAssistantRoute
@@ -1609,6 +1689,20 @@ export function AppShell({
                     </div>
                 </main>
 
+                {/* Linear-style Fixed Desktop AI Footer (connected seamlessly to sidebar via rounded inner radius) */}
+                {showDesktopAiFooter && (
+                    <DesktopAiFooterBar
+                        pathname={pathname}
+                        shortcutLabel={desktopAiShortcutLabel}
+                        isAssistantRoute={isAssistantRoute}
+                    />
+                )}
+
+                {/* Floating Persistent Desktop AI Chat Window */}
+                {showDesktopAiFooter && (
+                    <DesktopAiChatWindow pathname={pathname} sidebarOffsetClass={aiWindowOffsetClass} />
+                )}
+
                 {/* Floating Right-Gutter Liquid-Glass Command Rail (zero top vertical space lost!) */}
                 {!showTopNavBar && headerStyle !== "minimal" && (
                     <div className="pointer-events-none fixed top-4 right-3 z-30 hidden md:flex">
@@ -1668,18 +1762,20 @@ export function AppShell({
 
                             {/* Sentinel AI (⌘J) */}
                             {canAccessPath("/assistant") && (
-                                <Link
-                                    to="/assistant"
+                                <button
+                                    type="button"
+                                    onClick={toggleAiDock}
                                     aria-label="Sentinel AI Assistant"
+                                    aria-pressed={aiDockOpen}
                                     title="Sentinel AI (⌘J)"
                                     className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition-colors ${
-                                        isAssistantRoute
+                                        aiDockOpen || isAssistantRoute
                                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                             : "bg-[var(--accent-soft)]/70 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
                                     }`}
                                 >
                                     <Sparkles className="h-3.5 w-3.5" />
-                                </Link>
+                                </button>
                             )}
 
                             {/* Search (⌘K) */}

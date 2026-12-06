@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { ChevronRight } from "lucide-react";
 import { SentinelLogo } from "../components/SentinelLogo";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import type { WidgetInstance } from "../api/client";
@@ -229,7 +231,13 @@ export function FlipCalendarWidget({
  * Compact Hero Weather card (for the customizable top Hero Widget Strip) matching
  * the visual weight and height of WorkspaceBrandWidget & FlipCalendarWidget.
  */
-export function HeroWeatherCard({ widget }: { widget: WidgetInstance }) {
+export function HeroWeatherCard({
+    widget,
+    editMode = false,
+}: {
+    widget: WidgetInstance;
+    editMode?: boolean;
+}) {
     const hasCustomCoords =
         typeof widget.config.latitude === "number" &&
         typeof widget.config.longitude === "number" &&
@@ -273,10 +281,10 @@ export function HeroWeatherCard({ widget }: { widget: WidgetInstance }) {
     const isExpanded = widget.presentation === "expanded";
     const windUnit = location.unit === "C" ? "km/h" : "mph";
 
-    return (
+    const content = (
         <div className={`flex min-w-0 items-center ${isCompact ? "gap-2.5" : "gap-3"}`}>
             <span
-                className={`flex shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] ${
+                className={`flex shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] transition group-hover:border-[var(--accent)]/60 ${
                     isCompact ? "h-10 w-10" : isExpanded ? "h-13 w-13" : "h-12 w-12"
                 }`}
             >
@@ -305,6 +313,21 @@ export function HeroWeatherCard({ widget }: { widget: WidgetInstance }) {
                     </div>
                 )}
             </div>
+            {!editMode && (
+                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50 transition group-hover:translate-x-0.5 group-hover:text-[var(--accent)] group-hover:opacity-100" />
+            )}
         </div>
+    );
+
+    if (editMode) return content;
+
+    return (
+        <Link
+            to="/weather"
+            aria-label={`Open Weather & Radar for ${location.label}`}
+            className="group block min-w-0 rounded-xl no-underline outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+        >
+            {content}
+        </Link>
     );
 }

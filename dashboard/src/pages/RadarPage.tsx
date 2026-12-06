@@ -7,6 +7,7 @@ import { Map as MapLibreMap, Marker, type GeoJSONSource, type MapMouseEvent } fr
 import {
     AlertTriangle,
     ArrowLeft,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     Cloud,
@@ -17,6 +18,7 @@ import {
     Eye,
     Layers,
     Map as MapIcon,
+    MapPin,
     Minimize2,
     Minus,
     Pause,
@@ -39,13 +41,26 @@ import {
     type RadarFrame,
     type WeatherAlertItem,
 } from "../api/client";
+import { useOptionalSession } from "../auth/useSession";
+import {
+    RadarLocationDetailCard,
+    RadarLocationsDrawer,
+    type DraftLocationCoords,
+    type SelectedMapTarget,
+} from "../components/RadarLocationsPanels";
 import {
     buildGeodesicRingGeoJson,
+    createHomeAvatarMarkerElement,
+    createSavedLocationMarkerElement,
+    enhanceDarkRadarStyle,
+    ensureMapLibreWorker,
     findFirstSymbolLayerId,
     resolveRadarMapStyle,
     type RadarBasemapStyle,
 } from "../components/radarMapStyles";
+import { UserAvatar } from "../components/UserAvatar";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
+import { useRadarLocations } from "../hooks/useRadarLocations";
 
 type PrimaryLayerMode = "radar" | "echo_tops" | "precip_1h" | "precip_24h";
 type TimelineMode = "combined" | "live" | "forecast" | "global";
@@ -368,7 +383,15 @@ function safeRemoveLayerAndSource(map: MapLibreMap, id: string) {
 }
 
 export function RadarPage() {
+    const sessionCtx = useOptionalSession();
+    const session = sessionCtx?.session ?? null;
     const { location, configured, data: localWeather } = useLocalWeather();
+    const {
+        locations: savedLocations,
+        addLocation: addSavedLocation,
+        updateLocation: updateSavedLocation,
+        removeLocation: removeSavedLocation,
+    } = useRadarLocations();
     const [basemap, setBasemap] = useState<RadarBasemapStyle>(readInitialBasemap);
     const [primaryMode, setPrimaryMode] = useState<PrimaryLayerMode>("radar");
     const [timelineMode, setTimelineMode] = useState<TimelineMode>("combined");
@@ -387,6 +410,9 @@ export function RadarPage() {
 
     // UI panels & map lifecycle
     const [layersOpen, setLayersOpen] = useState(false);
+    const [locationsOpen, setLocationsOpen] = useState(false);
+    const [selectedTarget, setSelectedTarget] = useState<SelectedMapTarget | null>(null);
+    const [draftCoords, setDraftCoords] = useState<DraftLocationCoords | null>(null);
     const [alertsOpen, setAlertsOpen] = useState(false);
     const [zenFullscreen, setZenFullscreen] = useState(false);
     const [inspected, setInspected] = useState<InspectedPoint | null>(null);
@@ -394,11 +420,13 @@ export function RadarPage() {
     const [styleRevision, setStyleRevision] = useState(0);
     const activeIdxRef = useRef(0);
     const activeOpacityRef = useRef(0.8);
+    const basemapRef = useRef<RadarBasemapStyle>(basemap);
 
     const mapContainerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<MapLibreMap | null>(null);
     const radarLayerIdsRef = useRef<string[]>([]);
     const homeMarkerRef = useRef<Marker | null>(null);
+    const savedMarkersRef = useRef<Marker[]>([]);
     const inspectMarkerRef = useRef<Marker | null>(null);
     const tempMarkersRef = useRef<Marker[]>([]);
 
@@ -515,9 +543,13 @@ export function RadarPage() {
         const el = mapContainerRef.current;
         if (!el) return;
 
+        ensureMapLibreWorker();
+        const initialStyle = readInitialBasemap();
+        basemapRef.current = initialStyle;
+
         const map = new MapLibreMap({
             container: el,
-            style: resolveRadarMapStyle(readInitialBasemap()),
+            style: resolveRadarMapStyle(initialStyle),
             center: [homeLon, homeLat],
             zoom: defaultZoom,
             minZoom: 2.5,
@@ -527,12 +559,17 @@ export function RadarPage() {
         mapRef.current = map;
 
         const onStyleReady = () => {
+            if (basemapRef.current === "dark") {
+                enhanceDarkRadarStyle(map);
+            }
             setStyleRevision((r) => r + 1);
             syncViewportBounds(map);
         };
         map.on("style.load", onStyleReady);
         map.on("moveend", () => syncViewportBounds(map));
         map.on("click", (ev: MapMouseEvent) => {
+            setSelectedTarget(null);
+            setLocationsOpen(false);
             // Check if user clicked an active NWS warning polygon
             if (map.getLayer("sentinel-sbw-fill")) {
                 const hits = map.queryRenderedFeatures(ev.point, { layers: ["sentinel-sbw-fill"] });
@@ -582,6 +619,8 @@ export function RadarPage() {
             ro.disconnect();
             for (const m of tempMarkersRef.current) m.remove();
             tempMarkersRef.current = [];
+            for (const m of savedMarkersRef.current) m.remove();
+            savedMarkersRef.current = [];
             homeMarkerRef.current?.remove();
             homeMarkerRef.current = null;
             inspectMarkerRef.current?.remove();
@@ -595,6 +634,7 @@ export function RadarPage() {
     // Switch vector / satellite basemap style cleanly when user picks one
     const prevBasemapRef = useRef<RadarBasemapStyle>(basemap);
     useEffect(() => {
+        basemapRef.current = basemap;
         const map = mapRef.current;
         if (!map || prevBasemapRef.current === basemap) return;
         prevBasemapRef.current = basemap;
@@ -602,19 +642,42 @@ export function RadarPage() {
         map.setStyle(resolveRadarMapStyle(basemap, meta?.basemap_satellite_url));
     }, [basemap, meta?.basemap_satellite_url]);
 
-    // Sync Home Pin + Geodesic Range Rings (25 / 50 / 100 mi)
+    const userProfile = useMemo(
+        () => ({
+            username: session?.username || "home",
+            displayName: session?.display_name ?? null,
+            avatarUrl: session?.avatar_data_url ?? null,
+        }),
+        [session?.avatar_data_url, session?.display_name, session?.username],
+    );
+    const homeTempLabel =
+        localWeather?.current !== undefined ? `${Math.round(localWeather.current.temperature)}°` : undefined;
+
+    // Sync Home Profile Avatar Pin + Geodesic Range Rings (25 / 50 / 100 mi)
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
 
         homeMarkerRef.current?.remove();
         homeMarkerRef.current = null;
 
         if (configured) {
-            const el = document.createElement("div");
-            el.className = "sentinel-radar-home-pin";
-            el.title = location.label;
-            homeMarkerRef.current = new Marker({ element: el }).setLngLat([homeLon, homeLat]).addTo(map);
+            const el = createHomeAvatarMarkerElement({
+                avatarUrl: userProfile.avatarUrl,
+                displayName: userProfile.displayName || userProfile.username,
+                title: location.label,
+                tempLabel: homeTempLabel,
+                selected: selectedTarget?.type === "home",
+                onClick: () => {
+                    setInspected(null);
+                    setLocationsOpen(false);
+                    setLayersOpen(false);
+                    setSelectedTarget({ type: "home" });
+                },
+            });
+            homeMarkerRef.current = new Marker({ element: el, anchor: "center" })
+                .setLngLat([homeLon, homeLat])
+                .addTo(map);
         }
 
         safeRemoveLayerAndSource(map, "sentinel-rings-line");
@@ -635,12 +698,53 @@ export function RadarPage() {
                 },
             });
         }
-    }, [basemap, configured, homeLat, homeLon, location.label, showRangeRings, styleRevision]);
+    }, [
+        basemap,
+        configured,
+        homeLat,
+        homeLon,
+        homeTempLabel,
+        location.label,
+        selectedTarget?.type,
+        showRangeRings,
+        styleRevision,
+        userProfile.avatarUrl,
+        userProfile.displayName,
+        userProfile.username,
+    ]);
+
+    // Sync User-Added Saved Locations & Future Weather Station Pins
+    useEffect(() => {
+        const map = mapRef.current;
+        for (const m of savedMarkersRef.current) m.remove();
+        savedMarkersRef.current = [];
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
+
+        for (const loc of savedLocations) {
+            const isSelected = selectedTarget?.type === "saved" && selectedTarget.locationId === loc.id;
+            const el = createSavedLocationMarkerElement({
+                name: loc.name,
+                icon: loc.icon,
+                kind: loc.kind,
+                selected: isSelected,
+                onClick: () => {
+                    setInspected(null);
+                    setLocationsOpen(false);
+                    setLayersOpen(false);
+                    setSelectedTarget({ type: "saved", locationId: loc.id });
+                },
+            });
+            const marker = new Marker({ element: el, anchor: "center" })
+                .setLngLat([loc.longitude, loc.latitude])
+                .addTo(map);
+            savedMarkersRef.current.push(marker);
+        }
+    }, [savedLocations, selectedTarget, styleRevision]);
 
     // Sync GOES IR & Visible Satellite Clouds (rendered UNDER crisp vector labels!)
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
 
         const beforeId = findFirstSymbolLayerId(map);
         safeRemoveLayerAndSource(map, "sentinel-goes-ir");
@@ -696,7 +800,7 @@ export function RadarPage() {
     // Sync Primary Radar / HRRR Animated Frames OR Echo Tops / MRMS Rainfall (GPU-smoothed UNDER labels!)
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
 
         for (const id of radarLayerIdsRef.current) {
             safeRemoveLayerAndSource(map, id);
@@ -771,7 +875,7 @@ export function RadarPage() {
         activeIdxRef.current = safeIdx;
         activeOpacityRef.current = radarOpacity;
         const map = mapRef.current;
-        if (!map || styleRevision === 0 || !map.isStyleLoaded()) {
+        if (!map || styleRevision === 0 || !map.getStyle()) {
             return;
         }
         if (primaryMode !== "radar") {
@@ -794,7 +898,7 @@ export function RadarPage() {
     // Sync Opt-In NWS Hazards County Map + Interactive Severe Warning Polygons
     useEffect(() => {
         const map = mapRef.current;
-        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+        if (!map || styleRevision === 0 || !map.getStyle()) return;
 
         const beforeId = findFirstSymbolLayerId(map);
         safeRemoveLayerAndSource(map, "sentinel-nws-hazards");
@@ -916,12 +1020,16 @@ export function RadarPage() {
         m.easeTo({ zoom: Math.max(2.5, Math.min(14, m.getZoom() + delta)), duration: 240 });
     };
 
-    const recenterHome = () => {
+    const flyToCoords = useCallback((lat: number, lon: number, zoom = 8.4) => {
         mapRef.current?.flyTo({
-            center: [homeLon, homeLat],
-            zoom: configured ? 7.8 : 4.5,
+            center: [lon, lat],
+            zoom,
             duration: 650,
         });
+    }, []);
+
+    const recenterHome = () => {
+        flyToCoords(homeLat, homeLon, configured ? 7.8 : 4.5);
     };
 
     const stepFrame = (delta: number) => {
@@ -1000,19 +1108,26 @@ export function RadarPage() {
                         </Link>
                     )}
 
-                    <div
-                        className={`inline-flex h-9 min-w-0 items-center gap-2 rounded-full px-3 text-xs ${hudSurface}`}
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setLayersOpen(false);
+                            setSelectedTarget(null);
+                            setLocationsOpen((v) => !v);
+                        }}
+                        aria-label="Locations and weather stations"
+                        className={`inline-flex h-9 min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2.5 pl-1.5 text-xs transition ${
+                            locationsOpen
+                                ? "border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-[var(--shadow-md)] backdrop-blur-xl"
+                                : `${hudSurface} hover:border-[var(--border-strong)]`
+                        }`}
                     >
-                        <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                                primaryMode !== "radar"
-                                    ? "bg-[var(--status-info)]"
-                                    : currentFrame?.kind === "forecast" || currentFrame?.kind === "nowcast"
-                                      ? "bg-violet-400"
-                                      : currentFrame?.kind === "live"
-                                        ? "animate-pulse bg-[var(--status-ok)]"
-                                        : "bg-[var(--status-info)]"
-                            }`}
+                        <UserAvatar
+                            username={userProfile.username}
+                            displayName={userProfile.displayName}
+                            avatarUrl={userProfile.avatarUrl}
+                            size="xs"
+                            className="shrink-0 ring-1 ring-[var(--accent)]/70"
                         />
                         <span className="truncate font-semibold">{location.label}</span>
                         {localWeather && (
@@ -1020,7 +1135,17 @@ export function RadarPage() {
                                 {localWeather.current.temperature}°{location.unit} · {weatherCond.label}
                             </span>
                         )}
-                    </div>
+                        {savedLocations.length > 0 && (
+                            <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono text-[10px] font-bold text-[var(--accent)]">
+                                +{savedLocations.length}
+                            </span>
+                        )}
+                        <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                                locationsOpen ? "rotate-180" : ""
+                            }`}
+                        />
+                    </button>
                 </div>
 
                 <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
@@ -1170,6 +1295,25 @@ export function RadarPage() {
                                     })}
                                 </div>
                             )}
+                            {!inspected.warning && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setDraftCoords({
+                                            latitude: inspected.lat,
+                                            longitude: inspected.lon,
+                                            suggestedLabel: `${inspected.distanceMi.toFixed(1)} mi ${inspected.bearing} of Home`,
+                                        });
+                                        setInspected(null);
+                                        setSelectedTarget(null);
+                                        setLocationsOpen(true);
+                                    }}
+                                    className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                >
+                                    <MapPin className="h-3 w-3" />
+                                    Save Location / Station
+                                </button>
+                            )}
                         </div>
                         <button
                             type="button"
@@ -1186,6 +1330,54 @@ export function RadarPage() {
                     </div>
                 </div>
             )}
+
+            {/* HOME AVATAR / SAVED LOCATION / STATION DETAILS CARD */}
+            {selectedTarget && !locationsOpen && (
+                <RadarLocationDetailCard
+                    target={selectedTarget}
+                    homeLocation={location}
+                    savedLocations={savedLocations}
+                    userProfile={userProfile}
+                    distanceFromHome={
+                        selectedTarget.type === "saved"
+                            ? (() => {
+                                  const s = savedLocations.find((l) => l.id === selectedTarget.locationId);
+                                  return s && configured
+                                      ? haversineMilesAndBearing(homeLat, homeLon, s.latitude, s.longitude)
+                                      : null;
+                              })()
+                            : null
+                    }
+                    zenFullscreen={zenFullscreen}
+                    onFlyTo={flyToCoords}
+                    onUpdateSaved={updateSavedLocation}
+                    onRemoveSaved={removeSavedLocation}
+                    onClose={() => setSelectedTarget(null)}
+                />
+            )}
+
+            {/* LOCATIONS & FUTURE WEATHER STATIONS DRAWER */}
+            <RadarLocationsDrawer
+                open={locationsOpen}
+                homeLocation={location}
+                homeTemp={localWeather?.current.temperature}
+                savedLocations={savedLocations}
+                userProfile={userProfile}
+                draftCoords={draftCoords}
+                zenFullscreen={zenFullscreen}
+                onSelectHome={() => {
+                    flyToCoords(homeLat, homeLon, 8.2);
+                    setSelectedTarget({ type: "home" });
+                }}
+                onSelectSaved={(loc) => {
+                    flyToCoords(loc.latitude, loc.longitude, 8.6);
+                    setSelectedTarget({ type: "saved", locationId: loc.id });
+                }}
+                onAddLocation={addSavedLocation}
+                onRemoveLocation={removeSavedLocation}
+                onClearDraft={() => setDraftCoords(null)}
+                onClose={() => setLocationsOpen(false)}
+            />
 
             <AlertsModalOverlay alerts={alerts} open={alertsOpen} onClose={() => setAlertsOpen(false)} />
 

@@ -250,7 +250,7 @@ function SortableHeroWidgetCard({
                 ) : w.widget_type === "flip_calendar" ? (
                     <FlipCalendarWidget widget={w} compact={isCompact || w.col_span <= 4} />
                 ) : (
-                    <HeroWeatherCard widget={w} />
+                    <HeroWeatherCard widget={w} editMode={editMode} />
                 )}
             </div>
 
