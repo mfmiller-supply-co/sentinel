@@ -1,4 +1,16 @@
-import type { Map as MapLibreMap, StyleSpecification } from "maplibre-gl";
+import { setWorkerUrl, type Map as MapLibreMap, type StyleSpecification } from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
+
+// Point MapLibre GL v6 directly at the Vite-emitted static worker asset so
+// bundled production builds never 404 on a relative ./maplibre-gl-worker.mjs.
+let workerConfigured = false;
+export function ensureMapLibreWorker(): void {
+    if (workerConfigured) return;
+    workerConfigured = true;
+    setWorkerUrl(maplibreWorkerUrl);
+}
+
+ensureMapLibreWorker();
 
 export type RadarBasemapStyle = "dark" | "light" | "streets" | "satellite";
 

@@ -1202,7 +1202,7 @@ pub fn build_router_with_guest_info(
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'self'; script-src 'self'; worker-src 'self' blob:; child-src 'self' blob:; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' ws: wss: https://api.open-meteo.com https://geocoding-api.open-meteo.com https://tiles.openfreemap.org; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+                "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; child-src 'self' blob:; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' blob: data: ws: wss: https://api.open-meteo.com https://geocoding-api.open-meteo.com https://tiles.openfreemap.org; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
             ),
         ))
         .layer(TraceLayer::new_for_http())
@@ -3761,7 +3761,8 @@ async fn serve_embedded_dashboard(headers: HeaderMap, uri: Uri) -> Response {
     if let Some(asset) = DashboardAssets::get(candidate) {
         let content_type = if candidate == "manifest.webmanifest" {
             "application/manifest+json; charset=utf-8".to_string()
-        } else if candidate == "sw.js" {
+        } else if candidate == "sw.js" || candidate.ends_with(".mjs") || candidate.ends_with(".js")
+        {
             "application/javascript; charset=utf-8".to_string()
         } else {
             mime_guess::from_path(candidate)
