@@ -314,10 +314,14 @@ export function DesktopAiFooterBar({
     pathname,
     shortcutLabel,
     isAssistantRoute,
+    connectedToSidebar = false,
+    isRightSidebar = false,
 }: {
     pathname: string;
     shortcutLabel: string;
     isAssistantRoute: boolean;
+    connectedToSidebar?: boolean;
+    isRightSidebar?: boolean;
 }) {
     const { open, tabs, activeTabId, streamingTabIds, toggleChat, selectTab, openNewTab, closeTab } =
         useAiDockStore();
@@ -326,8 +330,19 @@ export function DesktopAiFooterBar({
     return (
         <footer
             aria-label="Desktop AI Chat & Context Footer"
-            className="hidden h-[38px] shrink-0 items-center justify-between gap-2 bg-transparent px-3 text-[11.5px] text-[var(--text-secondary)] select-none md:flex"
+            className={`relative hidden h-[38px] shrink-0 items-center justify-between gap-2 bg-[var(--bg-surface)]/92 px-3 text-[11.5px] text-[var(--text-secondary)] backdrop-blur-xl select-none md:flex ${
+                connectedToSidebar ? "" : "border-t border-[var(--border-subtle)]/80"
+            }`}
         >
+            {/* Top border starts cleanly at 16px to join the concave SVG inner radius seamlessly */}
+            {connectedToSidebar && (
+                <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute top-0 h-px bg-[var(--border-subtle)]/80 ${
+                        isRightSidebar ? "right-[16px] left-0" : "right-0 left-[16px]"
+                    }`}
+                />
+            )}
             {/* Left: Sentinel AI Toggle + Linear-style Persistent Chat Tabs */}
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar">
                 <button

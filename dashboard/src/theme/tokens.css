@@ -226,6 +226,51 @@ body::after {
     mask-size: 32px 32px;
 }
 
+/* Alternate pattern: Precision technical plus/crosshatch matrix */
+[data-bg-pattern="crosshatch"] body::after {
+    background-color: color-mix(in srgb, var(--text-muted) 26%, transparent);
+    background-image: radial-gradient(
+        ellipse 68% 46% at 50% 4%,
+        color-mix(in srgb, var(--accent) 85%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 34%, transparent) 40%,
+        transparent 76%
+    );
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M14 10v8M10 14h8' fill='none' stroke='black' stroke-width='1.15' stroke-linecap='round'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M14 10v8M10 14h8' fill='none' stroke='black' stroke-width='1.15' stroke-linecap='round'/%3E%3C/svg%3E");
+    -webkit-mask-size: 28px 28px;
+    mask-size: 28px 28px;
+}
+
+/* Alternate pattern: Subtle 45-degree architectural diagonal weave */
+[data-bg-pattern="diagonal"] body::after {
+    background-color: color-mix(in srgb, var(--text-muted) 20%, transparent);
+    background-image: radial-gradient(
+        ellipse 68% 46% at 50% 4%,
+        color-mix(in srgb, var(--accent) 62%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 22%, transparent) 42%,
+        transparent 76%
+    );
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M-2 20L20 -2M-2 2L2 -2M16 20L20 16' fill='none' stroke='black' stroke-width='0.95'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M-2 20L20 -2M-2 2L2 -2M16 20L20 16' fill='none' stroke='black' stroke-width='0.95'/%3E%3C/svg%3E");
+    -webkit-mask-size: 18px 18px;
+    mask-size: 18px 18px;
+}
+
+/* Alternate pattern: Crisp vector honeycomb hex mesh */
+[data-bg-pattern="hex"] body::after {
+    background-color: color-mix(in srgb, var(--border-subtle) 34%, transparent);
+    background-image: radial-gradient(
+        ellipse 68% 46% at 50% 4%,
+        color-mix(in srgb, var(--accent) 68%, transparent) 0%,
+        color-mix(in srgb, var(--accent) 24%, transparent) 44%,
+        transparent 78%
+    );
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='49' viewBox='0 0 28 49'%3E%3Cg fill='none' stroke='black' stroke-width='0.9'%3E%3Cpath d='M13.99 9.25l13 7.5v15l-13 7.5L1 31.75v-15l12.99-7.5zM3 17.9v12.7l10.99 6.34 11-6.35V17.9l-11-6.34L3 17.9zM0 15l12.98-7.5V0h-2v6.35L0 12.69v2.3zm0 18.5L12.98 41v8h-2v-6.85L0 35.81v-2.3zM15 0v7.5L27.99 15H28v-2.31h-.01L17 6.35V0h-2zm0 49v-8l12.99-7.5H28v2.31h-.01L17 42.15V49h-2z'/%3E%3C/g%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='49' viewBox='0 0 28 49'%3E%3Cg fill='none' stroke='black' stroke-width='0.9'%3E%3Cpath d='M13.99 9.25l13 7.5v15l-13 7.5L1 31.75v-15l12.99-7.5zM3 17.9v12.7l10.99 6.34 11-6.35V17.9l-11-6.34L3 17.9zM0 15l12.98-7.5V0h-2v6.35L0 12.69v2.3zm0 18.5L12.98 41v8h-2v-6.85L0 35.81v-2.3zM15 0v7.5L27.99 15H28v-2.31h-.01L17 6.35V0h-2zm0 49v-8l12.99-7.5H28v2.31h-.01L17 42.15V49h-2z'/%3E%3C/g%3E%3C/svg%3E");
+    -webkit-mask-size: 32px 56px;
+    mask-size: 32px 56px;
+}
+
 /* Alternate pattern: Soft ambient aura only */
 [data-bg-pattern="aura"] body::before {
     background-image: radial-gradient(ellipse 82% 45% at 50% -10%, var(--accent-soft), transparent 72%);

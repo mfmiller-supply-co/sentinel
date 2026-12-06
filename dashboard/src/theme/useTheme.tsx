@@ -223,6 +223,11 @@ function ThemeProviderInner({
         const standardPattern: BackgroundPattern =
             activeSkin.layout.pattern === "dot-matrix" ||
             activeSkin.layout.pattern === "grid" ||
+            activeSkin.layout.pattern === "crosshatch" ||
+            activeSkin.layout.pattern === "blueprint" ||
+            activeSkin.layout.pattern === "diagonal" ||
+            activeSkin.layout.pattern === "hex" ||
+            activeSkin.layout.pattern === "scanlines" ||
             activeSkin.layout.pattern === "aura" ||
             activeSkin.layout.pattern === "none"
                 ? activeSkin.layout.pattern

@@ -503,32 +503,127 @@ export function ThemesPage() {
                                 </div>
                             </div>
 
-                            <div className="text-xs sm:col-span-2">
-                                <div className="mb-1 font-medium text-[var(--text-secondary)]">
-                                    Background Pattern
+                            <div className="text-xs sm:col-span-2 lg:col-span-4">
+                                <div className="mb-1.5 flex items-center justify-between">
+                                    <span className="font-medium text-[var(--text-secondary)]">
+                                        Background Pattern
+                                    </span>
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                        Live Retina vector texture across the workspace
+                                    </span>
                                 </div>
-                                <div className="grid grid-cols-4 gap-1">
+                                <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
                                     {(
                                         [
-                                            { id: "dot-matrix", label: "Dot Matrix" },
-                                            { id: "grid", label: "Grid" },
-                                            { id: "aura", label: "Glow Only" },
-                                            { id: "none", label: "Clean" },
-                                        ] as Array<{ id: BackgroundPattern; label: string }>
+                                            {
+                                                id: "dot-matrix",
+                                                label: "Dots",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "radial-gradient(circle, var(--accent) 1.25px, transparent 1.25px)",
+                                                    backgroundSize: "9px 9px",
+                                                },
+                                            },
+                                            {
+                                                id: "grid",
+                                                label: "Grid",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "linear-gradient(to right, color-mix(in srgb, var(--accent) 45%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--accent) 45%, transparent) 1px, transparent 1px)",
+                                                    backgroundSize: "11px 11px",
+                                                },
+                                            },
+                                            {
+                                                id: "crosshatch",
+                                                label: "Crosshatch",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M7 4v6M4 7h6' fill='none' stroke='%2394a3b8' stroke-width='1.1' stroke-linecap='round'/%3E%3C/svg%3E\")",
+                                                    backgroundSize: "14px 14px",
+                                                },
+                                            },
+                                            {
+                                                id: "blueprint",
+                                                label: "Blueprint",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "linear-gradient(to right, color-mix(in srgb, var(--accent) 45%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--accent) 45%, transparent) 1px, transparent 1px), linear-gradient(to right, color-mix(in srgb, var(--text-muted) 22%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--text-muted) 22%, transparent) 1px, transparent 1px)",
+                                                    backgroundSize: "20px 20px, 20px 20px, 5px 5px, 5px 5px",
+                                                },
+                                            },
+                                            {
+                                                id: "diagonal",
+                                                label: "Diagonal",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "repeating-linear-gradient(-45deg, transparent, transparent 6px, color-mix(in srgb, var(--accent) 40%, transparent) 6px, color-mix(in srgb, var(--accent) 40%, transparent) 7px)",
+                                                },
+                                            },
+                                            {
+                                                id: "hex",
+                                                label: "Hex Mesh",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='28' viewBox='0 0 28 49'%3E%3Cpath d='M13.99 9.25l13 7.5v15l-13 7.5L1 31.75v-15l12.99-7.5z' fill='none' stroke='%2394a3b8' stroke-width='1.5'/%3E%3C/svg%3E\")",
+                                                    backgroundSize: "14px 24px",
+                                                },
+                                            },
+                                            {
+                                                id: "scanlines",
+                                                label: "Scanlines",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "repeating-linear-gradient(0deg, transparent 0px, transparent 2px, color-mix(in srgb, var(--accent) 32%, transparent) 2px, color-mix(in srgb, var(--accent) 32%, transparent) 3px)",
+                                                },
+                                            },
+                                            {
+                                                id: "aura",
+                                                label: "Glow Only",
+                                                previewStyle: {
+                                                    backgroundImage:
+                                                        "radial-gradient(ellipse 90% 70% at 50% 0%, color-mix(in srgb, var(--accent) 55%, transparent), transparent 78%)",
+                                                },
+                                            },
+                                            {
+                                                id: "none",
+                                                label: "Clean",
+                                                previewStyle: {},
+                                            },
+                                        ] as Array<{
+                                            id: BackgroundPattern;
+                                            label: string;
+                                            previewStyle: Record<string, string>;
+                                        }>
                                     ).map((pat) => {
                                         const activePat = appearance.background_pattern ?? "dot-matrix";
+                                        const isActive = activePat === pat.id;
                                         return (
-                                            <Button
+                                            <button
                                                 key={pat.id}
-                                                size="sm"
-                                                variant={activePat === pat.id ? "primary" : "secondary"}
+                                                type="button"
                                                 onClick={() =>
                                                     updateAppearance({ background_pattern: pat.id })
                                                 }
-                                                className="flex-1"
+                                                className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition ${
+                                                    isActive
+                                                        ? "border-[var(--accent)] bg-[var(--accent-soft)]/50 ring-1 ring-[var(--accent)]"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)]"
+                                                }`}
                                             >
-                                                {pat.label}
-                                            </Button>
+                                                <span
+                                                    className="block h-9 w-full border-b border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]"
+                                                    style={pat.previewStyle}
+                                                />
+                                                <span
+                                                    className={`truncate px-2 py-1.5 text-center text-[11px] font-semibold ${
+                                                        isActive
+                                                            ? "text-[var(--accent)]"
+                                                            : "text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
+                                                    }`}
+                                                >
+                                                    {pat.label}
+                                                </span>
+                                            </button>
                                         );
                                     })}
                                 </div>

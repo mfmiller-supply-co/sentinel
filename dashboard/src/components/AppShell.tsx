@@ -559,7 +559,7 @@ export function AppShell({
             {showSidebar && (
                 <aside
                     data-skin-slot="sidebar"
-                    className={`hidden shrink-0 flex-col bg-[var(--bg-surface)]/92 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-xl transition-[width] duration-200 md:flex ${
+                    className={`relative hidden shrink-0 flex-col bg-[var(--bg-surface)]/92 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-xl transition-[width] duration-200 md:flex ${
                         showDesktopAiFooter
                             ? ""
                             : isRightSidebar
@@ -567,6 +567,15 @@ export function AppShell({
                               : "border-r border-[var(--border-subtle)]/80 shadow-[inset_-1px_0_0_rgba(255,255,255,0.03)]"
                     } ${effectiveRail ? "w-[84px]" : "w-[264px]"}`}
                 >
+                    {/* Crisp sidebar edge border that stops cleanly at the 16px concave footer curve */}
+                    {showDesktopAiFooter && (
+                        <span
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute top-0 bottom-[54px] w-px bg-[var(--border-subtle)]/80 ${
+                                isRightSidebar ? "left-0" : "right-0"
+                            }`}
+                        />
+                    )}
                     {/* Brand Row */}
                     <div
                         className={`flex h-16 shrink-0 items-center border-b border-[var(--border-subtle)]/65 ${
@@ -1142,12 +1151,8 @@ export function AppShell({
                 </aside>
             )}
 
-            {/* Main Content Shell */}
-            <div
-                className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${
-                    showDesktopAiFooter && showSidebar ? "md:bg-[var(--bg-surface)]/92" : ""
-                }`}
-            >
+            {/* Main Content Shell (transparent so glowing SVG background patterns shine through!) */}
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
                 {/* Winamp / Cyberdeck Recessed LCD Telemetry Marquee (desktop & tablet) */}
                 {showLcdMarquee && !kioskMode && (
                     <div
@@ -1588,14 +1593,6 @@ export function AppShell({
                     ref={mainRef}
                     data-skin-slot="main"
                     className={`relative min-h-0 min-w-0 flex-1 overflow-x-hidden ${
-                        showDesktopAiFooter
-                            ? showSidebar
-                                ? isRightSidebar
-                                    ? "md:rounded-br-[16px] md:border-r md:border-b md:border-[var(--border-subtle)]/85 md:bg-[var(--bg-canvas)]"
-                                    : "md:rounded-bl-[16px] md:border-b md:border-l md:border-[var(--border-subtle)]/85 md:bg-[var(--bg-canvas)]"
-                                : "md:border-b md:border-[var(--border-subtle)]/85"
-                            : ""
-                    } ${
                         isRadarRoute
                             ? "flex flex-col overflow-hidden p-0"
                             : isAssistantRoute
@@ -1689,12 +1686,41 @@ export function AppShell({
                     </div>
                 </main>
 
+                {/* Seamless 16px Concave Inner Corner connecting Sidebar to Fixed Desktop Footer
+                    without painting an opaque cover over Sentinel's glowing SVG background patterns */}
+                {showDesktopAiFooter && showSidebar && (
+                    <svg
+                        aria-hidden="true"
+                        width="16"
+                        height="16"
+                        viewBox="0 0 16 16"
+                        className={`pointer-events-none absolute bottom-[38px] z-20 hidden md:block ${
+                            isRightSidebar ? "right-0 -scale-x-100" : "left-0"
+                        }`}
+                    >
+                        <path
+                            d="M0 0 L0 16 L16 16 A16 16 0 0 1 0 0 Z"
+                            fill="var(--bg-surface)"
+                            fillOpacity="0.92"
+                        />
+                        <path
+                            d="M0.5 0 A15.5 15.5 0 0 0 16 15.5"
+                            fill="none"
+                            stroke="var(--border-subtle)"
+                            strokeOpacity="0.8"
+                            strokeWidth="1"
+                        />
+                    </svg>
+                )}
+
                 {/* Linear-style Fixed Desktop AI Footer (connected seamlessly to sidebar via rounded inner radius) */}
                 {showDesktopAiFooter && (
                     <DesktopAiFooterBar
                         pathname={pathname}
                         shortcutLabel={desktopAiShortcutLabel}
                         isAssistantRoute={isAssistantRoute}
+                        connectedToSidebar={showSidebar}
+                        isRightSidebar={isRightSidebar}
                     />
                 )}
 

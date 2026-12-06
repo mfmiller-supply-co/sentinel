@@ -3,7 +3,16 @@ export type DensitySetting = "compact" | "comfortable" | "spacious";
 export type RadiusScale = "none" | "xs" | "sm" | "md" | "lg";
 export type ShadowStrength = "none" | "subtle" | "medium" | "strong";
 export type IconSizeScale = "sm" | "md" | "lg";
-export type BackgroundPattern = "dot-matrix" | "grid" | "aura" | "none";
+export type BackgroundPattern =
+    | "dot-matrix"
+    | "grid"
+    | "crosshatch"
+    | "blueprint"
+    | "diagonal"
+    | "hex"
+    | "scanlines"
+    | "aura"
+    | "none";
 
 export interface ThemePaletteCore {
     bgCanvas: string;
