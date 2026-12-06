@@ -1,9 +1,9 @@
-import "leaflet/dist/leaflet.css";
+import "maplibre-gl/dist/maplibre-gl.css";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import L from "leaflet";
+import { Map as MapLibreMap, Marker, type GeoJSONSource, type MapMouseEvent } from "maplibre-gl";
 import {
     AlertTriangle,
     ArrowLeft,
@@ -37,12 +37,16 @@ import {
     type RadarFieldPoint,
     type RadarFieldResponse,
     type RadarFrame,
-    type RadarWarningFeature,
     type WeatherAlertItem,
 } from "../api/client";
+import {
+    buildGeodesicRingGeoJson,
+    findFirstSymbolLayerId,
+    resolveRadarMapStyle,
+    type RadarBasemapStyle,
+} from "../components/radarMapStyles";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 
-type BasemapStyle = "dark" | "light" | "satellite" | "topo";
 type PrimaryLayerMode = "radar" | "echo_tops" | "precip_1h" | "precip_24h";
 type TimelineMode = "combined" | "live" | "forecast" | "global";
 
@@ -106,18 +110,6 @@ function tempBadgeColor(tempF: number): string {
     return "#ef4444";
 }
 
-function warningPolygonColor(phenomena?: string): { stroke: string; fill: string } {
-    const p = (phenomena ?? "").toUpperCase();
-    if (p === "TO") return { stroke: "#ef4444", fill: "#ef4444" }; // Tornado Warning
-    if (p === "SV") return { stroke: "#f59e0b", fill: "#f59e0b" }; // Severe Thunderstorm Warning
-    if (p === "FF") return { stroke: "#22c55e", fill: "#22c55e" }; // Flash Flood Warning
-    if (p === "FA" || p === "FL") return { stroke: "#10b981", fill: "#10b981" }; // Flood Warning
-    if (p === "SM") return { stroke: "#38bdf8", fill: "#38bdf8" }; // Special Marine Warning
-    if (p === "SQ") return { stroke: "#c084fc", fill: "#c084fc" }; // Snow Squall Warning
-    return { stroke: "#f97316", fill: "#f97316" };
-}
-
-/** Bilinearly interpolate wind vector `(u, v)` in pixels-per-frame from our 5x5 Open-Meteo surface grid. */
 function sampleWindVector(
     field: RadarFieldResponse,
     lat: number,
@@ -141,7 +133,6 @@ function sampleWindVector(
     if (!p00 || !p10 || !p01 || !p11) return null;
 
     const toVec = (pt: RadarFieldPoint) => {
-        // Meteorological wind_dir_deg = direction wind blows FROM; particles flow +180 deg
         const rad = (((pt.wind_dir_deg + 180) % 360) * Math.PI) / 180;
         return {
             vx: Math.sin(rad) * pt.wind_speed_mph,
@@ -161,8 +152,7 @@ function sampleWindVector(
 
     const vx = vx0 * (1 - ty) + vx1 * ty;
     const vy = vy0 * (1 - ty) + vy1 * ty;
-    const speed = Math.hypot(vx, vy);
-    return { vx, vy, speed };
+    return { vx, vy, speed: Math.hypot(vx, vy) };
 }
 
 function WindStreamlinesCanvas({
@@ -170,7 +160,7 @@ function WindStreamlinesCanvas({
     field,
     enabled,
 }: {
-    mapRef: React.MutableRefObject<L.Map | null>;
+    mapRef: React.MutableRefObject<MapLibreMap | null>;
     field: RadarFieldResponse | undefined;
     enabled: boolean;
 }) {
@@ -198,8 +188,7 @@ function WindStreamlinesCanvas({
         const ro = new ResizeObserver(syncSize);
         ro.observe(canvas);
 
-        const particleCount = 160;
-        const particles = Array.from({ length: particleCount }, () => ({
+        const particles = Array.from({ length: 160 }, () => ({
             x: Math.random() * width,
             y: Math.random() * height,
             age: Math.floor(Math.random() * 70),
@@ -209,7 +198,6 @@ function WindStreamlinesCanvas({
         let rafId = 0;
         const tick = () => {
             const map = mapRef.current;
-            // Subtle trail fade so streamlines look silky without muddying radar
             ctx.globalCompositeOperation = "destination-in";
             ctx.fillStyle = "rgba(0, 0, 0, 0.88)";
             ctx.fillRect(0, 0, width, height);
@@ -225,16 +213,14 @@ function WindStreamlinesCanvas({
                         p.maxAge = 45 + Math.floor(Math.random() * 55);
                         continue;
                     }
-                    const ll = map.containerPointToLatLng([p.x, p.y]);
+                    const ll = map.unproject([p.x, p.y]);
                     const vec = sampleWindVector(field, ll.lat, ll.lng);
                     if (!vec || vec.speed < 0.4) {
                         p.age = p.maxAge;
                         continue;
                     }
-                    const scale = 0.14;
-                    const nx = p.x + vec.vx * scale;
-                    const ny = p.y + vec.vy * scale;
-
+                    const nx = p.x + vec.vx * 0.14;
+                    const ny = p.y + vec.vy * 0.14;
                     const alpha = Math.min(0.88, Math.sin((p.age / p.maxAge) * Math.PI) * 0.9);
                     const strokeColor =
                         vec.speed >= 25
@@ -266,7 +252,7 @@ function WindStreamlinesCanvas({
     }, [enabled, field, mapRef]);
 
     if (!enabled) return null;
-    return <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 z-[410] h-full w-full" />;
+    return <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 z-[15] h-full w-full" />;
 }
 
 function RadarLegendBar({ mode }: { mode: PrimaryLayerMode }) {
@@ -326,7 +312,7 @@ function AlertsModalOverlay({
 }) {
     if (!open || alerts.length === 0) return null;
     return (
-        <div className="absolute inset-x-3 top-16 z-[640] mx-auto max-h-[65dvh] max-w-xl overflow-y-auto rounded-2xl border border-[var(--status-warn)]/45 bg-[var(--bg-surface)]/95 p-4 text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
+        <div className="absolute inset-x-3 top-16 z-[35] mx-auto max-h-[65dvh] max-w-xl overflow-y-auto rounded-2xl border border-[var(--status-warn)]/45 bg-[var(--bg-surface)]/95 p-4 text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
             <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--status-warn)]">
                     <AlertTriangle className="h-4 w-4" />
@@ -369,55 +355,56 @@ function AlertsModalOverlay({
     );
 }
 
-function readInitialBasemap(): BasemapStyle {
+function readInitialBasemap(): RadarBasemapStyle {
     if (typeof document !== "undefined" && document.documentElement.dataset.theme === "light") {
         return "light";
     }
     return "dark";
 }
 
+function safeRemoveLayerAndSource(map: MapLibreMap, id: string) {
+    if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(id)) map.removeSource(id);
+}
+
 export function RadarPage() {
     const { location, configured, data: localWeather } = useLocalWeather();
-    const [basemap, setBasemap] = useState<BasemapStyle>(readInitialBasemap);
+    const [basemap, setBasemap] = useState<RadarBasemapStyle>(readInitialBasemap);
     const [primaryMode, setPrimaryMode] = useState<PrimaryLayerMode>("radar");
     const [timelineMode, setTimelineMode] = useState<TimelineMode>("combined");
     const [playing, setPlaying] = useState(true);
     const [fastSpeed, setFastSpeed] = useState(false);
     const [frameIdx, setFrameIdx] = useState<number>(-1);
-    const [radarOpacity, setRadarOpacity] = useState(0.78);
+    const [radarOpacity, setRadarOpacity] = useState(0.8);
 
-    // Stackable meteorological overlays
-    const [showWarnings, setShowWarnings] = useState(true);
+    // Stackable overlays — clean by default (no muddy county boxes cluttering the map!)
+    const [showWarnings, setShowWarnings] = useState(false);
     const [showWindFlow, setShowWindFlow] = useState(false);
     const [showTemps, setShowTemps] = useState(false);
     const [showGoesIr, setShowGoesIr] = useState(false);
     const [showGoesVis, setShowGoesVis] = useState(false);
     const [showRangeRings, setShowRangeRings] = useState(true);
 
-    // UI panels
+    // UI panels & map lifecycle
     const [layersOpen, setLayersOpen] = useState(false);
     const [alertsOpen, setAlertsOpen] = useState(false);
     const [zenFullscreen, setZenFullscreen] = useState(false);
     const [inspected, setInspected] = useState<InspectedPoint | null>(null);
     const [bounds, setBounds] = useState<ViewportBounds | null>(null);
+    const [styleRevision, setStyleRevision] = useState(0);
+    const activeIdxRef = useRef(0);
+    const activeOpacityRef = useRef(0.8);
 
     const mapContainerRef = useRef<HTMLDivElement | null>(null);
-    const mapRef = useRef<L.Map | null>(null);
-    const basemapLayerRef = useRef<L.TileLayer | null>(null);
-    const labelsLayerRef = useRef<L.TileLayer | null>(null);
-    const goesIrLayerRef = useRef<L.TileLayer | null>(null);
-    const goesVisLayerRef = useRef<L.TileLayer | null>(null);
-    const staticPrimaryLayerRef = useRef<L.TileLayer | null>(null);
-    const hazardsLayerRef = useRef<L.TileLayer | null>(null);
-    const radarLayersRef = useRef<L.TileLayer[]>([]);
-    const warningsGroupRef = useRef<L.LayerGroup | null>(null);
-    const tempsGroupRef = useRef<L.LayerGroup | null>(null);
-    const homeGroupRef = useRef<L.LayerGroup | null>(null);
-    const inspectMarkerRef = useRef<L.CircleMarker | null>(null);
+    const mapRef = useRef<MapLibreMap | null>(null);
+    const radarLayerIdsRef = useRef<string[]>([]);
+    const homeMarkerRef = useRef<Marker | null>(null);
+    const inspectMarkerRef = useRef<Marker | null>(null);
+    const tempMarkersRef = useRef<Marker[]>([]);
 
     const homeLat = configured ? location.latitude : 39.8283;
     const homeLon = configured ? location.longitude : -98.5795;
-    const defaultZoom = configured ? 7 : 5;
+    const defaultZoom = configured ? 7.2 : 4.2;
 
     const {
         data: meta,
@@ -461,19 +448,13 @@ export function RadarPage() {
         staleTime: 4 * 60_000,
     });
 
-    // Build active timeline frames based on TimelineMode
     const frames: RadarFrame[] = useMemo(() => {
         if (!meta) return [];
         if (timelineMode === "global" && meta.rainviewer_frames.length > 0) {
             return meta.rainviewer_frames;
         }
-        if (timelineMode === "live") {
-            return meta.nexrad_frames;
-        }
-        if (timelineMode === "forecast") {
-            return meta.forecast_frames;
-        }
-        // Combined Past (-50m -> Live NEXRAD) + Future (+15m -> +12h NOAA HRRR)
+        if (timelineMode === "live") return meta.nexrad_frames;
+        if (timelineMode === "forecast") return meta.forecast_frames;
         if (!meta.nexrad_available && meta.rainviewer_frames.length > 0) {
             return meta.rainviewer_frames;
         }
@@ -493,7 +474,7 @@ export function RadarPage() {
 
     const currentFrame = frames[safeIdx];
 
-    // Smooth playback timer when on Doppler Radar primary mode
+    // Smooth playback timer
     useEffect(() => {
         if (primaryMode !== "radar" || !playing || frames.length <= 1) return;
         const isLiveDwell = currentFrame?.kind === "live";
@@ -507,11 +488,9 @@ export function RadarPage() {
                 return (cur + 1) % frames.length;
             });
         }, delayMs);
-
         return () => window.clearTimeout(timer);
     }, [currentFrame?.kind, fastSpeed, frames.length, liveFrameIndex, playing, primaryMode, safeIdx]);
 
-    // Escape exits Zen fullscreen
     useEffect(() => {
         if (!zenFullscreen) return;
         const onKey = (e: KeyboardEvent) => {
@@ -521,7 +500,7 @@ export function RadarPage() {
         return () => window.removeEventListener("keydown", onKey);
     }, [zenFullscreen]);
 
-    const syncViewportBounds = useCallback((map: L.Map) => {
+    const syncViewportBounds = useCallback((map: MapLibreMap) => {
         const b = map.getBounds();
         setBounds({
             south: b.getSouth(),
@@ -531,63 +510,52 @@ export function RadarPage() {
         });
     }, []);
 
-    // Mount Leaflet map once
+    // Mount MapLibre GL 3x Retina Vector Map once
     useEffect(() => {
         const el = mapContainerRef.current;
         if (!el) return;
 
-        const map = L.map(el, {
-            center: [homeLat, homeLon],
+        const map = new MapLibreMap({
+            container: el,
+            style: resolveRadarMapStyle(readInitialBasemap()),
+            center: [homeLon, homeLat],
             zoom: defaultZoom,
-            minZoom: 3,
-            maxZoom: 11,
-            zoomControl: false,
-            scrollWheelZoom: true,
-            attributionControl: true,
-            fadeAnimation: false,
-            zoomAnimation: true,
+            minZoom: 2.5,
+            maxZoom: 14,
+            attributionControl: { compact: true },
         });
-
-        if (map.attributionControl) {
-            map.attributionControl.setPrefix(false);
-        }
-
-        const satPane = map.createPane("sentinelSatPane");
-        satPane.style.zIndex = "220";
-        satPane.style.pointerEvents = "none";
-
-        const radarPane = map.createPane("sentinelRadarPane");
-        radarPane.style.zIndex = "260";
-        radarPane.style.pointerEvents = "none";
-
-        const hazardsPane = map.createPane("sentinelHazardsPane");
-        hazardsPane.style.zIndex = "320";
-        hazardsPane.style.pointerEvents = "none";
-
-        const warningsPane = map.createPane("sentinelWarningsPane");
-        warningsPane.style.zIndex = "360";
-
-        const labelsPane = map.createPane("sentinelLabelsPane");
-        labelsPane.style.zIndex = "430";
-        labelsPane.style.pointerEvents = "none";
-
-        const tempsPane = map.createPane("sentinelTempsPane");
-        tempsPane.style.zIndex = "460";
-        tempsPane.style.pointerEvents = "none";
-
-        const homePane = map.createPane("sentinelHomePane");
-        homePane.style.zIndex = "500";
-        homePane.style.pointerEvents = "none";
-
-        warningsGroupRef.current = L.layerGroup().addTo(map);
-        tempsGroupRef.current = L.layerGroup().addTo(map);
-        homeGroupRef.current = L.layerGroup().addTo(map);
         mapRef.current = map;
 
-        const handleMoveEnd = () => syncViewportBounds(map);
-        map.on("moveend", handleMoveEnd);
-        map.on("click", (ev: L.LeafletMouseEvent) => {
-            const { lat, lng } = ev.latlng;
+        const onStyleReady = () => {
+            setStyleRevision((r) => r + 1);
+            syncViewportBounds(map);
+        };
+        map.on("style.load", onStyleReady);
+        map.on("moveend", () => syncViewportBounds(map));
+        map.on("click", (ev: MapMouseEvent) => {
+            // Check if user clicked an active NWS warning polygon
+            if (map.getLayer("sentinel-sbw-fill")) {
+                const hits = map.queryRenderedFeatures(ev.point, { layers: ["sentinel-sbw-fill"] });
+                const firstHit = hits[0];
+                if (firstHit?.properties) {
+                    const props = firstHit.properties as Record<string, unknown>;
+                    const dist = haversineMilesAndBearing(homeLat, homeLon, ev.lngLat.lat, ev.lngLat.lng);
+                    setInspected({
+                        lat: ev.lngLat.lat,
+                        lon: ev.lngLat.lng,
+                        distanceMi: dist.miles,
+                        bearing: dist.bearing,
+                        warning: {
+                            title: typeof props.ps === "string" ? props.ps : "Active NWS Warning",
+                            wfo: typeof props.wfo === "string" ? props.wfo : undefined,
+                            expire: typeof props.expire === "string" ? props.expire : undefined,
+                        },
+                    });
+                    return;
+                }
+            }
+
+            const { lat, lng } = ev.lngLat;
             const dist = haversineMilesAndBearing(homeLat, homeLon, lat, lng);
             setInspected({
                 lat,
@@ -596,291 +564,178 @@ export function RadarPage() {
                 bearing: dist.bearing,
             });
             if (inspectMarkerRef.current) {
-                inspectMarkerRef.current.setLatLng([lat, lng]);
+                inspectMarkerRef.current.setLngLat([lng, lat]);
             } else {
-                inspectMarkerRef.current = L.circleMarker([lat, lng], {
-                    radius: 6,
-                    color: "#ffffff",
-                    weight: 2,
-                    fillColor: "#38bdf8",
-                    fillOpacity: 0.9,
-                    pane: "sentinelHomePane",
-                }).addTo(map);
+                const dot = document.createElement("div");
+                dot.style.cssText =
+                    "width:12px;height:12px;border-radius:999px;background:#38bdf8;border:2px solid #ffffff;box-shadow:0 0 10px rgba(56,189,248,0.8);";
+                inspectMarkerRef.current = new Marker({ element: dot }).setLngLat([lng, lat]).addTo(map);
             }
         });
 
         const ro = new ResizeObserver(() => {
-            map.invalidateSize({ animate: false });
+            map.resize();
         });
         ro.observe(el);
 
-        // Initial viewport bounds capture via async frame to satisfy React Compiler effect rules
-        const raf = window.requestAnimationFrame(() => syncViewportBounds(map));
-
         return () => {
-            window.cancelAnimationFrame(raf);
             ro.disconnect();
-            radarLayersRef.current = [];
-            basemapLayerRef.current = null;
-            labelsLayerRef.current = null;
-            goesIrLayerRef.current = null;
-            goesVisLayerRef.current = null;
-            staticPrimaryLayerRef.current = null;
-            hazardsLayerRef.current = null;
-            warningsGroupRef.current = null;
-            tempsGroupRef.current = null;
-            homeGroupRef.current = null;
+            for (const m of tempMarkersRef.current) m.remove();
+            tempMarkersRef.current = [];
+            homeMarkerRef.current?.remove();
+            homeMarkerRef.current = null;
+            inspectMarkerRef.current?.remove();
             inspectMarkerRef.current = null;
+            radarLayerIdsRef.current = [];
             mapRef.current = null;
             map.remove();
         };
     }, [defaultZoom, homeLat, homeLon, syncViewportBounds]);
 
-    // Sync Basemap + Labels-Above-Radar
+    // Switch vector / satellite basemap style cleanly when user picks one
+    const prevBasemapRef = useRef<RadarBasemapStyle>(basemap);
     useEffect(() => {
         const map = mapRef.current;
-        if (!map) return;
+        if (!map || prevBasemapRef.current === basemap) return;
+        prevBasemapRef.current = basemap;
+        radarLayerIdsRef.current = [];
+        map.setStyle(resolveRadarMapStyle(basemap, meta?.basemap_satellite_url));
+    }, [basemap, meta?.basemap_satellite_url]);
 
-        if (basemapLayerRef.current) {
-            map.removeLayer(basemapLayerRef.current);
-            basemapLayerRef.current = null;
-        }
-        if (labelsLayerRef.current) {
-            map.removeLayer(labelsLayerRef.current);
-            labelsLayerRef.current = null;
-        }
-
-        const darkUrl = meta?.basemap_dark_url ?? "/api/v1/weather/radar/tile/basemap-dark/{z}/{x}/{y}?v=2";
-        const darkLabelsUrl =
-            meta?.basemap_dark_labels_url ?? "/api/v1/weather/radar/tile/basemap-labels-dark/{z}/{x}/{y}?v=2";
-        const lightUrl =
-            meta?.basemap_light_url ?? "/api/v1/weather/radar/tile/basemap-light/{z}/{x}/{y}?v=2";
-        const lightLabelsUrl =
-            meta?.basemap_light_labels_url ??
-            "/api/v1/weather/radar/tile/basemap-labels-light/{z}/{x}/{y}?v=2";
-        const satUrl =
-            meta?.basemap_satellite_url ?? "/api/v1/weather/radar/tile/basemap-satellite/{z}/{x}/{y}";
-        const topoUrl = meta?.basemap_topo_url ?? "/api/v1/weather/radar/tile/basemap-topo/{z}/{x}/{y}";
-
-        const baseUrl =
-            basemap === "light"
-                ? lightUrl
-                : basemap === "satellite"
-                  ? satUrl
-                  : basemap === "topo"
-                    ? topoUrl
-                    : darkUrl;
-
-        const attribution = "Tiles &copy; Esri &middot; NOAA NEXRAD / HRRR / MRMS / GOES / NWS";
-
-        basemapLayerRef.current = L.tileLayer(baseUrl, {
-            tileSize: 256,
-            maxNativeZoom: 12,
-            maxZoom: 12,
-            minZoom: 2,
-            attribution,
-        }).addTo(map);
-
-        if (basemap !== "topo") {
-            const lblUrl = basemap === "light" ? lightLabelsUrl : darkLabelsUrl;
-            labelsLayerRef.current = L.tileLayer(lblUrl, {
-                tileSize: 256,
-                maxNativeZoom: 12,
-                maxZoom: 12,
-                minZoom: 2,
-                pane: "sentinelLabelsPane",
-            }).addTo(map);
-        }
-    }, [basemap, meta]);
-
-    // Sync GOES IR & GOES Visible Satellite Overlays
+    // Sync Home Pin + Geodesic Range Rings (25 / 50 / 100 mi)
     useEffect(() => {
         const map = mapRef.current;
-        if (!map) return;
+        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
 
-        const irUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
-        if (showGoesIr) {
-            if (!goesIrLayerRef.current) {
-                goesIrLayerRef.current = L.tileLayer(irUrl, {
-                    tileSize: 256,
-                    maxNativeZoom: 8,
-                    maxZoom: 12,
-                    minZoom: 2,
-                    opacity: 0.48,
-                    pane: "sentinelSatPane",
-                }).addTo(map);
-            }
-        } else if (goesIrLayerRef.current) {
-            map.removeLayer(goesIrLayerRef.current);
-            goesIrLayerRef.current = null;
+        homeMarkerRef.current?.remove();
+        homeMarkerRef.current = null;
+
+        if (configured) {
+            const el = document.createElement("div");
+            el.className = "sentinel-radar-home-pin";
+            el.title = location.label;
+            homeMarkerRef.current = new Marker({ element: el }).setLngLat([homeLon, homeLat]).addTo(map);
         }
 
-        const visUrl = meta?.satellite_vis_tile_url ?? "/api/v1/weather/radar/tile/goes-vis/{z}/{x}/{y}";
-        if (showGoesVis) {
-            if (!goesVisLayerRef.current) {
-                goesVisLayerRef.current = L.tileLayer(visUrl, {
-                    tileSize: 256,
-                    maxNativeZoom: 8,
-                    maxZoom: 12,
-                    minZoom: 2,
-                    opacity: 0.45,
-                    pane: "sentinelSatPane",
-                }).addTo(map);
-            }
-        } else if (goesVisLayerRef.current) {
-            map.removeLayer(goesVisLayerRef.current);
-            goesVisLayerRef.current = null;
-        }
-    }, [meta, showGoesIr, showGoesVis]);
-
-    // Sync Official NOAA NWS Hazards County Overlay + Interactive Storm-Based Warning Polygons
-    useEffect(() => {
-        const map = mapRef.current;
-        const group = warningsGroupRef.current;
-        if (!map || !group) return;
-
-        const hazardsUrl = meta?.nws_hazards_tile_url ?? "/api/v1/weather/radar/tile/nws-hazards/{z}/{x}/{y}";
-
-        if (showWarnings) {
-            if (!hazardsLayerRef.current) {
-                hazardsLayerRef.current = L.tileLayer(hazardsUrl, {
-                    tileSize: 256,
-                    maxNativeZoom: 11,
-                    maxZoom: 12,
-                    minZoom: 3,
-                    opacity: 0.46,
-                    pane: "sentinelHazardsPane",
-                }).addTo(map);
-            }
-        } else if (hazardsLayerRef.current) {
-            map.removeLayer(hazardsLayerRef.current);
-            hazardsLayerRef.current = null;
-        }
-
-        group.clearLayers();
-        if (!showWarnings || !warningsGeoJson?.features?.length) return;
-
-        for (const feat of warningsGeoJson.features as RadarWarningFeature[]) {
-            const colors = warningPolygonColor(feat.properties?.phenomena);
-            const geo = L.geoJSON(feat as unknown as GeoJSON.GeoJsonObject, {
-                pane: "sentinelWarningsPane",
-                style: {
-                    color: colors.stroke,
-                    weight: 2.2,
-                    fillColor: colors.fill,
-                    fillOpacity: 0.24,
+        safeRemoveLayerAndSource(map, "sentinel-rings-line");
+        if (configured && showRangeRings) {
+            const geojson = buildGeodesicRingGeoJson(homeLat, homeLon, [25, 50, 100]);
+            map.addSource("sentinel-rings-line", { type: "geojson", data: geojson });
+            map.addLayer({
+                id: "sentinel-rings-line",
+                type: "line",
+                source: "sentinel-rings-line",
+                paint: {
+                    "line-color":
+                        basemap === "light" || basemap === "streets"
+                            ? "rgba(30, 41, 59, 0.34)"
+                            : "rgba(226, 232, 240, 0.28)",
+                    "line-width": 1.1,
+                    "line-dasharray": [4, 5],
                 },
             });
-            geo.on("click", (ev: L.LeafletMouseEvent) => {
-                L.DomEvent.stopPropagation(ev);
-                const dist = haversineMilesAndBearing(homeLat, homeLon, ev.latlng.lat, ev.latlng.lng);
-                setInspected({
-                    lat: ev.latlng.lat,
-                    lon: ev.latlng.lng,
-                    distanceMi: dist.miles,
-                    bearing: dist.bearing,
-                    warning: {
-                        title: feat.properties?.ps ?? "Active NWS Warning",
-                        wfo: feat.properties?.wfo,
-                        expire: feat.properties?.expire,
-                    },
-                });
-            });
-            geo.addTo(group);
         }
-    }, [homeLat, homeLon, meta, showWarnings, warningsGeoJson]);
+    }, [basemap, configured, homeLat, homeLon, location.label, showRangeRings, styleRevision]);
 
-    // Sync Surface Temperature Pill Grid Overlay
-    useEffect(() => {
-        const group = tempsGroupRef.current;
-        if (!group) return;
-        group.clearLayers();
-        if (!showTemps || !surfaceField?.points?.length) return;
-
-        const unit = location.unit;
-        for (const pt of surfaceField.points) {
-            const tempVal = unit === "C" ? Math.round(((pt.temp_f - 32) * 5) / 9) : Math.round(pt.temp_f);
-            const bg = tempBadgeColor(pt.temp_f);
-            const icon = L.divIcon({
-                className: "",
-                html: `<div style="background:${bg};color:#fff;font-family:var(--font-mono);font-size:11px;font-weight:700;padding:2px 6px;border-radius:999px;border:1.5px solid rgba(255,255,255,0.65);box-shadow:0 2px 8px rgba(0,0,0,0.45);white-space:nowrap;transform:translate(-50%,-50%);display:inline-block;">${tempVal}°</div>`,
-                iconSize: [0, 0],
-            });
-            L.marker([pt.lat, pt.lon], {
-                icon,
-                interactive: false,
-                pane: "sentinelTempsPane",
-            }).addTo(group);
-        }
-    }, [location.unit, showTemps, surfaceField]);
-
-    // Sync Home Pin + 25mi / 50mi / 100mi Range Rings
-    useEffect(() => {
-        const group = homeGroupRef.current;
-        if (!group) return;
-        group.clearLayers();
-        if (!configured) return;
-
-        if (showRangeRings) {
-            const ringColor =
-                basemap === "light" || basemap === "topo"
-                    ? "rgba(15, 23, 42, 0.35)"
-                    : "rgba(148, 163, 184, 0.38)";
-            for (const miles of [25, 50, 100]) {
-                L.circle([homeLat, homeLon], {
-                    radius: miles * 1609.344,
-                    color: ringColor,
-                    weight: 1,
-                    dashArray: miles === 50 ? "5 5" : "3 6",
-                    fill: false,
-                    interactive: false,
-                    pane: "sentinelHomePane",
-                }).addTo(group);
-            }
-        }
-
-        const icon = L.divIcon({
-            className: "",
-            html: `<div class="sentinel-radar-home-pin" title="${location.label.replaceAll('"', "")}"></div>`,
-            iconSize: [18, 18],
-            iconAnchor: [9, 9],
-        });
-        L.marker([homeLat, homeLon], {
-            icon,
-            interactive: false,
-            pane: "sentinelHomePane",
-        }).addTo(group);
-    }, [basemap, configured, homeLat, homeLon, location.label, showRangeRings]);
-
-    // Sync Animated Radar Frame Layers (when primaryMode === "radar") OR Static MRMS/Echo Tops Layer
+    // Sync GOES IR & Visible Satellite Clouds (rendered UNDER crisp vector labels!)
     useEffect(() => {
         const map = mapRef.current;
-        if (!map) return;
+        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
 
-        for (const old of radarLayersRef.current) {
-            map.removeLayer(old);
-        }
-        radarLayersRef.current = [];
+        const beforeId = findFirstSymbolLayerId(map);
+        safeRemoveLayerAndSource(map, "sentinel-goes-ir");
+        safeRemoveLayerAndSource(map, "sentinel-goes-vis");
 
-        if (staticPrimaryLayerRef.current) {
-            map.removeLayer(staticPrimaryLayerRef.current);
-            staticPrimaryLayerRef.current = null;
+        if (showGoesIr) {
+            const irUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
+            map.addSource("sentinel-goes-ir", {
+                type: "raster",
+                tiles: [irUrl],
+                tileSize: 256,
+                maxzoom: 8,
+            });
+            map.addLayer(
+                {
+                    id: "sentinel-goes-ir",
+                    type: "raster",
+                    source: "sentinel-goes-ir",
+                    paint: {
+                        "raster-opacity": 0.48,
+                        "raster-resampling": "linear",
+                        "raster-fade-duration": 0,
+                    },
+                },
+                beforeId,
+            );
         }
+
+        if (showGoesVis) {
+            const visUrl = meta?.satellite_vis_tile_url ?? "/api/v1/weather/radar/tile/goes-vis/{z}/{x}/{y}";
+            map.addSource("sentinel-goes-vis", {
+                type: "raster",
+                tiles: [visUrl],
+                tileSize: 256,
+                maxzoom: 8,
+            });
+            map.addLayer(
+                {
+                    id: "sentinel-goes-vis",
+                    type: "raster",
+                    source: "sentinel-goes-vis",
+                    paint: {
+                        "raster-opacity": 0.45,
+                        "raster-resampling": "linear",
+                        "raster-fade-duration": 0,
+                    },
+                },
+                beforeId,
+            );
+        }
+    }, [meta, showGoesIr, showGoesVis, styleRevision]);
+
+    // Sync Primary Radar / HRRR Animated Frames OR Echo Tops / MRMS Rainfall (GPU-smoothed UNDER labels!)
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+
+        for (const id of radarLayerIdsRef.current) {
+            safeRemoveLayerAndSource(map, id);
+        }
+        radarLayerIdsRef.current = [];
+        safeRemoveLayerAndSource(map, "sentinel-static-product");
+
+        const beforeId = findFirstSymbolLayerId(map);
 
         if (primaryMode === "radar") {
-            if (frames.length === 0) return;
-            radarLayersRef.current = frames.map((frame) =>
-                L.tileLayer(frame.tile_url, {
+            const clamped = Math.max(0, Math.min(activeIdxRef.current, frames.length - 1));
+            const initialOpacity = activeOpacityRef.current;
+            const createdIds: string[] = [];
+            for (let i = 0; i < frames.length; i += 1) {
+                const frame = frames[i];
+                if (!frame) continue;
+                const layerId = `sentinel-radar-frame-${i}`;
+                map.addSource(layerId, {
+                    type: "raster",
+                    tiles: [frame.tile_url],
                     tileSize: 256,
-                    maxNativeZoom: frame.id.startsWith("rv-") ? 7 : frame.id.startsWith("hrrr-") ? 9 : 12,
-                    maxZoom: 12,
-                    minZoom: 2,
-                    opacity: 0,
-                    pane: "sentinelRadarPane",
-                    updateWhenIdle: false,
-                    keepBuffer: 2,
-                }).addTo(map),
-            );
+                    maxzoom: frame.id.startsWith("rv-") ? 7 : frame.id.startsWith("hrrr-") ? 9 : 11,
+                });
+                map.addLayer(
+                    {
+                        id: layerId,
+                        type: "raster",
+                        source: layerId,
+                        paint: {
+                            "raster-opacity": i === clamped ? initialOpacity : 0,
+                            "raster-resampling": "linear",
+                            "raster-fade-duration": 0,
+                        },
+                    },
+                    beforeId,
+                );
+                createdIds.push(layerId);
+            }
+            radarLayerIdsRef.current = createdIds;
         } else {
             const staticUrl =
                 primaryMode === "echo_tops"
@@ -889,38 +744,184 @@ export function RadarPage() {
                       ? (meta?.precip_1h_tile_url ?? "/api/v1/weather/radar/tile/mrms-p1h/{z}/{x}/{y}")
                       : (meta?.precip_24h_tile_url ?? "/api/v1/weather/radar/tile/mrms-p24h/{z}/{x}/{y}");
 
-            staticPrimaryLayerRef.current = L.tileLayer(staticUrl, {
+            map.addSource("sentinel-static-product", {
+                type: "raster",
+                tiles: [staticUrl],
                 tileSize: 256,
-                maxNativeZoom: 10,
-                maxZoom: 12,
-                minZoom: 2,
-                opacity: radarOpacity,
-                pane: "sentinelRadarPane",
-            }).addTo(map);
+                maxzoom: 10,
+            });
+            map.addLayer(
+                {
+                    id: "sentinel-static-product",
+                    type: "raster",
+                    source: "sentinel-static-product",
+                    paint: {
+                        "raster-opacity": activeOpacityRef.current,
+                        "raster-resampling": "linear",
+                        "raster-fade-duration": 0,
+                    },
+                },
+                beforeId,
+            );
         }
-    }, [frames, meta, primaryMode, radarOpacity]);
+    }, [frames, meta, primaryMode, styleRevision]);
 
-    // Instant zero-flicker crossfade opacity on frame switch
+    // Zero-flicker GPU opacity crossfade when frame index or opacity changes
     useEffect(() => {
-        if (primaryMode !== "radar") return;
-        const layers = radarLayersRef.current;
-        if (layers.length === 0 || frames.length === 0) return;
-        const clamped = Math.max(0, Math.min(safeIdx, layers.length - 1));
-        for (let i = 0; i < layers.length; i += 1) {
-            const layer = layers[i];
-            if (!layer) continue;
-            layer.setOpacity(i === clamped ? radarOpacity : 0);
+        activeIdxRef.current = safeIdx;
+        activeOpacityRef.current = radarOpacity;
+        const map = mapRef.current;
+        if (!map || styleRevision === 0 || !map.isStyleLoaded()) {
+            return;
         }
-    }, [frames, primaryMode, radarOpacity, safeIdx]);
+        if (primaryMode !== "radar") {
+            if (map.getLayer("sentinel-static-product")) {
+                map.setPaintProperty("sentinel-static-product", "raster-opacity", radarOpacity);
+            }
+            return;
+        }
+        const ids = radarLayerIdsRef.current;
+        if (ids.length === 0) return;
+        const clamped = Math.max(0, Math.min(safeIdx, ids.length - 1));
+        for (let i = 0; i < ids.length; i += 1) {
+            const id = ids[i];
+            if (id && map.getLayer(id)) {
+                map.setPaintProperty(id, "raster-opacity", i === clamped ? radarOpacity : 0);
+            }
+        }
+    }, [primaryMode, radarOpacity, safeIdx, styleRevision]);
+
+    // Sync Opt-In NWS Hazards County Map + Interactive Severe Warning Polygons
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+
+        const beforeId = findFirstSymbolLayerId(map);
+        safeRemoveLayerAndSource(map, "sentinel-nws-hazards");
+        if (map.getLayer("sentinel-sbw-outline")) map.removeLayer("sentinel-sbw-outline");
+        if (map.getLayer("sentinel-sbw-fill")) map.removeLayer("sentinel-sbw-fill");
+        if (map.getSource("sentinel-sbw")) map.removeSource("sentinel-sbw");
+
+        if (!showWarnings) return;
+
+        const hazardsUrl = meta?.nws_hazards_tile_url ?? "/api/v1/weather/radar/tile/nws-hazards/{z}/{x}/{y}";
+        map.addSource("sentinel-nws-hazards", {
+            type: "raster",
+            tiles: [hazardsUrl],
+            tileSize: 256,
+            maxzoom: 11,
+        });
+        map.addLayer(
+            {
+                id: "sentinel-nws-hazards",
+                type: "raster",
+                source: "sentinel-nws-hazards",
+                paint: {
+                    "raster-opacity": 0.38,
+                    "raster-fade-duration": 0,
+                },
+            },
+            beforeId,
+        );
+
+        const data = (warningsGeoJson ?? {
+            type: "FeatureCollection",
+            features: [],
+        }) as unknown as Parameters<GeoJSONSource["setData"]>[0];
+
+        if (map.getSource("sentinel-sbw")) {
+            (map.getSource("sentinel-sbw") as GeoJSONSource).setData(data);
+        } else {
+            map.addSource("sentinel-sbw", { type: "geojson", data });
+            map.addLayer(
+                {
+                    id: "sentinel-sbw-fill",
+                    type: "fill",
+                    source: "sentinel-sbw",
+                    paint: {
+                        "fill-color": [
+                            "match",
+                            ["get", "phenomena"],
+                            "TO",
+                            "#ef4444",
+                            "SV",
+                            "#f59e0b",
+                            "FF",
+                            "#22c55e",
+                            "FA",
+                            "#10b981",
+                            "FL",
+                            "#10b981",
+                            "SM",
+                            "#38bdf8",
+                            "#f97316",
+                        ],
+                        "fill-opacity": 0.24,
+                    },
+                },
+                beforeId,
+            );
+            map.addLayer(
+                {
+                    id: "sentinel-sbw-outline",
+                    type: "line",
+                    source: "sentinel-sbw",
+                    paint: {
+                        "line-color": [
+                            "match",
+                            ["get", "phenomena"],
+                            "TO",
+                            "#ef4444",
+                            "SV",
+                            "#f59e0b",
+                            "FF",
+                            "#22c55e",
+                            "FA",
+                            "#10b981",
+                            "FL",
+                            "#10b981",
+                            "SM",
+                            "#38bdf8",
+                            "#f97316",
+                        ],
+                        "line-width": 2,
+                    },
+                },
+                beforeId,
+            );
+        }
+    }, [meta, showWarnings, styleRevision, warningsGeoJson]);
+
+    // Sync Live Regional Surface Temperature Pills
+    useEffect(() => {
+        const map = mapRef.current;
+        for (const m of tempMarkersRef.current) m.remove();
+        tempMarkersRef.current = [];
+        if (!map || !showTemps || !surfaceField?.points?.length) return;
+
+        const unit = location.unit;
+        for (const pt of surfaceField.points) {
+            const tempVal = unit === "C" ? Math.round(((pt.temp_f - 32) * 5) / 9) : Math.round(pt.temp_f);
+            const el = document.createElement("div");
+            el.style.cssText = `background:${tempBadgeColor(pt.temp_f)};color:#fff;font-family:var(--font-mono);font-size:11px;font-weight:700;padding:2px 6px;border-radius:999px;border:1.5px solid rgba(255,255,255,0.65);box-shadow:0 2px 8px rgba(0,0,0,0.45);pointer-events:none;`;
+            el.textContent = `${tempVal}°`;
+            const marker = new Marker({ element: el }).setLngLat([pt.lon, pt.lat]).addTo(map);
+            tempMarkersRef.current.push(marker);
+        }
+    }, [location.unit, showTemps, surfaceField]);
 
     const zoomBy = (delta: number) => {
         const m = mapRef.current;
         if (!m) return;
-        m.setZoom(Math.max(3, Math.min(11, m.getZoom() + delta)));
+        m.easeTo({ zoom: Math.max(2.5, Math.min(14, m.getZoom() + delta)), duration: 240 });
     };
 
     const recenterHome = () => {
-        mapRef.current?.setView([homeLat, homeLon], configured ? 8 : 5, { animate: true });
+        mapRef.current?.flyTo({
+            center: [homeLon, homeLat],
+            zoom: configured ? 7.8 : 4.5,
+            duration: 650,
+        });
     };
 
     const stepFrame = (delta: number) => {
@@ -947,9 +948,9 @@ export function RadarPage() {
             : null;
 
     const hudSurface =
-        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/86 text-[var(--text-primary)] shadow-[var(--shadow-md)] backdrop-blur-xl";
+        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/88 text-[var(--text-primary)] shadow-[var(--shadow-md)] backdrop-blur-xl";
 
-    const studioContent = (
+    return (
         <div
             className={
                 zenFullscreen
@@ -957,7 +958,7 @@ export function RadarPage() {
                     : "relative isolate h-full w-full flex-1 overflow-hidden bg-[var(--bg-canvas)]"
             }
         >
-            {/* Full-Bleed Leaflet Radar Map */}
+            {/* Full-Bleed MapLibre GL 3x Retina Vector Map */}
             <div
                 ref={mapContainerRef}
                 className="sentinel-radar-map h-full w-full select-none"
@@ -971,7 +972,7 @@ export function RadarPage() {
 
             {/* Loading Indicator */}
             {metaLoading && (
-                <div className="pointer-events-none absolute inset-0 z-[560] flex items-center justify-center bg-[var(--bg-canvas)]/35 backdrop-blur-[2px]">
+                <div className="pointer-events-none absolute inset-0 z-[20] flex items-center justify-center bg-[var(--bg-canvas)]/35 backdrop-blur-[2px]">
                     <div
                         className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold ${hudSurface}`}
                     >
@@ -981,13 +982,12 @@ export function RadarPage() {
                 </div>
             )}
 
-            {/* TOP FLOATING HUD BAR — Strictly single-row, never wraps or collides */}
+            {/* TOP FLOATING HUD BAR — Strictly single-row, never wraps */}
             <div
-                className={`pointer-events-none absolute inset-x-3 z-[580] flex flex-nowrap items-center justify-between gap-2 ${
+                className={`pointer-events-none absolute inset-x-3 z-[25] flex flex-nowrap items-center justify-between gap-2 ${
                     zenFullscreen ? "top-[max(0.75rem,env(safe-area-inset-top))]" : "top-3"
                 }`}
             >
-                {/* Left: Back to Weather + Compact Location Pill */}
                 <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5">
                     {!zenFullscreen && (
                         <Link
@@ -1023,7 +1023,6 @@ export function RadarPage() {
                     </div>
                 </div>
 
-                {/* Right: Desktop Product Switcher + Alerts + Overlays + Fullscreen */}
                 <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
                     <div
                         className={`hidden items-center gap-1 rounded-full p-1 text-[11px] font-semibold lg:flex ${hudSurface}`}
@@ -1107,7 +1106,7 @@ export function RadarPage() {
             </div>
 
             {/* RIGHT FLOATING MAP ZOOM & RECENTER CONTROLS */}
-            <div className="pointer-events-auto absolute top-1/2 right-2.5 z-[560] flex -translate-y-1/2 flex-col gap-1.5 sm:right-3">
+            <div className="pointer-events-auto absolute top-1/2 right-2.5 z-[22] flex -translate-y-1/2 flex-col gap-1.5 sm:right-3">
                 <button
                     type="button"
                     onClick={() => zoomBy(1)}
@@ -1145,7 +1144,7 @@ export function RadarPage() {
             {/* CLICKED POINT / WARNING INSPECTOR PILL */}
             {inspected && (
                 <div
-                    className={`pointer-events-auto absolute top-15 left-3 z-[590] max-w-[280px] rounded-2xl p-3 text-xs ${hudSurface}`}
+                    className={`pointer-events-auto absolute top-15 left-3 z-[28] max-w-[280px] rounded-2xl p-3 text-xs ${hudSurface}`}
                 >
                     <div className="flex items-start justify-between gap-2">
                         <div>
@@ -1176,10 +1175,8 @@ export function RadarPage() {
                             type="button"
                             onClick={() => {
                                 setInspected(null);
-                                if (inspectMarkerRef.current && mapRef.current) {
-                                    mapRef.current.removeLayer(inspectMarkerRef.current);
-                                    inspectMarkerRef.current = null;
-                                }
+                                inspectMarkerRef.current?.remove();
+                                inspectMarkerRef.current = null;
                             }}
                             aria-label="Close point inspector"
                             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1190,13 +1187,12 @@ export function RadarPage() {
                 </div>
             )}
 
-            {/* ACTIVE ALERTS DRAWER */}
             <AlertsModalOverlay alerts={alerts} open={alertsOpen} onClose={() => setAlertsOpen(false)} />
 
-            {/* LAYERS & OVERLAYS DRAWER (Native Sentinel Theme) */}
+            {/* LAYERS & OVERLAYS DRAWER */}
             {layersOpen && (
                 <div
-                    className={`pointer-events-auto absolute inset-x-3 z-[620] max-h-[60dvh] overflow-y-auto rounded-3xl p-4 sm:inset-x-auto sm:top-15 sm:right-3 sm:bottom-auto sm:w-[320px] ${hudSurface} ${
+                    className={`pointer-events-auto absolute inset-x-3 z-[30] max-h-[60dvh] overflow-y-auto rounded-3xl p-4 sm:inset-x-auto sm:top-15 sm:right-3 sm:bottom-auto sm:w-[320px] ${hudSurface} ${
                         zenFullscreen
                             ? "bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+6.75rem)]"
                             : "bottom-[calc(max(0.6rem,env(safe-area-inset-bottom,0px))+10.75rem)]"
@@ -1218,7 +1214,6 @@ export function RadarPage() {
                     </div>
 
                     <div className="space-y-4 text-xs">
-                        {/* Primary Weather Product */}
                         <div className="space-y-1.5">
                             <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                                 Layer
@@ -1253,20 +1248,12 @@ export function RadarPage() {
                             </div>
                         </div>
 
-                        {/* Stackable Real-Time Overlays */}
                         <div className="space-y-1.5">
                             <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                                 Overlays
                             </div>
                             <div className="grid grid-cols-2 gap-1.5">
                                 {[
-                                    {
-                                        label: "NWS Warnings",
-                                        active: showWarnings,
-                                        toggle: () => setShowWarnings((v) => !v),
-                                        icon: ShieldAlert,
-                                        color: "text-[var(--status-warn)]",
-                                    },
                                     {
                                         label: "Wind Flow",
                                         active: showWindFlow,
@@ -1306,6 +1293,13 @@ export function RadarPage() {
                                         color: "text-[var(--status-info)]",
                                     },
                                     {
+                                        label: "NWS Warnings",
+                                        active: showWarnings,
+                                        toggle: () => setShowWarnings((v) => !v),
+                                        icon: ShieldAlert,
+                                        color: "text-[var(--status-warn)]",
+                                    },
+                                    {
                                         label: "Range Rings",
                                         active: showRangeRings,
                                         toggle: () => setShowRangeRings((v) => !v),
@@ -1333,18 +1327,17 @@ export function RadarPage() {
                             </div>
                         </div>
 
-                        {/* Basemap Style */}
                         <div className="space-y-1.5">
                             <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                                Map Style
+                                Vector Map Style
                             </div>
                             <div className="grid grid-cols-4 gap-1.5">
                                 {(
                                     [
                                         { id: "dark", label: "Dark", icon: MapIcon },
                                         { id: "light", label: "Light", icon: MapIcon },
+                                        { id: "streets", label: "Color", icon: MapIcon },
                                         { id: "satellite", label: "Satellite", icon: Satellite },
-                                        { id: "topo", label: "Terrain", icon: MapIcon },
                                     ] as const
                                 ).map((bm) => (
                                     <button
@@ -1363,7 +1356,6 @@ export function RadarPage() {
                             </div>
                         </div>
 
-                        {/* Radar Source */}
                         <div className="space-y-1.5">
                             <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                                 Feed &amp; Forecast Range
@@ -1397,7 +1389,6 @@ export function RadarPage() {
                             </div>
                         </div>
 
-                        {/* Radar Opacity Slider */}
                         <div className="space-y-1">
                             <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                                 <span>Opacity</span>
@@ -1419,9 +1410,9 @@ export function RadarPage() {
                 </div>
             )}
 
-            {/* THEME-NATIVE COMPACT FLOATING TIMELINE DOCK (Sits tight above mobile dock, flush in fullscreen) */}
+            {/* THEME-NATIVE FLOATING TIMELINE DOCK */}
             <div
-                className={`pointer-events-auto absolute inset-x-3 z-[580] mx-auto max-w-2xl rounded-2xl px-3 py-2 ${hudSurface} ${
+                className={`pointer-events-auto absolute inset-x-3 z-[25] mx-auto max-w-2xl rounded-2xl px-3 py-2 ${hudSurface} ${
                     zenFullscreen
                         ? "bottom-[max(0.85rem,env(safe-area-inset-bottom))]"
                         : "bottom-[calc(max(0.6rem,env(safe-area-inset-bottom,0px))+4.35rem)] md:bottom-4"
@@ -1429,7 +1420,6 @@ export function RadarPage() {
             >
                 {primaryMode === "radar" ? (
                     <div className="space-y-1.5">
-                        {/* Row 1: Mode Pill + Frame Clock + Live Jump */}
                         <div className="flex items-center justify-between gap-2">
                             <div className="inline-flex shrink-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 p-0.5 text-[10.5px] font-semibold">
                                 {(
@@ -1490,7 +1480,6 @@ export function RadarPage() {
                             </div>
                         </div>
 
-                        {/* Row 2: Play/Pause + Scrubber with LIVE divider + Speed */}
                         <div className="flex items-center gap-2">
                             <button
                                 type="button"
@@ -1554,7 +1543,6 @@ export function RadarPage() {
                             </button>
                         </div>
 
-                        {/* Row 3: Slim Reflectivity Bar + Desktop Quick Overlay Chips */}
                         <div className="flex items-center justify-between gap-3 pt-0.5">
                             <div className="min-w-0 flex-1 sm:max-w-[240px]">
                                 <RadarLegendBar mode="radar" />
@@ -1623,6 +1611,4 @@ export function RadarPage() {
             </div>
         </div>
     );
-
-    return studioContent;
 }

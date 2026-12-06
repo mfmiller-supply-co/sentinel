@@ -1,24 +1,21 @@
-import "leaflet/dist/leaflet.css";
+import "maplibre-gl/dist/maplibre-gl.css";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import L from "leaflet";
+import { Map as MapLibreMap, Marker } from "maplibre-gl";
 import { AlertTriangle, Crosshair, Expand, Minus, Pause, Play, Plus, Radio, X } from "lucide-react";
 import { api, type RadarFrame, type WeatherAlertItem } from "../api/client";
 import { useLocalWeather } from "../hooks/useLocalWeather";
-
-type RadarSourceKey = "nexrad" | "rainviewer";
+import { buildGeodesicRingGeoJson, findFirstSymbolLayerId, resolveRadarMapStyle } from "./radarMapStyles";
 
 export interface LiveWeatherRadarProps {
-    /** Visual layout preset: compact popover preview, full Climate card, Daily Brief slide, or Weather App hero. */
+    /** Visual layout preset: compact popover preview, Climate card, Daily Brief slide, or Weather hero. */
     variant?: "popover" | "card" | "brief" | "hero";
-    /** Optional initial zoom level (default: 7 for popover/brief, 8 for card/hero). */
+    /** Optional initial zoom level. */
     initialZoom?: number;
     /** Optional className applied to the outer container. */
     className?: string;
-    /** Optional controlled fullscreen state so parent pages can launch edge-to-edge fullscreen radar. */
     fullscreenOpen?: boolean;
     onFullscreenChange?: (open: boolean) => void;
 }
@@ -29,336 +26,15 @@ function readDomTheme(): "dark" | "light" {
 }
 
 function formatFrameClock(unixSeconds: number): string {
-    const dt = new Date(unixSeconds * 1000);
-    return dt.toLocaleTimeString([], {
+    return new Date(unixSeconds * 1000).toLocaleTimeString([], {
         hour: "numeric",
         minute: "2-digit",
     });
 }
 
-function formatAlertExpiry(iso?: string | null): string | null {
-    if (!iso) return null;
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) return null;
-    return new Date(ms).toLocaleString([], {
-        weekday: "short",
-        hour: "numeric",
-        minute: "2-digit",
-    });
-}
-
-function alertTone(severity: string): {
-    bg: string;
-    border: string;
-    text: string;
-} {
-    const s = severity.toLowerCase();
-    if (s === "extreme" || s === "severe") {
-        return {
-            bg: "bg-red-500/18",
-            border: "border-red-500/50",
-            text: "text-red-300",
-        };
-    }
-    if (s === "moderate") {
-        return {
-            bg: "bg-amber-500/18",
-            border: "border-amber-500/45",
-            text: "text-amber-300",
-        };
-    }
-    return {
-        bg: "bg-sky-500/18",
-        border: "border-sky-500/45",
-        text: "text-sky-300",
-    };
-}
-
-interface RadarMapCanvasProps {
-    latitude: number;
-    longitude: number;
-    locationLabel: string;
-    initialZoom: number;
-    scrollWheelZoom: boolean;
-    theme: "dark" | "light";
-    basemapUrl: string;
-    labelsUrl: string;
-    satelliteUrl: string;
-    showSatellite: boolean;
-    showRangeRings: boolean;
-    frames: RadarFrame[];
-    activeFrameIndex: number;
-    radarOpacity: number;
-    mapApiRef: React.MutableRefObject<L.Map | null>;
-    compact?: boolean;
-}
-
-function RadarMapCanvas({
-    latitude,
-    longitude,
-    locationLabel,
-    initialZoom,
-    scrollWheelZoom,
-    theme,
-    basemapUrl,
-    labelsUrl,
-    satelliteUrl,
-    showSatellite,
-    showRangeRings,
-    frames,
-    activeFrameIndex,
-    radarOpacity,
-    mapApiRef,
-    compact = false,
-}: RadarMapCanvasProps) {
-    const containerRef = useRef<HTMLDivElement | null>(null);
-    const mapRef = useRef<L.Map | null>(null);
-    const basemapLayerRef = useRef<L.TileLayer | null>(null);
-    const labelsLayerRef = useRef<L.TileLayer | null>(null);
-    const satLayerRef = useRef<L.TileLayer | null>(null);
-    const radarLayersRef = useRef<L.TileLayer[]>([]);
-    const homeGroupRef = useRef<L.LayerGroup | null>(null);
-
-    // Mount Leaflet map once per canvas instance
-    useEffect(() => {
-        const el = containerRef.current;
-        if (!el) return;
-
-        const map = L.map(el, {
-            center: [latitude, longitude],
-            zoom: initialZoom,
-            minZoom: 3,
-            maxZoom: 11,
-            zoomControl: false,
-            scrollWheelZoom,
-            attributionControl: !compact,
-            fadeAnimation: false,
-            zoomAnimation: true,
-        });
-
-        if (!compact && map.attributionControl) {
-            map.attributionControl.setPrefix(false);
-        }
-
-        const radarPane = map.createPane("sentinelRadarPane");
-        radarPane.style.zIndex = "260";
-        radarPane.style.pointerEvents = "none";
-
-        const satPane = map.createPane("sentinelSatPane");
-        satPane.style.zIndex = "230";
-        satPane.style.pointerEvents = "none";
-
-        const labelsPane = map.createPane("sentinelLabelsPane");
-        labelsPane.style.zIndex = "430";
-        labelsPane.style.pointerEvents = "none";
-
-        const homePane = map.createPane("sentinelHomePane");
-        homePane.style.zIndex = "500";
-        homePane.style.pointerEvents = "none";
-
-        const homeGroup = L.layerGroup().addTo(map);
-        homeGroupRef.current = homeGroup;
-        mapRef.current = map;
-        mapApiRef.current = map;
-
-        const ro = new ResizeObserver(() => {
-            map.invalidateSize({ animate: false });
-        });
-        ro.observe(el);
-
-        return () => {
-            ro.disconnect();
-            radarLayersRef.current = [];
-            basemapLayerRef.current = null;
-            labelsLayerRef.current = null;
-            satLayerRef.current = null;
-            homeGroupRef.current = null;
-            mapRef.current = null;
-            mapApiRef.current = null;
-            map.remove();
-        };
-    }, [compact, initialZoom, latitude, longitude, mapApiRef, scrollWheelZoom]);
-
-    // Sync theme-aware Carto basemap (below radar) & labels (above radar)
-    useEffect(() => {
-        const map = mapRef.current;
-        if (!map || !basemapUrl || !labelsUrl) return;
-
-        if (basemapLayerRef.current) {
-            map.removeLayer(basemapLayerRef.current);
-        }
-        if (labelsLayerRef.current) {
-            map.removeLayer(labelsLayerRef.current);
-        }
-
-        const attribution = "Tiles &copy; Esri &middot; NOAA NEXRAD / IEM / RainViewer";
-
-        basemapLayerRef.current = L.tileLayer(basemapUrl, {
-            tileSize: 256,
-            maxNativeZoom: 12,
-            maxZoom: 12,
-            minZoom: 2,
-            attribution,
-            className: theme === "dark" ? "brightness-[0.98]" : "",
-        }).addTo(map);
-
-        labelsLayerRef.current = L.tileLayer(labelsUrl, {
-            tileSize: 256,
-            maxNativeZoom: 12,
-            maxZoom: 12,
-            minZoom: 2,
-            pane: "sentinelLabelsPane",
-        }).addTo(map);
-    }, [basemapUrl, labelsUrl, theme]);
-
-    // Sync GOES-East Infrared Satellite Cloud Cover layer
-    useEffect(() => {
-        const map = mapRef.current;
-        if (!map) return;
-
-        if (!showSatellite || !satelliteUrl) {
-            if (satLayerRef.current) {
-                map.removeLayer(satLayerRef.current);
-                satLayerRef.current = null;
-            }
-            return;
-        }
-
-        if (!satLayerRef.current) {
-            satLayerRef.current = L.tileLayer(satelliteUrl, {
-                tileSize: 256,
-                maxZoom: 10,
-                minZoom: 2,
-                opacity: theme === "dark" ? 0.36 : 0.44,
-                pane: "sentinelSatPane",
-            }).addTo(map);
-        } else {
-            satLayerRef.current.setOpacity(theme === "dark" ? 0.36 : 0.44);
-        }
-    }, [satelliteUrl, showSatellite, theme]);
-
-    // Sync home pin + optional 25mi / 50mi storm distance range rings
-    useEffect(() => {
-        const group = homeGroupRef.current;
-        if (!group) return;
-        group.clearLayers();
-
-        if (showRangeRings) {
-            const ringColor = theme === "dark" ? "rgba(148, 163, 184, 0.36)" : "rgba(51, 65, 85, 0.32)";
-            // 25 miles = 40,234m; 50 miles = 80,467m
-            L.circle([latitude, longitude], {
-                radius: 40_234,
-                color: ringColor,
-                weight: 1,
-                dashArray: "4 5",
-                fill: false,
-                interactive: false,
-                pane: "sentinelHomePane",
-            }).addTo(group);
-
-            L.circle([latitude, longitude], {
-                radius: 80_467,
-                color: ringColor,
-                weight: 1,
-                dashArray: "4 6",
-                fill: false,
-                interactive: false,
-                pane: "sentinelHomePane",
-            }).addTo(group);
-        }
-
-        const icon = L.divIcon({
-            className: "",
-            html: `<div class="sentinel-radar-home-pin" title="${locationLabel.replaceAll('"', "")}"></div>`,
-            iconSize: [18, 18],
-            iconAnchor: [9, 9],
-        });
-        L.marker([latitude, longitude], {
-            icon,
-            interactive: false,
-            pane: "sentinelHomePane",
-        }).addTo(group);
-    }, [latitude, locationLabel, longitude, showRangeRings, theme]);
-
-    // Build all frame tile layers for the active radar source (pre-mounted for zero-flicker looping!)
-    useEffect(() => {
-        const map = mapRef.current;
-        if (!map) return;
-
-        for (const old of radarLayersRef.current) {
-            map.removeLayer(old);
-        }
-        radarLayersRef.current = [];
-
-        if (frames.length === 0) return;
-
-        const nextLayers = frames.map((frame) =>
-            L.tileLayer(frame.tile_url, {
-                tileSize: 256,
-                // RainViewer free tier supports native tiles up to zoom 7; Leaflet smoothly overscales z8-12.
-                // NOAA NEXRAD (IEM) natively supports all zooms through 12+.
-                maxNativeZoom: frame.id.startsWith("rv-") ? 7 : 12,
-                maxZoom: 12,
-                minZoom: 2,
-                opacity: 0,
-                pane: "sentinelRadarPane",
-                updateWhenIdle: false,
-                keepBuffer: 2,
-            }).addTo(map),
-        );
-        radarLayersRef.current = nextLayers;
-    }, [frames]);
-
-    // Cross-fade opacity instantaneously when frame index, opacity slider, or frame list changes
-    useEffect(() => {
-        const layers = radarLayersRef.current;
-        if (layers.length === 0 || frames.length === 0) return;
-        const clamped = Math.max(0, Math.min(activeFrameIndex, layers.length - 1));
-        for (let i = 0; i < layers.length; i += 1) {
-            const layer = layers[i];
-            if (!layer) continue;
-            layer.setOpacity(i === clamped ? radarOpacity : 0);
-        }
-    }, [activeFrameIndex, radarOpacity, frames]);
-
-    return (
-        <div
-            ref={containerRef}
-            className="sentinel-radar-map h-full w-full select-none"
-            data-ptr-ignore="true"
-            onTouchStart={(e) => e.stopPropagation()}
-            onTouchEnd={(e) => e.stopPropagation()}
-        />
-    );
-}
-
-function RadarReflectivityLegend({ compact = false }: { compact?: boolean }) {
-    return (
-        <div
-            className={`flex items-center gap-2 ${
-                compact ? "text-[9.5px]" : "text-[10.5px]"
-            } font-medium text-[var(--text-muted)]`}
-        >
-            <span className="shrink-0 font-mono uppercase tracking-wider">dBZ</span>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <div
-                    className="h-1.5 w-full rounded-full"
-                    style={{
-                        background:
-                            "linear-gradient(90deg, #38bdf8 0%, #22c55e 22%, #eab308 48%, #f97316 66%, #ef4444 82%, #d946ef 100%)",
-                    }}
-                />
-                {!compact && (
-                    <div className="flex items-center justify-between font-mono text-[9.5px] opacity-80">
-                        <span>Light</span>
-                        <span>Moderate</span>
-                        <span>Heavy</span>
-                        <span>Severe</span>
-                    </div>
-                )}
-            </div>
-        </div>
-    );
+function safeRemoveLayerAndSource(map: MapLibreMap, id: string) {
+    if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(id)) map.removeSource(id);
 }
 
 function RadarAlertsDrawer({
@@ -372,72 +48,37 @@ function RadarAlertsDrawer({
 }) {
     if (!open || alerts.length === 0) return null;
     return (
-        <div className="absolute inset-x-2.5 top-12 z-[620] max-h-[68%] overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 shadow-2xl backdrop-blur-md">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-400">
+        <div className="absolute inset-x-2.5 top-12 z-[25] max-h-[68%] overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 text-[var(--text-primary)] shadow-2xl backdrop-blur-md">
+            <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--status-warn)]">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    Active NWS Weather Alerts ({alerts.length})
+                    Active NWS Alerts ({alerts.length})
                 </div>
                 <button
                     type="button"
                     onClick={onClose}
+                    aria-label="Close alerts"
                     className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    aria-label="Close weather alerts"
                 >
                     <X className="h-4 w-4" />
                 </button>
             </div>
-            <div className="space-y-2.5">
-                {alerts.map((alert) => {
-                    const tone = alertTone(alert.severity);
-                    const expires = formatAlertExpiry(alert.expires);
-                    return (
-                        <div
-                            key={alert.id}
-                            className={`rounded-xl border ${tone.border} ${tone.bg} p-3 text-left`}
-                        >
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <span className={`text-xs font-bold ${tone.text}`}>{alert.event}</span>
-                                {expires && (
-                                    <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                        Until {expires}
-                                    </span>
-                                )}
-                            </div>
-                            <p className="mt-1 text-[12px] font-medium text-[var(--text-primary)]">
-                                {alert.headline}
-                            </p>
-                            {alert.area_desc && (
-                                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                                    Areas: {alert.area_desc}
-                                </p>
-                            )}
-                            {alert.description && (
-                                <p className="mt-1.5 whitespace-pre-line text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                                    {alert.description.slice(0, 480)}
-                                    {alert.description.length > 480 ? "…" : ""}
-                                </p>
-                            )}
-                            {alert.instruction && (
-                                <p className="mt-2 rounded-lg bg-[var(--bg-canvas)]/70 p-2 text-[11.5px] font-medium text-[var(--text-primary)]">
-                                    {alert.instruction}
-                                </p>
-                            )}
-                        </div>
-                    );
-                })}
+            <div className="space-y-2 text-xs">
+                {alerts.map((a) => (
+                    <div
+                        key={a.id}
+                        className="rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] p-2.5"
+                    >
+                        <div className="font-bold text-[var(--status-warn)]">{a.event}</div>
+                        <p className="mt-0.5 text-[11.5px] text-[var(--text-primary)]">{a.headline}</p>
+                    </div>
+                ))}
             </div>
         </div>
     );
 }
 
-export function LiveWeatherRadar({
-    variant = "card",
-    initialZoom,
-    className = "",
-    fullscreenOpen,
-    onFullscreenChange,
-}: LiveWeatherRadarProps) {
+export function LiveWeatherRadar({ variant = "card", initialZoom, className = "" }: LiveWeatherRadarProps) {
     const navigate = useNavigate();
     const { location, configured } = useLocalWeather();
     const [theme, setTheme] = useState<"dark" | "light">(readDomTheme);
@@ -445,49 +86,22 @@ export function LiveWeatherRadar({
     const [fastSpeed, setFastSpeed] = useState(false);
     const [frameIdx, setFrameIdx] = useState<number>(-1);
     const [alertsOpen, setAlertsOpen] = useState(false);
-    const [internalFullscreen, setInternalFullscreen] = useState(false);
-    const radarOpacity = 0.78;
-    const showSatellite = false;
-    const showRangeRings = variant === "card" || variant === "hero";
-    const fullscreen = fullscreenOpen ?? internalFullscreen;
-    const setFullscreen = (next: boolean) => {
-        if (onFullscreenChange) {
-            onFullscreenChange(next);
-        } else {
-            setInternalFullscreen(next);
-        }
-    };
+    const [styleRevision, setStyleRevision] = useState(0);
+    const activeIdxRef = useRef(0);
 
-    const inlineMapRef = useRef<L.Map | null>(null);
-    const fullMapRef = useRef<L.Map | null>(null);
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const mapRef = useRef<MapLibreMap | null>(null);
+    const radarLayerIdsRef = useRef<string[]>([]);
+    const homeMarkerRef = useRef<Marker | null>(null);
 
-    // Watch Sentinel theme attribute changes so basemap flips instantly
     useEffect(() => {
-        const obs = new MutationObserver(() => {
-            setTheme(readDomTheme());
-        });
+        const obs = new MutationObserver(() => setTheme(readDomTheme()));
         obs.observe(document.documentElement, {
             attributes: true,
             attributeFilter: ["data-theme"],
         });
         return () => obs.disconnect();
     }, []);
-
-    // Close fullscreen on Escape
-    useEffect(() => {
-        if (!fullscreen) return;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                if (onFullscreenChange) {
-                    onFullscreenChange(false);
-                } else {
-                    setInternalFullscreen(false);
-                }
-            }
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [fullscreen, onFullscreenChange]);
 
     const { data: meta, isLoading } = useQuery({
         queryKey: ["weather-radar-meta", location.latitude.toFixed(3), location.longitude.toFixed(3)],
@@ -497,20 +111,13 @@ export function LiveWeatherRadar({
         refetchInterval: 4 * 60_000,
     });
 
-    const activeSource: RadarSourceKey = useMemo(() => {
-        if (meta?.default_source === "rainviewer" && meta.rainviewer_frames.length > 0) {
-            return "rainviewer";
-        }
-        return "nexrad";
-    }, [meta]);
-
     const frames: RadarFrame[] = useMemo(() => {
         if (!meta) return [];
-        if (activeSource === "rainviewer" && meta.rainviewer_frames.length > 0) {
+        if (meta.default_source === "rainviewer" && meta.rainviewer_frames.length > 0) {
             return meta.rainviewer_frames;
         }
         return meta.nexrad_frames;
-    }, [activeSource, meta]);
+    }, [meta]);
 
     const safeIdx = useMemo(() => {
         if (frames.length === 0) return 0;
@@ -519,23 +126,162 @@ export function LiveWeatherRadar({
     }, [frameIdx, frames.length]);
 
     const currentFrame = frames[safeIdx];
+    const resolvedZoom = initialZoom ?? (variant === "hero" ? 7.4 : variant === "card" ? 7.2 : 6.5);
+    const showRangeRings = variant === "card" || variant === "hero";
+    const isPopover = variant === "popover";
 
-    // Smooth playback loop with a brief dwell on the latest "Live" frame
+    // Smooth playback loop
     useEffect(() => {
         if (!playing || frames.length <= 1) return;
         const isAtEnd = safeIdx >= frames.length - 1;
         const stepMs = fastSpeed ? 360 : 620;
-        const delayMs = isAtEnd ? (fastSpeed ? 950 : 1450) : stepMs;
-
+        const delayMs = isAtEnd ? (fastSpeed ? 950 : 1400) : stepMs;
         const timer = window.setTimeout(() => {
             setFrameIdx((prev) => {
                 const cur = prev < 0 || prev >= frames.length ? frames.length - 1 : prev;
                 return (cur + 1) % frames.length;
             });
         }, delayMs);
-
         return () => window.clearTimeout(timer);
     }, [fastSpeed, frames.length, playing, safeIdx]);
+
+    // Mount crisp 3x Retina MapLibre GL vector map
+    useEffect(() => {
+        if (!configured) return;
+        const el = containerRef.current;
+        if (!el) return;
+
+        const map = new MapLibreMap({
+            container: el,
+            style: resolveRadarMapStyle(readDomTheme()),
+            center: [location.longitude, location.latitude],
+            zoom: resolvedZoom,
+            minZoom: 3,
+            maxZoom: 13,
+            scrollZoom: false,
+            attributionControl: false,
+        });
+        mapRef.current = map;
+
+        map.on("style.load", () => setStyleRevision((r) => r + 1));
+
+        const ro = new ResizeObserver(() => map.resize());
+        ro.observe(el);
+
+        return () => {
+            ro.disconnect();
+            homeMarkerRef.current?.remove();
+            homeMarkerRef.current = null;
+            radarLayerIdsRef.current = [];
+            mapRef.current = null;
+            map.remove();
+        };
+    }, [configured, location.latitude, location.longitude, resolvedZoom]);
+
+    // Sync dark/light OpenFreeMap vector theme
+    const prevThemeRef = useRef<"dark" | "light">(theme);
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!map || prevThemeRef.current === theme) return;
+        prevThemeRef.current = theme;
+        radarLayerIdsRef.current = [];
+        map.setStyle(resolveRadarMapStyle(theme));
+    }, [theme]);
+
+    // Sync Home Pin + optional Range Rings
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!map || !configured || styleRevision === 0 || !map.isStyleLoaded()) return;
+
+        homeMarkerRef.current?.remove();
+        const pin = document.createElement("div");
+        pin.className = "sentinel-radar-home-pin";
+        pin.title = location.label;
+        homeMarkerRef.current = new Marker({ element: pin })
+            .setLngLat([location.longitude, location.latitude])
+            .addTo(map);
+
+        safeRemoveLayerAndSource(map, "sentinel-preview-rings");
+        if (showRangeRings) {
+            const rings = buildGeodesicRingGeoJson(location.latitude, location.longitude, [25, 50]);
+            map.addSource("sentinel-preview-rings", { type: "geojson", data: rings });
+            map.addLayer({
+                id: "sentinel-preview-rings",
+                type: "line",
+                source: "sentinel-preview-rings",
+                paint: {
+                    "line-color": theme === "light" ? "rgba(30, 41, 59, 0.30)" : "rgba(226, 232, 240, 0.25)",
+                    "line-width": 1,
+                    "line-dasharray": [4, 5],
+                },
+            });
+        }
+    }, [
+        configured,
+        location.label,
+        location.latitude,
+        location.longitude,
+        showRangeRings,
+        styleRevision,
+        theme,
+    ]);
+
+    // Mount GPU-smoothed radar frames beneath crisp Retina vector labels
+    useEffect(() => {
+        const map = mapRef.current;
+        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+
+        for (const id of radarLayerIdsRef.current) {
+            safeRemoveLayerAndSource(map, id);
+        }
+        radarLayerIdsRef.current = [];
+
+        const beforeId = findFirstSymbolLayerId(map);
+        const clamped = Math.max(0, Math.min(activeIdxRef.current, frames.length - 1));
+        const ids: string[] = [];
+        for (let i = 0; i < frames.length; i += 1) {
+            const f = frames[i];
+            if (!f) continue;
+            const id = `sentinel-preview-frame-${i}`;
+            map.addSource(id, {
+                type: "raster",
+                tiles: [f.tile_url],
+                tileSize: 256,
+                maxzoom: f.id.startsWith("rv-") ? 7 : 11,
+            });
+            map.addLayer(
+                {
+                    id,
+                    type: "raster",
+                    source: id,
+                    paint: {
+                        "raster-opacity": i === clamped ? 0.78 : 0,
+                        "raster-resampling": "linear",
+                        "raster-fade-duration": 0,
+                    },
+                },
+                beforeId,
+            );
+            ids.push(id);
+        }
+        radarLayerIdsRef.current = ids;
+    }, [frames, styleRevision]);
+
+    // Crossfade active radar frame
+    useEffect(() => {
+        activeIdxRef.current = safeIdx;
+        const map = mapRef.current;
+        if (!map || styleRevision === 0 || !map.isStyleLoaded()) return;
+        const ids = radarLayerIdsRef.current;
+        if (ids.length === 0) return;
+        const clamped = Math.max(0, Math.min(safeIdx, ids.length - 1));
+        for (let i = 0; i < ids.length; i += 1) {
+            const id = ids[i];
+            if (id && map.getLayer(id)) {
+                map.setPaintProperty(id, "raster-opacity", i === clamped ? 0.78 : 0);
+            }
+        }
+    }, [safeIdx, styleRevision]);
 
     if (!configured) {
         return (
@@ -547,296 +293,184 @@ export function LiveWeatherRadar({
         );
     }
 
-    const basemapUrl =
-        theme === "dark"
-            ? (meta?.basemap_dark_url ?? "/api/v1/weather/radar/tile/basemap-dark/{z}/{x}/{y}?v=2")
-            : (meta?.basemap_light_url ?? "/api/v1/weather/radar/tile/basemap-light/{z}/{x}/{y}?v=2");
-    const labelsUrl =
-        theme === "dark"
-            ? (meta?.basemap_dark_labels_url ??
-              "/api/v1/weather/radar/tile/basemap-labels-dark/{z}/{x}/{y}?v=2")
-            : (meta?.basemap_light_labels_url ??
-              "/api/v1/weather/radar/tile/basemap-labels-light/{z}/{x}/{y}?v=2");
-    const satelliteUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
     const alerts = meta?.alerts ?? [];
     const primaryAlert = alerts[0];
-    const isPopover = variant === "popover";
-    const resolvedZoom = initialZoom ?? (variant === "card" ? 8 : 7);
-
-    const recenter = (targetRef: React.MutableRefObject<L.Map | null>, zoom: number) => {
-        targetRef.current?.setView([location.latitude, location.longitude], zoom, { animate: true });
-    };
-
-    const zoomBy = (targetRef: React.MutableRefObject<L.Map | null>, delta: number) => {
-        const m = targetRef.current;
-        if (!m) return;
-        m.setZoom(Math.max(3, Math.min(11, m.getZoom() + delta)));
-    };
-
     const heightClass =
         variant === "popover"
             ? "h-[188px]"
             : variant === "brief"
               ? "h-[248px] sm:h-[292px]"
               : variant === "hero"
-                ? "h-[380px] sm:h-[460px] lg:h-[520px]"
-                : "h-[360px] sm:h-[440px]";
+                ? "h-[340px] sm:h-[420px]"
+                : "h-[340px] sm:h-[400px]";
 
-    const renderRadarSurface = (isFull: boolean) => {
-        const activeMapRef = isFull ? fullMapRef : inlineMapRef;
-        const compactHud = isPopover && !isFull;
+    const hudPill =
+        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/86 text-[var(--text-primary)] shadow-md backdrop-blur-xl";
 
-        return (
+    return (
+        <div
+            className={`relative isolate overflow-hidden ${heightClass} w-full rounded-2xl border border-[var(--border-subtle)] ${className}`}
+        >
             <div
-                className={`relative isolate overflow-hidden ${
-                    isFull
-                        ? "h-full w-full"
-                        : `${heightClass} w-full rounded-2xl border border-[var(--border-subtle)]`
-                }`}
-            >
-                <RadarMapCanvas
-                    latitude={location.latitude}
-                    longitude={location.longitude}
-                    locationLabel={location.label}
-                    initialZoom={isFull ? Math.max(resolvedZoom, 8) : resolvedZoom}
-                    scrollWheelZoom={isFull}
-                    theme={theme}
-                    basemapUrl={basemapUrl}
-                    labelsUrl={labelsUrl}
-                    satelliteUrl={satelliteUrl}
-                    showSatellite={showSatellite}
-                    showRangeRings={isFull ? true : showRangeRings}
-                    frames={frames}
-                    activeFrameIndex={safeIdx}
-                    radarOpacity={radarOpacity}
-                    mapApiRef={activeMapRef}
-                    compact={compactHud}
-                />
+                ref={containerRef}
+                className="sentinel-radar-map h-full w-full select-none"
+                data-ptr-ignore="true"
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+            />
 
-                {/* Loading Shimmer Overlay */}
-                {isLoading && (
-                    <div className="pointer-events-none absolute inset-0 z-[540] flex items-center justify-center bg-[var(--bg-canvas)]/45 backdrop-blur-[2px]">
-                        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] shadow-lg">
-                            <Radio className="h-3.5 w-3.5 animate-pulse text-[var(--accent)]" />
-                            Loading live Doppler radar…
-                        </div>
+            {isLoading && (
+                <div className="pointer-events-none absolute inset-0 z-[15] flex items-center justify-center bg-[var(--bg-canvas)]/40 backdrop-blur-[2px]">
+                    <div
+                        className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ${hudPill}`}
+                    >
+                        <Radio className="h-3.5 w-3.5 animate-pulse text-[var(--accent)]" />
+                        Loading live radar…
+                    </div>
+                </div>
+            )}
+
+            {/* Top Left Status Pill */}
+            <div className="pointer-events-none absolute top-2.5 left-2.5 z-[20] flex max-w-[calc(100%-5rem)] items-center gap-1.5">
+                <div
+                    className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${hudPill}`}
+                >
+                    <span
+                        className={`h-2 w-2 rounded-full ${
+                            currentFrame?.kind === "live"
+                                ? "animate-pulse bg-[var(--status-ok)]"
+                                : "bg-[var(--status-info)]"
+                        }`}
+                    />
+                    <span className="font-mono tabular-nums">
+                        {currentFrame ? formatFrameClock(currentFrame.timestamp) : "Live"}
+                    </span>
+                    {currentFrame && (
+                        <span
+                            className={`rounded-full px-1.5 py-0.2 text-[9.5px] font-bold uppercase ${
+                                currentFrame.kind === "live"
+                                    ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                    : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                            }`}
+                        >
+                            {currentFrame.label}
+                        </span>
+                    )}
+                </div>
+
+                {primaryAlert && (
+                    <button
+                        type="button"
+                        onClick={() => setAlertsOpen((v) => !v)}
+                        className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--status-warn)]/50 bg-[var(--bg-surface)]/92 px-2 py-1 text-[10.5px] font-bold text-[var(--status-warn)] shadow-md backdrop-blur-md"
+                    >
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <span className="hidden max-w-[120px] truncate sm:inline">{primaryAlert.event}</span>
+                        <span>{alerts.length}</span>
+                    </button>
+                )}
+            </div>
+
+            {/* Top Right Expand -> Dedicated /radar */}
+            <div className="absolute top-2.5 right-2.5 z-[20] flex items-center gap-1">
+                {!isPopover && (
+                    <div className="hidden items-center gap-1 sm:flex">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                mapRef.current?.easeTo({
+                                    zoom: Math.min(13, (mapRef.current?.getZoom() ?? resolvedZoom) + 1),
+                                    duration: 220,
+                                })
+                            }
+                            aria-label="Zoom in"
+                            className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] ${hudPill}`}
+                        >
+                            <Plus className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                mapRef.current?.easeTo({
+                                    zoom: Math.max(3, (mapRef.current?.getZoom() ?? resolvedZoom) - 1),
+                                    duration: 220,
+                                })
+                            }
+                            aria-label="Zoom out"
+                            className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] ${hudPill}`}
+                        >
+                            <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                mapRef.current?.flyTo({
+                                    center: [location.longitude, location.latitude],
+                                    zoom: resolvedZoom,
+                                    duration: 500,
+                                })
+                            }
+                            aria-label="Re-center on home"
+                            className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] ${hudPill}`}
+                        >
+                            <Crosshair className="h-3.5 w-3.5" />
+                        </button>
                     </div>
                 )}
 
-                {/* Top Left: Live Status + Frame Clock + Alerts Pill */}
-                <div className="pointer-events-none absolute top-2.5 left-2.5 z-[550] flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-1.5">
-                    <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/68 px-2.5 py-1 text-[11px] font-semibold text-white shadow-md backdrop-blur-md">
-                        <span
-                            className={`h-2 w-2 rounded-full ${
-                                currentFrame?.kind === "nowcast"
-                                    ? "bg-violet-400"
-                                    : currentFrame?.kind === "live"
-                                      ? "animate-pulse bg-emerald-400"
-                                      : "bg-sky-400"
-                            }`}
-                        />
-                        <span className="font-mono tabular-nums">
-                            {currentFrame ? formatFrameClock(currentFrame.timestamp) : "Live"}
-                        </span>
-                        {currentFrame && (
-                            <span
-                                className={`rounded px-1 py-0.2 text-[9.5px] font-bold uppercase tracking-wide ${
-                                    currentFrame.kind === "live"
-                                        ? "bg-emerald-500/25 text-emerald-300"
-                                        : currentFrame.kind === "nowcast"
-                                          ? "bg-violet-500/25 text-violet-300"
-                                          : "bg-white/12 text-white/80"
-                                }`}
-                            >
-                                {currentFrame.label}
-                            </span>
-                        )}
-                    </div>
-
-                    {primaryAlert && (
-                        <button
-                            type="button"
-                            onClick={() => setAlertsOpen((v) => !v)}
-                            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-amber-400/50 bg-amber-950/85 px-2.5 py-1 text-[10.5px] font-bold text-amber-200 shadow-md backdrop-blur-md transition hover:bg-amber-900/90"
-                        >
-                            <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
-                            <span className="truncate max-w-[160px]">{primaryAlert.event}</span>
-                            {alerts.length > 1 && <span>+{alerts.length - 1}</span>}
-                        </button>
-                    )}
-                </div>
-
-                {/* Top Right: Clean Minimal Map Actions */}
-                <div className="absolute top-2.5 right-2.5 z-[550] flex items-center gap-1">
-                    {!compactHud && (
-                        <div className="hidden items-center gap-1 sm:flex">
-                            <button
-                                type="button"
-                                onClick={() => zoomBy(activeMapRef, 1)}
-                                title="Zoom in"
-                                aria-label="Zoom in"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
-                            >
-                                <Plus className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => zoomBy(activeMapRef, -1)}
-                                title="Zoom out"
-                                aria-label="Zoom out"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
-                            >
-                                <Minus className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => recenter(activeMapRef, isFull ? 8 : resolvedZoom)}
-                                title="Re-center on home"
-                                aria-label="Re-center on home"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
-                            >
-                                <Crosshair className="h-3.5 w-3.5" />
-                            </button>
-                        </div>
-                    )}
-
-                    {isFull ? (
-                        <button
-                            type="button"
-                            onClick={() => setFullscreen(false)}
-                            title="Exit fullscreen radar"
-                            aria-label="Exit fullscreen radar"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-black/75 text-white shadow-md backdrop-blur-md transition hover:bg-black/95"
-                        >
-                            <X className="h-4 w-4" />
-                        </button>
-                    ) : (
-                        <button
-                            type="button"
-                            onClick={() => void navigate({ to: "/radar" })}
-                            title="Open Full-Screen Radar Studio"
-                            aria-label="Open Full-Screen Radar Studio"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/70 text-white shadow-md backdrop-blur-md transition hover:bg-black/90"
-                        >
-                            <Expand className="h-3.5 w-3.5" />
-                        </button>
-                    )}
-                </div>
-
-                {/* Active NWS Weather Alerts Drawer */}
-                <RadarAlertsDrawer alerts={alerts} open={alertsOpen} onClose={() => setAlertsOpen(false)} />
-
-                {/* Ultra-Slim Single-Row Bottom Floating Scrubber Pill (never blocks the map!) */}
-                <div
-                    className={`absolute inset-x-2.5 z-[550] flex items-center gap-2 rounded-full border border-white/15 bg-black/70 px-2 py-1.5 text-white shadow-lg backdrop-blur-md ${
-                        isFull ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]" : "bottom-2.5"
-                    }`}
+                <button
+                    type="button"
+                    onClick={() => void navigate({ to: "/radar" })}
+                    title="Full screen radar"
+                    aria-label="Full screen radar"
+                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--accent)] ${hudPill}`}
                 >
+                    <Expand className="h-3.5 w-3.5" />
+                </button>
+            </div>
+
+            <RadarAlertsDrawer alerts={alerts} open={alertsOpen} onClose={() => setAlertsOpen(false)} />
+
+            {/* Single-Row Slim Scrubber Pill */}
+            <div
+                className={`absolute inset-x-2.5 bottom-2.5 z-[20] flex items-center gap-2 rounded-full px-2 py-1.5 ${hudPill}`}
+            >
+                <button
+                    type="button"
+                    onClick={() => setPlaying((p) => !p)}
+                    aria-label={playing ? "Pause radar" : "Play radar"}
+                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition active:scale-95"
+                >
+                    {playing ? (
+                        <Pause className="h-3.5 w-3.5" />
+                    ) : (
+                        <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+                    )}
+                </button>
+
+                <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0, frames.length - 1)}
+                    value={safeIdx}
+                    onChange={(e) => {
+                        setPlaying(false);
+                        setFrameIdx(Number(e.target.value));
+                    }}
+                    aria-label="Radar timeline scrubber"
+                    className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
+                />
+
+                {!isPopover && (
                     <button
                         type="button"
-                        onClick={() => setPlaying((p) => !p)}
-                        aria-label={playing ? "Pause radar animation" : "Play radar animation"}
-                        className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow transition active:scale-95"
+                        onClick={() => setFastSpeed((f) => !f)}
+                        className="shrink-0 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 px-2 py-0.5 font-mono text-[10.5px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     >
-                        {playing ? (
-                            <Pause className="h-3.5 w-3.5" />
-                        ) : (
-                            <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
-                        )}
+                        {fastSpeed ? "2×" : "1×"}
                     </button>
-
-                    <input
-                        type="range"
-                        min={0}
-                        max={Math.max(0, frames.length - 1)}
-                        value={safeIdx}
-                        onChange={(e) => {
-                            setPlaying(false);
-                            setFrameIdx(Number(e.target.value));
-                        }}
-                        aria-label="Radar timeline scrubber"
-                        className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
-                    />
-
-                    {!compactHud && (
-                        <button
-                            type="button"
-                            onClick={() => setFastSpeed((f) => !f)}
-                            title="Playback speed"
-                            className="shrink-0 cursor-pointer rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[10.5px] font-bold text-white/90 hover:bg-white/20"
-                        >
-                            {fastSpeed ? "2×" : "1×"}
-                        </button>
-                    )}
-                </div>
+                )}
             </div>
-        );
-    };
-
-    const fullscreenPortal =
-        fullscreen && typeof document !== "undefined"
-            ? createPortal(
-                  <div
-                      role="dialog"
-                      aria-modal="true"
-                      aria-label="Live Doppler Weather Radar"
-                      className="fixed inset-0 z-[120] flex h-[100dvh] w-screen flex-col bg-[#0d1117]"
-                  >
-                      <div className="safe-pt flex items-center justify-between gap-3 border-b border-white/10 bg-black/85 px-4 py-2.5 text-white backdrop-blur-md">
-                          <div className="flex min-w-0 items-center gap-2">
-                              <Radio className="h-4 w-4 shrink-0 text-emerald-400" />
-                              <span className="truncate text-sm font-bold">
-                                  Live Doppler Radar · {location.label}
-                              </span>
-                              <span className="hidden rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10.5px] text-white/75 sm:inline">
-                                  {activeSource === "nexrad" ? "NOAA NEXRAD WSR-88D" : "RainViewer Composite"}
-                              </span>
-                          </div>
-                          <div className="w-44 hidden md:block">
-                              <RadarReflectivityLegend />
-                          </div>
-                      </div>
-                      <div className="relative flex-1">{renderRadarSurface(true)}</div>
-                  </div>,
-                  document.body,
-              )
-            : null;
-
-    if (variant === "card") {
-        return (
-            <section className={`sentinel-surface-card space-y-3 rounded-2xl p-4 sm:p-5 ${className}`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                            <Radio className="h-4 w-4" />
-                        </span>
-                        <div>
-                            <h2 className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
-                                Live Doppler Weather Radar
-                            </h2>
-                            <p className="text-[11.5px] text-[var(--text-muted)]">
-                                {location.label} ·{" "}
-                                {activeSource === "nexrad"
-                                    ? "NOAA WSR-88D NEXRAD (5-min composite)"
-                                    : "RainViewer Global Radar (2-hour loop)"}
-                            </p>
-                        </div>
-                    </div>
-                    <div className="w-full sm:w-56">
-                        <RadarReflectivityLegend />
-                    </div>
-                </div>
-
-                {renderRadarSurface(false)}
-                {fullscreenPortal}
-            </section>
-        );
-    }
-
-    return (
-        <div className={className}>
-            {renderRadarSurface(false)}
-            {fullscreenPortal}
         </div>
     );
 }

@@ -58,7 +58,7 @@ export default defineConfig({
                     if (id.includes("qrcode")) {
                         return "vendor-qrcode";
                     }
-                    if (id.includes("/leaflet/")) {
+                    if (id.includes("maplibre-gl")) {
                         return "vendor-map";
                     }
                     return "vendor-core";

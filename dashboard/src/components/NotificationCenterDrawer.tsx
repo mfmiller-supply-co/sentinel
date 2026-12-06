@@ -171,114 +171,119 @@ export function NotificationCenterDrawer({
             role="dialog"
             aria-modal="true"
             aria-label="Notification Center"
-            className="fixed inset-0 z-[95] flex items-end justify-end sm:items-stretch"
+            className="fixed inset-0 z-[95] flex items-end justify-center sm:items-start sm:justify-end sm:p-4 sm:pt-16"
         >
             {/* Backdrop */}
             <div
                 ref={swipe.overlayRef}
-                onClick={onClose}
+                onClick={swipe.dismissAnimated}
                 aria-hidden="true"
-                className="sentinel-backdrop-in fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+                className="sentinel-backdrop-in fixed inset-0 bg-black/45 backdrop-blur-[2px] sm:bg-black/20 sm:backdrop-blur-none"
             />
 
-            {/* Responsive Sheet: iOS Bottom Sheet on Mobile, Right Glass Drawer on Desktop */}
+            {/* Responsive Surface: Swipeable Bottom Sheet on Mobile, Floating Popover Card on Desktop */}
             <aside
                 ref={swipe.sheetRef}
-                className="sentinel-sheet-in sentinel-glass-sheet relative z-10 flex max-h-[86dvh] w-full flex-col rounded-t-[28px] border-t border-[var(--border-strong)]/70 shadow-2xl sm:max-h-full sm:h-full sm:w-[410px] sm:rounded-none sm:rounded-l-[26px] sm:border-t-0 sm:border-l"
+                className="sentinel-responsive-sheet-in sentinel-glass-sheet relative z-10 flex max-h-[82dvh] w-full flex-col rounded-t-[26px] border-t border-[var(--border-strong)]/70 shadow-2xl sm:max-h-[min(78dvh,640px)] sm:w-[400px] sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/75"
             >
-                {/* Mobile Drag Handle */}
-                <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
-                    <span className="h-1 w-10 rounded-full bg-[var(--border-strong)]/80" />
-                </div>
+                {/* Swipeable Handle + Header + Filter Tabs Zone */}
+                <div ref={swipe.handleRef} className="shrink-0 touch-none select-none">
+                    {/* Mobile Drag Handle */}
+                    <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
+                        <span className="h-1 w-10 rounded-full bg-[var(--border-strong)]/80" />
+                    </div>
 
-                {/* Header */}
-                <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2.5 sm:px-5 sm:pt-4">
-                    <div className="flex items-center gap-2.5">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                            <Bell className="h-4 w-4" />
-                        </span>
-                        <div>
-                            <div className="flex items-center gap-2">
-                                <h2 className="text-[16px] font-bold tracking-tight text-[var(--text-primary)]">
-                                    Notifications
-                                </h2>
-                                {unreadCount > 0 && (
-                                    <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10.5px] font-bold text-[var(--accent-fg)]">
-                                        {unreadCount} new
-                                    </span>
-                                )}
+                    {/* Header */}
+                    <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2.5 sm:px-5 sm:pt-4">
+                        <div className="flex items-center gap-2.5">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                <Bell className="h-4 w-4" />
+                            </span>
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h2 className="text-[16px] font-bold tracking-tight text-[var(--text-primary)]">
+                                        Notifications
+                                    </h2>
+                                    {unreadCount > 0 && (
+                                        <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10.5px] font-bold text-[var(--accent-fg)]">
+                                            {unreadCount} new
+                                        </span>
+                                    )}
+                                </div>
                             </div>
                         </div>
-                    </div>
 
-                    <div className="flex items-center gap-1">
-                        {unreadCount > 0 && (
+                        <div className="flex items-center gap-1">
+                            {unreadCount > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => markReadMut.mutate({ mark_all: true })}
+                                    title="Mark all read"
+                                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                >
+                                    <CheckCheck className="h-3.5 w-3.5" />
+                                    Read all
+                                </button>
+                            )}
+                            {items.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => dismissMut.mutate({ clear_all: true })}
+                                    title="Clear notifications"
+                                    aria-label="Clear all notifications"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)] transition hover:border-[var(--status-err)]/50 hover:text-[var(--status-err)]"
+                                >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                            )}
                             <button
                                 type="button"
-                                onClick={() => markReadMut.mutate({ mark_all: true })}
-                                title="Mark all read"
-                                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                onClick={swipe.dismissAnimated}
+                                aria-label="Close Notification Center"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                             >
-                                <CheckCheck className="h-3.5 w-3.5" />
-                                Read all
+                                <X className="h-4 w-4" />
                             </button>
-                        )}
-                        {items.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={() => dismissMut.mutate({ clear_all: true })}
-                                title="Clear notifications"
-                                aria-label="Clear all notifications"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)] transition hover:border-[var(--status-err)]/50 hover:text-[var(--status-err)]"
-                            >
-                                <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                        )}
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            aria-label="Close Notification Center"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-                        >
-                            <X className="h-4 w-4" />
-                        </button>
+                        </div>
                     </div>
-                </div>
-
-                {/* Filter Tabs */}
-                <div className="flex items-center gap-1.5 px-4 pb-3 sm:px-5">
-                    {(
-                        [
-                            { id: "all", label: "All" },
-                            { id: "security", label: "Security" },
-                            { id: "home", label: "Home" },
-                            { id: "system", label: "System" },
-                        ] as const
-                    ).map((opt) => {
-                        const active = tab === opt.id;
-                        const count = counts[opt.id];
-                        return (
-                            <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => setTab(opt.id)}
-                                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition ${
-                                    active
-                                        ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                        : "border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <span>{opt.label}</span>
-                                {count > 0 && (
-                                    <span className="font-mono text-[10px] opacity-80">{count}</span>
-                                )}
-                            </button>
-                        );
-                    })}
+                    {/* Filter Tabs */}
+                    <div className="flex items-center gap-1.5 px-4 pb-3 sm:px-5">
+                        {(
+                            [
+                                { id: "all", label: "All" },
+                                { id: "security", label: "Security" },
+                                { id: "home", label: "Home" },
+                                { id: "system", label: "System" },
+                            ] as const
+                        ).map((opt) => {
+                            const active = tab === opt.id;
+                            const count = counts[opt.id];
+                            return (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setTab(opt.id)}
+                                    className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition ${
+                                        active
+                                            ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <span>{opt.label}</span>
+                                    {count > 0 && (
+                                        <span className="font-mono text-[10px] opacity-80">{count}</span>
+                                    )}
+                                </button>
+                            );
+                        })}
+                    </div>
                 </div>
 
                 {/* Notification Feed */}
-                <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-5">
+                <div
+                    ref={swipe.bodyRef}
+                    className="flex-1 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-5"
+                >
                     {isLoading && items.length === 0 ? (
                         <div className="space-y-2.5 pt-2">
                             {[1, 2, 3, 4].map((n) => (

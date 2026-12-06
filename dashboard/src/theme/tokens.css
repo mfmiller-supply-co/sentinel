@@ -1425,40 +1425,33 @@ select:focus-visible {
     animation: sentinelPowerFlow 0.55s linear infinite;
 }
 
-/* Live Doppler Weather Radar (Leaflet) Styling */
-.sentinel-radar-map.leaflet-container {
-    background: #0d1117;
+/* Live Doppler Weather Radar (MapLibre GL Vector) Styling */
+.sentinel-radar-map.maplibregl-map {
+    background: #14171c;
     font-family: var(--font-sans);
     outline: none;
 }
 
-[data-theme="light"] .sentinel-radar-map.leaflet-container {
-    background: #dbe6ef;
+[data-theme="light"] .sentinel-radar-map.maplibregl-map {
+    background: #e2e8f0;
 }
 
-.sentinel-radar-map .leaflet-tile-pane {
-    will-change: transform;
-}
-
-.sentinel-radar-map .leaflet-control-attribution {
-    background: color-mix(in srgb, var(--bg-surface) 78%, transparent) !important;
+.sentinel-radar-map .maplibregl-ctrl-attrib {
+    background: color-mix(in srgb, var(--bg-surface) 76%, transparent) !important;
     color: var(--text-muted) !important;
     font-size: 9.5px !important;
     line-height: 1.3 !important;
-    padding: 1px 6px !important;
-    border-top-left-radius: 6px;
     backdrop-filter: blur(6px);
 }
 
-@media (max-width: 767px) {
-    .sentinel-radar-map .leaflet-control-attribution {
-        display: none !important;
-    }
+.sentinel-radar-map .maplibregl-ctrl-attrib a {
+    color: var(--text-secondary) !important;
 }
 
-.sentinel-radar-map .leaflet-control-attribution a {
-    color: var(--text-secondary) !important;
-    text-decoration: none;
+@media (max-width: 767px) {
+    .sentinel-radar-map .maplibregl-ctrl-attrib {
+        display: none !important;
+    }
 }
 
 @keyframes sentinelRadarPulse {
