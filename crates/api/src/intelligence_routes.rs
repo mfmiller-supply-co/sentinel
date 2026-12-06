@@ -10,14 +10,16 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use sentinel_application::{PushNotificationAction, PushNotificationPayload};
+use sentinel_application::{
+    DailyBriefAiNarrative, PushNotificationAction, PushNotificationPayload,
+};
 use sentinel_core::{
-    DomainEvent, PermissionScope, Resource, ResourceHealth, ResourceId, ResourceKind,
+    ActorContext, DomainEvent, PermissionScope, Resource, ResourceHealth, ResourceId, ResourceKind,
 };
 use sentinel_storage::{CameraBookmarkRecord, NewCameraBookmarkRecord, Store};
 
@@ -144,11 +146,15 @@ pub fn intelligence_router() -> Router<ApiState> {
         .route("/cameras/snoozes", get(get_camera_snoozes))
         .route("/cameras/{id}/snooze", post(post_camera_snooze))
         .route("/briefing", get(get_daily_briefing))
+        .route("/briefing/ai-story", post(post_daily_brief_ai_story))
         .route(
             "/briefing/schedule",
             get(get_briefing_schedule).put(put_briefing_schedule),
         )
         .route("/briefing/send-test", post(post_send_briefing_now))
+        .route("/notifications", get(get_notifications))
+        .route("/notifications/read", post(post_notifications_read))
+        .route("/notifications/dismiss", post(post_notifications_dismiss))
         .route("/house/binder", get(get_house_binder))
         .route("/commands/preview", post(post_command_preview))
 }
@@ -1323,4 +1329,470 @@ pub async fn build_command_safety_preview(
         warnings,
         affected_resources: affected,
     })
+}
+
+// ── AI Daily Brief Story Endpoint ────────────────────────────────────────────
+
+#[derive(Debug, Deserialize, Default)]
+struct DailyBriefAiStoryRequest {
+    #[serde(default)]
+    weather_summary: Option<String>,
+    #[serde(default)]
+    force_refresh: bool,
+}
+
+async fn post_daily_brief_ai_story(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<DailyBriefAiStoryRequest>,
+) -> Result<Json<DailyBriefAiNarrative>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let briefing = build_daily_briefing(state.app.store(), 24)
+        .await
+        .map_err(|e| ApiError::internal(e, corr))?;
+
+    let automations = state
+        .app
+        .store()
+        .list_automations()
+        .await
+        .unwrap_or_default();
+    let scheduled_names: Vec<String> = automations
+        .into_iter()
+        .filter(|a| {
+            a.enabled
+                && a.triggers
+                    .iter()
+                    .any(|t| matches!(t, sentinel_core::AutomationTrigger::Schedule { .. }))
+        })
+        .take(10)
+        .map(|a| a.name)
+        .collect();
+
+    let articles = state
+        .app
+        .store()
+        .list_feed_articles(None, true, false, None, 6)
+        .await
+        .unwrap_or_default();
+    let top_headlines: Vec<String> = articles.into_iter().map(|a| a.title).collect();
+
+    let ctx = json!({
+        "local_time": chrono::Local::now().format("%A, %B %e at %-I:%M %p").to_string(),
+        "weather": req.weather_summary,
+        "summary_line": briefing.get("summary_line"),
+        "security": briefing.get("security"),
+        "climate": briefing.get("climate"),
+        "resilience": briefing.get("resilience"),
+        "house": briefing.get("house"),
+        "presence": briefing.get("presence"),
+        "scheduled_automations": scheduled_names,
+        "top_unread_headlines": top_headlines,
+    });
+
+    let narrative = state
+        .app
+        .get_or_generate_daily_brief_ai(&ctx, req.force_refresh)
+        .await;
+    Ok(Json(narrative))
+}
+
+// ── Cross-Device Notification Center API ─────────────────────────────────────
+
+#[derive(Debug, Deserialize, Default)]
+struct NotificationsQuery {
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct NotificationsReadRequest {
+    id: Option<String>,
+    #[serde(default)]
+    mark_all: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct NotificationsDismissRequest {
+    id: Option<String>,
+    #[serde(default)]
+    clear_all: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct NotificationReadState {
+    last_read_at: Option<DateTime<Utc>>,
+    cleared_before: Option<DateTime<Utc>>,
+    #[serde(default)]
+    read_ids: Vec<String>,
+    #[serde(default)]
+    dismissed_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NotificationItem {
+    pub id: String,
+    pub category: String,
+    pub severity: String,
+    pub title: String,
+    pub subtitle: String,
+    pub timestamp: DateTime<Utc>,
+    pub route: String,
+    pub unread: bool,
+    pub resource_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NotificationCenterFeed {
+    pub unread_count: usize,
+    pub last_read_at: Option<DateTime<Utc>>,
+    pub items: Vec<NotificationItem>,
+}
+
+fn notif_pref_key(actor: &ActorContext) -> String {
+    format!("notifications.read_state_v1.{}", actor.actor_id)
+}
+
+async fn load_notif_state(store: &Store, actor: &ActorContext) -> NotificationReadState {
+    store
+        .get_preference(&notif_pref_key(actor))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+async fn save_notif_state(store: &Store, actor: &ActorContext, st: &NotificationReadState) {
+    if let Ok(val) = serde_json::to_value(st) {
+        let _ = store.set_preference(notif_pref_key(actor), val).await;
+    }
+}
+
+async fn get_notifications(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<NotificationsQuery>,
+) -> Result<Json<NotificationCenterFeed>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let limit = q.limit.unwrap_or(60).clamp(5, 120);
+    let store = state.app.store();
+    let read_state = load_notif_state(store, &actor).await;
+
+    let resources = store
+        .list_resources()
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?;
+    let res_by_id: HashMap<ResourceId, &Resource> = resources.iter().map(|r| (r.id, r)).collect();
+
+    let events = store
+        .list_events(None, None, 350)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+
+    let mut items: Vec<NotificationItem> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    // 1. Pending Access Requests
+    if let Ok(reqs) = store.list_access_requests(None).await {
+        for r in reqs.into_iter().filter(|r| r.status == "pending").take(10) {
+            let id = format!("access-req-{}", r.id);
+            if read_state.dismissed_ids.contains(&id) || !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            let unread = !read_state.read_ids.contains(&id)
+                && read_state.last_read_at.is_none_or(|t| r.created_at > t);
+            let label = r
+                .target_label
+                .as_deref()
+                .or(r.device_name.as_deref())
+                .unwrap_or("New Device");
+            items.push(NotificationItem {
+                id,
+                category: "security".into(),
+                severity: "warn".into(),
+                title: format!("Access request: {label}"),
+                subtitle: format!("Pending approval · {}", r.request_type.replace('_', " ")),
+                timestamp: r.created_at,
+                route: "/trust".into(),
+                unread,
+                resource_id: None,
+            });
+        }
+    }
+
+    // 2. Overdue / Due-Soon House Maintenance Tasks
+    if let Ok(tasks) = store.list_house_maintenance_tasks(None).await {
+        let now = Utc::now();
+        let assets = store.list_house_assets(None).await.unwrap_or_default();
+        let asset_names: HashMap<String, String> =
+            assets.into_iter().map(|a| (a.id, a.name)).collect();
+        for task in tasks {
+            if task.status == "completed" {
+                continue;
+            }
+            if let Some(due_dt) = task.next_due_at {
+                let due_str = due_dt.format("%Y-%m-%d").to_string();
+                let days = (due_dt.date_naive() - now.date_naive()).num_days();
+                if days <= 7 {
+                    let id = format!("maint-{}-{due_str}", task.id);
+                    if read_state.dismissed_ids.contains(&id) || !seen_ids.insert(id.clone()) {
+                        continue;
+                    }
+                    let asset_name = asset_names
+                        .get(&task.asset_id)
+                        .cloned()
+                        .unwrap_or_else(|| "House".into());
+                    let sev = if days < 0 { "err" } else { "warn" };
+                    let sub = if days < 0 {
+                        format!("{asset_name} · Overdue by {}d", days.abs())
+                    } else if days == 0 {
+                        format!("{asset_name} · Due today")
+                    } else {
+                        format!("{asset_name} · Due in {days}d")
+                    };
+                    let unread = !read_state.read_ids.contains(&id)
+                        && read_state.last_read_at.is_none_or(|t| task.updated_at > t);
+                    items.push(NotificationItem {
+                        id,
+                        category: "maintenance".into(),
+                        severity: sev.into(),
+                        title: task.title,
+                        subtitle: sub,
+                        timestamp: task.updated_at,
+                        route: format!("/house/assets/{}", task.asset_id),
+                        unread,
+                        resource_id: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. High-Signal Household Domain Events (deduped & noise-filtered)
+    for ev in events {
+        if read_state
+            .cleared_before
+            .is_some_and(|cut| ev.timestamp <= cut)
+        {
+            continue;
+        }
+        let id = format!("ev-{}", ev.id);
+        if read_state.dismissed_ids.contains(&id) || !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let res_name = ev
+            .resource_id
+            .and_then(|rid| res_by_id.get(&rid))
+            .map(|r| r.name.as_str())
+            .or_else(|| ev.payload.get("camera_name").and_then(Value::as_str))
+            .unwrap_or("Device");
+
+        let mapped: Option<(&'static str, &'static str, String, String, String)> = match ev
+            .event_type
+            .as_str()
+        {
+            "doorbell.ring" => Some((
+                "security",
+                "warn",
+                format!("{res_name} rang"),
+                "Someone is at the door".into(),
+                "/security".into(),
+            )),
+            "smart.detected" => {
+                let types: Vec<String> = ev
+                    .payload
+                    .get("smart_detect_types")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| {
+                                let mut c = s.chars();
+                                match c.next() {
+                                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                                    None => String::new(),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let label = if types.is_empty() {
+                    "Smart detection".into()
+                } else {
+                    types.join(" & ")
+                };
+                Some((
+                    "security",
+                    "info",
+                    format!("{label} at {res_name}"),
+                    "UniFi Protect smart detection".into(),
+                    "/security".into(),
+                ))
+            }
+            "presence.member_home" => {
+                let member = ev
+                    .payload
+                    .get("member")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Someone");
+                Some((
+                    "home",
+                    "ok",
+                    format!("{member} arrived home"),
+                    "Detected via UniFi Wi-Fi presence".into(),
+                    "/network".into(),
+                ))
+            }
+            "presence.member_away" => {
+                let member = ev
+                    .payload
+                    .get("member")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Someone");
+                Some((
+                    "home",
+                    "info",
+                    format!("{member} left home"),
+                    "UniFi Wi-Fi presence updated".into(),
+                    "/network".into(),
+                ))
+            }
+            "briefing.daily" => Some((
+                "home",
+                "info",
+                "Daily Home Briefing ready".into(),
+                "Tap to replay your household summary".into(),
+                "/".into(),
+            )),
+            "automation.executed" => {
+                let name = ev
+                    .payload
+                    .get("automation_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Automation");
+                Some((
+                    "home",
+                    "ok",
+                    format!("Ran \"{name}\""),
+                    "Scheduled household automation completed".into(),
+                    "/automations".into(),
+                ))
+            }
+            "network.wan_probe" => {
+                let st = ev
+                    .payload
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("up");
+                if st == "down" || st == "degraded" {
+                    Some((
+                        "system",
+                        if st == "down" { "err" } else { "warn" },
+                        format!("ISP connection {st}"),
+                        "WAN health probe detected packet loss or DNS failure".into(),
+                        "/network".into(),
+                    ))
+                } else {
+                    None
+                }
+            }
+            "camera.offline" | "integration.degraded" => Some((
+                "system",
+                "err",
+                format!("{res_name} went offline"),
+                ev.event_type.replace('.', " "),
+                "/integrations".into(),
+            )),
+            "integration.reconnected" | "camera.online" => Some((
+                "system",
+                "ok",
+                format!("{res_name} back online"),
+                "Connection restored automatically".into(),
+                "/integrations".into(),
+            )),
+            "guest.pass_used" => Some((
+                "security",
+                "info",
+                "Guest Pass accessed".into(),
+                "A visitor opened your shared Sentinel guest portal".into(),
+                "/network".into(),
+            )),
+            _ => None,
+        };
+
+        if let Some((category, severity, title, subtitle, route)) = mapped {
+            let unread = !read_state.read_ids.contains(&id)
+                && read_state.last_read_at.is_none_or(|t| ev.timestamp > t);
+            items.push(NotificationItem {
+                id,
+                category: category.into(),
+                severity: severity.into(),
+                title,
+                subtitle,
+                timestamp: ev.timestamp,
+                route,
+                unread,
+                resource_id: ev.resource_id.map(|r| r.to_string()),
+            });
+        }
+    }
+
+    items.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
+    items.truncate(limit);
+    let unread_count = items.iter().filter(|i| i.unread).count();
+
+    Ok(Json(NotificationCenterFeed {
+        unread_count,
+        last_read_at: read_state.last_read_at,
+        items,
+    }))
+}
+
+async fn post_notifications_read(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<NotificationsReadRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let mut st = load_notif_state(state.app.store(), &actor).await;
+    if req.mark_all {
+        st.last_read_at = Some(Utc::now());
+        st.read_ids.clear();
+    } else if let Some(id) = req.id
+        && !st.read_ids.contains(&id)
+    {
+        st.read_ids.push(id);
+        if st.read_ids.len() > 200 {
+            st.read_ids.drain(0..st.read_ids.len() - 200);
+        }
+    }
+    save_notif_state(state.app.store(), &actor, &st).await;
+    Ok(Json(json!({ "ok": true, "last_read_at": st.last_read_at })))
+}
+
+async fn post_notifications_dismiss(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<NotificationsDismissRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let mut st = load_notif_state(state.app.store(), &actor).await;
+    if req.clear_all {
+        st.cleared_before = Some(Utc::now());
+        st.last_read_at = Some(Utc::now());
+        st.dismissed_ids.clear();
+    } else if let Some(id) = req.id
+        && !st.dismissed_ids.contains(&id)
+    {
+        st.dismissed_ids.push(id);
+        if st.dismissed_ids.len() > 250 {
+            st.dismissed_ids.drain(0..st.dismissed_ids.len() - 250);
+        }
+    }
+    save_notif_state(state.app.store(), &actor, &st).await;
+    Ok(Json(json!({ "ok": true })))
 }

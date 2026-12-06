@@ -12,6 +12,7 @@ import {
     Gift,
     Keyboard,
     LogOut,
+    Bell,
     Maximize2,
     Minimize2,
     Palette,
@@ -41,8 +42,10 @@ import { toast } from "../store/toastStore";
 import { useUiStore } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
 import { CommandPalette } from "./CommandPalette";
+import { DailyBriefModal } from "./DailyBriefModal";
 import { GuestWifiPassModal } from "./GuestWifiCard";
 import { MobileNavSheet } from "./MobileNavSheet";
+import { NotificationCenterDrawer } from "./NotificationCenterDrawer";
 import { OnboardingWizard } from "./OnboardingWizard";
 import { ProfileEditorModal } from "./ProfileEditorModal";
 import { PwaBanners, PwaInstallSheet } from "./PwaManager";
@@ -226,6 +229,8 @@ export function AppShell({
     const systemNavExpanded = useUiStore((s) => s.systemNavExpanded);
     const toggleSystemNav = useUiStore((s) => s.toggleSystemNav);
     const paletteOpen = useUiStore((s) => s.paletteOpen);
+    const [notificationsOpen, setNotificationsOpen] = useState(false);
+    const [dailyBriefOpen, setDailyBriefOpen] = useState(false);
     const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
     const togglePalette = useUiStore((s) => s.togglePalette);
     const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
@@ -452,6 +457,14 @@ export function AppShell({
         staleTime: 10 * 60_000,
         retry: false,
     });
+    const { data: notifFeed } = useQuery({
+        queryKey: ["notifications"],
+        queryFn: () => api.listNotifications(50),
+        staleTime: 25_000,
+        refetchInterval: 30_000,
+        retry: false,
+    });
+    const unreadNotifCount = notifFeed?.unread_count ?? 0;
     useEffect(() => {
         if (mobilePrefsServer) {
             hydrateMobilePrefsFromServer(mobilePrefsServer);
@@ -1165,6 +1178,24 @@ export function AppShell({
                             </button>
                             <button
                                 type="button"
+                                onClick={() => setNotificationsOpen(true)}
+                                title={
+                                    unreadNotifCount > 0
+                                        ? `Notifications (${unreadNotifCount} unread)`
+                                        : "Notification Center"
+                                }
+                                aria-label="Notification Center"
+                                className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <Bell className="h-4 w-4" />
+                                {unreadNotifCount > 0 && (
+                                    <span className="absolute top-0.5 right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9.5px] font-bold text-[var(--accent-fg)]">
+                                        {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
+                                    </span>
+                                )}
+                            </button>
+                            <button
+                                type="button"
                                 onClick={() => {
                                     setThemeMenuOpen(false);
                                     setWeatherOpen((o) => !o);
@@ -1269,6 +1300,23 @@ export function AppShell({
                                     <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-canvas)]" />
                                 )}
                             </Link>
+                            <button
+                                type="button"
+                                onClick={() => setNotificationsOpen(true)}
+                                aria-label={
+                                    unreadNotifCount > 0
+                                        ? `Notifications (${unreadNotifCount} unread)`
+                                        : "Notification Center"
+                                }
+                                className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <Bell className="h-[18px] w-[18px]" />
+                                {unreadNotifCount > 0 && (
+                                    <span className="absolute top-1 right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] ring-2 ring-[var(--bg-canvas)]">
+                                        {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
+                                    </span>
+                                )}
+                            </button>
                             <button
                                 type="button"
                                 onClick={() => setPaletteOpen(true)}
@@ -1619,6 +1667,29 @@ export function AppShell({
                             {/* Search (⌘K) */}
                             <button
                                 type="button"
+                                onClick={() => setNotificationsOpen(true)}
+                                aria-label="Notification Center"
+                                title={
+                                    unreadNotifCount > 0
+                                        ? `Notifications (${unreadNotifCount} unread)`
+                                        : "Notification Center"
+                                }
+                                className={`relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                                    notificationsOpen
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Bell className="h-3.5 w-3.5" />
+                                {unreadNotifCount > 0 && (
+                                    <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)]">
+                                        {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
+                                    </span>
+                                )}
+                            </button>
+
+                            <button
+                                type="button"
                                 onClick={() => setPaletteOpen(true)}
                                 aria-label="Search Sentinel"
                                 title="Search (⌘K)"
@@ -1818,6 +1889,12 @@ export function AppShell({
             />
 
             <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+            <NotificationCenterDrawer
+                open={notificationsOpen}
+                onClose={() => setNotificationsOpen(false)}
+                onOpenDailyBrief={() => setDailyBriefOpen(true)}
+            />
+            <DailyBriefModal open={dailyBriefOpen} onClose={() => setDailyBriefOpen(false)} />
             <OnboardingWizard
                 open={showFirstRunWizard}
                 onOpenChange={(open) => {

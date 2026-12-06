@@ -725,6 +725,36 @@ export interface TelemetrySeriesReport {
     wan: WanHealthSummary;
 }
 
+export interface DailyBriefAiNarrative {
+    day: string;
+    generated_at: string;
+    source: "ai" | "local" | string;
+    model: string;
+    headline: string;
+    greeting_note: string;
+    focus_points: string[];
+    day_prep_tip: string;
+    evening_outlook: string;
+}
+
+export interface NotificationItem {
+    id: string;
+    category: "security" | "home" | "system" | "maintenance" | string;
+    severity: "info" | "warn" | "err" | "ok" | string;
+    title: string;
+    subtitle: string;
+    timestamp: string;
+    route: string;
+    unread: boolean;
+    resource_id?: string | null;
+}
+
+export interface NotificationCenterFeed {
+    unread_count: number;
+    last_read_at?: string | null;
+    items: NotificationItem[];
+}
+
 export interface FtsSearchHit {
     kind: "manual" | "asset" | "maintenance" | "chat" | "memory" | "article" | string;
     item_id: string;
@@ -2176,6 +2206,23 @@ export const api = {
     sendBriefingNow: () =>
         apiFetch<{ sent: boolean; delivered: number; summary: string }>("/api/v1/briefing/send-test", {
             method: "POST",
+        }),
+    getDailyBriefAiStory: (body: { weather_summary?: string; force_refresh?: boolean } = {}) =>
+        apiFetch<DailyBriefAiNarrative>("/api/v1/briefing/ai-story", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    listNotifications: (limit = 60) =>
+        apiFetch<NotificationCenterFeed>(`/api/v1/notifications?limit=${encodeURIComponent(String(limit))}`),
+    markNotificationsRead: (body: { id?: string; mark_all?: boolean }) =>
+        apiFetch<{ ok: boolean }>("/api/v1/notifications/read", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    dismissNotifications: (body: { id?: string; clear_all?: boolean }) =>
+        apiFetch<{ ok: boolean }>("/api/v1/notifications/dismiss", {
+            method: "POST",
+            body: JSON.stringify(body),
         }),
     getCameraSnoozes: () => apiFetch<Record<string, number>>("/api/v1/cameras/snoozes"),
     snoozeCamera: (id: string, minutes: number) =>

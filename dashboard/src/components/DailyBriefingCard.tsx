@@ -8,6 +8,8 @@ import {
     ChevronDown,
     ChevronUp,
     Flame,
+    Play,
+    RotateCcw,
     Rss,
     Send,
     ShieldAlert,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 import { api, type BriefingScheduleConfig } from "../api/client";
 import { toast } from "../store/toastStore";
+import { DailyBriefModal, hasSeenTodayBrief } from "./DailyBriefModal";
 import { Badge, Button, IosSwitch } from "./ui";
 
 const BRIEFING_COLLAPSED_KEY = "sentinel.briefing_card_expanded_v1";
@@ -40,6 +43,8 @@ export function DailyBriefingCard() {
         }
     });
     const [scheduleOpen, setScheduleOpen] = useState(false);
+    const [briefModalOpen, setBriefModalOpen] = useState(false);
+    const [seenToday, setSeenToday] = useState<boolean>(() => hasSeenTodayBrief());
 
     const { data: briefing } = useQuery({
         queryKey: ["daily-briefing", 24],
@@ -137,7 +142,28 @@ export function DailyBriefingCard() {
                     </div>
                 </button>
 
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => setBriefModalOpen(true)}
+                        className={`relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition active:scale-95 ${
+                            !seenToday
+                                ? "border-[var(--accent)]/55 bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        {!seenToday ? (
+                            <>
+                                <Play className="h-2.5 w-2.5 fill-current" />
+                                <span>Play Brief</span>
+                            </>
+                        ) : (
+                            <>
+                                <RotateCcw className="h-2.5 w-2.5" />
+                                <span>Replay</span>
+                            </>
+                        )}
+                    </button>
                     {expanded && (
                         <button
                             type="button"
@@ -164,61 +190,64 @@ export function DailyBriefingCard() {
                 </div>
             </div>
 
-            {/* Quick metric pills */}
-            <div className="mt-3 flex flex-wrap gap-1.5">
-                <Link
-                    to="/security"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
-                >
-                    <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <span>
-                        {detections} detection{detections === 1 ? "" : "s"}
-                        {rings > 0 ? ` · ${rings} ring${rings === 1 ? "" : "s"}` : ""}
-                    </span>
-                </Link>
-                {primaryTherm && (
+            {/* Quick metric pills (shown when expanded so collapsed bar stays ultra-slim) */}
+            {expanded && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
                     <Link
-                        to="/climate"
+                        to="/security"
                         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                     >
-                        <Thermometer className="h-3.5 w-3.5 text-amber-400" />
+                        <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
                         <span>
-                            {primaryTherm.current_temp_f !== null && primaryTherm.current_temp_f !== undefined
-                                ? `${Math.round(primaryTherm.current_temp_f)}°F`
-                                : primaryTherm.hvac_mode}
-                            {hvacPct !== null && hvacPct !== undefined ? ` · HVAC ${hvacPct}%` : ""}
+                            {detections} detection{detections === 1 ? "" : "s"}
+                            {rings > 0 ? ` · ${rings} ring${rings === 1 ? "" : "s"}` : ""}
                         </span>
                     </Link>
-                )}
-                <Link
-                    to="/reader"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
-                >
-                    <Rss className="h-3.5 w-3.5 text-sky-400" />
-                    <span>{unreadRss} unread RSS</span>
-                </Link>
-                {activePeople > 0 && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                        <Users className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>
-                            {activePeople} active device{activePeople === 1 ? "" : "s"}
-                        </span>
-                    </span>
-                )}
-                {(overdueCount > 0 || upcomingCount > 0) && (
+                    {primaryTherm && (
+                        <Link
+                            to="/climate"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
+                        >
+                            <Thermometer className="h-3.5 w-3.5 text-amber-400" />
+                            <span>
+                                {primaryTherm.current_temp_f !== null &&
+                                primaryTherm.current_temp_f !== undefined
+                                    ? `${Math.round(primaryTherm.current_temp_f)}°F`
+                                    : primaryTherm.hvac_mode}
+                                {hvacPct !== null && hvacPct !== undefined ? ` · HVAC ${hvacPct}%` : ""}
+                            </span>
+                        </Link>
+                    )}
                     <Link
-                        to="/house"
+                        to="/reader"
                         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                     >
-                        <Wrench className="h-3.5 w-3.5 text-rose-400" />
-                        <span>
-                            {overdueCount > 0
-                                ? `${overdueCount} overdue`
-                                : `${upcomingCount} upcoming maintenance`}
-                        </span>
+                        <Rss className="h-3.5 w-3.5 text-sky-400" />
+                        <span>{unreadRss} unread RSS</span>
                     </Link>
-                )}
-            </div>
+                    {activePeople > 0 && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                            <Users className="h-3.5 w-3.5 text-emerald-400" />
+                            <span>
+                                {activePeople} active device{activePeople === 1 ? "" : "s"}
+                            </span>
+                        </span>
+                    )}
+                    {(overdueCount > 0 || upcomingCount > 0) && (
+                        <Link
+                            to="/house"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
+                        >
+                            <Wrench className="h-3.5 w-3.5 text-rose-400" />
+                            <span>
+                                {overdueCount > 0
+                                    ? `${overdueCount} overdue`
+                                    : `${upcomingCount} upcoming maintenance`}
+                            </span>
+                        </Link>
+                    )}
+                </div>
+            )}
 
             {/* Inline Morning / Evening Push Digest Schedule Drawer */}
             {scheduleOpen && (
@@ -443,6 +472,13 @@ export function DailyBriefingCard() {
                     </div>
                 </div>
             )}
+            <DailyBriefModal
+                open={briefModalOpen}
+                onClose={() => {
+                    setBriefModalOpen(false);
+                    setSeenToday(true);
+                }}
+            />
         </section>
     );
 }

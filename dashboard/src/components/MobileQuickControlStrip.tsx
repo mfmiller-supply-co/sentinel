@@ -128,19 +128,25 @@ export function MobileQuickControlStrip() {
         () =>
             resources
                 .filter((r) => r.kind === "network_device")
-                .reduce((sum, d) => sum + (asNum(stateOf(d).client_count) ?? 0), 0),
+                .reduce(
+                    (sum, d) =>
+                        sum + (asNum(stateOf(d).connected_clients) ?? asNum(stateOf(d).client_count) ?? 0),
+                    0,
+                ),
         [resources],
     );
 
     const primaryThermostat = thermostats[0] ?? null;
     const primaryThermostatState = stateOf(primaryThermostat);
     const currentTemp = primaryThermostat
-        ? (asNum(primaryThermostatState.temperature_f) ??
+        ? (asNum(primaryThermostatState.current_temp_f) ??
+          asNum(primaryThermostatState.temperature_f) ??
           asNum(primaryThermostatState.current_temperature_f) ??
           asNum(primaryThermostatState.temperature))
         : null;
     const targetTemp = primaryThermostat
-        ? (asNum(primaryThermostatState.target_temperature_f) ??
+        ? (asNum(primaryThermostatState.target_temp_f) ??
+          asNum(primaryThermostatState.target_temperature_f) ??
           asNum(primaryThermostatState.heat_setpoint_f) ??
           asNum(primaryThermostatState.cool_setpoint_f) ??
           currentTemp)
@@ -189,9 +195,14 @@ export function MobileQuickControlStrip() {
 
     return (
         <>
-            <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-0.5 md:hidden">
+            <div
+                data-ptr-ignore="true"
+                style={{ touchAction: "pan-x pan-y" }}
+                className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto overflow-y-hidden px-1 pb-0.5 md:hidden"
+            >
                 {lights.length > 0 && (
-                    <HapticTapButton
+                    <button
+                        type="button"
                         onClick={() => openSheet("lights")}
                         className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
                             lightsOn.length > 0
@@ -203,11 +214,12 @@ export function MobileQuickControlStrip() {
                             className={`h-3.5 w-3.5 ${lightsOn.length > 0 ? "text-amber-300" : "text-[var(--text-muted)]"}`}
                         />
                         <span>{lightsOn.length > 0 ? `${lightsOn.length} Lights On` : "Lights Off"}</span>
-                    </HapticTapButton>
+                    </button>
                 )}
 
                 {primaryThermostat && (
-                    <HapticTapButton
+                    <button
+                        type="button"
                         onClick={() => openSheet("climate")}
                         className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
@@ -220,11 +232,12 @@ export function MobileQuickControlStrip() {
                                 → {Math.round(targetTemp)}°
                             </span>
                         )}
-                    </HapticTapButton>
+                    </button>
                 )}
 
                 {primaryHatch && (
-                    <HapticTapButton
+                    <button
+                        type="button"
                         onClick={() => openSheet("hatch")}
                         className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
                             hatchOn
@@ -236,37 +249,43 @@ export function MobileQuickControlStrip() {
                         <span className="max-w-[120px] truncate">
                             {hatchPlaying ? `${hatchSound} · ${hatchVol}%` : hatchOn ? "Hatch On" : "Hatch"}
                         </span>
-                    </HapticTapButton>
+                    </button>
                 )}
 
                 {cameras.length > 0 && (
-                    <HapticTapButton
+                    <button
+                        type="button"
                         onClick={() => openSheet("cameras")}
                         className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
                         <Video className="h-3.5 w-3.5 text-emerald-400" />
                         <span>{cameras.length} Cams</span>
-                    </HapticTapButton>
+                    </button>
                 )}
 
                 {scenes.length > 0 && (
-                    <HapticTapButton
+                    <button
+                        type="button"
                         onClick={() => openSheet("scenes")}
                         className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
                         <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                         <span>Scenes</span>
-                    </HapticTapButton>
+                    </button>
                 )}
 
                 {totalClients > 0 && (
-                    <HapticTapButton
-                        onClick={() => void navigate({ to: "/network" })}
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            void navigate({ to: "/network" });
+                        }}
                         className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
                         <Network className="h-3.5 w-3.5 text-sky-400" />
                         <span className="font-mono tabular-nums">{totalClients} LAN</span>
-                    </HapticTapButton>
+                    </button>
                 )}
             </div>
 

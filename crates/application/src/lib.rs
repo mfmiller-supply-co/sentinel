@@ -17,8 +17,8 @@ pub mod service;
 
 pub use ai_agent::{
     AI_CONFIG_PREF_KEY, AgentChatTurnResponse, AiConfigView, AiProviderTestResult,
-    AudioTranscriptionResult, ExecuteAgentActionRequest, UpdateAiConfigRequest,
-    strip_markdown_for_speech,
+    AudioTranscriptionResult, DailyBriefAiNarrative, ExecuteAgentActionRequest,
+    UpdateAiConfigRequest, strip_markdown_for_speech,
 };
 pub use ai_guardrails::{GroundingAuditReport, ToolRiskClass, TurnExecutionGuard};
 pub use ai_memory::{

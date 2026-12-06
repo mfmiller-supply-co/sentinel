@@ -166,6 +166,19 @@ pub struct AudioTranscriptionResult {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyBriefAiNarrative {
+    pub day: String,
+    pub generated_at: chrono::DateTime<Utc>,
+    pub source: String,
+    pub model: String,
+    pub headline: String,
+    pub greeting_note: String,
+    pub focus_points: Vec<String>,
+    pub day_prep_tip: String,
+    pub evening_outlook: String,
+}
+
 #[derive(Debug, Clone)]
 struct EffectiveModelRuntime {
     provider: String,
@@ -994,6 +1007,61 @@ impl AppService {
         };
 
         Ok(parse_caption_json_or_text(&raw_text))
+    }
+
+    // ── Replayable AI Daily Brief Narrative (Cached per Day) ─────────────────
+
+    /// Generates (or returns today's cached) executive AI morning brief synthesized
+    /// from live household telemetry, weather, schedule, maintenance, and reader highlights.
+    pub async fn get_or_generate_daily_brief_ai(
+        &self,
+        context_json: &Value,
+        force_refresh: bool,
+    ) -> DailyBriefAiNarrative {
+        const PREF_KEY: &str = "briefing.ai_narrative_v1";
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+        if !force_refresh
+            && let Ok(Some(saved)) = self.store().get_preference(PREF_KEY).await
+            && let Ok(parsed) = serde_json::from_value::<DailyBriefAiNarrative>(saved)
+            && parsed.day == today
+            && !parsed.headline.trim().is_empty()
+        {
+            return parsed;
+        }
+
+        let fallback = build_deterministic_daily_brief(&today, context_json);
+        let rt = self.resolve_runtime(None).await;
+        if rt.provider == "local" || rt.chat_model.trim().is_empty() {
+            return fallback;
+        }
+
+        let system_prompt = "You are Sentinel, a calm, sharp, friendly private household AI assistant preparing a morning Daily Brief slide deck for the homeowner. \
+Respond ONLY with valid compact JSON (no markdown fences) matching this exact schema: \
+{\"headline\":\"short punchy 4-8 word day headline\",\"greeting_note\":\"2 concise warm sentences setting up the day based on weather, home status, and schedule\",\"focus_points\":[\"3 to 4 crisp actionable or notable bullet points, max 14 words each\"],\"day_prep_tip\":\"1 practical tip for weather, comfort, or home tasks today\",\"evening_outlook\":\"1 short sentence previewing tonight's home automations or sleep routines\"}. \
+Be grounded strictly in the provided JSON facts; never invent devices, events, or temperatures.";
+
+        let user_prompt = format!(
+            "Here is today's live household telemetry snapshot:\n{}",
+            serde_json::to_string(context_json).unwrap_or_default()
+        );
+
+        match call_text_completion_model(&rt, system_prompt, &user_prompt).await {
+            Ok(raw) => {
+                if let Some(mut narrative) = parse_daily_brief_json(&raw, &today, &rt.chat_model) {
+                    narrative.source = "ai".into();
+                    if let Ok(val) = serde_json::to_value(&narrative) {
+                        let _ = self.store().set_preference(PREF_KEY.to_string(), val).await;
+                    }
+                    return narrative;
+                }
+                fallback
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "AI Daily Brief generation fell back to local summary");
+                fallback
+            }
+        }
     }
 
     // ── Voice Audio Transcription (iOS PWA MediaRecorder → OpenAI Whisper / Gemini) ──
@@ -5962,6 +6030,273 @@ pub fn strip_markdown_for_speech(input: &str) -> String {
         .trim()
         .to_string();
     collapsed.chars().take(480).collect()
+}
+
+async fn call_text_completion_model(
+    rt: &EffectiveModelRuntime,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    let client = ai_http_client();
+    let timeout = Duration::from_secs(18);
+    let fut = async {
+        match rt.provider.as_str() {
+            "ollama" => {
+                let body = json!({
+                    "model": rt.chat_model,
+                    "stream": false,
+                    "messages": [
+                        { "role": "system", "content": system_prompt },
+                        { "role": "user", "content": user_prompt }
+                    ]
+                });
+                let resp = client
+                    .post(format!("{}/api/chat", rt.base_url))
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("ollama brief HTTP {}", resp.status()));
+                }
+                let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                Ok(val
+                    .pointer("/message/content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string())
+            }
+            "openai" => {
+                let body = json!({
+                    "model": rt.chat_model,
+                    "max_tokens": 420,
+                    "temperature": 0.4,
+                    "messages": [
+                        { "role": "system", "content": system_prompt },
+                        { "role": "user", "content": user_prompt }
+                    ]
+                });
+                let mut req = client
+                    .post(format!("{}/chat/completions", rt.base_url))
+                    .json(&body);
+                if let Some(ref key) = rt.api_key {
+                    req = req.bearer_auth(key);
+                }
+                let resp = req.send().await.map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("openai brief HTTP {}", resp.status()));
+                }
+                let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                Ok(val
+                    .pointer("/choices/0/message/content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string())
+            }
+            "anthropic" => {
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Anthropic API key".to_string())?;
+                let body = json!({
+                    "model": rt.chat_model,
+                    "max_tokens": 420,
+                    "system": system_prompt,
+                    "messages": [{ "role": "user", "content": user_prompt }]
+                });
+                let resp = client
+                    .post(format!("{}/v1/messages", rt.base_url))
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("anthropic brief HTTP {}", resp.status()));
+                }
+                let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                Ok(val
+                    .pointer("/content/0/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string())
+            }
+            "gemini" => {
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Gemini API key".to_string())?;
+                let body = json!({
+                    "system_instruction": { "parts": [{ "text": system_prompt }] },
+                    "contents": [{ "parts": [{ "text": user_prompt }] }]
+                });
+                let resp = client
+                    .post(format!(
+                        "{}/models/{}:generateContent?key={key}",
+                        rt.base_url, rt.chat_model
+                    ))
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("gemini brief HTTP {}", resp.status()));
+                }
+                let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                Ok(val
+                    .pointer("/candidates/0/content/parts/0/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string())
+            }
+            _ => Err("local provider".into()),
+        }
+    };
+
+    tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| "AI Daily Brief timed out".to_string())?
+}
+
+fn parse_daily_brief_json(raw: &str, today: &str, model: &str) -> Option<DailyBriefAiNarrative> {
+    let trimmed = raw.trim();
+    let json_slice = match (trimmed.find('{'), trimmed.rfind('}')) {
+        (Some(start), Some(end)) if end > start => &trimmed[start..=end],
+        _ => return None,
+    };
+    let val: Value = serde_json::from_str(json_slice).ok()?;
+    let headline = val.get("headline")?.as_str()?.trim().to_string();
+    let greeting_note = val.get("greeting_note")?.as_str()?.trim().to_string();
+    if headline.is_empty() || greeting_note.is_empty() {
+        return None;
+    }
+    let focus_points: Vec<String> = val
+        .get("focus_points")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(4)
+                .collect()
+        })
+        .unwrap_or_default();
+    let day_prep_tip = val
+        .get("day_prep_tip")
+        .and_then(Value::as_str)
+        .unwrap_or("All core home systems are nominal and ready for the day.")
+        .trim()
+        .to_string();
+    let evening_outlook = val
+        .get("evening_outlook")
+        .and_then(Value::as_str)
+        .unwrap_or("Sunset lighting and bedtime routines are armed for tonight.")
+        .trim()
+        .to_string();
+
+    Some(DailyBriefAiNarrative {
+        day: today.to_string(),
+        generated_at: Utc::now(),
+        source: "ai".into(),
+        model: model.to_string(),
+        headline,
+        greeting_note,
+        focus_points,
+        day_prep_tip,
+        evening_outlook,
+    })
+}
+
+fn build_deterministic_daily_brief(today: &str, ctx: &Value) -> DailyBriefAiNarrative {
+    use chrono::Timelike;
+    let hour = chrono::Local::now().hour();
+    let headline = if hour < 12 {
+        "Your Morning Home Rundown".to_string()
+    } else if hour < 17 {
+        "Your Afternoon Home Pulse".to_string()
+    } else {
+        "Your Evening Home Rundown".to_string()
+    };
+
+    let detections = ctx
+        .pointer("/security/total_detections")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let offline = ctx
+        .pointer("/resilience/offline_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let overdue = ctx
+        .pointer("/house/overdue_maintenance")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let weather_str = ctx.get("weather").and_then(Value::as_str);
+    let scheduled_count = ctx
+        .get("scheduled_automations")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let unread_count = ctx
+        .get("top_unread_headlines")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+
+    let greeting_note = match weather_str {
+        Some(w) if !w.trim().is_empty() => format!(
+            "Outside it's {w}. Inside, your home logged {detections} camera detection{} over the last 24 hours with {} scheduled automation{} ready.",
+            if detections == 1 { "" } else { "s" },
+            scheduled_count,
+            if scheduled_count == 1 { "" } else { "s" },
+        ),
+        _ => format!(
+            "Your home is steady and online with {detections} camera detection{} over the past 24 hours and {scheduled_count} scheduled automation{} queued for today.",
+            if detections == 1 { "" } else { "s" },
+            if scheduled_count == 1 { "" } else { "s" },
+        ),
+    };
+
+    let mut focus_points = Vec::new();
+    if offline > 0 {
+        focus_points.push(format!(
+            "{offline} device{} currently offline — check Network or Lights if unexpected.",
+            if offline == 1 { "" } else { "s" }
+        ));
+    } else {
+        focus_points.push("All core integrations and sensors are reporting healthy.".into());
+    }
+    if overdue > 0 {
+        focus_points.push(format!(
+            "{overdue} overdue house maintenance task{} waiting in House Operations.",
+            if overdue == 1 { "" } else { "s" }
+        ));
+    }
+    if scheduled_count > 0 {
+        focus_points.push(format!(
+            "{scheduled_count} scheduled lighting & home rules armed across today's timeline."
+        ));
+    }
+    if unread_count > 0 {
+        focus_points.push(format!(
+            "{unread_count} fresh unread headlines ready in your Reader."
+        ));
+    }
+
+    DailyBriefAiNarrative {
+        day: today.to_string(),
+        generated_at: Utc::now(),
+        source: "local".into(),
+        model: "sentinel-local".into(),
+        headline,
+        greeting_note,
+        focus_points,
+        day_prep_tip:
+            "Swipe through Climate, Overnight Security, Schedule, and Reader picks below — replay anytime from the Briefing bar."
+                .into(),
+        evening_outlook:
+            "Sunset lighting triggers and bedtime routines are armed automatically for tonight."
+                .into(),
+    }
 }
 
 #[cfg(test)]
