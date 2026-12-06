@@ -4,7 +4,7 @@
 //! for temporary AWS STS credentials, and reads/updates AWS IoT Core Device Shadows directly
 //! over HTTPS signed with pure-Rust AWS SigV4 (zero Python or external SDKs required).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1373,7 +1373,6 @@ pub struct HatchRestProvider {
     http: Client,
     sessions: Arc<RwLock<HashMap<IntegrationInstanceId, AwsSession>>>,
     devices: Arc<RwLock<HashMap<IntegrationInstanceId, Vec<HatchDeviceMeta>>>>,
-    prefer_mqtt: Arc<RwLock<HashSet<IntegrationInstanceId>>>,
 }
 
 impl Default for HatchRestProvider {
@@ -1394,7 +1393,6 @@ impl HatchRestProvider {
             http,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             devices: Arc::new(RwLock::new(HashMap::new())),
-            prefer_mqtt: Arc::new(RwLock::new(HashSet::new())),
         }
     }
 
@@ -2173,51 +2171,42 @@ impl HatchRestProvider {
 
     async fn get_shadow(
         &self,
-        instance_id: IntegrationInstanceId,
+        _instance_id: IntegrationInstanceId,
         sess: &AwsSession,
         thing_name: &str,
     ) -> IntegrationResult<Value> {
-        let use_mqtt = self.prefer_mqtt.read().await.contains(&instance_id);
-        if use_mqtt {
-            return self.mqtt_get_shadow(sess, thing_name).await;
-        }
-        match self.get_shadow_http(sess, thing_name).await {
+        // Hatch's Cognito IAM policy expects AWS IoT MQTT-over-WebSockets (`iotdevicegateway`)
+        // and rejects REST `GetThingShadow` with 403 on modern Rest+ devices. Use MQTT first
+        // and fall back to HTTPS only if MQTT fails.
+        match self.mqtt_get_shadow(sess, thing_name).await {
             Ok(val) => Ok(val),
-            Err(http_err) => {
-                tracing::warn!(
+            Err(mqtt_err) => {
+                tracing::debug!(
                     thing = %thing_name,
-                    error = %http_err,
-                    "Hatch HTTPS shadow GET failed; switching to native AWS IoT MQTT-over-WebSockets"
+                    error = %mqtt_err,
+                    "Hatch MQTT shadow GET failed; falling back to HTTPS shadow GET"
                 );
-                let val = self.mqtt_get_shadow(sess, thing_name).await?;
-                self.prefer_mqtt.write().await.insert(instance_id);
-                Ok(val)
+                self.get_shadow_http(sess, thing_name).await
             }
         }
     }
 
     async fn update_shadow(
         &self,
-        instance_id: IntegrationInstanceId,
+        _instance_id: IntegrationInstanceId,
         sess: &AwsSession,
         thing_name: &str,
         desired: Value,
     ) -> IntegrationResult<Value> {
-        let use_mqtt = self.prefer_mqtt.read().await.contains(&instance_id);
-        if use_mqtt {
-            return self.mqtt_update_shadow(sess, thing_name, &desired).await;
-        }
-        match self.update_shadow_http(sess, thing_name, &desired).await {
+        match self.mqtt_update_shadow(sess, thing_name, &desired).await {
             Ok(val) => Ok(val),
-            Err(http_err) => {
-                tracing::warn!(
+            Err(mqtt_err) => {
+                tracing::debug!(
                     thing = %thing_name,
-                    error = %http_err,
-                    "Hatch HTTPS shadow POST failed; switching to native AWS IoT MQTT-over-WebSockets"
+                    error = %mqtt_err,
+                    "Hatch MQTT shadow UPDATE failed; falling back to HTTPS shadow POST"
                 );
-                let val = self.mqtt_update_shadow(sess, thing_name, &desired).await?;
-                self.prefer_mqtt.write().await.insert(instance_id);
-                Ok(val)
+                self.update_shadow_http(sess, thing_name, &desired).await
             }
         }
     }

@@ -6,6 +6,7 @@ import {
     Lightbulb,
     Minus,
     Moon,
+    Network,
     Play,
     Plus,
     Power,
@@ -49,8 +50,15 @@ function stateOf(r: Resource | null | undefined): Record<string, unknown> {
 
 function isHatchDevice(r: Resource): boolean {
     const provider = String(r.metadata?.provider ?? "").toLowerCase();
+    const manufacturer = (r.manufacturer ?? "").toLowerCase();
     const name = r.name.toLowerCase();
-    return provider.includes("hatch") || name.includes("hatch");
+    const st = stateOf(r);
+    return (
+        provider.includes("hatch") ||
+        manufacturer.includes("hatch") ||
+        name.includes("hatch") ||
+        asStr(st.appliance_type) === "sound_machine"
+    );
 }
 
 /**
@@ -103,13 +111,26 @@ export function MobileQuickControlStrip() {
         () => resources.filter((r) => r.kind === "light" || r.kind === "switch"),
         [resources],
     );
-    const lightsOn = useMemo(() => lights.filter((l) => asBool(stateOf(l).on)), [lights]);
+    const lightsOn = useMemo(
+        () =>
+            lights.filter(
+                (l) => l.health !== "unreachable" && stateOf(l).reachable !== false && asBool(stateOf(l).on),
+            ),
+        [lights],
+    );
     const thermostats = useMemo(() => resources.filter((r) => r.kind === "thermostat"), [resources]);
     const cameras = useMemo(
         () => resources.filter((r) => r.kind === "camera" || r.kind === "doorbell"),
         [resources],
     );
     const hatches = useMemo(() => resources.filter(isHatchDevice), [resources]);
+    const totalClients = useMemo(
+        () =>
+            resources
+                .filter((r) => r.kind === "network_device")
+                .reduce((sum, d) => sum + (asNum(stateOf(d).client_count) ?? 0), 0),
+        [resources],
+    );
 
     const primaryThermostat = thermostats[0] ?? null;
     const primaryThermostatState = stateOf(primaryThermostat);
@@ -235,6 +256,16 @@ export function MobileQuickControlStrip() {
                     >
                         <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                         <span>Scenes</span>
+                    </HapticTapButton>
+                )}
+
+                {totalClients > 0 && (
+                    <HapticTapButton
+                        onClick={() => void navigate({ to: "/network" })}
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                    >
+                        <Network className="h-3.5 w-3.5 text-sky-400" />
+                        <span className="font-mono tabular-nums">{totalClients} LAN</span>
                     </HapticTapButton>
                 )}
             </div>

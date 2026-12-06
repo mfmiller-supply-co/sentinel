@@ -1255,6 +1255,70 @@ impl Store {
             .await
     }
 
+    pub async fn list_events_by_type_since(
+        &self,
+        event_type: &str,
+        since: DateTime<Utc>,
+        limit: i64,
+    ) -> StorageResult<Vec<DomainEvent>> {
+        let ev_type = event_type.to_string();
+        let since_str = since.to_rfc3339();
+        self.db
+            .run(move |conn| {
+                type Row = (
+                    String,
+                    String,
+                    i32,
+                    String,
+                    Option<String>,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    String,
+                    String,
+                );
+                let rows: Vec<Row> = domain_events::table
+                    .select((
+                        domain_events::id,
+                        domain_events::event_type,
+                        domain_events::schema_version,
+                        domain_events::source,
+                        domain_events::resource_id,
+                        domain_events::timestamp,
+                        domain_events::correlation_id,
+                        domain_events::causation_id,
+                        domain_events::severity,
+                        domain_events::payload_json,
+                    ))
+                    .filter(domain_events::event_type.eq(&ev_type))
+                    .filter(domain_events::timestamp.ge(&since_str))
+                    .order(domain_events::timestamp.asc())
+                    .limit(limit.clamp(1, 10_000))
+                    .load(conn)?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in rows {
+                    let id: EventId =
+                        r.0.parse()
+                            .map_err(|_| StorageError::NotFound(r.0.clone()))?;
+                    out.push(DomainEvent {
+                        id,
+                        event_type: r.1,
+                        schema_version: r.2.max(1) as u32,
+                        source: r.3,
+                        resource_id: r.4.as_deref().and_then(|s| s.parse().ok()),
+                        timestamp: parse_dt(&r.5),
+                        correlation_id: r.6.as_deref().and_then(|s| s.parse().ok()),
+                        causation_id: r.7.as_deref().and_then(|s| s.parse().ok()),
+                        severity: serde_from_tag(&r.8)?,
+                        payload: serde_json::from_str(&r.9)?,
+                        persist: true,
+                    });
+                }
+                Ok(out)
+            })
+            .await
+    }
+
     pub async fn insert_audit(&self, record: &AuditRecord) -> StorageResult<()> {
         let r = record.clone();
         let actor_str = r.actor_id.to_string();

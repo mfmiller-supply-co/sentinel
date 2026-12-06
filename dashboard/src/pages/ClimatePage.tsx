@@ -46,6 +46,7 @@ import {
     DeviceAssignmentModal,
     readAssignedUserIds,
 } from "../components/DeviceAssignmentEditor";
+import { ClimateRuntimeTimelineCard } from "../components/ClimateRuntimeTimelineCard";
 import {
     CLIMATE_MAX_TEMP_F,
     CLIMATE_MIN_TEMP_F,
@@ -306,8 +307,12 @@ function buildClimateActivityFeed(
         }
 
         if (ev.event_type === "climate.updated" && resId && thermostatIds.has(resId)) {
-            const nextTarget = asNum(payload.target_temp_f);
-            const nextMode = asStr(payload.mode)?.toLowerCase() ?? null;
+            const patch =
+                payload.state_patch && typeof payload.state_patch === "object"
+                    ? (payload.state_patch as Record<string, unknown>)
+                    : payload;
+            const nextTarget = asNum(patch.target_temp_f ?? payload.target_temp_f);
+            const nextMode = (asStr(patch.mode) ?? asStr(payload.mode))?.toLowerCase() ?? null;
             const prevTarget = lastTargetByRes.get(resId);
             const prevMode = lastModeByRes.get(resId);
             const recentCmdTs = lastCommandTsByRes.get(resId);
@@ -1131,36 +1136,57 @@ export function ClimatePage() {
         .filter((v): v is number => v !== null);
     const avgHumidity =
         allHums.length > 0 ? Math.round(allHums.reduce((a, b) => a + b, 0) / allHums.length) : null;
+    const activeHeatingCount = thermostats.filter(
+        (t) => (asStr(asState(t).hvac_state) ?? "").toLowerCase() === "heating",
+    ).length;
+    const activeCoolingCount = thermostats.filter(
+        (t) => (asStr(asState(t).hvac_state) ?? "").toLowerCase() === "cooling",
+    ).length;
 
     const canReorder = thermostats.length > 1 || roomSensors.length > 1;
 
     return (
         <div className="w-full space-y-5">
-            {/* Page Title + Ambient Telemetry */}
-            <div className="flex flex-wrap items-baseline justify-between gap-3">
+            {/* Page Title + Ambient Telemetry Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
                     Climate
                 </h1>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+                <div className="no-scrollbar -mx-1 flex w-full items-center gap-1.5 overflow-x-auto px-1 text-xs sm:w-auto">
                     {avgIndoorF !== null && (
-                        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 font-medium text-[var(--text-secondary)]">
                             <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />
                             <span className="font-mono font-semibold text-[var(--text-primary)]">
                                 {avgIndoorF.toFixed(1)}°F
                             </span>
-                            indoor avg
+                            <span className="text-[var(--text-muted)]">indoor</span>
+                        </span>
+                    )}
+                    {activeHeatingCount > 0 && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 font-semibold text-[var(--accent)]">
+                            <Flame className="h-3 w-3 animate-pulse" />
+                            Heating{activeHeatingCount > 1 ? ` · ${activeHeatingCount}` : ""}
+                        </span>
+                    )}
+                    {activeCoolingCount > 0 && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--status-info)]/40 bg-[var(--status-info-bg)] px-2.5 py-1 font-semibold text-[var(--status-info)]">
+                            <Snowflake className="h-3 w-3 animate-pulse" />
+                            Cooling{activeCoolingCount > 1 ? ` · ${activeCoolingCount}` : ""}
                         </span>
                     )}
                     {avgHumidity !== null && (
-                        <span className="inline-flex items-center gap-1 font-mono">
-                            <Droplets className="h-3.5 w-3.5 text-[var(--status-info)]" />
-                            {avgHumidity}% RH
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 font-mono text-[var(--text-secondary)]">
+                            <Droplets className="h-3 w-3 text-[var(--status-info)]" />
+                            {avgHumidity}%
                         </span>
                     )}
                     {weather && (
-                        <span className="inline-flex items-center gap-1">
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 text-[var(--text-secondary)]">
                             <CloudSun className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            {weather.current.temperature}°{weatherLoc.unit} {weatherCond.label}
+                            <span className="font-mono font-semibold text-[var(--text-primary)]">
+                                {weather.current.temperature}°{weatherLoc.unit}
+                            </span>
+                            <span className="text-[var(--text-muted)]">{weatherCond.label}</span>
                         </span>
                     )}
                 </div>
@@ -1584,6 +1610,9 @@ export function ClimatePage() {
                             </DragDropProvider>
                         </div>
                     )}
+
+                    {/* Live 24h / 3d / 7d HVAC Runtime Timeline */}
+                    <ClimateRuntimeTimelineCard orderedThermostatIds={thermostats.map((t) => t.id)} />
 
                     {/* Climate Activity Feed ("Who changed the temps") */}
                     <section className="space-y-2.5 pt-1">

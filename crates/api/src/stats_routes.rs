@@ -9,12 +9,13 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{Datelike, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use utoipa::ToSchema;
 
-use sentinel_core::{PermissionScope, ResourceKind};
+use sentinel_core::{DomainEvent, PermissionScope, ResourceId, ResourceKind};
 use sentinel_storage::{HouseholdStatsReport, Store};
 
 use crate::{ApiError, ApiState, authenticate};
@@ -82,12 +83,57 @@ pub struct StatsWrappedQuery {
     pub year: Option<i32>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ClimateRuntimeQuery {
+    pub hours: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct HvacRuntimeSegment {
+    pub state: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub duration_minutes: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ThermostatRuntimeTimeline {
+    pub resource_id: String,
+    pub name: String,
+    pub current_hvac_state: String,
+    pub mode: String,
+    pub current_temp_f: Option<f64>,
+    pub min_temp_f: Option<f64>,
+    pub max_temp_f: Option<f64>,
+    pub heating_minutes: f64,
+    pub cooling_minutes: f64,
+    pub idle_minutes: f64,
+    pub heating_cycles: u32,
+    pub cooling_cycles: u32,
+    pub last_heated_start: Option<DateTime<Utc>>,
+    pub last_heated_end: Option<DateTime<Utc>>,
+    pub last_cooled_start: Option<DateTime<Utc>>,
+    pub last_cooled_end: Option<DateTime<Utc>>,
+    pub segments: Vec<HvacRuntimeSegment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ClimateRuntimeReport {
+    pub hours: i64,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+    pub total_heating_minutes: f64,
+    pub total_cooling_minutes: f64,
+    pub thermostats: Vec<ThermostatRuntimeTimeline>,
+}
+
 pub fn stats_router() -> Router<ApiState> {
     Router::new()
         .route("/stats/overview", get(get_stats_overview))
         .route("/stats/wrapped", get(get_stats_wrapped))
         .route("/stats/refresh", post(post_stats_refresh))
         .route("/stats/energy", get(get_energy_insights))
+        .route("/stats/climate-runtime", get(get_climate_runtime))
         .route(
             "/stats/energy/settings",
             get(get_energy_settings).put(put_energy_settings),
@@ -518,4 +564,314 @@ pub async fn build_energy_insights(store: &Store) -> Result<Value, String> {
         "daily_series": daily_series,
         "anomalies": anomalies,
     }))
+}
+
+fn normalize_hvac_state(raw: Option<&str>) -> &'static str {
+    match raw
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "heating" | "heat" | "aux_heat" => "heating",
+        "cooling" | "cool" => "cooling",
+        _ => "idle",
+    }
+}
+
+fn extract_event_hvac_state(payload: &Value) -> Option<&'static str> {
+    let raw = payload
+        .get("state_patch")
+        .and_then(|v| v.get("hvac_state"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .get("raw")
+                .and_then(|v| v.get("hvac_state"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| payload.get("hvac_state").and_then(Value::as_str))?;
+    Some(normalize_hvac_state(Some(raw)))
+}
+
+fn extract_event_prev_hvac_state(payload: &Value) -> Option<&'static str> {
+    let raw = payload
+        .get("previous_state")
+        .and_then(|v| v.get("hvac_state"))
+        .and_then(Value::as_str)?;
+    Some(normalize_hvac_state(Some(raw)))
+}
+
+fn extract_event_temp_f(payload: &Value) -> Option<f64> {
+    payload
+        .get("state_patch")
+        .and_then(|v| v.get("current_temp_f"))
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            payload
+                .get("raw")
+                .and_then(|v| v.get("current_temp_f"))
+                .and_then(Value::as_f64)
+        })
+        .or_else(|| payload.get("current_temp_f").and_then(Value::as_f64))
+}
+
+fn build_thermostat_runtime_timeline(
+    resource_id: String,
+    name: String,
+    live_hvac_state: &str,
+    live_mode: String,
+    live_temp_f: Option<f64>,
+    events: &[&DomainEvent],
+    window: (DateTime<Utc>, DateTime<Utc>),
+) -> ThermostatRuntimeTimeline {
+    let (window_start, window_end) = window;
+    let live_state = normalize_hvac_state(Some(live_hvac_state));
+    let mut min_temp = live_temp_f;
+    let mut max_temp = live_temp_f;
+
+    let initial_state = events
+        .first()
+        .and_then(|ev| extract_event_prev_hvac_state(&ev.payload))
+        .unwrap_or(live_state);
+
+    let mut raw_segments: Vec<(&'static str, DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+    let mut cur_state = initial_state;
+    let mut cur_start = window_start;
+
+    for ev in events {
+        if let Some(tf) = extract_event_temp_f(&ev.payload) {
+            min_temp = Some(min_temp.map_or(tf, |m| m.min(tf)));
+            max_temp = Some(max_temp.map_or(tf, |m| m.max(tf)));
+        }
+        let ts = ev.timestamp.clamp(window_start, window_end);
+        if let Some(next_state) = extract_event_hvac_state(&ev.payload)
+            && next_state != cur_state
+        {
+            if ts > cur_start {
+                raw_segments.push((cur_state, cur_start, ts));
+            }
+            cur_state = next_state;
+            cur_start = ts;
+        }
+    }
+
+    if window_end > cur_start {
+        raw_segments.push((cur_state, cur_start, window_end));
+    }
+
+    // Merge adjacent segments with identical state (e.g. clamped zero-length boundaries)
+    let mut merged: Vec<HvacRuntimeSegment> = Vec::with_capacity(raw_segments.len());
+    for (st, start, end) in raw_segments {
+        if let Some(last) = merged.last_mut()
+            && last.state == st
+        {
+            last.end = end;
+            last.duration_minutes =
+                ((last.end - last.start).num_milliseconds() as f64 / 60_000.0).max(0.0);
+            continue;
+        }
+        let mins = ((end - start).num_milliseconds() as f64 / 60_000.0).max(0.0);
+        merged.push(HvacRuntimeSegment {
+            state: st.to_string(),
+            start,
+            end,
+            duration_minutes: (mins * 10.0).round() / 10.0,
+        });
+    }
+
+    let mut heating_minutes = 0.0f64;
+    let mut cooling_minutes = 0.0f64;
+    let mut idle_minutes = 0.0f64;
+    let mut heating_cycles = 0u32;
+    let mut cooling_cycles = 0u32;
+    let mut last_heated_start = None;
+    let mut last_heated_end = None;
+    let mut last_cooled_start = None;
+    let mut last_cooled_end = None;
+
+    for seg in &mut merged {
+        let exact_mins = ((seg.end - seg.start).num_milliseconds() as f64 / 60_000.0).max(0.0);
+        seg.duration_minutes = (exact_mins * 10.0).round() / 10.0;
+        match seg.state.as_str() {
+            "heating" => {
+                heating_minutes += exact_mins;
+                if exact_mins >= 0.2 {
+                    heating_cycles += 1;
+                    last_heated_start = Some(seg.start);
+                    last_heated_end = Some(seg.end);
+                }
+            }
+            "cooling" => {
+                cooling_minutes += exact_mins;
+                if exact_mins >= 0.2 {
+                    cooling_cycles += 1;
+                    last_cooled_start = Some(seg.start);
+                    last_cooled_end = Some(seg.end);
+                }
+            }
+            _ => {
+                idle_minutes += exact_mins;
+            }
+        }
+    }
+
+    ThermostatRuntimeTimeline {
+        resource_id,
+        name,
+        current_hvac_state: live_state.to_string(),
+        mode: live_mode,
+        current_temp_f: live_temp_f.map(|v| (v * 10.0).round() / 10.0),
+        min_temp_f: min_temp.map(|v| (v * 10.0).round() / 10.0),
+        max_temp_f: max_temp.map(|v| (v * 10.0).round() / 10.0),
+        heating_minutes: (heating_minutes * 10.0).round() / 10.0,
+        cooling_minutes: (cooling_minutes * 10.0).round() / 10.0,
+        idle_minutes: (idle_minutes * 10.0).round() / 10.0,
+        heating_cycles,
+        cooling_cycles,
+        last_heated_start,
+        last_heated_end,
+        last_cooled_start,
+        last_cooled_end,
+        segments: merged,
+    }
+}
+
+async fn get_climate_runtime(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<ClimateRuntimeQuery>,
+) -> Result<Json<ClimateRuntimeReport>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let hours = q.hours.unwrap_or(24).clamp(1, 168);
+    let now = Utc::now();
+    let window_start = now - Duration::hours(hours);
+
+    let resources = state
+        .app
+        .store()
+        .list_resources()
+        .await
+        .map_err(|e| ApiError::internal(corr.clone(), e.to_string()))?;
+    let thermostats: Vec<_> = resources
+        .into_iter()
+        .filter(|r| r.kind == ResourceKind::Thermostat)
+        .collect();
+
+    let events = state
+        .app
+        .store()
+        .list_events_by_type_since("climate.updated", window_start, 8_000)
+        .await
+        .map_err(|e| ApiError::internal(corr, e.to_string()))?;
+
+    let mut by_resource: HashMap<ResourceId, Vec<&DomainEvent>> = HashMap::new();
+    for ev in &events {
+        if let Some(rid) = ev.resource_id {
+            by_resource.entry(rid).or_default().push(ev);
+        }
+    }
+
+    let mut timelines = Vec::with_capacity(thermostats.len());
+    let mut total_heating_minutes = 0.0f64;
+    let mut total_cooling_minutes = 0.0f64;
+
+    for t in thermostats {
+        let live_hvac = t
+            .state
+            .get("hvac_state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let live_mode = t
+            .state
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("off")
+            .to_string();
+        let live_temp = t.state.get("current_temp_f").and_then(Value::as_f64);
+        let evs = by_resource.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
+        let tl = build_thermostat_runtime_timeline(
+            t.id.to_string(),
+            t.name,
+            live_hvac,
+            live_mode,
+            live_temp,
+            evs,
+            (window_start, now),
+        );
+        total_heating_minutes += tl.heating_minutes;
+        total_cooling_minutes += tl.cooling_minutes;
+        timelines.push(tl);
+    }
+
+    Ok(Json(ClimateRuntimeReport {
+        hours,
+        window_start,
+        window_end: now,
+        total_heating_minutes: (total_heating_minutes * 10.0).round() / 10.0,
+        total_cooling_minutes: (total_cooling_minutes * 10.0).round() / 10.0,
+        thermostats: timelines,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sentinel_core::{CorrelationId, EventId, EventSeverity};
+
+    #[test]
+    fn builds_heating_and_idle_runtime_segments() {
+        let now = Utc::now();
+        let start = now - Duration::hours(2);
+        let rid = ResourceId::new();
+        let ev1 = DomainEvent {
+            id: EventId::new(),
+            event_type: "climate.updated".into(),
+            schema_version: 1,
+            source: "ecobee".into(),
+            resource_id: Some(rid),
+            timestamp: start + Duration::minutes(30),
+            correlation_id: Some(CorrelationId::new()),
+            causation_id: None,
+            severity: EventSeverity::Info,
+            payload: json!({
+                "previous_state": { "hvac_state": "idle", "current_temp_f": 69.0 },
+                "state_patch": { "hvac_state": "heating", "current_temp_f": 69.0 }
+            }),
+            persist: true,
+        };
+        let ev2 = DomainEvent {
+            id: EventId::new(),
+            event_type: "climate.updated".into(),
+            schema_version: 1,
+            source: "ecobee".into(),
+            resource_id: Some(rid),
+            timestamp: start + Duration::minutes(45),
+            correlation_id: Some(CorrelationId::new()),
+            causation_id: None,
+            severity: EventSeverity::Info,
+            payload: json!({
+                "previous_state": { "hvac_state": "heating", "current_temp_f": 70.5 },
+                "state_patch": { "hvac_state": "idle", "current_temp_f": 71.0 }
+            }),
+            persist: true,
+        };
+        let refs = vec![&ev1, &ev2];
+        let tl = build_thermostat_runtime_timeline(
+            rid.to_string(),
+            "Main Floor".into(),
+            "idle",
+            "auto".into(),
+            Some(71.0),
+            &refs,
+            (start, now),
+        );
+        assert_eq!(tl.heating_cycles, 1);
+        assert!((tl.heating_minutes - 15.0).abs() < 0.2);
+        assert_eq!(tl.segments.len(), 3);
+        assert_eq!(tl.segments[1].state, "heating");
+        assert_eq!(tl.min_temp_f, Some(69.0));
+        assert_eq!(tl.max_temp_f, Some(71.0));
+    }
 }

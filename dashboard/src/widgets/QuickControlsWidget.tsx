@@ -144,6 +144,11 @@ export function readQuickControlIds(config: Record<string, unknown>): string[] {
     return config.device_ids.filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 
+export function readQuickSceneIds(config: Record<string, unknown>): string[] {
+    if (!Array.isArray(config.scene_ids)) return [];
+    return config.scene_ids.filter((v): v is string => typeof v === "string" && v.length > 0);
+}
+
 export function QuickControlsWidget({
     widget,
     onUpdateConfig,
@@ -153,13 +158,25 @@ export function QuickControlsWidget({
 }) {
     const qc = useQueryClient();
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: allScenes = [] } = useQuery({
+        queryKey: ["unified-scenes"],
+        queryFn: api.listUnifiedScenes,
+        staleTime: 30_000,
+    });
     const [pickerOpen, setPickerOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     const [catFilter, setCatFilter] = useState<DeviceCategoryFilter>("all");
     const [optTemps, setOptTemps] = useState<Record<string, { val: number; base: number }>>({});
+    const [busySceneId, setBusySceneId] = useState<string | null>(null);
 
     const pinnedIds = useMemo(() => readQuickControlIds(widget.config), [widget.config]);
+    const pinnedSceneIds = useMemo(() => readQuickSceneIds(widget.config), [widget.config]);
     const showSliders = widget.config.show_sliders !== false && widget.presentation !== "compact";
+
+    const pinnedScenes = useMemo(() => {
+        const sceneById = new Map(allScenes.map((s) => [s.id, s]));
+        return pinnedSceneIds.map((id) => sceneById.get(id)).filter((s) => Boolean(s));
+    }, [allScenes, pinnedSceneIds]);
 
     const byId = useMemo(() => new Map(resources.map((r) => [r.id, r])), [resources]);
     const allLights = useMemo(() => resources.filter((r) => r.kind === "light"), [resources]);
@@ -223,6 +240,27 @@ export function QuickControlsWidget({
         if (!onUpdateConfig) return;
         const deduped = Array.from(new Set(nextIds));
         onUpdateConfig({ ...widget.config, device_ids: deduped });
+    };
+
+    const togglePinnedScene = (sceneId: string) => {
+        if (!onUpdateConfig) return;
+        const next = pinnedSceneIds.includes(sceneId)
+            ? pinnedSceneIds.filter((x) => x !== sceneId)
+            : [...pinnedSceneIds, sceneId];
+        onUpdateConfig({ ...widget.config, scene_ids: Array.from(new Set(next)) });
+    };
+
+    const activateScene = async (sceneId: string, sceneName: string) => {
+        setBusySceneId(sceneId);
+        try {
+            const res = await api.shortcutAction({ action: "run_scene", scene_id: sceneId });
+            toast.ok(res.summary || `Activated ${sceneName}`);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : `Could not activate ${sceneName}`);
+        } finally {
+            setBusySceneId(null);
+        }
     };
 
     const togglePinned = (id: string) => {
@@ -561,7 +599,7 @@ export function QuickControlsWidget({
 
     return (
         <div className="flex flex-1 flex-col justify-between gap-3">
-            {pinnedDevices.length === 0 ? (
+            {pinnedDevices.length === 0 && pinnedScenes.length === 0 ? (
                 <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 px-4 py-6 text-center">
                     <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
                         <Sparkles className="h-5 w-5" />
@@ -613,15 +651,42 @@ export function QuickControlsWidget({
                 </div>
             ) : (
                 <>
-                    <div className="grid grid-cols-1 gap-2.5 @[360px]:grid-cols-2 @[680px]:grid-cols-3">
-                        {pinnedDevices.map(renderTile)}
-                    </div>
+                    {pinnedScenes.length > 0 && (
+                        <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+                            {pinnedScenes.map((sc) =>
+                                sc ? (
+                                    <button
+                                        key={sc.id}
+                                        type="button"
+                                        disabled={busySceneId !== null}
+                                        onClick={() => void activateScene(sc.id, sc.name)}
+                                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 disabled:opacity-50 ${
+                                            busySceneId === sc.id
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)]/25"
+                                        }`}
+                                    >
+                                        <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+                                        <span>{sc.name}</span>
+                                    </button>
+                                ) : null,
+                            )}
+                        </div>
+                    )}
+
+                    {pinnedDevices.length > 0 && (
+                        <div className="grid grid-cols-1 gap-2.5 @[360px]:grid-cols-2 @[680px]:grid-cols-3">
+                            {pinnedDevices.map(renderTile)}
+                        </div>
+                    )}
 
                     {onUpdateConfig && (
                         <div className="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
                             <span className="text-[var(--text-muted)]">
-                                {pinnedDevices.length} {pinnedDevices.length === 1 ? "device" : "devices"}{" "}
-                                pinned
+                                {pinnedDevices.length} {pinnedDevices.length === 1 ? "device" : "devices"}
+                                {pinnedScenes.length > 0
+                                    ? ` · ${pinnedScenes.length} ${pinnedScenes.length === 1 ? "scene" : "scenes"}`
+                                    : ""}
                             </span>
                             <button
                                 type="button"
@@ -629,7 +694,7 @@ export function QuickControlsWidget({
                                 className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95"
                             >
                                 <SlidersHorizontal className="h-3 w-3" />
-                                Edit Devices
+                                Customize
                             </button>
                         </div>
                     )}
@@ -713,6 +778,38 @@ export function QuickControlsWidget({
                                                 </button>
                                             </div>
                                         </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Optional Pinned Scenes */}
+                    {allScenes.length > 0 && (
+                        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 p-3">
+                            <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Pinned Scenes ({pinnedScenes.length})
+                                </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                                {allScenes.map((sc) => {
+                                    const active = pinnedSceneIds.includes(sc.id);
+                                    return (
+                                        <button
+                                            key={sc.id}
+                                            type="button"
+                                            onClick={() => togglePinnedScene(sc.id)}
+                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition active:scale-95 ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            <Sparkles className="h-3 w-3" />
+                                            <span>{sc.name}</span>
+                                            {active && <Check className="h-3 w-3" />}
+                                        </button>
                                     );
                                 })}
                             </div>

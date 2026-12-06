@@ -39,57 +39,49 @@ export function DecemberWrappedBanner({ householdName }: { householdName?: strin
     return (
         <section
             aria-label={`${year} Home Wrapped spotlight`}
-            className="relative overflow-hidden rounded-[22px] border border-[var(--accent)]/40 bg-[var(--bg-surface)]/92 px-4 py-3.5 shadow-[var(--shadow-md)] backdrop-blur-xl sm:px-5 sm:py-4"
+            className="relative overflow-hidden rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-surface)]/85 px-3.5 py-2.5 shadow-xs backdrop-blur-xl sm:px-4"
         >
-            {/* Theme-reactive ambient liquid glow */}
             <div
                 aria-hidden="true"
-                className="pointer-events-none absolute -top-16 -right-12 h-48 w-64 rounded-full opacity-35 blur-3xl"
+                className="pointer-events-none absolute -top-10 -right-8 h-28 w-44 rounded-full opacity-25 blur-2xl"
                 style={{
                     background:
-                        "radial-gradient(circle, var(--accent) 0%, var(--status-ok) 58%, transparent 100%)",
-                }}
-            />
-            <div
-                aria-hidden="true"
-                className="pointer-events-none absolute -bottom-16 -left-10 h-40 w-52 rounded-full opacity-20 blur-3xl"
-                style={{
-                    background: "radial-gradient(circle, var(--accent) 0%, transparent 72%)",
+                        "radial-gradient(circle, var(--accent) 0%, var(--status-ok) 60%, transparent 100%)",
                 }}
             />
 
-            <div className="relative z-10 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex min-w-0 items-start gap-3 sm:items-center">
-                    <div className="sentinel-gift-unopened flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/45 shadow-sm">
-                        <Gift className="h-5 w-5" />
+            <div className="relative z-10 flex items-center justify-between gap-2.5">
+                <button
+                    type="button"
+                    onClick={() =>
+                        void navigate({
+                            to: "/stats",
+                            search: { wrapped: "1" },
+                        })
+                    }
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                >
+                    <div className="sentinel-gift-unopened flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--accent)]/40">
+                        <Gift className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider uppercase text-[var(--accent)]">
-                                December Edition · {year}
-                            </span>
-                            <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                                100% Local Telemetry
-                            </span>
+                        <div className="truncate text-[13px] font-bold tracking-tight text-[var(--text-primary)] sm:text-[13.5px]">
+                            {year} {householdName ? `${householdName} ` : "Home "}Wrapped is ready
                         </div>
-                        <h2 className="mt-0.5 truncate text-[15px] font-bold tracking-tight text-[var(--text-primary)] sm:text-[16.5px]">
-                            Your {year} {householdName ? `${householdName} ` : "Home "}Wrapped is ready
-                        </h2>
-                        <p className="mt-0.5 text-[12px] leading-snug text-[var(--text-secondary)]">
-                            Explore your home&apos;s daily rhythm, busiest day, camera &amp; lighting
-                            milestones, and save your shareable {year} poster.
+                        <p className="hidden truncate text-[11.5px] text-[var(--text-muted)] sm:block">
+                            Daily rhythm, camera highlights &amp; shareable {year} poster
                         </p>
                     </div>
-                </div>
+                </button>
 
-                <div className="flex shrink-0 items-center gap-2 self-end sm:self-center">
+                <div className="flex shrink-0 items-center gap-1.5">
                     <button
                         type="button"
                         onClick={() => void navigate({ to: "/stats" })}
-                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                        className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95 sm:inline-flex"
                     >
                         <BarChart3 className="h-3.5 w-3.5" />
-                        <span className="hidden md:inline">Stats</span>
+                        <span>Stats</span>
                     </button>
                     <button
                         type="button"
@@ -99,20 +91,19 @@ export function DecemberWrappedBanner({ householdName }: { householdName?: strin
                                 search: { wrapped: "1" },
                             })
                         }
-                        className="sentinel-btn sentinel-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-[12.5px] font-bold text-[var(--accent-fg)] shadow-sm active:scale-95"
+                        className="sentinel-btn sentinel-btn-primary inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-3 text-[11.5px] font-bold text-[var(--accent-fg)] shadow-xs active:scale-95"
                     >
-                        <Gift className="h-3.5 w-3.5" />
-                        <span>Unwrap {year}</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        <span>Unwrap</span>
+                        <ArrowRight className="h-3 w-3" />
                     </button>
                     <button
                         type="button"
                         onClick={handleDismiss}
                         title={`Dismiss ${year} Wrapped banner`}
                         aria-label={`Dismiss ${year} Wrapped banner`}
-                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                        <X className="h-4 w-4" />
+                        <X className="h-3.5 w-3.5" />
                     </button>
                 </div>
             </div>

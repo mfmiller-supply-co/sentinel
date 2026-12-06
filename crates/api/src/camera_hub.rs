@@ -280,8 +280,11 @@ impl CameraStreamHub {
         let worker_ch = channel.clone();
         tokio::spawn(async move {
             let mut backoff_secs = 1u64;
+            // UniFi Protect doorbell package lenses stream low-FPS/non-standard video parameters
+            // that fMP4 `-c:v copy` rejects; start directly in zerolatency H.264 transcode so
+            // package lenses warm instantaneously without a failed CopyVideoOnly probe.
             let mut mode = if package_lens {
-                Fmp4WorkerMode::CopyVideoOnly
+                Fmp4WorkerMode::TranscodeH264
             } else {
                 Fmp4WorkerMode::CopyDirect
             };

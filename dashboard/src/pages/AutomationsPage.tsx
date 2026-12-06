@@ -41,6 +41,7 @@ import {
     type Resource,
 } from "../api/client";
 import { HouseholdPresenceCard } from "../components/HouseholdPresenceCard";
+import { HouseholdScheduleTimeline } from "../components/HouseholdScheduleTimeline";
 import { SmartRecipesPanel } from "../components/SmartRecipesPanel";
 import { Badge, Button, IosSwitch, SegmentedControl, healthTone } from "../components/ui";
 import { SENTINEL_FLOW_NODE_TYPES } from "../components/automation/FlowNodes";
@@ -99,7 +100,7 @@ export function AutomationsPage() {
     });
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
 
-    const [pageMode, setPageMode] = useState<"recipes" | "rules" | "studio">("recipes");
+    const [pageMode, setPageMode] = useState<"schedule" | "recipes" | "rules" | "studio">("schedule");
     const [railTab, setRailTab] = useState<"flows" | "blueprints" | "runs">("flows");
     const [activeDraft, setActiveDraft] = useState<AutomationDefinition | null>(null);
     const [nodes, setNodes] = useState<SentinelFlowNode[]>([]);
@@ -441,14 +442,26 @@ export function AutomationsPage() {
                     value={pageMode}
                     onChange={setPageMode}
                     tone="surface"
-                    className="w-full sm:w-auto sm:min-w-[340px]"
+                    className="w-full sm:w-auto sm:min-w-[420px]"
                     options={[
+                        { value: "schedule", label: "Schedule" },
                         { value: "recipes", label: "Recipes" },
-                        { value: "rules", label: `My Rules (${automations.length})` },
-                        { value: "studio", label: "Flow Studio" },
+                        { value: "rules", label: `Rules (${automations.length})` },
+                        { value: "studio", label: "Studio" },
                     ]}
                 />
             </div>
+
+            {pageMode === "schedule" && (
+                <HouseholdScheduleTimeline
+                    automations={automations}
+                    resources={resources}
+                    onEditAutomation={(def) => {
+                        loadDefinitionIntoCanvas(def, false);
+                        setPageMode("studio");
+                    }}
+                />
+            )}
 
             {pageMode === "recipes" && (
                 <div className="space-y-5">

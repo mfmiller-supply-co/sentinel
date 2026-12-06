@@ -638,6 +638,42 @@ export interface EnergySettings {
     always_on_overhead_watts: number;
 }
 
+export interface HvacRuntimeSegment {
+    state: "heating" | "cooling" | "idle" | string;
+    start: string;
+    end: string;
+    duration_minutes: number;
+}
+
+export interface ThermostatRuntimeTimeline {
+    resource_id: string;
+    name: string;
+    current_hvac_state: string;
+    mode: string;
+    current_temp_f: number | null;
+    min_temp_f: number | null;
+    max_temp_f: number | null;
+    heating_minutes: number;
+    cooling_minutes: number;
+    idle_minutes: number;
+    heating_cycles: number;
+    cooling_cycles: number;
+    last_heated_start: string | null;
+    last_heated_end: string | null;
+    last_cooled_start: string | null;
+    last_cooled_end: string | null;
+    segments: HvacRuntimeSegment[];
+}
+
+export interface ClimateRuntimeReport {
+    hours: number;
+    window_start: string;
+    window_end: string;
+    total_heating_minutes: number;
+    total_cooling_minutes: number;
+    thermostats: ThermostatRuntimeTimeline[];
+}
+
 export interface EnergyInsightsReport {
     generated_at: string;
     settings: EnergySettings;
@@ -2117,6 +2153,8 @@ export const api = {
             method: "POST",
         }),
     getEnergyInsights: () => apiFetch<EnergyInsightsReport>("/api/v1/stats/energy"),
+    getClimateRuntime: (hours = 24) =>
+        apiFetch<ClimateRuntimeReport>(`/api/v1/stats/climate-runtime?hours=${encodeURIComponent(hours)}`),
     updateEnergySettings: (body: EnergySettings) =>
         apiFetch<EnergySettings>("/api/v1/stats/energy/settings", {
             method: "PUT",

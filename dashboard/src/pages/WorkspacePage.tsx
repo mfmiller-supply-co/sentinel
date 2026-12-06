@@ -1283,7 +1283,7 @@ export function WorkspacePage() {
             {/* Thumb-First Mobile Control Center Strip (Home mobile quick half-sheets) */}
             {!editMode && <MobileQuickControlStrip />}
 
-            {/* Live Household Telemetry Strip + 1-Tap Whole-Home Modes */}
+            {/* Live Household Telemetry Strip (Desktop only — Mobile uses MobileQuickControlStrip above) + 1-Tap Whole-Home Modes */}
             {!editMode &&
                 (thermostats.length > 0 ||
                     lights.length > 0 ||
@@ -1291,70 +1291,6 @@ export function WorkspacePage() {
                     netDevices.length > 0 ||
                     automations.length > 0) && (
                     <div className="space-y-2 md:flex md:flex-wrap md:items-center md:justify-between md:gap-2 md:space-y-0">
-                        {/* Mobile: Clean Symmetrical 2x2 Status Tiles */}
-                        <div className="grid grid-cols-2 gap-2 md:hidden">
-                            {thermostats.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/climate" })}
-                                    className="sentinel-surface-card flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3 text-left transition active:scale-[0.98]"
-                                >
-                                    <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-                                        <Thermometer className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                                        Climate
-                                    </span>
-                                    <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {thermoTemps.length > 0 ? thermoTemps.join(" / ") : "Live"}
-                                    </span>
-                                </button>
-                            )}
-                            {lights.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/lights" })}
-                                    className="sentinel-surface-card flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3 text-left transition active:scale-[0.98]"
-                                >
-                                    <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-                                        <Lightbulb className="h-4 w-4 shrink-0 text-amber-400" />
-                                        Lights
-                                    </span>
-                                    <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {litLightsCount}/{lights.length} On
-                                    </span>
-                                </button>
-                            )}
-                            {cameras.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/security" })}
-                                    className="sentinel-surface-card flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3 text-left transition active:scale-[0.98]"
-                                >
-                                    <span className="flex items-center gap-1.5 whitespace-nowrap text-[12.5px] font-medium text-[var(--text-secondary)]">
-                                        <Video className="h-4 w-4 shrink-0 text-[var(--status-ok)]" />
-                                        Cameras
-                                    </span>
-                                    <span className="whitespace-nowrap font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {healthyCameras}/{cameras.length}
-                                    </span>
-                                </button>
-                            )}
-                            {netDevices.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/network" })}
-                                    className="sentinel-surface-card flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3 text-left transition active:scale-[0.98]"
-                                >
-                                    <span className="flex items-center gap-1.5 whitespace-nowrap text-[12.5px] font-medium text-[var(--text-secondary)]">
-                                        <Network className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                                        Network
-                                    </span>
-                                    <span className="whitespace-nowrap font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {totalClients} on
-                                    </span>
-                                </button>
-                            )}
-                        </div>
-
                         {/* Desktop: Sleek Single-Line Telemetry Pills */}
                         <div className="no-scrollbar hidden items-center gap-2 overflow-x-auto py-0.5 md:flex">
                             {thermostats.length > 0 && (
@@ -1485,9 +1421,13 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {/* Daily Home Briefing, Unified Scenes & Compact Upcoming Maintenance Strip */}
+            {/* Streamlined Collapsible Daily Briefing (Unified Scenes live in MobileQuickControlStrip & Quick Controls) */}
             {!editMode && <DailyBriefingCard />}
-            {!editMode && <UnifiedScenesStrip compact />}
+            {!editMode && (
+                <div className="hidden md:block">
+                    <UnifiedScenesStrip compact />
+                </div>
+            )}
             {!editMode && <UpcomingMaintenanceCard variant="compact" />}
 
             {/* Modern @dnd-kit/react Drag-and-Drop Workspace Grid */}
@@ -1510,7 +1450,7 @@ export function WorkspacePage() {
                     commitWorkspace(activeWorkspace);
                 }}
             >
-                <div className="space-y-4">
+                <div className="space-y-5">
                     {activeWorkspace.sections.map((section, sectionIdx) => {
                         const moveSectionBy = (delta: -1 | 1) => {
                             const targetIdx = sectionIdx + delta;

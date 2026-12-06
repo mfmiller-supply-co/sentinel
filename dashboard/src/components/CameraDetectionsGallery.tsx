@@ -134,6 +134,32 @@ export function CameraDetectionsGallery({
         return merged;
     }, [queries, targetCameras]);
 
+    const countsByFilter = useMemo(() => {
+        let smart = 0;
+        let person = 0;
+        let pkg = 0;
+        let vehicle = 0;
+        let animal = 0;
+        let ring = 0;
+        for (const c of clips) {
+            if (c.kind !== "motion") smart += 1;
+            if (c.kind === "person") person += 1;
+            else if (c.kind === "package") pkg += 1;
+            else if (c.kind === "vehicle") vehicle += 1;
+            else if (c.kind === "animal") animal += 1;
+            else if (c.kind === "ring") ring += 1;
+        }
+        return {
+            smart,
+            all: clips.length,
+            person,
+            package: pkg,
+            vehicle,
+            animal,
+            ring,
+        };
+    }, [clips]);
+
     const filteredClips = useMemo(() => {
         if (filter === "all") return clips;
         if (filter === "smart") return clips.filter((c) => c.kind !== "motion");
@@ -153,34 +179,50 @@ export function CameraDetectionsGallery({
         <div className="space-y-3">
             {/* Compact Mobile-First Filter Toolbar */}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-1 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+                <div className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0">
                     {(
                         [
-                            { id: "smart", label: "Smart" },
-                            { id: "all", label: "All" },
-                            { id: "person", label: "Person" },
-                            { id: "package", label: "Package" },
-                            { id: "vehicle", label: "Vehicle" },
-                            { id: "animal", label: "Animal" },
-                            { id: "ring", label: "Ring" },
+                            { id: "smart", label: "Smart", icon: null },
+                            { id: "all", label: "All", icon: null },
+                            { id: "person", label: "Person", icon: "person" as const },
+                            { id: "package", label: "Package", icon: "package" as const },
+                            { id: "vehicle", label: "Vehicle", icon: "vehicle" as const },
+                            { id: "animal", label: "Animal", icon: "animal" as const },
+                            { id: "ring", label: "Ring", icon: "ring" as const },
                         ] as const
-                    ).map((opt) => (
-                        <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                                setFilter(opt.id);
-                                setShowCount(12);
-                            }}
-                            className={`h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[11.5px] font-semibold transition ${
-                                filter === opt.id
-                                    ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            {opt.label}
-                        </button>
-                    ))}
+                    ).map((opt) => {
+                        const count = countsByFilter[opt.id];
+                        const isSelected = filter === opt.id;
+                        return (
+                            <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                    setFilter(opt.id);
+                                    setShowCount(12);
+                                }}
+                                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-[0.97] ${
+                                    isSelected
+                                        ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {opt.icon && <ClipGlyph kind={opt.icon} />}
+                                <span>{opt.label}</span>
+                                {count > 0 && (
+                                    <span
+                                        className={`rounded-full px-1.5 py-0.25 font-mono text-[10px] ${
+                                            isSelected
+                                                ? "bg-[var(--accent)]/20 text-[var(--accent)]"
+                                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                        }`}
+                                    >
+                                        {count}
+                                    </span>
+                                )}
+                            </button>
+                        );
+                    })}
                 </div>
 
                 <div className="flex shrink-0 items-center justify-between gap-1.5 sm:justify-end">

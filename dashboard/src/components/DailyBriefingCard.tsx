@@ -109,51 +109,55 @@ export function DailyBriefingCard() {
     };
 
     return (
-        <section className="sentinel-surface-card rounded-[var(--radius-xl)] border border-[var(--border-subtle)]/90 px-4 py-3.5 shadow-xs transition">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <section className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 backdrop-blur-md transition sm:px-4">
+            <div className="flex items-center justify-between gap-2">
                 <button
                     type="button"
                     onClick={toggleExpand}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                 >
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Sparkles className="h-4.5 w-4.5" />
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <Sparkles className="h-3.5 w-3.5" />
                     </div>
-                    <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
-                                Daily Home Briefing
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                            <span className="text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+                                Briefing
                             </span>
-                            <span className="text-[11px] font-medium text-[var(--text-muted)]">Last 24h</span>
                             {offline > 0 && <Badge tone="warn">{offline} offline</Badge>}
                             {overdueCount > 0 && <Badge tone="err">{overdueCount} overdue</Badge>}
+                            <span className="hidden truncate text-[12px] text-[var(--text-muted)] sm:inline">
+                                · {briefing.summary_line || `${detections} detections · ${unreadRss} unread`}
+                            </span>
                         </div>
-                        <p className="truncate text-[12px] text-[var(--text-secondary)]">
+                        <p className="truncate text-[11.5px] text-[var(--text-muted)] sm:hidden">
                             {briefing.summary_line ||
                                 `${detections} detections · ${unreadRss} unread stories`}
                         </p>
                     </div>
                 </button>
 
-                <div className="flex items-center gap-1.5">
-                    <button
-                        type="button"
-                        onClick={() => setScheduleOpen((v) => !v)}
-                        title="Configure morning/evening push briefing"
-                        className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition ${
-                            scheduleOpen
-                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <Bell className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Push Digest</span>
-                    </button>
+                <div className="flex shrink-0 items-center gap-1">
+                    {expanded && (
+                        <button
+                            type="button"
+                            onClick={() => setScheduleOpen((v) => !v)}
+                            title="Configure morning/evening push briefing"
+                            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition ${
+                                scheduleOpen
+                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <Bell className="h-3 w-3" />
+                            <span className="hidden sm:inline">Push</span>
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={toggleExpand}
                         aria-label={expanded ? "Collapse daily briefing" : "Expand daily briefing"}
-                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                     >
                         {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                     </button>
