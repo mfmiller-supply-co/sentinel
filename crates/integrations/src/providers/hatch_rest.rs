@@ -4,17 +4,19 @@
 //! for temporary AWS STS credentials, and reads/updates AWS IoT Core Device Shadows directly
 //! over HTTPS signed with pure-Rust AWS SigV4 (zero Python or external SDKs required).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{RwLock, mpsc};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
@@ -826,6 +828,169 @@ fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
+fn sigv4_uri_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn build_aws_iot_wss_url(sess: &AwsSession, amz_date: &str) -> String {
+    let date_stamp = &amz_date[..8];
+    let service = "iotdevicegateway";
+    let credential_scope = format!("{date_stamp}/{}/{service}/aws4_request", sess.region);
+    let credential = format!("{}/{credential_scope}", sess.access_key);
+    let canonical_query = format!(
+        "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={amz_date}&X-Amz-SignedHeaders=host",
+        sigv4_uri_encode(&credential),
+    );
+    let canonical_headers = format!("host:{}\n", sess.endpoint);
+    let payload_hash = sha256_hex(b"");
+    let canonical_request =
+        format!("GET\n/mqtt\n{canonical_query}\n{canonical_headers}\nhost\n{payload_hash}");
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
+        sha256_hex(canonical_request.as_bytes()),
+    );
+    let k_date = hmac_sha256(
+        format!("AWS4{}", sess.secret_key).as_bytes(),
+        date_stamp.as_bytes(),
+    );
+    let k_region = hmac_sha256(&k_date, sess.region.as_bytes());
+    let k_service = hmac_sha256(&k_region, service.as_bytes());
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    format!(
+        "wss://{}/mqtt?{canonical_query}&X-Amz-Signature={signature}&X-Amz-Security-Token={}",
+        sess.endpoint,
+        sigv4_uri_encode(&sess.session_token),
+    )
+}
+
+// ── Minimal Pure-Rust MQTT 3.1.1 Wire Codec (for AWS IoT over WebSockets) ───
+
+fn mqtt_encode_remaining_len(mut len: usize, out: &mut Vec<u8>) {
+    loop {
+        let mut byte = (len % 128) as u8;
+        len /= 128;
+        if len > 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if len == 0 {
+            break;
+        }
+    }
+}
+
+fn mqtt_push_str(s: &str, out: &mut Vec<u8>) {
+    let bytes = s.as_bytes();
+    out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn mqtt_build_connect(client_id: &str, keepalive_s: u16) -> Vec<u8> {
+    let mut body = Vec::with_capacity(16 + client_id.len());
+    mqtt_push_str("MQTT", &mut body);
+    body.push(4); // Protocol level 4 = MQTT 3.1.1
+    body.push(0x02); // Clean Session
+    body.extend_from_slice(&keepalive_s.to_be_bytes());
+    mqtt_push_str(client_id, &mut body);
+
+    let mut pkt = Vec::with_capacity(5 + body.len());
+    pkt.push(0x10);
+    mqtt_encode_remaining_len(body.len(), &mut pkt);
+    pkt.extend_from_slice(&body);
+    pkt
+}
+
+fn mqtt_build_subscribe(packet_id: u16, topics: &[String]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(2 + topics.len() * 64);
+    body.extend_from_slice(&packet_id.to_be_bytes());
+    for t in topics {
+        mqtt_push_str(t, &mut body);
+        body.push(0); // QoS 0
+    }
+    let mut pkt = Vec::with_capacity(5 + body.len());
+    pkt.push(0x82);
+    mqtt_encode_remaining_len(body.len(), &mut pkt);
+    pkt.extend_from_slice(&body);
+    pkt
+}
+
+fn mqtt_build_publish(topic: &str, payload: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(2 + topic.len() + payload.len());
+    mqtt_push_str(topic, &mut body);
+    body.extend_from_slice(payload);
+    let mut pkt = Vec::with_capacity(5 + body.len());
+    pkt.push(0x30); // PUBLISH QoS 0
+    mqtt_encode_remaining_len(body.len(), &mut pkt);
+    pkt.extend_from_slice(&body);
+    pkt
+}
+
+fn mqtt_build_puback(packet_id: u16) -> Vec<u8> {
+    let b = packet_id.to_be_bytes();
+    vec![0x40, 0x02, b[0], b[1]]
+}
+
+fn mqtt_decode_packet(buf: &[u8]) -> Option<(u8, Vec<u8>, usize)> {
+    if buf.len() < 2 {
+        return None;
+    }
+    let header = buf[0];
+    let mut mult: usize = 1;
+    let mut rem_len: usize = 0;
+    let mut idx = 1usize;
+    loop {
+        let byte = *buf.get(idx)?;
+        rem_len += usize::from(byte & 0x7f) * mult;
+        idx += 1;
+        if (byte & 0x80) == 0 {
+            break;
+        }
+        mult = mult.checked_mul(128)?;
+        if idx > 5 {
+            return None;
+        }
+    }
+    let total = idx.checked_add(rem_len)?;
+    if buf.len() < total {
+        return None;
+    }
+    Some((header, buf[idx..total].to_vec(), total))
+}
+
+fn mqtt_parse_publish(header: u8, body: &[u8]) -> Option<(String, Option<u16>, Vec<u8>)> {
+    if body.len() < 2 {
+        return None;
+    }
+    let topic_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+    let topic_end = 2 + topic_len;
+    if body.len() < topic_end {
+        return None;
+    }
+    let topic = String::from_utf8_lossy(&body[2..topic_end]).to_string();
+    let qos = (header >> 1) & 0x03;
+    let (pid, payload_start) = if qos > 0 {
+        if body.len() < topic_end + 2 {
+            return None;
+        }
+        (
+            Some(u16::from_be_bytes([body[topic_end], body[topic_end + 1]])),
+            topic_end + 2,
+        )
+    } else {
+        (None, topic_end)
+    };
+    Some((topic, pid, body[payload_start..].to_vec()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_aws_sigv4_headers(
     method: &str,
@@ -883,10 +1048,16 @@ fn build_aws_sigv4_headers(
 // ── Shadow State Normalization ───────────────────────────────────────────────
 
 fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
-    let reported = shadow
-        .pointer("/state/reported")
-        .or_else(|| shadow.pointer("/state/desired"))
+    // Support both standard `{ state: { reported } }` shadows AND AWS IoT
+    // `update/documents` envelopes `{ previous: {...}, current: { state: { reported } } }`.
+    let doc = shadow
+        .get("current")
+        .filter(|c| c.get("state").is_some())
         .unwrap_or(shadow);
+    let reported = doc
+        .pointer("/state/reported")
+        .or_else(|| doc.pointer("/state/desired"))
+        .unwrap_or(doc);
 
     let reachable = reported
         .get("connected")
@@ -929,6 +1100,21 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
         .and_then(Value::as_i64)
         .map(iot_to_pct)
         .unwrap_or(50);
+
+    let active_routine = current_routine_id.and_then(|rid| {
+        meta.routines
+            .iter()
+            .chain(meta.favorites.iter())
+            .chain(meta.schedules.iter())
+            .find(|r| r.id == rid)
+    });
+    let active_routine_name = active_routine.map(|r| r.display_name.clone());
+    let active_step = active_routine.and_then(|r| {
+        let idx = current_step
+            .and_then(|s| usize::try_from(s.saturating_sub(1)).ok())
+            .unwrap_or(0);
+        r.steps.get(idx).or_else(|| r.steps.first())
+    });
 
     let (is_playing, is_light_on, sound_id, sound_name, volume, brightness, rgb, clock_on) =
         if product == "restPlus" {
@@ -1000,42 +1186,93 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
             )
         } else {
             // Rest 2nd Gen (riot / riotPlus), Rest Baby, Restore IoT / V4 / V5
-            let track_id = reported
+            let active_source = !playing_source.is_empty() && playing_source != "none";
+            let raw_track_id = reported
                 .pointer("/current/sound/id")
-                .and_then(Value::as_i64)
-                .unwrap_or(NO_SOUND_ID);
+                .and_then(Value::as_i64);
+            let track_id = raw_track_id
+                .filter(|&id| id != NO_SOUND_ID && id != 0)
+                .or_else(|| {
+                    if active_source {
+                        active_step
+                            .and_then(|s| s.sound_id)
+                            .or_else(|| active_routine.and_then(|r| r.sound_id))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(raw_track_id.unwrap_or(NO_SOUND_ID));
             let vol = reported
                 .pointer("/current/sound/v")
                 .and_then(Value::as_i64)
                 .map(iot_to_pct)
+                .or_else(|| {
+                    if active_source {
+                        active_step
+                            .and_then(|s| s.volume)
+                            .or_else(|| active_routine.and_then(|r| r.volume))
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or(0);
-            let color_id = reported
+            let raw_color_id = reported
                 .pointer("/current/color/id")
-                .and_then(Value::as_i64)
-                .unwrap_or(NO_COLOR_ID);
+                .and_then(Value::as_i64);
+            let color_id = raw_color_id.unwrap_or(NO_COLOR_ID);
+            let fallback_rgb = if active_source {
+                active_step
+                    .and_then(|s| s.rgb)
+                    .or_else(|| active_routine.and_then(|r| r.rgb))
+                    .unwrap_or([255, 170, 90])
+            } else {
+                [255, 170, 90]
+            };
             let r = reported
                 .pointer("/current/color/r")
                 .and_then(Value::as_i64)
                 .map(iot_to_u8)
-                .unwrap_or(255);
+                .unwrap_or(fallback_rgb[0]);
             let g = reported
                 .pointer("/current/color/g")
                 .and_then(Value::as_i64)
                 .map(iot_to_u8)
-                .unwrap_or(170);
+                .unwrap_or(fallback_rgb[1]);
             let b = reported
                 .pointer("/current/color/b")
                 .and_then(Value::as_i64)
                 .map(iot_to_u8)
-                .unwrap_or(90);
+                .unwrap_or(fallback_rgb[2]);
             let bri = reported
                 .pointer("/current/color/i")
                 .and_then(Value::as_i64)
                 .map(iot_to_pct)
+                .or_else(|| {
+                    if active_source {
+                        active_step
+                            .and_then(|s| s.brightness)
+                            .or_else(|| active_routine.and_then(|r| r.brightness))
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or(0);
-            let playing = playing_source != "none" && track_id != NO_SOUND_ID && track_id != 0;
-            let light_on = playing_source != "none" && color_id != NO_COLOR_ID && color_id != 0;
-            let label = riot_sound_label_with_catalog(track_id, &meta.sound_catalog);
+            let playing = active_source && track_id != NO_SOUND_ID && track_id != 0;
+            let light_on = active_source
+                && ((color_id != NO_COLOR_ID && color_id != 0)
+                    || bri > 0
+                    || (raw_color_id.is_none()
+                        && (active_step.and_then(|s| s.brightness).unwrap_or(0) > 0
+                            || active_routine.and_then(|r| r.brightness).unwrap_or(0) > 0)));
+            let label = active_step
+                .and_then(|s| {
+                    if s.sound_id == Some(track_id) {
+                        s.sound_name.clone()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| riot_sound_label_with_catalog(track_id, &meta.sound_catalog));
             (
                 playing,
                 light_on,
@@ -1048,16 +1285,9 @@ fn parse_hatch_shadow(meta: &HatchDeviceMeta, shadow: &Value) -> Value {
             )
         };
 
-    let active_routine = current_routine_id.and_then(|rid| {
-        meta.routines
-            .iter()
-            .chain(meta.favorites.iter())
-            .chain(meta.schedules.iter())
-            .find(|r| r.id == rid)
-    });
-    let active_routine_name = active_routine.map(|r| r.display_name.clone());
-
-    let is_on = is_playing || is_light_on;
+    let is_on = is_playing
+        || is_light_on
+        || (product != "restPlus" && !playing_source.is_empty() && playing_source != "none");
     let program_name = if let Some(rname) = active_routine_name.as_deref().filter(|_| is_on) {
         if is_playing {
             format!("{rname} · {sound_name} {volume}%")
@@ -1143,6 +1373,7 @@ pub struct HatchRestProvider {
     http: Client,
     sessions: Arc<RwLock<HashMap<IntegrationInstanceId, AwsSession>>>,
     devices: Arc<RwLock<HashMap<IntegrationInstanceId, Vec<HatchDeviceMeta>>>>,
+    prefer_mqtt: Arc<RwLock<HashSet<IntegrationInstanceId>>>,
 }
 
 impl Default for HatchRestProvider {
@@ -1163,6 +1394,7 @@ impl HatchRestProvider {
             http,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             devices: Arc::new(RwLock::new(HashMap::new())),
+            prefer_mqtt: Arc::new(RwLock::new(HashSet::new())),
         }
     }
 
@@ -1595,14 +1827,20 @@ impl HatchRestProvider {
         Ok(out)
     }
 
-    async fn get_shadow(&self, sess: &AwsSession, thing_name: &str) -> IntegrationResult<Value> {
-        let uri = format!("/things/{thing_name}/shadow");
-        let url = format!("https://{}{}", sess.endpoint, uri);
+    async fn get_shadow_http(
+        &self,
+        sess: &AwsSession,
+        thing_name: &str,
+    ) -> IntegrationResult<Value> {
+        let encoded_thing = sigv4_uri_encode(thing_name);
+        let wire_uri = format!("/things/{encoded_thing}/shadow");
+        let canonical_uri = format!("/things/{}/shadow", sigv4_uri_encode(&encoded_thing));
+        let url = format!("https://{}{}", sess.endpoint, wire_uri);
         let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let sig_headers = build_aws_sigv4_headers(
             "GET",
             &sess.endpoint,
-            &uri,
+            &canonical_uri,
             b"",
             &sess.region,
             "iotdata",
@@ -1631,14 +1869,16 @@ impl HatchRestProvider {
             .map_err(|e| IntegrationError::Upstream(format!("Hatch shadow JSON error: {e}")))
     }
 
-    async fn update_shadow(
+    async fn update_shadow_http(
         &self,
         sess: &AwsSession,
         thing_name: &str,
-        desired: Value,
+        desired: &Value,
     ) -> IntegrationResult<Value> {
-        let uri = format!("/things/{thing_name}/shadow");
-        let url = format!("https://{}{}", sess.endpoint, uri);
+        let encoded_thing = sigv4_uri_encode(thing_name);
+        let wire_uri = format!("/things/{encoded_thing}/shadow");
+        let canonical_uri = format!("/things/{}/shadow", sigv4_uri_encode(&encoded_thing));
+        let url = format!("https://{}{}", sess.endpoint, wire_uri);
         let body_val = json!({ "state": { "desired": desired } });
         let body_bytes =
             serde_json::to_vec(&body_val).map_err(|e| IntegrationError::Upstream(e.to_string()))?;
@@ -1646,7 +1886,7 @@ impl HatchRestProvider {
         let sig_headers = build_aws_sigv4_headers(
             "POST",
             &sess.endpoint,
-            &uri,
+            &canonical_uri,
             &body_bytes,
             &sess.region,
             "iotdata",
@@ -1677,6 +1917,309 @@ impl HatchRestProvider {
         res.json::<Value>()
             .await
             .map_err(|e| IntegrationError::Upstream(format!("Hatch shadow update parse: {e}")))
+    }
+
+    async fn mqtt_connect(
+        &self,
+        sess: &AwsSession,
+        client_tag: &str,
+    ) -> IntegrationResult<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    > {
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let wss_url = build_aws_iot_wss_url(sess, &amz_date);
+        let mut ws_req = wss_url.into_client_request().map_err(|e| {
+            IntegrationError::ConnectionFailed(format!("Hatch MQTT WS request error: {e}"))
+        })?;
+        ws_req
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("mqtt"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_req)
+            .await
+            .map_err(|e| {
+                IntegrationError::ConnectionFailed(format!("Hatch MQTT WS connect error: {e}"))
+            })?;
+        let client_id = format!(
+            "sentinel-{client_tag}-{}",
+            Utc::now().timestamp_subsec_nanos() % 1_000_000
+        );
+        ws.send(Message::Binary(mqtt_build_connect(&client_id, 60).into()))
+            .await
+            .map_err(|e| {
+                IntegrationError::ConnectionFailed(format!("Hatch MQTT CONNECT send error: {e}"))
+            })?;
+
+        let mut buf: Vec<u8> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(rem, ws.next()).await {
+                Ok(Some(Ok(Message::Binary(b)))) => {
+                    buf.extend_from_slice(&b);
+                    while let Some((hdr, body, used)) = mqtt_decode_packet(&buf) {
+                        buf.drain(..used);
+                        if (hdr >> 4) == 2 {
+                            let rc = body.get(1).copied().unwrap_or(255);
+                            if rc == 0 {
+                                return Ok(ws);
+                            }
+                            return Err(IntegrationError::AuthFailed(format!(
+                                "Hatch MQTT CONNACK rejected (rc={rc})"
+                            )));
+                        }
+                    }
+                }
+                Ok(Some(Ok(Message::Ping(p)))) => {
+                    let _ = ws.send(Message::Pong(p)).await;
+                }
+                Ok(Some(Ok(Message::Close(_)))) | Ok(None) => {
+                    return Err(IntegrationError::ConnectionFailed(
+                        "Hatch MQTT closed before CONNACK".into(),
+                    ));
+                }
+                Ok(Some(Err(e))) => {
+                    return Err(IntegrationError::ConnectionFailed(format!(
+                        "Hatch MQTT read error before CONNACK: {e}"
+                    )));
+                }
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        Err(IntegrationError::ConnectionFailed(
+            "Hatch MQTT CONNACK timed out".into(),
+        ))
+    }
+
+    async fn mqtt_get_shadow(
+        &self,
+        sess: &AwsSession,
+        thing_name: &str,
+    ) -> IntegrationResult<Value> {
+        let mut ws = self.mqtt_connect(sess, "get").await?;
+        let accepted = format!("$aws/things/{thing_name}/shadow/get/accepted");
+        let rejected = format!("$aws/things/{thing_name}/shadow/get/rejected");
+        let get_topic = format!("$aws/things/{thing_name}/shadow/get");
+        ws.send(Message::Binary(
+            mqtt_build_subscribe(1, &[accepted.clone(), rejected.clone()]).into(),
+        ))
+        .await
+        .map_err(|e| IntegrationError::ConnectionFailed(format!("Hatch MQTT SUB error: {e}")))?;
+
+        let mut buf: Vec<u8> = Vec::new();
+        let mut published_get = false;
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(rem, ws.next()).await {
+                Ok(Some(Ok(Message::Binary(b)))) => {
+                    buf.extend_from_slice(&b);
+                    while let Some((hdr, body, used)) = mqtt_decode_packet(&buf) {
+                        buf.drain(..used);
+                        match hdr >> 4 {
+                            9 if !published_get => {
+                                published_get = true;
+                                ws.send(Message::Binary(
+                                    mqtt_build_publish(&get_topic, b"{}").into(),
+                                ))
+                                .await
+                                .map_err(|e| {
+                                    IntegrationError::ConnectionFailed(format!(
+                                        "Hatch MQTT shadow/get publish error: {e}"
+                                    ))
+                                })?;
+                            }
+                            3 => {
+                                if let Some((topic, pid, payload)) = mqtt_parse_publish(hdr, &body)
+                                {
+                                    if let Some(id) = pid {
+                                        let _ = ws
+                                            .send(Message::Binary(mqtt_build_puback(id).into()))
+                                            .await;
+                                    }
+                                    if topic == accepted {
+                                        let _ = ws.close(None).await;
+                                        return serde_json::from_slice::<Value>(&payload).map_err(
+                                            |e| {
+                                                IntegrationError::Upstream(format!(
+                                                    "Hatch MQTT shadow JSON parse error: {e}"
+                                                ))
+                                            },
+                                        );
+                                    }
+                                    if topic == rejected {
+                                        let _ = ws.close(None).await;
+                                        return Err(IntegrationError::Upstream(format!(
+                                            "Hatch MQTT shadow/get rejected: {}",
+                                            String::from_utf8_lossy(&payload)
+                                        )));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Some(Ok(Message::Ping(p)))) => {
+                    let _ = ws.send(Message::Pong(p)).await;
+                }
+                Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+                Ok(Some(Err(e))) => {
+                    return Err(IntegrationError::ConnectionFailed(format!(
+                        "Hatch MQTT shadow/get stream error: {e}"
+                    )));
+                }
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        let _ = ws.close(None).await;
+        Err(IntegrationError::Upstream(
+            "Hatch MQTT shadow/get timed out waiting for accepted shadow".into(),
+        ))
+    }
+
+    async fn mqtt_update_shadow(
+        &self,
+        sess: &AwsSession,
+        thing_name: &str,
+        desired: &Value,
+    ) -> IntegrationResult<Value> {
+        let mut ws = self.mqtt_connect(sess, "upd").await?;
+        let accepted = format!("$aws/things/{thing_name}/shadow/update/accepted");
+        let rejected = format!("$aws/things/{thing_name}/shadow/update/rejected");
+        let upd_topic = format!("$aws/things/{thing_name}/shadow/update");
+        let payload = serde_json::to_vec(&json!({ "state": { "desired": desired } }))
+            .map_err(|e| IntegrationError::Upstream(e.to_string()))?;
+
+        ws.send(Message::Binary(
+            mqtt_build_subscribe(1, &[accepted.clone(), rejected.clone()]).into(),
+        ))
+        .await
+        .map_err(|e| IntegrationError::ConnectionFailed(format!("Hatch MQTT SUB error: {e}")))?;
+
+        let mut buf: Vec<u8> = Vec::new();
+        let mut published = false;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(rem, ws.next()).await {
+                Ok(Some(Ok(Message::Binary(b)))) => {
+                    buf.extend_from_slice(&b);
+                    while let Some((hdr, body, used)) = mqtt_decode_packet(&buf) {
+                        buf.drain(..used);
+                        match hdr >> 4 {
+                            9 if !published => {
+                                published = true;
+                                ws.send(Message::Binary(
+                                    mqtt_build_publish(&upd_topic, &payload).into(),
+                                ))
+                                .await
+                                .map_err(|e| {
+                                    IntegrationError::ConnectionFailed(format!(
+                                        "Hatch MQTT shadow/update publish error: {e}"
+                                    ))
+                                })?;
+                            }
+                            3 => {
+                                if let Some((topic, pid, p)) = mqtt_parse_publish(hdr, &body) {
+                                    if let Some(id) = pid {
+                                        let _ = ws
+                                            .send(Message::Binary(mqtt_build_puback(id).into()))
+                                            .await;
+                                    }
+                                    if topic == accepted {
+                                        let _ = ws.close(None).await;
+                                        return Ok(serde_json::from_slice(&p)
+                                            .unwrap_or_else(|_| json!({})));
+                                    }
+                                    if topic == rejected {
+                                        let _ = ws.close(None).await;
+                                        return Err(IntegrationError::Upstream(format!(
+                                            "Hatch MQTT shadow/update rejected: {}",
+                                            String::from_utf8_lossy(&p)
+                                        )));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Some(Ok(Message::Ping(p)))) => {
+                    let _ = ws.send(Message::Pong(p)).await;
+                }
+                Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+                Ok(Some(Err(e))) => {
+                    return Err(IntegrationError::ConnectionFailed(format!(
+                        "Hatch MQTT shadow/update stream error: {e}"
+                    )));
+                }
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        let _ = ws.close(None).await;
+        if published {
+            Ok(json!({ "ok": true }))
+        } else {
+            Err(IntegrationError::Upstream(
+                "Hatch MQTT shadow/update timed out".into(),
+            ))
+        }
+    }
+
+    async fn get_shadow(
+        &self,
+        instance_id: IntegrationInstanceId,
+        sess: &AwsSession,
+        thing_name: &str,
+    ) -> IntegrationResult<Value> {
+        let use_mqtt = self.prefer_mqtt.read().await.contains(&instance_id);
+        if use_mqtt {
+            return self.mqtt_get_shadow(sess, thing_name).await;
+        }
+        match self.get_shadow_http(sess, thing_name).await {
+            Ok(val) => Ok(val),
+            Err(http_err) => {
+                tracing::warn!(
+                    thing = %thing_name,
+                    error = %http_err,
+                    "Hatch HTTPS shadow GET failed; switching to native AWS IoT MQTT-over-WebSockets"
+                );
+                let val = self.mqtt_get_shadow(sess, thing_name).await?;
+                self.prefer_mqtt.write().await.insert(instance_id);
+                Ok(val)
+            }
+        }
+    }
+
+    async fn update_shadow(
+        &self,
+        instance_id: IntegrationInstanceId,
+        sess: &AwsSession,
+        thing_name: &str,
+        desired: Value,
+    ) -> IntegrationResult<Value> {
+        let use_mqtt = self.prefer_mqtt.read().await.contains(&instance_id);
+        if use_mqtt {
+            return self.mqtt_update_shadow(sess, thing_name, &desired).await;
+        }
+        match self.update_shadow_http(sess, thing_name, &desired).await {
+            Ok(val) => Ok(val),
+            Err(http_err) => {
+                tracing::warn!(
+                    thing = %thing_name,
+                    error = %http_err,
+                    "Hatch HTTPS shadow POST failed; switching to native AWS IoT MQTT-over-WebSockets"
+                );
+                let val = self.mqtt_update_shadow(sess, thing_name, &desired).await?;
+                self.prefer_mqtt.write().await.insert(instance_id);
+                Ok(val)
+            }
+        }
     }
 
     async fn find_device_meta(
@@ -1789,10 +2332,17 @@ impl IntegrationProvider for HatchRestProvider {
 
         let mut out = Vec::new();
         for meta in metas {
-            let shadow = self
-                .get_shadow(&sess, &meta.thing_name)
-                .await
-                .unwrap_or_else(|_| json!({}));
+            let shadow = match self.get_shadow(instance_id, &sess, &meta.thing_name).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(
+                        thing = %meta.thing_name,
+                        error = %e,
+                        "Hatch discover_and_sync failed to fetch initial shadow"
+                    );
+                    json!({})
+                }
+            };
             let state = parse_hatch_shadow(&meta, &shadow);
             let reachable = state
                 .get("reachable")
@@ -1857,46 +2407,208 @@ impl IntegrationProvider for HatchRestProvider {
     ) -> IntegrationResult<()> {
         let cfg: HatchRestConfig = serde_json::from_value(config.clone())
             .map_err(|e| IntegrationError::InvalidConfig(e.to_string()))?;
-        let interval_s = cfg.poll_interval_seconds.clamp(15, 300);
+        let poll_interval_s = cfg.poll_interval_seconds.clamp(15, 300);
 
         loop {
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs(interval_s)) => {
-                    if let Ok(sess) = self.ensure_session(instance_id, &cfg).await {
-                        let metas = {
-                            let guard = self.devices.read().await;
-                            guard.get(&instance_id).cloned().unwrap_or_default()
-                        };
-                        let metas = if metas.is_empty() {
-                            match self.fetch_account_devices(&sess.auth_token).await {
-                                Ok(list) => {
-                                    self.devices.write().await.insert(instance_id, list.clone());
-                                    list
-                                }
-                                Err(_) => Vec::new(),
-                            }
-                        } else {
-                            metas
-                        };
+            if cancel.is_cancelled() {
+                break;
+            }
+            let sess = match self.ensure_session(instance_id, &cfg).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "Hatch session refresh failed; retrying in 15s");
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        () = tokio::time::sleep(Duration::from_secs(15)) => continue,
+                    }
+                }
+            };
+            let metas = {
+                let guard = self.devices.read().await;
+                guard.get(&instance_id).cloned().unwrap_or_default()
+            };
+            let metas = if metas.is_empty() {
+                match self.fetch_account_devices(&sess.auth_token).await {
+                    Ok(list) => {
+                        self.devices.write().await.insert(instance_id, list.clone());
+                        list
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Hatch device list fetch failed; retrying in 15s");
+                        tokio::select! {
+                            () = cancel.cancelled() => break,
+                            () = tokio::time::sleep(Duration::from_secs(15)) => continue,
+                        }
+                    }
+                }
+            } else {
+                metas
+            };
 
-                        for meta in metas {
-                            if let Ok(shadow) = self.get_shadow(&sess, &meta.thing_name).await {
-                                let state = parse_hatch_shadow(&meta, &shadow);
-                                let health = if state.get("reachable").and_then(Value::as_bool).unwrap_or(true) {
+            if metas.is_empty() {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = tokio::time::sleep(Duration::from_secs(poll_interval_s)) => continue,
+                }
+            }
+
+            // Primary real-time transport: persistent AWS IoT MQTT-over-WebSockets stream
+            // so physical touch-ring taps, schedules, and Hatch app edits update Sentinel in <1s!
+            match self.mqtt_connect(&sess, "sub").await {
+                Ok(mut ws) => {
+                    let mut meta_by_topic: HashMap<String, HatchDeviceMeta> = HashMap::new();
+                    let mut topics: Vec<String> = Vec::with_capacity(metas.len() * 2);
+                    for m in &metas {
+                        let t_get = format!("$aws/things/{}/shadow/get/accepted", m.thing_name);
+                        let t_doc = format!("$aws/things/{}/shadow/update/documents", m.thing_name);
+                        meta_by_topic.insert(t_get.clone(), m.clone());
+                        meta_by_topic.insert(t_doc.clone(), m.clone());
+                        topics.push(t_get);
+                        topics.push(t_doc);
+                    }
+                    if let Err(e) = ws
+                        .send(Message::Binary(mqtt_build_subscribe(1, &topics).into()))
+                        .await
+                    {
+                        tracing::warn!(error = %e, "Hatch MQTT subscribe failed");
+                    } else {
+                        let mut buf: Vec<u8> = Vec::new();
+                        let mut requested_initial = false;
+                        let mut ping_tick = tokio::time::interval(Duration::from_secs(25));
+                        ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        ping_tick.tick().await;
+                        let mut resync_tick = tokio::time::interval(Duration::from_secs(300));
+                        resync_tick
+                            .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        resync_tick.tick().await;
+                        let stream_started = Instant::now();
+
+                        loop {
+                            // Proactively recycle before STS credentials expire (~45 min)
+                            if stream_started.elapsed() > Duration::from_secs(38 * 60) {
+                                tracing::info!("Recycling Hatch MQTT stream before STS expiry");
+                                break;
+                            }
+                            tokio::select! {
+                                () = cancel.cancelled() => {
+                                    let _ = ws.close(None).await;
+                                    return Ok(());
+                                }
+                                _ = ping_tick.tick() => {
+                                    if ws.send(Message::Binary(vec![0xC0, 0x00].into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                _ = resync_tick.tick() => {
+                                    for m in &metas {
+                                        let topic = format!("$aws/things/{}/shadow/get", m.thing_name);
+                                        if ws.send(Message::Binary(mqtt_build_publish(&topic, b"{}").into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                                frame = ws.next() => {
+                                    match frame {
+                                        Some(Ok(Message::Binary(b))) => {
+                                            buf.extend_from_slice(&b);
+                                            while let Some((hdr, body, used)) = mqtt_decode_packet(&buf) {
+                                                buf.drain(..used);
+                                                match hdr >> 4 {
+                                                    9 if !requested_initial => {
+                                                        requested_initial = true;
+                                                        for m in &metas {
+                                                            let topic = format!("$aws/things/{}/shadow/get", m.thing_name);
+                                                            let _ = ws.send(Message::Binary(mqtt_build_publish(&topic, b"{}").into())).await;
+                                                        }
+                                                    }
+                                                    3 => {
+                                                        if let Some((topic, pid, payload)) = mqtt_parse_publish(hdr, &body) {
+                                                            if let Some(id) = pid {
+                                                                let _ = ws.send(Message::Binary(mqtt_build_puback(id).into())).await;
+                                                            }
+                                                            if let Some(meta) = meta_by_topic.get(&topic)
+                                                                && let Ok(shadow) = serde_json::from_slice::<Value>(&payload)
+                                                            {
+                                                                let state = parse_hatch_shadow(meta, &shadow);
+                                                                let health = if state.get("reachable").and_then(Value::as_bool).unwrap_or(true) {
+                                                                    ResourceHealth::Healthy
+                                                                } else {
+                                                                    ResourceHealth::Unreachable
+                                                                };
+                                                                let _ = tx.send(ProviderEvent {
+                                                                    external_resource_id: Some(meta.thing_name.clone()),
+                                                                    event_type: "hatch.state.updated".into(),
+                                                                    payload: state.clone(),
+                                                                    state_patch: Some(state),
+                                                                    health: Some(health),
+                                                                }).await;
+                                                            }
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                        Some(Ok(Message::Ping(p))) => {
+                                            let _ = ws.send(Message::Pong(p)).await;
+                                        }
+                                        Some(Ok(Message::Close(_))) | None => break,
+                                        Some(Err(e)) => {
+                                            tracing::warn!(error = %e, "Hatch MQTT stream disconnected; reconnecting");
+                                            break;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let _ = ws.close(None).await;
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    }
+                }
+                Err(mqtt_err) => {
+                    tracing::warn!(
+                        error = %mqtt_err,
+                        "Hatch MQTT-over-WebSockets connect failed; falling back to single poll cycle"
+                    );
+                    for meta in &metas {
+                        match self.get_shadow_http(&sess, &meta.thing_name).await {
+                            Ok(shadow) => {
+                                let state = parse_hatch_shadow(meta, &shadow);
+                                let health = if state
+                                    .get("reachable")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(true)
+                                {
                                     ResourceHealth::Healthy
                                 } else {
                                     ResourceHealth::Unreachable
                                 };
-                                let _ = tx.send(ProviderEvent {
-                                    external_resource_id: Some(meta.thing_name.clone()),
-                                    event_type: "hatch.state.updated".into(),
-                                    payload: state.clone(),
-                                    state_patch: Some(state),
-                                    health: Some(health),
-                                }).await;
+                                let _ = tx
+                                    .send(ProviderEvent {
+                                        external_resource_id: Some(meta.thing_name.clone()),
+                                        event_type: "hatch.state.updated".into(),
+                                        payload: state.clone(),
+                                        state_patch: Some(state),
+                                        health: Some(health),
+                                    })
+                                    .await;
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    thing = %meta.thing_name,
+                                    error = %e,
+                                    "Hatch fallback HTTPS shadow poll failed"
+                                );
                             }
                         }
+                    }
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        () = tokio::time::sleep(Duration::from_secs(poll_interval_s)) => {}
                     }
                 }
             }
@@ -2362,7 +3074,7 @@ impl IntegrationProvider for HatchRestProvider {
                                 Err(_) => meta.clone(),
                             };
                         let refreshed = self
-                            .get_shadow(&sess, &refreshed_meta.thing_name)
+                            .get_shadow(instance_id, &sess, &refreshed_meta.thing_name)
                             .await
                             .unwrap_or_else(|_| json!({}));
                         let state = parse_hatch_shadow(&refreshed_meta, &refreshed);
@@ -2386,7 +3098,7 @@ impl IntegrationProvider for HatchRestProvider {
                                 Err(_) => meta.clone(),
                             };
                         let refreshed = self
-                            .get_shadow(&sess, &refreshed_meta.thing_name)
+                            .get_shadow(instance_id, &sess, &refreshed_meta.thing_name)
                             .await
                             .unwrap_or_else(|_| json!({}));
                         let state = parse_hatch_shadow(&refreshed_meta, &refreshed);
@@ -2410,9 +3122,11 @@ impl IntegrationProvider for HatchRestProvider {
             }
         };
 
-        let _resp = self.update_shadow(&sess, &meta.thing_name, desired).await?;
+        let _resp = self
+            .update_shadow(instance_id, &sess, &meta.thing_name, desired)
+            .await?;
         let refreshed = self
-            .get_shadow(&sess, &meta.thing_name)
+            .get_shadow(instance_id, &sess, &meta.thing_name)
             .await
             .unwrap_or_else(|_| json!({}));
         let state = parse_hatch_shadow(&meta, &refreshed);
@@ -2539,5 +3253,135 @@ mod tests {
         assert_eq!(parsed.duration_minutes, Some(30));
         assert!(parsed.display_name.contains("White Noise 45%"));
         assert!(parsed.display_name.contains("7:30 PM"));
+    }
+
+    #[test]
+    fn sigv4_encodes_colons_and_builds_iot_wss_url() {
+        assert_eq!(
+            sigv4_uri_encode("00:11:22:33:44:55-riot"),
+            "00%3A11%3A22%3A33%3A44%3A55-riot"
+        );
+        let sess = AwsSession {
+            auth_token: "tok".into(),
+            region: "us-east-1".into(),
+            endpoint: "example-ats.iot.us-east-1.amazonaws.com".into(),
+            access_key: "ASIAEXAMPLE".into(),
+            secret_key: "secret".into(),
+            session_token: "IQoJ+/=".into(),
+            expires_at: Instant::now() + Duration::from_secs(60),
+        };
+        let url = build_aws_iot_wss_url(&sess, "20261205T235959Z");
+        assert!(url.starts_with("wss://example-ats.iot.us-east-1.amazonaws.com/mqtt?"));
+        assert!(url.contains("iotdevicegateway"));
+        let sig_pos = url.find("&X-Amz-Signature=").unwrap_or(0);
+        let tok_pos = url.find("&X-Amz-Security-Token=").unwrap_or(0);
+        assert!(sig_pos > 0 && tok_pos > sig_pos);
+        assert!(url.ends_with("IQoJ%2B%2F%3D"));
+    }
+
+    #[test]
+    fn mqtt_packet_codec_roundtrips_publish() {
+        let pkt = mqtt_build_publish(
+            "$aws/things/00:11:22:33:44:55-riot/shadow/get/accepted",
+            br#"{"state":{"reported":{"connected":true}}}"#,
+        );
+        let Some((hdr, body, used)) = mqtt_decode_packet(&pkt) else {
+            panic!("mqtt packet should decode");
+        };
+        assert_eq!(used, pkt.len());
+        assert_eq!(hdr >> 4, 3);
+        let Some((topic, pid, payload)) = mqtt_parse_publish(hdr, &body) else {
+            panic!("publish should parse");
+        };
+        assert_eq!(
+            topic,
+            "$aws/things/00:11:22:33:44:55-riot/shadow/get/accepted"
+        );
+        assert!(pid.is_none());
+        assert_eq!(payload, br#"{"state":{"reported":{"connected":true}}}"#);
+    }
+
+    #[test]
+    fn parses_riot_scheduled_routine_update_documents_envelope() {
+        let bedtime = HatchRoutineDetail {
+            id: 292_582_827,
+            name: "Calming Melody".into(),
+            display_name: "Calming Melody".into(),
+            routine_type: "sleep".into(),
+            active: true,
+            enabled: true,
+            display_order: Some(5),
+            has_schedule: true,
+            start_time: Some("6:45 PM".into()),
+            end_time: None,
+            start_time_raw: None,
+            end_time_raw: None,
+            days_of_week: Some(127),
+            days_label: Some("Every day".into()),
+            sound_id: Some(30468),
+            sound_name: Some("Calming Melody".into()),
+            volume: Some(45),
+            color_name: Some("Orange".into()),
+            rgb: Some([255, 173, 50]),
+            brightness: Some(40),
+            duration_minutes: Some(15),
+            steps: vec![
+                HatchRoutineStep {
+                    index: 1,
+                    name: Some("Calming Melody".into()),
+                    sound_id: Some(30468),
+                    sound_name: Some("Calming Melody".into()),
+                    volume: Some(45),
+                    color_name: Some("Orange".into()),
+                    rgb: Some([255, 173, 50]),
+                    brightness: Some(40),
+                    duration_minutes: Some(15),
+                },
+                HatchRoutineStep {
+                    index: 2,
+                    name: Some("Brown Noise".into()),
+                    sound_id: Some(10200),
+                    sound_name: Some("Brown Noise".into()),
+                    volume: Some(38),
+                    color_name: Some("Orange".into()),
+                    rgb: Some([255, 173, 50]),
+                    brightness: Some(66),
+                    duration_minutes: None,
+                },
+            ],
+        };
+        let meta = HatchDeviceMeta {
+            name: "Nursery Hatch".into(),
+            thing_name: "00:11:22:33:44:55-riot".into(),
+            mac: "00:11:22:33:44:55".into(),
+            product: "riot".into(),
+            favorites: vec![],
+            routines: vec![bedtime.clone()],
+            schedules: vec![bedtime],
+            sound_catalog: vec![],
+            color_catalog: HashMap::new(),
+        };
+        // Simulate AWS IoT `update/documents` where `current` only specifies routine/step
+        let envelope = json!({
+            "current": {
+                "state": {
+                    "reported": {
+                        "connected": true,
+                        "current": {
+                            "playing": "routine",
+                            "srId": 292_582_827,
+                            "step": 2
+                        }
+                    }
+                }
+            }
+        });
+        let st = parse_hatch_shadow(&meta, &envelope);
+        assert_eq!(st["on"], json!(true));
+        assert_eq!(st["is_playing"], json!(true));
+        assert_eq!(st["is_light_on"], json!(true));
+        assert_eq!(st["sound_name"], json!("Brown Noise"));
+        assert_eq!(st["volume"], json!(38));
+        assert_eq!(st["brightness"], json!(66));
     }
 }
