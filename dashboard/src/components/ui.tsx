@@ -398,7 +398,7 @@ export function SegmentedControl<T extends string>({
             <div
                 role="tablist"
                 aria-label={ariaLabel}
-                className={`no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 ${
+                className={`no-scrollbar flex max-w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 ${
                     size === "xs" ? "p-0.5" : "p-1"
                 } ${pill ? "rounded-full" : "rounded-xl"} ${className}`}
             >
@@ -449,7 +449,7 @@ export function SegmentedControl<T extends string>({
         <div
             role="tablist"
             aria-label={ariaLabel}
-            className={`overflow-hidden border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 ${
+            className={`max-w-full min-w-0 overflow-hidden border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 ${
                 size === "xs" ? "p-0.5" : "p-1"
             } ${pill ? "rounded-full" : "rounded-xl"} ${className}`}
         >
@@ -499,7 +499,7 @@ export function SegmentedControl<T extends string>({
                                     onChange(opt.value);
                                 }
                             }}
-                            className={`relative z-10 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-colors duration-200 ${btnSize} ${
+                            className={`relative z-10 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1.5 overflow-hidden text-ellipsis whitespace-nowrap rounded-lg font-semibold transition-colors duration-200 ${btnSize} ${
                                 isActive
                                     ? activeText
                                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -611,10 +611,10 @@ export function Section({
 }) {
     return (
         <section
-            className={`sentinel-surface-card overflow-hidden rounded-2xl sm:rounded-[var(--radius-md)] ${className}`}
+            className={`sentinel-surface-card max-w-full min-w-0 overflow-hidden rounded-2xl sm:rounded-[var(--radius-md)] ${className}`}
         >
             {(title || actions) && (
-                <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 pt-3.5 pb-1 sm:border-b sm:border-[var(--border-subtle)]/65 sm:px-5 sm:py-3.5">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 px-4 pt-3.5 pb-1 sm:border-b sm:border-[var(--border-subtle)]/65 sm:px-5 sm:py-3.5">
                     <div className="min-w-0">
                         {title && (
                             <h2 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)] sm:text-[13.5px]">
@@ -627,10 +627,10 @@ export function Section({
                             </p>
                         )}
                     </div>
-                    {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+                    {actions && <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">{actions}</div>}
                 </div>
             )}
-            <div className="p-4 sm:p-5">{children}</div>
+            <div className="min-w-0 p-4 sm:p-5">{children}</div>
         </section>
     );
 }
@@ -645,7 +645,7 @@ export function PageHeader({
     actions?: ReactNode;
 }) {
     return (
-        <div className="mb-3.5 flex flex-wrap items-end justify-between gap-3 md:mb-6 md:gap-4">
+        <div className="mb-3.5 flex min-w-0 flex-wrap items-end justify-between gap-3 md:mb-6 md:gap-4">
             <div className="min-w-0">
                 <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                     {title}
@@ -656,7 +656,7 @@ export function PageHeader({
                     </p>
                 )}
             </div>
-            {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+            {actions && <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">{actions}</div>}
         </div>
     );
 }
@@ -667,18 +667,18 @@ export function MetricStrip({
     items: Array<{ label: string; value: string | number; hint?: string; tone?: Tone }>;
 }) {
     return (
-        <div className="sentinel-surface-card grid grid-cols-2 gap-px overflow-hidden rounded-[var(--radius-md)] bg-[var(--border-subtle)] sm:grid-cols-4">
+        <div className="sentinel-surface-card grid max-w-full min-w-0 grid-cols-2 gap-px overflow-hidden rounded-[var(--radius-md)] bg-[var(--border-subtle)] sm:grid-cols-4">
             {items.map((item) => (
-                <div key={item.label} className="bg-[var(--bg-surface)] px-4 py-3.5 sm:py-3.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10.5px]">
+                <div key={item.label} className="min-w-0 bg-[var(--bg-surface)] px-4 py-3.5 sm:py-3.5">
+                    <div className="truncate text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10.5px]">
                         {item.label}
                     </div>
-                    <div className="mt-1.5 flex items-baseline gap-2">
-                        <span className="tabular-nums font-mono text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-xl">
+                    <div className="mt-1.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        <span className="truncate tabular-nums font-mono text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-xl">
                             {item.value}
                         </span>
                         {item.hint && (
-                            <span className="text-[13px] text-[var(--text-muted)] sm:text-xs">
+                            <span className="truncate text-[13px] text-[var(--text-muted)] sm:text-xs">
                                 {item.hint}
                             </span>
                         )}

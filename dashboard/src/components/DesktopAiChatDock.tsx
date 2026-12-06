@@ -316,12 +316,16 @@ export function DesktopAiFooterBar({
     isAssistantRoute,
     connectedToSidebar = false,
     isRightSidebar = false,
+    updateReady = false,
+    onApplyUpdate,
 }: {
     pathname: string;
     shortcutLabel: string;
     isAssistantRoute: boolean;
     connectedToSidebar?: boolean;
     isRightSidebar?: boolean;
+    updateReady?: boolean;
+    onApplyUpdate?: () => void;
 }) {
     const { open, tabs, activeTabId, streamingTabIds, toggleChat, selectTab, openNewTab, closeTab } =
         useAiDockStore();
@@ -427,8 +431,20 @@ export function DesktopAiFooterBar({
                 </button>
             </div>
 
-            {/* Right: Live Page Context Indicator + Full Page Shortcut */}
+            {/* Right: Subtle Update Indicator + Live Page Context Indicator + Full Page Shortcut */}
             <div className="flex shrink-0 items-center gap-2">
+                {updateReady && onApplyUpdate && (
+                    <button
+                        type="button"
+                        onClick={onApplyUpdate}
+                        title="A new Sentinel update is ready — click to reload"
+                        className="inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/80 px-2.5 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                    >
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+                        <span>Update ready</span>
+                    </button>
+                )}
+
                 <button
                     type="button"
                     onClick={toggleChat}
@@ -676,8 +692,8 @@ export function DesktopAiChatWindow({
         <section
             aria-label="Sentinel AI Persistent Chat Window"
             className={`sentinel-modal-in fixed bottom-[46px] z-[65] hidden flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 bg-[var(--bg-surface)]/96 text-[var(--text-primary)] shadow-[0_20px_60px_rgba(0,0,0,0.52)] backdrop-blur-2xl transition-[width] duration-200 md:flex ${sidebarOffsetClass} ${
-                wide ? "w-[560px]" : "w-[430px]"
-            } h-[min(620px,calc(100dvh-104px))]`}
+                wide ? "w-[min(560px,calc(100vw-6rem))]" : "w-[min(430px,calc(100vw-6rem))]"
+            } max-w-[calc(100vw-2rem)] h-[min(620px,calc(100dvh-104px))]`}
         >
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-3.5 py-2.5">

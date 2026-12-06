@@ -1149,13 +1149,13 @@ export function ClimatePage() {
     const canReorder = thermostats.length > 1 || roomSensors.length > 1;
 
     return (
-        <div className="w-full space-y-5">
+        <div className="w-full min-w-0 space-y-5">
             {/* Page Title + Ambient Telemetry Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5">
                 <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
                     Climate
                 </h1>
-                <div className="no-scrollbar -mx-1 flex w-full items-center gap-1.5 overflow-x-auto px-1 text-xs sm:w-auto">
+                <div className="no-scrollbar flex max-w-full min-w-0 w-full items-center gap-1.5 overflow-x-auto text-xs sm:w-auto">
                     {avgIndoorF !== null && (
                         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1 font-medium text-[var(--text-secondary)]">
                             <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />

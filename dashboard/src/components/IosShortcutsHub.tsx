@@ -351,16 +351,16 @@ export function IosShortcutsHub() {
                     </div>
                 )}
 
-                <div className="grid gap-4 lg:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                     {/* Recipe A: Action Button / Siri Ask Sentinel */}
-                    <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-4">
-                        <div className="space-y-3">
-                            <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <div className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-4">
+                        <div className="min-w-0 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
                                         <Mic className="h-4.5 w-4.5" />
                                     </span>
-                                    <div>
+                                    <div className="min-w-0">
                                         <div className="text-[14px] font-semibold text-[var(--text-primary)]">
                                             Action Button → “Ask Sentinel”
                                         </div>
@@ -462,14 +462,14 @@ export function IosShortcutsHub() {
                     </div>
 
                     {/* Recipe B: iOS Control Center / Lock Screen 1-Tap Controls */}
-                    <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-4">
-                        <div className="space-y-3">
-                            <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+                    <div className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-4">
+                        <div className="min-w-0 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
                                         <Zap className="h-4.5 w-4.5" />
                                     </span>
-                                    <div>
+                                    <div className="min-w-0">
                                         <div className="text-[14px] font-semibold text-[var(--text-primary)]">
                                             Control Center &amp; Lock Screen Toggles
                                         </div>
@@ -573,7 +573,7 @@ export function IosShortcutsHub() {
                             </div>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 pt-3">
                             <Button
                                 size="sm"
                                 variant="secondary"
@@ -606,7 +606,7 @@ export function IosShortcutsHub() {
                             <Video className="h-4 w-4 text-emerald-400" />
                             <span>Instant Camera Deep-Links (Lock Screen / NFC Tag / Open URL Shortcut)</span>
                         </div>
-                        <div className="grid gap-2 sm:grid-cols-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                             {cameras.map((cam) => {
                                 const url = `${origin}/security?camera=${encodeURIComponent(cam.id)}&mode=live`;
                                 const cKey = `cam-${cam.id}`;
@@ -615,7 +615,7 @@ export function IosShortcutsHub() {
                                         key={cam.id}
                                         type="button"
                                         onClick={() => markCopy(cKey, `${cam.name} live link`, url)}
-                                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left transition hover:border-[var(--accent)]/60 active:scale-[0.99]"
+                                        className="flex min-w-0 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left transition hover:border-[var(--accent)]/60 active:scale-[0.99]"
                                     >
                                         <span className="min-w-0">
                                             <span className="block truncate text-[12.5px] font-semibold text-[var(--text-primary)]">

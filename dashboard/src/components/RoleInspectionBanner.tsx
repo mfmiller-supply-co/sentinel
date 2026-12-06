@@ -10,7 +10,7 @@ import { Badge, Button } from "./ui";
  * Rendered in AppShell above route guards so an Admin inspecting a restricted role
  * (e.g. Viewer or Guest) can ALWAYS switch roles or exit back to Admin in 1 click.
  */
-export function RoleInspectionBanner() {
+export function RoleInspectionBanner({ hasDesktopRightRail = false }: { hasDesktopRightRail?: boolean }) {
     const { session, isImpersonating, canImpersonate, impersonateRole, isSwitchingRole } = useSession();
 
     const { data: roles = [] } = useQuery({
@@ -26,9 +26,11 @@ export function RoleInspectionBanner() {
         <div
             role="status"
             aria-live="polite"
-            className="shrink-0 border-b border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] px-3.5 py-2 backdrop-blur-xl sm:px-6"
+            className={`shrink-0 border-b border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] px-3.5 py-2 backdrop-blur-xl sm:px-6 ${
+                hasDesktopRightRail ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]" : "lg:px-8"
+            }`}
         >
-            <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+            <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--status-warn)]/20 text-[var(--status-warn)]">
                         <Eye className="h-4 w-4" />

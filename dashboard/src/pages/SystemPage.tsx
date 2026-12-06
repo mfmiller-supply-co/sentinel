@@ -221,10 +221,10 @@ export function SystemPage() {
     };
 
     return (
-        <div className="w-full space-y-5 pb-8">
+        <div className="w-full min-w-0 space-y-5 pb-8">
             {/* Clean Native Settings Header + Segmented Tabs */}
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-3">
+            <div className="flex min-w-0 flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                <div className="flex shrink-0 items-center gap-3">
                     <h1 className="hidden text-[26px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                         Settings
                     </h1>
@@ -234,7 +234,7 @@ export function SystemPage() {
                     </Button>
                 </div>
 
-                <div className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
+                <div className="no-scrollbar flex max-w-full min-w-0 gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1">
                     {(
                         [
                             { id: "household", label: "Household" },
@@ -383,7 +383,7 @@ export function SystemPage() {
                         title="System Tools"
                         subtitle="Manage hubs, AI agents, device security, and server diagnostics."
                     >
-                        <div className="grid gap-2.5 sm:grid-cols-2">
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                             {(
                                 [
                                     {
@@ -423,7 +423,7 @@ export function SystemPage() {
                                     <Link
                                         key={item.to}
                                         to={item.to}
-                                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-3 transition hover:border-[var(--accent)] hover:bg-[var(--bg-subtle)]/70"
+                                        className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3.5 py-3 transition hover:border-[var(--accent)] hover:bg-[var(--bg-subtle)]/70"
                                     >
                                         <div className="flex min-w-0 items-center gap-3">
                                             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">

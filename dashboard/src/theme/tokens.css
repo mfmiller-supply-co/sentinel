@@ -150,6 +150,41 @@ body {
     overflow-x: clip;
 }
 
+@layer base {
+    /*
+     * Viewport horizontal-overflow lockdown across all pages & dialogs:
+     * 1. Implicit single-column `.grid` containers (e.g. `grid sm:grid-cols-2` without `grid-cols-1`)
+     *    default to `minmax(0, 1fr)` instead of `auto`, keeping `truncate` / `<pre>` / URLs inside the viewport.
+     * 2. Direct grid items default to `min-width: 0` (any explicit `min-w-*` utility overrides this).
+     * 3. Code blocks stay bounded to container width with internal horizontal scrolling.
+     */
+    #root .grid,
+    [role="dialog"] .grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #root .grid > *,
+    [role="dialog"] .grid > * {
+        min-width: 0;
+    }
+
+    #root pre,
+    [role="dialog"] pre {
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    #root code,
+    [role="dialog"] code {
+        overflow-wrap: anywhere;
+    }
+
+    #root pre code,
+    [role="dialog"] pre code {
+        overflow-wrap: normal;
+    }
+}
+
 /*
  * Subtle glowing architectural background layers (default: vector SVG dot-matrix).
  * Uses a razor-sharp SVG mask over theme-reactive radial glow gradients so every dot

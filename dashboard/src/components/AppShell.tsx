@@ -37,7 +37,7 @@ import { getVisibleNavItems, recordRecentDestination, type NavItem } from "../na
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import { formatRouteLabel, getLocalDeviceIdentity } from "../pwa/deviceIdentity";
 import { hydrateMobilePrefsFromServer, useMobilePrefs } from "../pwa/mobilePreferences";
-import { promptNativeInstall, usePwa } from "../pwa/usePwa";
+import { applyPwaUpdate, promptNativeInstall, usePwa } from "../pwa/usePwa";
 import { useAiDockStore } from "../store/aiDockStore";
 import { toast } from "../store/toastStore";
 import { useUiStore } from "../store/uiStore";
@@ -1247,6 +1247,17 @@ export function AppShell({
                             })}
                         </nav>
                         <div className="flex shrink-0 items-center gap-1">
+                            {pwa.updateReady && (
+                                <button
+                                    type="button"
+                                    onClick={() => applyPwaUpdate()}
+                                    title="Sentinel update ready — click to reload"
+                                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/80 px-2.5 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                >
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+                                    <span>Update</span>
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => setPaletteOpen(true)}
@@ -1345,6 +1356,18 @@ export function AppShell({
                             </h1>
                         </Link>
                         <div className="flex shrink-0 items-center gap-0.5">
+                            {pwa.updateReady && (
+                                <button
+                                    type="button"
+                                    onClick={() => applyPwaUpdate()}
+                                    aria-label="Apply Sentinel update"
+                                    title="Update ready — tap to reload"
+                                    className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)] transition active:scale-95"
+                                >
+                                    <RefreshCw className="h-[16px] w-[16px]" />
+                                    <span className="absolute top-1.5 right-1.5 h-2 w-2 animate-pulse rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-canvas)]" />
+                                </button>
+                            )}
                             {pathname === "/" && (
                                 <button
                                     type="button"
@@ -1568,26 +1591,34 @@ export function AppShell({
                 )}
 
                 {showWsBanner && wsStatus.state !== "connected" && (
-                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--status-warn-bg)] px-4 py-2 text-[13.5px] text-[var(--status-warn)]">
-                        <span>
-                            Live connection is <strong>{wsStatus.state}</strong>
-                            {wsStatus.reconnectAttempts > 0
-                                ? ` (attempt ${wsStatus.reconnectAttempts})`
-                                : ""}{" "}
-                            — updates will sync automatically once reconnected.
-                        </span>
-                        <button
-                            type="button"
-                            onClick={() => wsClient.reconnectNow()}
-                            className="cursor-pointer rounded-lg border border-[var(--status-warn)]/40 bg-[var(--bg-surface)]/60 px-3 py-1.5 text-xs font-medium text-[var(--status-warn)] hover:bg-[var(--bg-surface)]"
-                        >
-                            Reconnect
-                        </button>
+                    <div
+                        className={`shrink-0 border-b border-[var(--border-subtle)] bg-[var(--status-warn-bg)] px-4 py-2 text-[13.5px] text-[var(--status-warn)] sm:px-6 ${
+                            !showTopNavBar && headerStyle !== "minimal"
+                                ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
+                                : "lg:px-8"
+                        }`}
+                    >
+                        <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-2">
+                            <span className="min-w-0 break-words">
+                                Live connection is <strong>{wsStatus.state}</strong>
+                                {wsStatus.reconnectAttempts > 0
+                                    ? ` (attempt ${wsStatus.reconnectAttempts})`
+                                    : ""}{" "}
+                                — updates will sync automatically once reconnected.
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => wsClient.reconnectNow()}
+                                className="cursor-pointer rounded-lg border border-[var(--status-warn)]/40 bg-[var(--bg-surface)]/60 px-3 py-1.5 text-xs font-medium text-[var(--status-warn)] hover:bg-[var(--bg-surface)]"
+                            >
+                                Reconnect
+                            </button>
+                        </div>
                     </div>
                 )}
 
-                <RoleInspectionBanner />
-                <PwaBanners />
+                <RoleInspectionBanner hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"} />
+                <PwaBanners hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"} />
 
                 <main
                     ref={mainRef}
@@ -1676,8 +1707,8 @@ export function AppShell({
                         data-skin-slot="main-inner"
                         className={
                             isRadarRoute
-                                ? "flex h-full min-h-0 w-full flex-1 flex-col"
-                                : `mx-auto w-full max-w-[1600px] ${
+                                ? "flex h-full min-h-0 min-w-0 w-full flex-1 flex-col"
+                                : `mx-auto min-w-0 w-full max-w-[1600px] ${
                                       isAssistantRoute ? "flex min-h-0 flex-1 flex-col" : ""
                                   }`
                         }
@@ -1721,6 +1752,8 @@ export function AppShell({
                         isAssistantRoute={isAssistantRoute}
                         connectedToSidebar={showSidebar}
                         isRightSidebar={isRightSidebar}
+                        updateReady={pwa.updateReady}
+                        onApplyUpdate={() => applyPwaUpdate()}
                     />
                 )}
 
@@ -1892,6 +1925,20 @@ export function AppShell({
                             >
                                 <Palette className="h-3.5 w-3.5" />
                             </button>
+
+                            {/* Subtle Update Ready Indicator */}
+                            {pwa.updateReady && (
+                                <button
+                                    type="button"
+                                    onClick={() => applyPwaUpdate()}
+                                    title="Sentinel update ready — click to reload"
+                                    aria-label="Apply Sentinel update"
+                                    className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                                >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    <span className="absolute top-1 right-1 h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                                </button>
+                            )}
 
                             {/* Install PWA */}
                             {!pwa.isStandalone && (

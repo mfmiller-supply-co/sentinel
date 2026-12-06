@@ -182,7 +182,7 @@ export function ThemesPage() {
     };
 
     return (
-        <div className="w-full space-y-5">
+        <div className="w-full min-w-0 space-y-5">
             <PageHeader
                 title="Skins & Appearance Studio"
                 description="Transform Sentinel's entire layout with Winamp-inspired skins, install community layouts via URL or JSON without touching code, or fine-tune color palettes and typography."
@@ -207,29 +207,29 @@ export function ThemesPage() {
                 }
             />
 
-            <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-1">
+            <div className="no-scrollbar flex max-w-full min-w-0 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-1 sm:inline-flex">
                 <button
                     type="button"
                     onClick={() => setStudioTab("skins")}
-                    className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold transition ${
                         studioTab === "skins"
                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                 >
-                    <Layout className="h-3.5 w-3.5" />
+                    <Layout className="h-3.5 w-3.5 shrink-0" />
                     Layout Skins & Community
                 </button>
                 <button
                     type="button"
                     onClick={() => setStudioTab("palettes")}
-                    className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold transition ${
                         studioTab === "palettes"
                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                 >
-                    <Palette className="h-3.5 w-3.5" />
+                    <Palette className="h-3.5 w-3.5 shrink-0" />
                     Color Palettes & Typography ({allThemes.length})
                 </button>
             </div>
@@ -427,47 +427,47 @@ export function ThemesPage() {
                                 />
                             </label>
 
-                            <div className="text-xs">
+                            <div className="min-w-0 text-xs">
                                 <div className="mb-1 font-medium text-[var(--text-secondary)]">Density</div>
-                                <div className="flex gap-1">
+                                <div className="grid grid-cols-3 gap-1">
                                     {(["compact", "comfortable", "spacious"] as DensitySetting[]).map((d) => (
                                         <Button
                                             key={d}
                                             size="sm"
                                             variant={appearance.density === d ? "primary" : "secondary"}
                                             onClick={() => updateAppearance({ density: d })}
-                                            className="flex-1 capitalize"
+                                            className="min-w-0 shrink !min-h-[34px] !px-1.5 !text-[11.5px] capitalize"
                                         >
-                                            {d}
+                                            <span className="truncate">{d}</span>
                                         </Button>
                                     ))}
                                 </div>
                             </div>
 
-                            <div className="text-xs">
+                            <div className="min-w-0 text-xs">
                                 <div className="mb-1 font-medium text-[var(--text-secondary)]">
                                     Corner Radius
                                 </div>
-                                <div className="flex gap-1">
+                                <div className="grid grid-cols-5 gap-1">
                                     {(["none", "xs", "sm", "md", "lg"] as RadiusScale[]).map((r) => (
                                         <Button
                                             key={r}
                                             size="sm"
                                             variant={appearance.radius_scale === r ? "primary" : "secondary"}
                                             onClick={() => updateAppearance({ radius_scale: r })}
-                                            className="flex-1 uppercase"
+                                            className="min-w-0 shrink !min-h-[34px] !px-1 !text-[11px] uppercase"
                                         >
-                                            {r}
+                                            <span className="truncate">{r}</span>
                                         </Button>
                                     ))}
                                 </div>
                             </div>
 
-                            <div className="text-xs">
+                            <div className="min-w-0 text-xs">
                                 <div className="mb-1 font-medium text-[var(--text-secondary)]">
                                     Shadow Depth
                                 </div>
-                                <div className="flex gap-1">
+                                <div className="grid grid-cols-4 gap-1">
                                     {(["none", "subtle", "medium", "strong"] as ShadowStrength[]).map((s) => (
                                         <Button
                                             key={s}
@@ -476,28 +476,28 @@ export function ThemesPage() {
                                                 appearance.shadow_strength === s ? "primary" : "secondary"
                                             }
                                             onClick={() => updateAppearance({ shadow_strength: s })}
-                                            className="flex-1 capitalize"
+                                            className="min-w-0 shrink !min-h-[34px] !px-1 !text-[11px] capitalize"
                                         >
-                                            {s}
+                                            <span className="truncate">{s}</span>
                                         </Button>
                                     ))}
                                 </div>
                             </div>
 
-                            <div className="text-xs">
+                            <div className="min-w-0 text-xs">
                                 <div className="mb-1 font-medium text-[var(--text-secondary)]">
                                     Launcher Icon Size
                                 </div>
-                                <div className="flex gap-1">
+                                <div className="grid grid-cols-3 gap-1">
                                     {(["sm", "md", "lg"] as IconSizeScale[]).map((sz) => (
                                         <Button
                                             key={sz}
                                             size="sm"
                                             variant={appearance.icon_size === sz ? "primary" : "secondary"}
                                             onClick={() => updateAppearance({ icon_size: sz })}
-                                            className="flex-1 uppercase"
+                                            className="min-w-0 shrink !min-h-[34px] !px-1.5 !text-[11.5px] uppercase"
                                         >
-                                            {sz}
+                                            <span className="truncate">{sz}</span>
                                         </Button>
                                     ))}
                                 </div>
@@ -636,17 +636,17 @@ export function ThemesPage() {
                         title={`Theme Catalog (${filteredThemes.length})`}
                         subtitle="Click any theme card for instant live switching without reload"
                         actions={
-                            <div className="flex flex-wrap items-center gap-2">
-                                <div className="relative">
+                            <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+                                <div className="relative w-full sm:w-52">
                                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                                     <input
                                         value={search}
                                         onChange={(e) => setSearch(e.target.value)}
                                         placeholder="Search Gruvbox, Catppuccin, Nord..."
-                                        className="w-52 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                                     />
                                 </div>
-                                <div className="flex gap-1">
+                                <div className="flex max-w-full flex-wrap gap-1">
                                     {(["all", "dark", "light", "favorites", "custom"] as const).map((f) => (
                                         <Button
                                             key={f}

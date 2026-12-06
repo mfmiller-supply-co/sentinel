@@ -76,14 +76,14 @@ export function TrustPage() {
     );
 
     return (
-        <div className="w-full space-y-5 pb-8">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="w-full min-w-0 space-y-5 pb-8">
+            <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                 <PageHeader
                     title="Security & Access"
                     description="UniFi-style Zone Firewall, AI & MCP guardrails, device quarantine, vault encryption, and local port reference."
                 />
 
-                <div className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1 sm:inline-flex">
+                <div className="no-scrollbar flex max-w-full min-w-0 shrink-0 gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1">
                     {(
                         [
                             { id: "firewall", label: "Firewall & Policies", icon: Shield },

@@ -222,7 +222,7 @@ export function HomeKitPage() {
     };
 
     return (
-        <div className="w-full space-y-5 pb-8">
+        <div className="w-full min-w-0 space-y-5 pb-8">
             <PageHeader
                 title="Apple Home"
                 description="Share cameras, doorbells, and non-HomeKit devices with the iOS Home app."
@@ -248,14 +248,14 @@ export function HomeKitPage() {
 
             <div className="grid gap-5 lg:grid-cols-12">
                 {/* ── Left / Primary: Devices in Apple Home ── */}
-                <section className="sentinel-surface-card flex flex-col gap-4 rounded-2xl p-4 sm:p-5 lg:col-span-8">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
+                <section className="sentinel-surface-card flex min-w-0 flex-col gap-4 rounded-2xl p-4 sm:p-5 lg:col-span-8">
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
                         <SegmentedControl
                             ariaLabel="Apple Home device filter"
                             value={tab}
                             onChange={setTab}
                             tone="accent"
-                            className="w-full sm:w-auto sm:min-w-[340px]"
+                            className="w-full sm:w-auto"
                             options={[
                                 { value: "bridgeable", label: `Devices (${bridgeable.length})` },
                                 { value: "published", label: `In Home (${publishedDevices.length})` },
@@ -395,7 +395,7 @@ export function HomeKitPage() {
                 </section>
 
                 {/* ── Right Sidebar: Pairing Card + Connected Apple Homes ── */}
-                <aside className="space-y-5 lg:col-span-4">
+                <aside className="min-w-0 space-y-5 lg:col-span-4">
                     {/* Pair with iOS Home */}
                     <section className="sentinel-surface-card space-y-4 rounded-2xl p-4 sm:p-5">
                         <div className="flex items-center justify-between gap-2">

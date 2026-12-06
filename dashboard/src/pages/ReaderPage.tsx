@@ -976,7 +976,7 @@ export function ReaderPage() {
                     </div>
                 </div>
 
-                <div className="no-scrollbar -mx-4 flex w-[calc(100%+2rem)] flex-nowrap items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:w-auto sm:shrink-0 sm:overflow-visible sm:px-0">
+                <div className="no-scrollbar -mx-4 flex w-[calc(100%+2rem)] flex-nowrap items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:w-auto sm:max-w-full sm:flex-wrap sm:px-0">
                     {/* Mobile Feeds Sheet Trigger */}
                     <Button
                         size="sm"
