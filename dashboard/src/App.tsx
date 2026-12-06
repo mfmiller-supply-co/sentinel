@@ -5,6 +5,7 @@ import {
     useCallback,
     useEffect,
     useMemo,
+    useRef,
     useState,
     type ComponentType,
     type ErrorInfo,
@@ -333,7 +334,9 @@ function buildRouter(onLogout: () => void) {
             const camera =
                 typeof search.camera === "string" && search.camera.trim().length > 0
                     ? search.camera.trim()
-                    : undefined;
+                    : typeof search.camera === "number" && Number.isFinite(search.camera)
+                      ? String(search.camera)
+                      : undefined;
             const mode = search.mode === "live" || search.mode === "timeline" ? search.mode : undefined;
             const rawTs =
                 typeof search.ts === "number"
@@ -345,7 +348,9 @@ function buildRouter(onLogout: () => void) {
             const event =
                 typeof search.event === "string" && search.event.trim().length > 0
                     ? search.event.trim()
-                    : undefined;
+                    : typeof search.event === "number" && Number.isFinite(search.event)
+                      ? String(search.event)
+                      : undefined;
             const push_action =
                 typeof search.push_action === "string" && search.push_action.trim().length > 0
                     ? search.push_action.trim()
@@ -645,9 +650,11 @@ function SentinelBootstrap() {
     }, [refetch]);
 
     const router = useMemo(() => buildRouter(handleLogout), [handleLogout]);
+    const pendingDeepLinkRef = useRef<string | null>(null);
+    const hasActiveSessionRef = useRef(false);
 
     // Handle instant SPA deep-link navigation when the user taps a Web Push notification
-    // while Sentinel is already open or backgrounded.
+    // while Sentinel is already open, backgrounded, or mid-boot.
     useEffect(() => {
         if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
         const onSwMessage = (event: MessageEvent) => {
@@ -658,7 +665,16 @@ function SentinelBootstrap() {
                 const parsed = new URL(data.url, window.location.origin);
                 if (parsed.origin !== window.location.origin) return;
                 const relative = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-                void router.navigate({ href: relative });
+                if (hasActiveSessionRef.current) {
+                    void router.navigate({ href: relative });
+                } else {
+                    pendingDeepLinkRef.current = relative;
+                    try {
+                        window.history.replaceState(null, "", relative);
+                    } catch {
+                        // ignore history errors
+                    }
+                }
             } catch {
                 // ignore malformed notification deep link
             }
@@ -666,6 +682,14 @@ function SentinelBootstrap() {
         navigator.serviceWorker.addEventListener("message", onSwMessage);
         return () => navigator.serviceWorker.removeEventListener("message", onSwMessage);
     }, [router]);
+
+    useEffect(() => {
+        hasActiveSessionRef.current = Boolean(activeSession);
+        if (!activeSession || !pendingDeepLinkRef.current) return;
+        const target = pendingDeepLinkRef.current;
+        pendingDeepLinkRef.current = null;
+        void router.navigate({ href: target, replace: true });
+    }, [activeSession, router]);
 
     return (
         <ThemeProvider authenticated={Boolean(activeSession)} userId={activeSession?.user_id ?? null}>

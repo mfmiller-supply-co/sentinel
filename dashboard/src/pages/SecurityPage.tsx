@@ -2278,11 +2278,27 @@ function describeCameraLogEvent(
     }
 
     if (ev.event_type === "motion.detected" || ev.event_type === "smart.detected") {
-        if (payload.motion === false) return null;
-        const smart = typeof payload.smart_type === "string" ? payload.smart_type : null;
+        const raw =
+            payload.raw && typeof payload.raw === "object" ? (payload.raw as Record<string, unknown>) : null;
+        if (payload.motion === false || raw?.motion === false) return null;
+        const smartTypes = Array.isArray(payload.smart_detect_types)
+            ? payload.smart_detect_types
+            : Array.isArray(raw?.smart_detect_types)
+              ? raw.smart_detect_types
+              : [];
+        const rawSmart =
+            typeof payload.smart_type === "string"
+                ? payload.smart_type
+                : typeof raw?.smart_type === "string"
+                  ? raw.smart_type
+                  : typeof smartTypes[0] === "string"
+                    ? smartTypes[0]
+                    : null;
         return {
             category: "detections",
-            title: smart ? `${smart.charAt(0).toUpperCase()}${smart.slice(1)} detected` : "Motion detected",
+            title: rawSmart
+                ? `${rawSmart.charAt(0).toUpperCase()}${rawSmart.slice(1)} detected`
+                : "Motion detected",
             detail: cameraName,
             cameraName,
             actor: null,
@@ -2405,8 +2421,18 @@ export function SecurityPage() {
             if (ev.event_type !== "smart.detected" || !ev.resource_id) continue;
             if (map.has(ev.resource_id)) continue;
             const payload = (ev.payload ?? {}) as Record<string, unknown>;
-            const st = String(payload.smart_type ?? "").toLowerCase();
-            if (st !== "package") continue;
+            const raw =
+                payload.raw && typeof payload.raw === "object"
+                    ? (payload.raw as Record<string, unknown>)
+                    : null;
+            const st = String(payload.smart_type ?? raw?.smart_type ?? "").toLowerCase();
+            const rawTypes = Array.isArray(payload.smart_detect_types)
+                ? payload.smart_detect_types
+                : Array.isArray(raw?.smart_detect_types)
+                  ? raw.smart_detect_types
+                  : [];
+            const isPkg = st === "package" || rawTypes.some((t) => String(t).toLowerCase() === "package");
+            if (!isPkg) continue;
             const ts = Date.parse(ev.timestamp);
             if (Number.isFinite(ts) && ts >= cutoffMs) {
                 map.set(ev.resource_id, ev.timestamp);
@@ -2541,6 +2567,8 @@ export function SecurityPage() {
         const out: Array<{
             id: string;
             timestamp: string;
+            clipTimestampMs: number | null;
+            clipEventId: string | null;
             resourceId: string | null;
             category: "messages" | "detections";
             title: string;
@@ -2555,9 +2583,32 @@ export function SecurityPage() {
             if (!parsed) continue;
             if (logCategory !== "all" && parsed.category !== logCategory) continue;
             if (logCamId !== "all" && ev.resource_id !== logCamId) continue;
+            const payload = (ev.payload ?? {}) as Record<string, unknown>;
+            const raw =
+                payload.raw && typeof payload.raw === "object"
+                    ? (payload.raw as Record<string, unknown>)
+                    : null;
+            const candidateTs =
+                typeof payload.start_ms === "number"
+                    ? payload.start_ms
+                    : typeof raw?.start_ms === "number"
+                      ? raw.start_ms
+                      : Date.parse(ev.timestamp);
+            const clipTimestampMs =
+                Number.isFinite(candidateTs) && candidateTs > 1_000_000_000_000
+                    ? Math.floor(candidateTs)
+                    : null;
+            const clipEventId =
+                typeof payload.event_id === "string" && payload.event_id.trim().length > 0
+                    ? payload.event_id.trim()
+                    : typeof raw?.event_id === "string" && raw.event_id.trim().length > 0
+                      ? raw.event_id.trim()
+                      : null;
             out.push({
                 id: ev.id,
                 timestamp: ev.timestamp,
+                clipTimestampMs,
+                clipEventId,
                 resourceId: ev.resource_id ?? null,
                 category: parsed.category,
                 title: parsed.title,
@@ -3131,8 +3182,8 @@ export function SecurityPage() {
                                                     name: targetCam.name,
                                                     mode: "timeline",
                                                     lens: "main",
-                                                    initialTimestampMs: evTs,
-                                                    initialEventId: null,
+                                                    initialTimestampMs: ev.clipTimestampMs ?? evTs,
+                                                    initialEventId: ev.clipEventId,
                                                     hasPackageCamera: resourceHasPackageCamera(targetCam),
                                                     supportsMessages:
                                                         canUseDoorbellMessages &&

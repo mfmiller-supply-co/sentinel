@@ -378,6 +378,7 @@ export function DailyBriefingCard() {
                                                       camera: h.resource_id,
                                                       mode: "timeline",
                                                       ts: h.timestamp_ms,
+                                                      ...(h.event_id ? { event: h.event_id } : {}),
                                                   }
                                                 : {}
                                         }

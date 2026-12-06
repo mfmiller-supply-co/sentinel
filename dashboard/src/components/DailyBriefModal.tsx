@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
     ArrowUpRight,
     Bot,
@@ -91,6 +91,7 @@ function formatRuntimeMins(mins: number): string {
 
 export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () => void }) {
     const navigate = useNavigate();
+    const router = useRouter();
     const qc = useQueryClient();
     const [slide, setSlide] = useState(0);
     const [openedAt] = useState(() => new Date());
@@ -254,7 +255,11 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
 
     const jumpTo = (to: string) => {
         onClose();
-        void navigate({ to });
+        if (to.includes("?") || to.includes("#")) {
+            void router.navigate({ href: to });
+        } else {
+            void navigate({ to });
+        }
     };
 
     const thermostats = briefing?.climate.thermostats ?? [];
@@ -707,21 +712,29 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                         Recent Camera Highlights
                                     </h2>
                                     <div className="divide-y divide-[var(--border-subtle)]/60 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80">
-                                        {highlights.slice(0, 6).map((h) => (
-                                            <div
-                                                key={h.id}
-                                                className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
-                                            >
-                                                <div className="min-w-0">
-                                                    <div className="truncate font-semibold capitalize">
-                                                        {h.label} · {h.camera_name}
+                                        {highlights.slice(0, 6).map((h) => {
+                                            const clipUrl = h.resource_id
+                                                ? `/security?camera=${encodeURIComponent(h.resource_id)}&mode=timeline&ts=${h.timestamp_ms}${h.event_id ? `&event=${encodeURIComponent(h.event_id)}` : ""}`
+                                                : "/security";
+                                            return (
+                                                <button
+                                                    key={h.id}
+                                                    type="button"
+                                                    onClick={() => jumpTo(clipUrl)}
+                                                    className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left text-sm transition hover:bg-[var(--bg-subtle)]/55"
+                                                >
+                                                    <div className="min-w-0">
+                                                        <div className="truncate font-semibold capitalize">
+                                                            {h.label} · {h.camera_name}
+                                                        </div>
                                                     </div>
-                                                </div>
-                                                <span className="shrink-0 font-mono text-xs text-[var(--text-muted)]">
-                                                    {formatClockTime(h.timestamp)}
-                                                </span>
-                                            </div>
-                                        ))}
+                                                    <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs text-[var(--text-muted)]">
+                                                        {formatClockTime(h.timestamp)}
+                                                        <ArrowUpRight className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
                                     </div>
                                 </section>
                             )}

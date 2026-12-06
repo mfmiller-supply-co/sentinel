@@ -915,6 +915,7 @@ export interface DailyHomeBriefing {
             label: string;
             camera_name: string;
             resource_id?: string | null;
+            event_id?: string | null;
             timestamp: string;
             timestamp_ms: number;
         }>;

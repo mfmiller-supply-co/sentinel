@@ -1,5 +1,5 @@
-const CACHE_NAME = "sentinel-shell-v139";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v61";
+const CACHE_NAME = "sentinel-shell-v140";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v62";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 
 const SHELL_ASSETS = [
@@ -228,7 +228,7 @@ self.addEventListener("notificationclick", (event) => {
         new Promise((resolve) => {
             try {
                 const channel = new MessageChannel();
-                const timer = setTimeout(() => resolve(false), 350);
+                const timer = setTimeout(() => resolve(false), 1200);
                 channel.port1.onmessage = () => {
                     clearTimeout(timer);
                     resolve(true);

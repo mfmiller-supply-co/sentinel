@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
     AlertTriangle,
     Bell,
@@ -87,6 +87,7 @@ export function NotificationCenterDrawer({
     onOpenDailyBrief?: () => void;
 }) {
     const navigate = useNavigate();
+    const router = useRouter();
     const qc = useQueryClient();
     const [tab, setTab] = useState<FilterTab>("all");
 
@@ -163,7 +164,11 @@ export function NotificationCenterDrawer({
             onOpenDailyBrief();
             return;
         }
-        void navigate({ to: item.route });
+        if (item.route.includes("?") || item.route.includes("#")) {
+            void router.navigate({ href: item.route });
+        } else {
+            void navigate({ to: item.route });
+        }
     };
 
     const drawerContent = (

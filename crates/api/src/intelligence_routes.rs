@@ -365,38 +365,21 @@ pub async fn build_daily_briefing(store: &Store, hours: i64) -> Result<Value, St
             "doorbell.ring" => {
                 doorbell_rings += 1;
                 if recent_highlights.len() < 12 {
+                    let ts_ms = extract_event_timestamp_ms(ev);
                     recent_highlights.push(json!({
                         "id": ev.id,
                         "kind": "doorbell",
                         "label": "Doorbell ring",
                         "camera_name": cam_name,
                         "resource_id": ev.resource_id,
+                        "event_id": extract_camera_event_id(&ev.payload),
                         "timestamp": ev.timestamp,
-                        "timestamp_ms": ev.timestamp.timestamp_millis(),
+                        "timestamp_ms": ts_ms,
                     }));
                 }
             }
             "smart.detected" => {
-                let mut types: Vec<String> = ev
-                    .payload
-                    .get("smart_detect_types")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(|s| s.to_ascii_lowercase())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if types.is_empty()
-                    && let Some(single) = ev
-                        .payload
-                        .get("smart_type")
-                        .or_else(|| ev.payload.get("object_type"))
-                        .and_then(Value::as_str)
-                {
-                    types.push(single.to_ascii_lowercase());
-                }
+                let mut types = extract_smart_detect_types(&ev.payload);
                 if types.is_empty() {
                     types.push("motion".into());
                 }
@@ -404,14 +387,17 @@ pub async fn build_daily_briefing(store: &Store, hours: i64) -> Result<Value, St
                     *detection_counts.entry(t.clone()).or_insert(0) += 1;
                 }
                 if recent_highlights.len() < 12 {
+                    let ts_ms = extract_event_timestamp_ms(ev);
+                    let labels: Vec<String> = types.iter().map(|t| format_smart_label(t)).collect();
                     recent_highlights.push(json!({
                         "id": ev.id,
                         "kind": types.first().cloned().unwrap_or_else(|| "smart".into()),
-                        "label": types.join(", "),
+                        "label": labels.join(" & "),
                         "camera_name": cam_name,
                         "resource_id": ev.resource_id,
+                        "event_id": extract_camera_event_id(&ev.payload),
                         "timestamp": ev.timestamp,
-                        "timestamp_ms": ev.timestamp.timestamp_millis(),
+                        "timestamp_ms": ts_ms,
                     }));
                 }
             }
@@ -1469,6 +1455,119 @@ async fn save_notif_state(store: &Store, actor: &ActorContext, st: &Notification
     }
 }
 
+fn extract_smart_detect_types(payload: &Value) -> Vec<String> {
+    let mut types: Vec<String> = payload
+        .get("smart_detect_types")
+        .or_else(|| payload.pointer("/raw/smart_detect_types"))
+        .or_else(|| payload.get("smartDetectTypes"))
+        .or_else(|| payload.pointer("/state_patch/last_smart_detect"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    if types.is_empty()
+        && let Some(single) = payload
+            .get("smart_type")
+            .or_else(|| payload.pointer("/raw/smart_type"))
+            .or_else(|| payload.get("object_type"))
+            .or_else(|| payload.pointer("/raw/object_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        types.push(single.to_ascii_lowercase());
+    }
+    let mut deduped = Vec::with_capacity(types.len());
+    for t in types {
+        if !deduped.contains(&t) {
+            deduped.push(t);
+        }
+    }
+    deduped
+}
+
+fn format_smart_label(raw: &str) -> String {
+    match raw {
+        "package" => "Package".into(),
+        "person" => "Person".into(),
+        "vehicle" => "Vehicle".into(),
+        "animal" => "Animal".into(),
+        "face" => "Face".into(),
+        "licenseplate" | "license_plate" => "License Plate".into(),
+        "alrmsmoke" | "smoke" => "Smoke Alarm".into(),
+        "alrmcmonx" | "co" => "CO Alarm".into(),
+        "alrmbabycry" => "Baby Crying".into(),
+        "alrmbark" | "bark" => "Dog Barking".into(),
+        "alrmspeak" | "speak" => "Speech".into(),
+        "alrmcarhorn" => "Car Horn".into(),
+        "alrmsiren" => "Siren".into(),
+        "alrmglassbreak" => "Glass Break".into(),
+        "motion" => "Motion".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Activity".into(),
+            }
+        }
+    }
+}
+
+fn extract_event_timestamp_ms(ev: &DomainEvent) -> i64 {
+    ev.payload
+        .get("start_ms")
+        .or_else(|| ev.payload.get("start"))
+        .or_else(|| ev.payload.pointer("/raw/start_ms"))
+        .or_else(|| ev.payload.pointer("/raw/start"))
+        .or_else(|| ev.payload.get("last_ring"))
+        .or_else(|| ev.payload.pointer("/raw/last_ring"))
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 1_000_000_000_000)
+        .unwrap_or_else(|| ev.timestamp.timestamp_millis())
+}
+
+fn extract_camera_event_id(payload: &Value) -> Option<&str> {
+    payload
+        .get("event_id")
+        .or_else(|| payload.pointer("/raw/event_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn camera_clip_route(ev: &DomainEvent, mode: &str, include_ts: bool) -> String {
+    let Some(rid) = ev.resource_id else {
+        return "/security".into();
+    };
+    let mut url = format!("/security?camera={rid}&mode={mode}");
+    if include_ts {
+        let ts_ms = extract_event_timestamp_ms(ev);
+        url.push_str(&format!("&ts={ts_ms}"));
+    }
+    if let Some(eid) = extract_camera_event_id(&ev.payload) {
+        let encoded: String = eid
+            .bytes()
+            .flat_map(|b| {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    vec![b as char]
+                } else {
+                    format!("%{b:02X}").chars().collect()
+                }
+            })
+            .collect();
+        if !encoded.is_empty() {
+            url.push_str(&format!("&event={encoded}"));
+        }
+    }
+    url
+}
+
 async fn get_notifications(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -1593,42 +1692,37 @@ async fn get_notifications(
             .event_type
             .as_str()
         {
-            "doorbell.ring" => Some((
-                "security",
-                "warn",
-                format!("{res_name} rang"),
-                "Someone is at the door".into(),
-                "/security".into(),
-            )),
+            "doorbell.ring" => {
+                let is_live_now = (Utc::now() - ev.timestamp).num_seconds().abs() <= 60;
+                let route = if is_live_now {
+                    camera_clip_route(&ev, "live", false)
+                } else {
+                    camera_clip_route(&ev, "timeline", true)
+                };
+                let subtitle = if is_live_now {
+                    "Someone is at the door · Tap to watch live".into()
+                } else {
+                    "Doorbell ring · Tap to view clip".into()
+                };
+                Some(("security", "warn", format!("{res_name} rang"), subtitle, route))
+            }
             "smart.detected" => {
-                let types: Vec<String> = ev
-                    .payload
-                    .get("smart_detect_types")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(|s| {
-                                let mut c = s.chars();
-                                match c.next() {
-                                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                                    None => String::new(),
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let types = extract_smart_detect_types(&ev.payload);
                 let label = if types.is_empty() {
                     "Smart detection".into()
                 } else {
-                    types.join(" & ")
+                    types
+                        .iter()
+                        .map(|t| format_smart_label(t))
+                        .collect::<Vec<_>>()
+                        .join(" & ")
                 };
                 Some((
                     "security",
                     "info",
                     format!("{label} at {res_name}"),
-                    "UniFi Protect smart detection".into(),
-                    "/security".into(),
+                    "UniFi Protect · Tap to view clip".into(),
+                    camera_clip_route(&ev, "timeline", true),
                 ))
             }
             "presence.member_home" => {

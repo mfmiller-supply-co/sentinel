@@ -330,15 +330,16 @@ export function initPwa(): void {
             // ignore storage errors
         }
         const custom = event as CustomEvent<{
+            resource_id?: string | null;
             payload?: { name?: string; camera_name?: string; resource_name?: string };
         }>;
         const payload = custom.detail?.payload;
         const label = payload?.camera_name || payload?.resource_name || payload?.name || "Doorbell";
-        void showLocalNotification(
-            `${label} is ringing`,
-            "Tap to open live video and talk back.",
-            "/security",
-        );
+        const resourceId = custom.detail?.resource_id;
+        const targetUrl = resourceId
+            ? `/security?camera=${encodeURIComponent(resourceId)}&mode=live`
+            : "/security";
+        void showLocalNotification(`${label} is ringing`, "Tap to open live video and talk back.", targetUrl);
     });
 
     // Register Service Worker in production builds
