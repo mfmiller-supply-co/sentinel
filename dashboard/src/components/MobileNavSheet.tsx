@@ -81,6 +81,18 @@ const SHEET_LINKS = [
         icon: Thermometer,
     },
     {
+        path: "/weather",
+        label: "Weather",
+        description: "10-day forecast, hourly, AQI, alerts & local station",
+        icon: CloudSun,
+    },
+    {
+        path: "/radar",
+        label: "Live Radar",
+        description: "Full-screen NOAA NEXRAD + HRRR forecast & overlays",
+        icon: Radio,
+    },
+    {
         path: "/trust",
         label: "Security & Firewall",
         description: "UniFi Zone Policy Firewall, AI rules & quarantine",
