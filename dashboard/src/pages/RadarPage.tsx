@@ -272,68 +272,45 @@ function WindStreamlinesCanvas({
 function RadarLegendBar({ mode }: { mode: PrimaryLayerMode }) {
     if (mode === "echo_tops") {
         return (
-            <div className="flex items-center gap-2 text-[10px] font-medium text-white/80">
-                <span className="shrink-0 font-mono uppercase">Tops (kft)</span>
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <div
-                        className="h-1.5 w-full rounded-full"
-                        style={{
-                            background:
-                                "linear-gradient(90deg, #38bdf8 0%, #22c55e 28%, #eab308 55%, #f97316 78%, #ef4444 100%)",
-                        }}
-                    />
-                    <div className="flex justify-between font-mono text-[9px] text-white/65">
-                        <span>10k</span>
-                        <span>25k</span>
-                        <span>40k</span>
-                        <span>55k+</span>
-                    </div>
-                </div>
+            <div className="flex items-center gap-2 text-[9.5px] font-medium text-[var(--text-muted)]">
+                <span className="shrink-0 font-mono uppercase">Tops</span>
+                <div
+                    className="h-1.5 min-w-0 flex-1 rounded-full"
+                    style={{
+                        background:
+                            "linear-gradient(90deg, #38bdf8 0%, #22c55e 28%, #eab308 55%, #f97316 78%, #ef4444 100%)",
+                    }}
+                />
+                <span className="shrink-0 font-mono">10–55kft</span>
             </div>
         );
     }
     if (mode === "precip_1h" || mode === "precip_24h") {
         return (
-            <div className="flex items-center gap-2 text-[10px] font-medium text-white/80">
-                <span className="shrink-0 font-mono uppercase">
-                    {mode === "precip_1h" ? "1h in" : "24h in"}
-                </span>
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <div
-                        className="h-1.5 w-full rounded-full"
-                        style={{
-                            background:
-                                "linear-gradient(90deg, #60a5fa 0%, #2563eb 22%, #22c55e 45%, #eab308 68%, #ef4444 88%, #d946ef 100%)",
-                        }}
-                    />
-                    <div className="flex justify-between font-mono text-[9px] text-white/65">
-                        <span>0.1</span>
-                        <span>{mode === "precip_1h" ? "0.5" : "1.0"}</span>
-                        <span>{mode === "precip_1h" ? "1.5" : "3.0"}</span>
-                        <span>{mode === "precip_1h" ? "3+" : "6+"}</span>
-                    </div>
-                </div>
+            <div className="flex items-center gap-2 text-[9.5px] font-medium text-[var(--text-muted)]">
+                <span className="shrink-0 font-mono uppercase">{mode === "precip_1h" ? "1h" : "24h"}</span>
+                <div
+                    className="h-1.5 min-w-0 flex-1 rounded-full"
+                    style={{
+                        background:
+                            "linear-gradient(90deg, #60a5fa 0%, #2563eb 22%, #22c55e 45%, #eab308 68%, #ef4444 88%, #d946ef 100%)",
+                    }}
+                />
+                <span className="shrink-0 font-mono">{mode === "precip_1h" ? "0.1–3+ in" : "0.1–6+ in"}</span>
             </div>
         );
     }
     return (
-        <div className="flex items-center gap-2 text-[10px] font-medium text-white/80">
-            <span className="shrink-0 font-mono uppercase">dBZ</span>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <div
-                    className="h-1.5 w-full rounded-full"
-                    style={{
-                        background:
-                            "linear-gradient(90deg, #38bdf8 0%, #22c55e 22%, #eab308 48%, #f97316 66%, #ef4444 82%, #d946ef 100%)",
-                    }}
-                />
-                <div className="flex justify-between font-mono text-[9px] text-white/65">
-                    <span>Light</span>
-                    <span>Moderate</span>
-                    <span>Heavy</span>
-                    <span>Severe</span>
-                </div>
-            </div>
+        <div className="flex items-center gap-2 text-[9.5px] font-medium text-[var(--text-muted)]">
+            <span className="shrink-0 font-mono uppercase">Light</span>
+            <div
+                className="h-1.5 min-w-0 flex-1 rounded-full"
+                style={{
+                    background:
+                        "linear-gradient(90deg, #38bdf8 0%, #22c55e 22%, #eab308 48%, #f97316 66%, #ef4444 82%, #d946ef 100%)",
+                }}
+            />
+            <span className="shrink-0 font-mono uppercase">Severe</span>
         </div>
     );
 }
@@ -349,17 +326,17 @@ function AlertsModalOverlay({
 }) {
     if (!open || alerts.length === 0) return null;
     return (
-        <div className="absolute inset-x-3 top-16 z-[640] mx-auto max-h-[65dvh] max-w-xl overflow-y-auto rounded-2xl border border-amber-400/40 bg-slate-950/95 p-4 text-white shadow-2xl backdrop-blur-xl">
+        <div className="absolute inset-x-3 top-16 z-[640] mx-auto max-h-[65dvh] max-w-xl overflow-y-auto rounded-2xl border border-[var(--status-warn)]/45 bg-[var(--bg-surface)]/95 p-4 text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
             <div className="mb-3 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-400">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--status-warn)]">
                     <AlertTriangle className="h-4 w-4" />
-                    Active NOAA / NWS Alerts ({alerts.length})
+                    Active NWS Alerts ({alerts.length})
                 </div>
                 <button
                     type="button"
                     onClick={onClose}
                     aria-label="Close alerts"
-                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                     <X className="h-4 w-4" />
                 </button>
@@ -368,18 +345,20 @@ function AlertsModalOverlay({
                 {alerts.map((a) => (
                     <div
                         key={a.id}
-                        className="rounded-xl border border-amber-400/35 bg-amber-500/12 p-3 text-xs"
+                        className="rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] p-3 text-xs"
                     >
-                        <div className="font-bold text-amber-300">{a.event}</div>
-                        <p className="mt-1 font-medium text-white">{a.headline}</p>
-                        {a.area_desc && <p className="mt-1 text-[11px] text-white/65">{a.area_desc}</p>}
+                        <div className="font-bold text-[var(--status-warn)]">{a.event}</div>
+                        <p className="mt-1 font-medium text-[var(--text-primary)]">{a.headline}</p>
+                        {a.area_desc && (
+                            <p className="mt-1 text-[11px] text-[var(--text-muted)]">{a.area_desc}</p>
+                        )}
                         {a.description && (
-                            <p className="mt-1.5 whitespace-pre-line leading-relaxed text-white/85">
+                            <p className="mt-1.5 whitespace-pre-line leading-relaxed text-[var(--text-secondary)]">
                                 {a.description}
                             </p>
                         )}
                         {a.instruction && (
-                            <p className="mt-2 rounded-lg bg-black/40 p-2 font-medium text-amber-100">
+                            <p className="mt-2 rounded-lg bg-[var(--bg-canvas)]/70 p-2 font-medium text-[var(--text-primary)]">
                                 {a.instruction}
                             </p>
                         )}
@@ -390,9 +369,16 @@ function AlertsModalOverlay({
     );
 }
 
+function readInitialBasemap(): BasemapStyle {
+    if (typeof document !== "undefined" && document.documentElement.dataset.theme === "light") {
+        return "light";
+    }
+    return "dark";
+}
+
 export function RadarPage() {
     const { location, configured, data: localWeather } = useLocalWeather();
-    const [basemap, setBasemap] = useState<BasemapStyle>("dark");
+    const [basemap, setBasemap] = useState<BasemapStyle>(readInitialBasemap);
     const [primaryMode, setPrimaryMode] = useState<PrimaryLayerMode>("radar");
     const [timelineMode, setTimelineMode] = useState<TimelineMode>("combined");
     const [playing, setPlaying] = useState(true);
@@ -960,12 +946,15 @@ export function RadarPage() {
             ? (liveFrameIndex / (frames.length - 1)) * 100
             : null;
 
+    const hudSurface =
+        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/86 text-[var(--text-primary)] shadow-[var(--shadow-md)] backdrop-blur-xl";
+
     const studioContent = (
         <div
             className={
                 zenFullscreen
-                    ? "fixed inset-0 z-[125] h-[100dvh] w-screen overflow-hidden bg-[#0d1117]"
-                    : "relative h-[calc(var(--app-height)-3.75rem)] w-full overflow-hidden bg-[#0d1117] md:h-full md:min-h-[calc(100dvh-2rem)]"
+                    ? "fixed inset-0 z-[125] isolate h-[100dvh] w-screen overflow-hidden bg-[var(--bg-canvas)]"
+                    : "relative isolate h-full w-full flex-1 overflow-hidden bg-[var(--bg-canvas)]"
             }
         >
             {/* Full-Bleed Leaflet Radar Map */}
@@ -982,70 +971,63 @@ export function RadarPage() {
 
             {/* Loading Indicator */}
             {metaLoading && (
-                <div className="pointer-events-none absolute inset-0 z-[560] flex items-center justify-center bg-black/35 backdrop-blur-[2px]">
-                    <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/80 px-4 py-2 text-xs font-semibold text-white shadow-xl">
-                        <Radio className="h-4 w-4 animate-pulse text-emerald-400" />
-                        Connecting to NOAA NEXRAD &amp; HRRR…
+                <div className="pointer-events-none absolute inset-0 z-[560] flex items-center justify-center bg-[var(--bg-canvas)]/35 backdrop-blur-[2px]">
+                    <div
+                        className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold ${hudSurface}`}
+                    >
+                        <Radio className="h-4 w-4 animate-pulse text-[var(--accent)]" />
+                        Loading live radar…
                     </div>
                 </div>
             )}
 
-            {/* TOP FLOATING HUD BAR */}
+            {/* TOP FLOATING HUD BAR — Strictly single-row, never wraps or collides */}
             <div
-                className={`pointer-events-none absolute inset-x-3 z-[580] flex flex-wrap items-start justify-between gap-2 ${
+                className={`pointer-events-none absolute inset-x-3 z-[580] flex flex-nowrap items-center justify-between gap-2 ${
                     zenFullscreen ? "top-[max(0.75rem,env(safe-area-inset-top))]" : "top-3"
                 }`}
             >
-                {/* Left: Back to Weather + Location/Status Pill + Alerts */}
-                <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+                {/* Left: Back to Weather + Compact Location Pill */}
+                <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5">
                     {!zenFullscreen && (
                         <Link
                             to="/weather"
-                            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/18 bg-black/72 px-3 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-black/90"
+                            aria-label="Back to Weather"
+                            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition hover:border-[var(--border-strong)] sm:w-auto sm:gap-1.5 sm:px-3 ${hudSurface}`}
                         >
-                            <ArrowLeft className="h-3.5 w-3.5" />
-                            <span className="hidden sm:inline">Weather</span>
+                            <ArrowLeft className="h-4 w-4" />
+                            <span className="hidden text-xs font-semibold sm:inline">Weather</span>
                         </Link>
                     )}
 
-                    <div className="inline-flex h-9 items-center gap-2 rounded-full border border-white/18 bg-black/72 px-3 text-xs text-white shadow-lg backdrop-blur-md">
+                    <div
+                        className={`inline-flex h-9 min-w-0 items-center gap-2 rounded-full px-3 text-xs ${hudSurface}`}
+                    >
                         <span
-                            className={`h-2 w-2 rounded-full ${
+                            className={`h-2 w-2 shrink-0 rounded-full ${
                                 primaryMode !== "radar"
-                                    ? "bg-sky-400"
+                                    ? "bg-[var(--status-info)]"
                                     : currentFrame?.kind === "forecast" || currentFrame?.kind === "nowcast"
                                       ? "bg-violet-400"
                                       : currentFrame?.kind === "live"
-                                        ? "animate-pulse bg-emerald-400"
-                                        : "bg-sky-400"
+                                        ? "animate-pulse bg-[var(--status-ok)]"
+                                        : "bg-[var(--status-info)]"
                             }`}
                         />
-                        <span className="max-w-[120px] truncate font-bold sm:max-w-[180px]">
-                            {location.label}
-                        </span>
+                        <span className="truncate font-semibold">{location.label}</span>
                         {localWeather && (
-                            <span className="hidden border-l border-white/15 pl-2 font-mono text-[11px] text-white/80 sm:inline">
+                            <span className="hidden shrink-0 border-l border-[var(--border-subtle)] pl-2 font-mono text-[11px] text-[var(--text-secondary)] sm:inline">
                                 {localWeather.current.temperature}°{location.unit} · {weatherCond.label}
                             </span>
                         )}
                     </div>
-
-                    {alerts.length > 0 && (
-                        <button
-                            type="button"
-                            onClick={() => setAlertsOpen((v) => !v)}
-                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/55 bg-amber-950/88 px-3 text-xs font-bold text-amber-200 shadow-lg backdrop-blur-md transition hover:bg-amber-900"
-                        >
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                            <span className="max-w-[140px] truncate">{alerts[0]?.event}</span>
-                            {alerts.length > 1 && <span>+{alerts.length - 1}</span>}
-                        </button>
-                    )}
                 </div>
 
-                {/* Right: Quick Layer Pills (Desktop) + Layers Drawer + Immersive Fullscreen */}
-                <div className="pointer-events-auto flex items-center gap-1.5">
-                    <div className="hidden items-center gap-1 rounded-full border border-white/15 bg-black/70 p-1 text-[11px] font-semibold text-white shadow-lg backdrop-blur-md lg:flex">
+                {/* Right: Desktop Product Switcher + Alerts + Overlays + Fullscreen */}
+                <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+                    <div
+                        className={`hidden items-center gap-1 rounded-full p-1 text-[11px] font-semibold lg:flex ${hudSurface}`}
+                    >
                         {(
                             [
                                 { id: "radar", label: "Doppler", icon: Radio },
@@ -1063,7 +1045,7 @@ export function RadarPage() {
                                     className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 transition ${
                                         primaryMode === item.id
                                             ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                            : "text-white/80 hover:bg-white/10 hover:text-white"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
                                     <Icon className="h-3 w-3" />
@@ -1073,19 +1055,40 @@ export function RadarPage() {
                         })}
                     </div>
 
+                    {alerts.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => setAlertsOpen((v) => !v)}
+                            aria-label={`View ${alerts.length} active weather alerts`}
+                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-warn)]/50 bg-[var(--bg-surface)]/92 px-2.5 text-xs font-bold text-[var(--status-warn)] shadow-[var(--shadow-md)] backdrop-blur-xl transition hover:bg-[var(--bg-elevated)]"
+                        >
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            <span className="hidden max-w-[130px] truncate md:inline">
+                                {alerts[0]?.event}
+                            </span>
+                            <span className="font-mono text-[11px]">{alerts.length}</span>
+                        </button>
+                    )}
+
                     <button
                         type="button"
                         onClick={() => setLayersOpen((v) => !v)}
-                        className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-bold shadow-lg backdrop-blur-md transition ${
+                        className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition ${
                             layersOpen
-                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                : "border-white/18 bg-black/72 text-white hover:bg-black/90"
+                                ? "border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-[var(--shadow-md)]"
+                                : `${hudSurface} hover:border-[var(--border-strong)]`
                         }`}
                     >
                         <Layers className="h-3.5 w-3.5" />
-                        <span>Overlays</span>
+                        <span className="hidden sm:inline">Overlays</span>
                         {activeOverlayCount > 0 && (
-                            <span className="rounded-full bg-white/20 px-1.5 py-0.2 font-mono text-[10px]">
+                            <span
+                                className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                                    layersOpen
+                                        ? "bg-black/20 text-[var(--accent-fg)]"
+                                        : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                                }`}
+                            >
                                 {activeOverlayCount}
                             </span>
                         )}
@@ -1094,22 +1097,13 @@ export function RadarPage() {
                     <button
                         type="button"
                         onClick={() => setZenFullscreen((v) => !v)}
-                        title={zenFullscreen ? "Exit immersive full-screen" : "Immersive full-screen"}
-                        aria-label={zenFullscreen ? "Exit immersive full-screen" : "Immersive full-screen"}
-                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/72 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90"
+                        title={zenFullscreen ? "Exit full screen" : "Full screen"}
+                        aria-label={zenFullscreen ? "Exit full screen" : "Full screen"}
+                        className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] ${hudSurface}`}
                     >
                         {zenFullscreen ? <Minimize2 className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
                     </button>
                 </div>
-            </div>
-
-            {/* WHISPER-THIN FLOATING LEGEND PILL (Top-Left beneath header, zero bottom clutter!) */}
-            <div
-                className={`pointer-events-none absolute left-3 z-[550] w-[172px] rounded-full border border-white/12 bg-black/58 px-2.5 py-1 shadow-md backdrop-blur-md sm:w-[210px] ${
-                    zenFullscreen ? "top-[calc(max(0.75rem,env(safe-area-inset-top))+2.85rem)]" : "top-14"
-                }`}
-            >
-                <RadarLegendBar mode={primaryMode} />
             </div>
 
             {/* RIGHT FLOATING MAP ZOOM & RECENTER CONTROLS */}
@@ -1118,7 +1112,7 @@ export function RadarPage() {
                     type="button"
                     onClick={() => zoomBy(1)}
                     aria-label="Zoom in"
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
+                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] sm:h-9 sm:w-9 ${hudSurface}`}
                 >
                     <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
@@ -1126,7 +1120,7 @@ export function RadarPage() {
                     type="button"
                     onClick={() => zoomBy(-1)}
                     aria-label="Zoom out"
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
+                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] sm:h-9 sm:w-9 ${hudSurface}`}
                 >
                     <Minus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
@@ -1134,7 +1128,7 @@ export function RadarPage() {
                     type="button"
                     onClick={recenterHome}
                     aria-label="Re-center on home"
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
+                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] sm:h-9 sm:w-9 ${hudSurface}`}
                 >
                     <Crosshair className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
@@ -1142,7 +1136,7 @@ export function RadarPage() {
                     type="button"
                     onClick={() => void refetchMeta()}
                     aria-label="Refresh radar"
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
+                    className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition hover:border-[var(--border-strong)] sm:h-9 sm:w-9 ${hudSurface}`}
                 >
                     <RefreshCw className={`h-3.5 w-3.5 ${metaFetching ? "animate-spin" : ""}`} />
                 </button>
@@ -1150,22 +1144,26 @@ export function RadarPage() {
 
             {/* CLICKED POINT / WARNING INSPECTOR PILL */}
             {inspected && (
-                <div className="pointer-events-auto absolute top-16 left-3 z-[590] max-w-[290px] rounded-2xl border border-white/20 bg-slate-950/90 p-3 text-xs text-white shadow-2xl backdrop-blur-xl">
+                <div
+                    className={`pointer-events-auto absolute top-15 left-3 z-[590] max-w-[280px] rounded-2xl p-3 text-xs ${hudSurface}`}
+                >
                     <div className="flex items-start justify-between gap-2">
                         <div>
                             {inspected.warning ? (
-                                <div className="font-bold text-amber-300">{inspected.warning.title}</div>
+                                <div className="font-bold text-[var(--status-warn)]">
+                                    {inspected.warning.title}
+                                </div>
                             ) : (
-                                <div className="font-bold text-sky-300">
+                                <div className="font-bold text-[var(--accent)]">
                                     {inspected.distanceMi.toFixed(1)} mi {inspected.bearing} of Home
                                 </div>
                             )}
-                            <div className="mt-0.5 font-mono text-[10.5px] text-white/65">
+                            <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
                                 {inspected.lat.toFixed(3)}°, {inspected.lon.toFixed(3)}°
                                 {inspected.warning?.wfo ? ` · NWS ${inspected.warning.wfo}` : ""}
                             </div>
                             {inspected.warning?.expire && (
-                                <div className="mt-1 text-[10.5px] text-amber-200/90">
+                                <div className="mt-1 text-[10.5px] text-[var(--text-secondary)]">
                                     Expires{" "}
                                     {new Date(inspected.warning.expire).toLocaleTimeString([], {
                                         hour: "numeric",
@@ -1184,7 +1182,7 @@ export function RadarPage() {
                                 }
                             }}
                             aria-label="Close point inspector"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white"
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>
@@ -1195,11 +1193,17 @@ export function RadarPage() {
             {/* ACTIVE ALERTS DRAWER */}
             <AlertsModalOverlay alerts={alerts} open={alertsOpen} onClose={() => setAlertsOpen(false)} />
 
-            {/* LAYERS & OVERLAYS DRAWER (Right Panel on Desktop, Bottom Sheet on Mobile) */}
+            {/* LAYERS & OVERLAYS DRAWER (Native Sentinel Theme) */}
             {layersOpen && (
-                <div className="pointer-events-auto absolute inset-x-3 bottom-32 z-[620] max-h-[62dvh] overflow-y-auto rounded-3xl border border-white/18 bg-slate-950/92 p-4 text-white shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:top-16 sm:right-3 sm:bottom-auto sm:w-[320px]">
+                <div
+                    className={`pointer-events-auto absolute inset-x-3 z-[620] max-h-[60dvh] overflow-y-auto rounded-3xl p-4 sm:inset-x-auto sm:top-15 sm:right-3 sm:bottom-auto sm:w-[320px] ${hudSurface} ${
+                        zenFullscreen
+                            ? "bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+6.75rem)]"
+                            : "bottom-[calc(max(0.6rem,env(safe-area-inset-bottom,0px))+10.75rem)]"
+                    }`}
+                >
                     <div className="mb-3 flex items-center justify-between">
-                        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white/80">
+                        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                             <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
                             Layers &amp; Overlays
                         </div>
@@ -1207,7 +1211,7 @@ export function RadarPage() {
                             type="button"
                             onClick={() => setLayersOpen(false)}
                             aria-label="Close overlays"
-                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                             <X className="h-4 w-4" />
                         </button>
@@ -1216,8 +1220,8 @@ export function RadarPage() {
                     <div className="space-y-4 text-xs">
                         {/* Primary Weather Product */}
                         <div className="space-y-1.5">
-                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/55">
-                                Primary Product
+                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                                Layer
                             </div>
                             <div className="grid grid-cols-2 gap-1.5">
                                 {(
@@ -1237,8 +1241,8 @@ export function RadarPage() {
                                             onClick={() => setPrimaryMode(opt.id)}
                                             className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-2 text-left font-semibold transition ${
                                                 active
-                                                    ? "border-[var(--accent)] bg-[var(--accent)]/20 text-white"
-                                                    : "border-white/12 bg-white/5 text-white/75 hover:bg-white/10"
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                             }`}
                                         >
                                             <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -1251,8 +1255,8 @@ export function RadarPage() {
 
                         {/* Stackable Real-Time Overlays */}
                         <div className="space-y-1.5">
-                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/55">
-                                Stackable Overlays
+                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                                Overlays
                             </div>
                             <div className="grid grid-cols-2 gap-1.5">
                                 {[
@@ -1261,24 +1265,24 @@ export function RadarPage() {
                                         active: showWarnings,
                                         toggle: () => setShowWarnings((v) => !v),
                                         icon: ShieldAlert,
-                                        color: "text-amber-400",
+                                        color: "text-[var(--status-warn)]",
                                     },
                                     {
-                                        label: "Wind Streamlines",
+                                        label: "Wind Flow",
                                         active: showWindFlow,
                                         toggle: () => setShowWindFlow((v) => !v),
                                         icon: Wind,
-                                        color: "text-sky-400",
+                                        color: "text-[var(--status-info)]",
                                     },
                                     {
                                         label: "Surface Temps",
                                         active: showTemps,
                                         toggle: () => setShowTemps((v) => !v),
                                         icon: Thermometer,
-                                        color: "text-orange-400",
+                                        color: "text-[var(--accent)]",
                                     },
                                     {
-                                        label: "GOES IR Clouds",
+                                        label: "IR Clouds",
                                         active: showGoesIr,
                                         toggle: () => {
                                             setShowGoesIr((v) => {
@@ -1290,7 +1294,7 @@ export function RadarPage() {
                                         color: "text-violet-400",
                                     },
                                     {
-                                        label: "GOES Visible",
+                                        label: "Visible Clouds",
                                         active: showGoesVis,
                                         toggle: () => {
                                             setShowGoesVis((v) => {
@@ -1299,14 +1303,14 @@ export function RadarPage() {
                                             });
                                         },
                                         icon: Eye,
-                                        color: "text-cyan-300",
+                                        color: "text-[var(--status-info)]",
                                     },
                                     {
-                                        label: "25/50/100mi Rings",
+                                        label: "Range Rings",
                                         active: showRangeRings,
                                         toggle: () => setShowRangeRings((v) => !v),
                                         icon: Target,
-                                        color: "text-emerald-400",
+                                        color: "text-[var(--status-ok)]",
                                     },
                                 ].map((item) => {
                                     const Icon = item.icon;
@@ -1317,8 +1321,8 @@ export function RadarPage() {
                                             onClick={item.toggle}
                                             className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-2 text-left font-semibold transition ${
                                                 item.active
-                                                    ? "border-sky-400/60 bg-sky-500/20 text-white"
-                                                    : "border-white/12 bg-white/5 text-white/70 hover:bg-white/10"
+                                                    ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                             }`}
                                         >
                                             <Icon className={`h-3.5 w-3.5 shrink-0 ${item.color}`} />
@@ -1331,8 +1335,8 @@ export function RadarPage() {
 
                         {/* Basemap Style */}
                         <div className="space-y-1.5">
-                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/55">
-                                Map Style (Zero-Key Free)
+                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                                Map Style
                             </div>
                             <div className="grid grid-cols-4 gap-1.5">
                                 {(
@@ -1350,7 +1354,7 @@ export function RadarPage() {
                                         className={`cursor-pointer rounded-xl border px-2 py-2 text-center text-[11px] font-semibold transition ${
                                             basemap === bm.id
                                                 ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                : "border-white/12 bg-white/5 text-white/75 hover:bg-white/10"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                         }`}
                                     >
                                         {bm.label}
@@ -1359,10 +1363,10 @@ export function RadarPage() {
                             </div>
                         </div>
 
-                        {/* Radar Timeline Source */}
+                        {/* Radar Source */}
                         <div className="space-y-1.5">
-                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/55">
-                                Radar Source &amp; Range
+                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                                Feed &amp; Forecast Range
                             </div>
                             <div className="grid grid-cols-2 gap-1.5">
                                 {(
@@ -1370,7 +1374,7 @@ export function RadarPage() {
                                         { id: "combined", label: "Past + HRRR (+12h)" },
                                         { id: "live", label: "NEXRAD Live (-50m)" },
                                         { id: "forecast", label: "HRRR Forecast (+12h)" },
-                                        { id: "global", label: "RainViewer Global 2h" },
+                                        { id: "global", label: "Global 2h Composite" },
                                     ] as const
                                 ).map((m) => (
                                     <button
@@ -1383,8 +1387,8 @@ export function RadarPage() {
                                         }}
                                         className={`cursor-pointer rounded-xl border px-2.5 py-2 text-left text-[11px] font-semibold transition ${
                                             timelineMode === m.id && primaryMode === "radar"
-                                                ? "border-[var(--accent)] bg-[var(--accent)]/20 text-white"
-                                                : "border-white/12 bg-white/5 text-white/75 hover:bg-white/10"
+                                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                         }`}
                                     >
                                         {m.label}
@@ -1395,9 +1399,9 @@ export function RadarPage() {
 
                         {/* Radar Opacity Slider */}
                         <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-white/55">
-                                <span>Radar Opacity</span>
-                                <span className="font-mono text-white">
+                            <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                                <span>Opacity</span>
+                                <span className="font-mono text-[var(--text-primary)]">
                                     {Math.round(radarOpacity * 100)}%
                                 </span>
                             </div>
@@ -1415,19 +1419,19 @@ export function RadarPage() {
                 </div>
             )}
 
-            {/* ULTRA-SLIM BOTTOM FLOATING TIMELINE + FORECAST DOCK */}
+            {/* THEME-NATIVE COMPACT FLOATING TIMELINE DOCK (Sits tight above mobile dock, flush in fullscreen) */}
             <div
-                className={`pointer-events-auto absolute inset-x-3 z-[580] mx-auto max-w-2xl rounded-2xl border border-white/15 bg-slate-950/78 px-3 py-2 text-white shadow-2xl backdrop-blur-xl ${
+                className={`pointer-events-auto absolute inset-x-3 z-[580] mx-auto max-w-2xl rounded-2xl px-3 py-2 ${hudSurface} ${
                     zenFullscreen
-                        ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
-                        : "bottom-[calc(5.2rem+env(safe-area-inset-bottom,0px))] md:bottom-4"
+                        ? "bottom-[max(0.85rem,env(safe-area-inset-bottom))]"
+                        : "bottom-[calc(max(0.6rem,env(safe-area-inset-bottom,0px))+4.35rem)] md:bottom-4"
                 }`}
             >
                 {primaryMode === "radar" ? (
                     <div className="space-y-1.5">
-                        {/* Row 1: Compact 3-way Mode Pill + Live Clock (guaranteed single line on mobile) */}
+                        {/* Row 1: Mode Pill + Frame Clock + Live Jump */}
                         <div className="flex items-center justify-between gap-2">
-                            <div className="inline-flex shrink-0 items-center rounded-full border border-white/12 bg-white/6 p-0.5 text-[10.5px] font-semibold">
+                            <div className="inline-flex shrink-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 p-0.5 text-[10.5px] font-semibold">
                                 {(
                                     [
                                         { id: "combined", label: "Both" },
@@ -1445,7 +1449,7 @@ export function RadarPage() {
                                         className={`cursor-pointer rounded-full px-2.5 py-0.5 transition ${
                                             timelineMode === m.id
                                                 ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                : "text-white/75 hover:text-white"
+                                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
                                         {m.label}
@@ -1455,16 +1459,16 @@ export function RadarPage() {
 
                             <div className="flex min-w-0 items-center gap-1.5">
                                 {currentFrame && (
-                                    <div className="inline-flex items-center gap-1.5 font-mono text-[11.5px] font-bold tabular-nums">
+                                    <div className="inline-flex items-center gap-1.5 font-mono text-[11.5px] font-bold tabular-nums text-[var(--text-primary)]">
                                         <span>{formatFrameClock(currentFrame.timestamp)}</span>
                                         <span
                                             className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
                                                 currentFrame.kind === "live"
-                                                    ? "bg-emerald-500/25 text-emerald-300"
+                                                    ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                     : currentFrame.kind === "forecast" ||
                                                         currentFrame.kind === "nowcast"
-                                                      ? "bg-violet-500/30 text-violet-200"
-                                                      : "bg-sky-500/25 text-sky-200"
+                                                      ? "bg-violet-500/20 text-violet-300"
+                                                      : "bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                             }`}
                                         >
                                             {currentFrame.label}
@@ -1478,7 +1482,7 @@ export function RadarPage() {
                                             setPlaying(false);
                                             setFrameIdx(liveFrameIndex);
                                         }}
-                                        className="cursor-pointer rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[9.5px] font-bold text-emerald-300 hover:bg-emerald-500/30"
+                                        className="cursor-pointer rounded-full border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] px-2 py-0.5 text-[9.5px] font-bold text-[var(--status-ok)]"
                                     >
                                         NOW
                                     </button>
@@ -1486,13 +1490,13 @@ export function RadarPage() {
                             </div>
                         </div>
 
-                        {/* Row 2: Play/Pause + Step + Scrubber with LIVE divider + Speed */}
+                        {/* Row 2: Play/Pause + Scrubber with LIVE divider + Speed */}
                         <div className="flex items-center gap-2">
                             <button
                                 type="button"
                                 onClick={() => setPlaying((p) => !p)}
                                 aria-label={playing ? "Pause radar" : "Play radar"}
-                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow transition active:scale-95"
+                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition active:scale-95"
                             >
                                 {playing ? (
                                     <Pause className="h-3.5 w-3.5" />
@@ -1505,7 +1509,7 @@ export function RadarPage() {
                                 type="button"
                                 onClick={() => stepFrame(-1)}
                                 aria-label="Previous frame"
-                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/12 bg-white/8 text-white/85 hover:bg-white/15 sm:flex"
+                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:flex"
                             >
                                 <ChevronLeft className="h-4 w-4" />
                             </button>
@@ -1514,7 +1518,7 @@ export function RadarPage() {
                                 {liveDividerPct !== null && (
                                     <div
                                         title="Current Live Time"
-                                        className="pointer-events-none absolute top-1/2 z-10 h-3.5 w-0.5 -translate-y-1/2 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]"
+                                        className="pointer-events-none absolute top-1/2 z-10 h-3.5 w-0.5 -translate-y-1/2 rounded-full bg-[var(--status-ok)]"
                                         style={{ left: `${liveDividerPct}%` }}
                                     />
                                 )}
@@ -1536,7 +1540,7 @@ export function RadarPage() {
                                 type="button"
                                 onClick={() => stepFrame(1)}
                                 aria-label="Next frame"
-                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/12 bg-white/8 text-white/85 hover:bg-white/15 sm:flex"
+                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:flex"
                             >
                                 <ChevronRight className="h-4 w-4" />
                             </button>
@@ -1544,25 +1548,25 @@ export function RadarPage() {
                             <button
                                 type="button"
                                 onClick={() => setFastSpeed((f) => !f)}
-                                className="shrink-0 cursor-pointer rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[10.5px] font-bold text-white/90 hover:bg-white/20"
+                                className="shrink-0 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 px-2 py-0.5 font-mono text-[10.5px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
                                 {fastSpeed ? "2×" : "1×"}
                             </button>
                         </div>
 
-                        {/* Desktop-Only Quick Overlay Chips (Mobile uses the Overlays sheet so map stays 85%+ clear!) */}
-                        <div className="hidden items-center justify-between gap-2 border-t border-white/10 pt-1.5 sm:flex">
-                            <span className="text-[10.5px] text-white/60">
-                                Tap anywhere on map for distance &amp; warning info
-                            </span>
-                            <div className="flex items-center gap-1 text-[10.5px] font-semibold">
+                        {/* Row 3: Slim Reflectivity Bar + Desktop Quick Overlay Chips */}
+                        <div className="flex items-center justify-between gap-3 pt-0.5">
+                            <div className="min-w-0 flex-1 sm:max-w-[240px]">
+                                <RadarLegendBar mode="radar" />
+                            </div>
+                            <div className="hidden items-center gap-1 text-[10.5px] font-semibold sm:flex">
                                 <button
                                     type="button"
                                     onClick={() => setShowWindFlow((v) => !v)}
                                     className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 transition ${
                                         showWindFlow
-                                            ? "border-sky-400/60 bg-sky-500/25 text-sky-200"
-                                            : "border-white/12 bg-white/6 text-white/75 hover:text-white"
+                                            ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
                                     <Wind className="h-3 w-3" />
@@ -1573,8 +1577,8 @@ export function RadarPage() {
                                     onClick={() => setShowTemps((v) => !v)}
                                     className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 transition ${
                                         showTemps
-                                            ? "border-orange-400/60 bg-orange-500/25 text-orange-200"
-                                            : "border-white/12 bg-white/6 text-white/75 hover:text-white"
+                                            ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
                                     <Thermometer className="h-3 w-3" />
@@ -1585,8 +1589,8 @@ export function RadarPage() {
                                     onClick={() => setShowGoesIr((v) => !v)}
                                     className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 transition ${
                                         showGoesIr
-                                            ? "border-violet-400/60 bg-violet-500/25 text-violet-200"
-                                            : "border-white/12 bg-white/6 text-white/75 hover:text-white"
+                                            ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
                                     <Cloud className="h-3 w-3" />
@@ -1596,21 +1600,24 @@ export function RadarPage() {
                         </div>
                     </div>
                 ) : (
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="truncate rounded-full bg-sky-500/25 px-2.5 py-1 text-xs font-bold text-sky-200">
-                            {primaryMode === "echo_tops"
-                                ? "Echo Tops (kft)"
-                                : primaryMode === "precip_1h"
-                                  ? "1h Rainfall"
-                                  : "24h Rainfall"}
-                        </span>
-                        <button
-                            type="button"
-                            onClick={() => setPrimaryMode("radar")}
-                            className="shrink-0 cursor-pointer rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-semibold text-white hover:bg-white/20"
-                        >
-                            Animated Doppler
-                        </button>
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="truncate rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--accent)]">
+                                {primaryMode === "echo_tops"
+                                    ? "Echo Tops (kft)"
+                                    : primaryMode === "precip_1h"
+                                      ? "1h Rainfall"
+                                      : "24h Rainfall"}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setPrimaryMode("radar")}
+                                className="shrink-0 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 px-3 py-0.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                            >
+                                Animated Doppler
+                            </button>
+                        </div>
+                        <RadarLegendBar mode={primaryMode} />
                     </div>
                 )}
             </div>

@@ -588,7 +588,7 @@ export function LiveWeatherRadar({
 
         return (
             <div
-                className={`relative overflow-hidden ${
+                className={`relative isolate overflow-hidden ${
                     isFull
                         ? "h-full w-full"
                         : `${heightClass} w-full rounded-2xl border border-[var(--border-subtle)]`

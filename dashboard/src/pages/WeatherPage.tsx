@@ -137,32 +137,6 @@ function formatDayShort(dateStr: string, idx: number): { main: string; sub: stri
     return { main: parsed.toLocaleDateString([], { weekday: "short" }), sub };
 }
 
-function skyAtmosphereGradient(weatherCode: number, isDay: boolean): string {
-    if (weatherCode >= 95) {
-        return "linear-gradient(140deg, #1e1b4b 0%, #312e81 48%, #0f172a 100%)";
-    }
-    if (weatherCode >= 71 && weatherCode <= 77) {
-        return isDay
-            ? "linear-gradient(140deg, #334155 0%, #475569 52%, #1e293b 100%)"
-            : "linear-gradient(140deg, #0f172a 0%, #1e293b 52%, #334155 100%)";
-    }
-    if ((weatherCode >= 51 && weatherCode <= 67) || (weatherCode >= 80 && weatherCode <= 82)) {
-        return isDay
-            ? "linear-gradient(140deg, #1e3a5f 0%, #334155 55%, #0f172a 100%)"
-            : "linear-gradient(140deg, #0b1221 0%, #1e293b 55%, #0f172a 100%)";
-    }
-    if (!isDay) {
-        return "linear-gradient(140deg, #0b132b 0%, #1c2541 50%, #0f172a 100%)";
-    }
-    if (weatherCode <= 1) {
-        return "linear-gradient(140deg, #0369a1 0%, #0284c7 45%, #1e3a8a 100%)";
-    }
-    if (weatherCode <= 3) {
-        return "linear-gradient(140deg, #0c4a6e 0%, #1d4ed8 52%, #1e293b 100%)";
-    }
-    return "linear-gradient(140deg, #334155 0%, #1e293b 58%, #0f172a 100%)";
-}
-
 function SolarArcWidget({
     sunrise,
     sunset,
@@ -530,20 +504,15 @@ export function WeatherPage() {
 
     return (
         <div className="w-full space-y-4 pb-6">
-            {/* Full-Bleed Atmospheric Sky Hero */}
-            <section
-                className="relative overflow-hidden rounded-3xl border border-white/12 p-5 text-white shadow-xl sm:p-6"
-                style={{
-                    background: skyAtmosphereGradient(cur?.weather_code ?? 0, cur?.is_day ?? true),
-                }}
-            >
+            {/* Native Sentinel Theme Weather Hero */}
+            <section className="sentinel-surface-card relative overflow-hidden rounded-3xl p-5 sm:p-6">
                 <div
-                    className="pointer-events-none absolute -top-20 -right-16 h-64 w-64 rounded-full opacity-35 blur-3xl"
+                    className="pointer-events-none absolute -top-24 -right-20 h-72 w-72 rounded-full opacity-25 blur-3xl"
                     style={{
                         background:
                             cur?.is_day === false
-                                ? "radial-gradient(circle, #818cf8 0%, transparent 70%)"
-                                : "radial-gradient(circle, #38bdf8 0%, transparent 70%)",
+                                ? "radial-gradient(circle, var(--status-info) 0%, transparent 70%)"
+                                : "radial-gradient(circle, var(--accent) 0%, transparent 70%)",
                     }}
                 />
 
@@ -553,22 +522,17 @@ export function WeatherPage() {
                         <button
                             type="button"
                             onClick={() => setEditingLoc((v) => !v)}
-                            className="inline-flex min-h-[36px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-white/20 bg-black/25 px-3 py-1 text-xs font-semibold text-white backdrop-blur-md transition hover:bg-black/40"
+                            className="inline-flex min-h-[34px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
                         >
-                            <MapPin className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                            <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                             <span className="truncate">{location.label}</span>
-                            <span className="text-white/60">· Change</span>
+                            <span className="text-[var(--text-muted)]">· Edit</span>
                         </button>
 
-                        {usingLocalStation ? (
-                            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 backdrop-blur-md">
-                                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-                                {localStation?.station_name} · Live
-                            </span>
-                        ) : (
-                            <span className="hidden shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-black/20 px-2.5 py-1 text-[11px] font-medium text-white/80 sm:inline-flex">
-                                <Radio className="h-3 w-3 text-sky-300" />
-                                NOAA NEXRAD · Open-Meteo
+                        {usingLocalStation && (
+                            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] px-2.5 py-1 text-[11px] font-bold text-[var(--status-ok)]">
+                                <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--status-ok)]" />
+                                {localStation?.station_name}
                             </span>
                         )}
                     </div>
@@ -581,7 +545,7 @@ export function WeatherPage() {
                             tone="accent"
                             size="xs"
                             pill
-                            className="w-[78px] shrink-0"
+                            className="w-[74px] shrink-0"
                             options={[
                                 { value: "F", label: "°F" },
                                 { value: "C", label: "°C" },
@@ -591,25 +555,16 @@ export function WeatherPage() {
                             type="button"
                             onClick={() => void refetch()}
                             aria-label="Refresh weather"
-                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-black/25 text-white/90 backdrop-blur-md transition hover:bg-black/40"
+                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                         >
-                            <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
+                            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
                         </button>
-                        {configured && (
-                            <Link
-                                to="/radar"
-                                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-slate-900 shadow-md transition hover:bg-sky-50 active:scale-95"
-                            >
-                                <Expand className="h-3.5 w-3.5" />
-                                <span>Full-Screen Radar</span>
-                            </Link>
-                        )}
                     </div>
                 </div>
 
                 {/* Inline City Picker */}
                 {editingLoc && (
-                    <div className="relative z-10 mt-4 max-w-md space-y-2 rounded-2xl border border-white/20 bg-black/45 p-3 backdrop-blur-md">
+                    <div className="relative z-10 mt-4 max-w-md space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-3">
                         <div className="flex items-center gap-2">
                             <input
                                 value={locQuery}
@@ -621,13 +576,13 @@ export function WeatherPage() {
                                     }
                                 }}
                                 placeholder="Search city or town (e.g. Boston, Austin)…"
-                                className="h-9 min-w-0 flex-1 rounded-xl border border-white/20 bg-black/40 px-3 text-xs text-white placeholder:text-white/50"
+                                className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                             />
                             <button
                                 type="button"
                                 disabled={locSearching}
                                 onClick={() => void handleSearchCity()}
-                                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-sky-400 text-slate-950"
+                                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)]"
                             >
                                 <Search className="h-4 w-4" />
                             </button>
@@ -635,14 +590,14 @@ export function WeatherPage() {
                         <button
                             type="button"
                             onClick={handleUseBrowserGeo}
-                            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-sky-300 hover:underline"
+                            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline"
                         >
                             <LocateFixed className="h-3.5 w-3.5" />
                             Use my current GPS location
                         </button>
-                        {locError && <p className="text-[11.5px] text-amber-300">{locError}</p>}
+                        {locError && <p className="text-[11.5px] text-[var(--status-warn)]">{locError}</p>}
                         {locMatches.length > 0 && (
-                            <div className="divide-y divide-white/10 overflow-hidden rounded-xl border border-white/15 bg-black/55">
+                            <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                                 {locMatches.map((m) => (
                                     <button
                                         key={m.id}
@@ -658,13 +613,13 @@ export function WeatherPage() {
                                             setLocQuery("");
                                             setEditingLoc(false);
                                         }}
-                                        className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-xs text-white hover:bg-white/10"
+                                        className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                     >
                                         <span className="truncate font-medium">
                                             {m.name}
                                             {m.admin1 ? `, ${m.admin1}` : ""}
                                         </span>
-                                        <span className="ml-2 font-mono text-[10.5px] text-white/60">
+                                        <span className="ml-2 font-mono text-[10.5px] text-[var(--text-muted)]">
                                             {m.country_code}
                                         </span>
                                     </button>
@@ -676,24 +631,24 @@ export function WeatherPage() {
 
                 {/* Main Conditions Readout */}
                 {!configured ? (
-                    <div className="relative z-10 mt-6 rounded-2xl border border-white/15 bg-black/25 p-5 text-sm text-white/85">
-                        Search for your city above or use GPS to unlock live NOAA Doppler radar, 10-day
-                        forecast, hourly outlook, air quality, and local weather station aggregation.
+                    <div className="relative z-10 mt-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-5 text-sm text-[var(--text-secondary)]">
+                        Search for your city above or use GPS to unlock live radar, 10-day forecast, hourly
+                        outlook, air quality, and local weather station aggregation.
                     </div>
                 ) : isLoading || !cur ? (
                     <div className="relative z-10 mt-6 space-y-3">
-                        <div className="h-16 w-40 animate-pulse rounded-2xl bg-white/15" />
-                        <div className="h-6 w-64 animate-pulse rounded-xl bg-white/10" />
+                        <div className="sentinel-shimmer h-16 w-40 rounded-2xl" />
+                        <div className="sentinel-shimmer h-6 w-64 rounded-xl" />
                     </div>
                 ) : (
                     <div className="relative z-10 mt-5 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
                         <div className="flex items-center gap-4">
-                            <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-3xl border border-white/20 bg-white/12 backdrop-blur-md sm:h-20 sm:w-20">
-                                <CondIcon className="h-9 w-9 text-white sm:h-11 sm:w-11" />
+                            <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] sm:h-18 sm:w-18">
+                                <CondIcon className="h-8 w-8 sm:h-9 sm:w-9" />
                             </span>
                             <div>
                                 <div className="flex items-baseline gap-2.5">
-                                    <span className="font-mono text-6xl font-extrabold leading-none tracking-tight tabular-nums sm:text-7xl">
+                                    <span className="font-mono text-5xl font-bold leading-none tracking-tight tabular-nums text-[var(--text-primary)] sm:text-6xl">
                                         <RollingNumber
                                             value={
                                                 usingLocalStation
@@ -704,20 +659,20 @@ export function WeatherPage() {
                                             suffix="°"
                                         />
                                     </span>
-                                    <span className="text-lg font-semibold text-white/90 sm:text-xl">
+                                    <span className="text-lg font-semibold text-[var(--text-secondary)]">
                                         {cond.label}
                                     </span>
                                 </div>
-                                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/80 sm:text-[13px]">
+                                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] sm:text-[13px]">
                                     <span>Feels like {toUnitTemp(cur.feels_like_f, unit)}°</span>
                                     {today && (
-                                        <span className="font-mono">
+                                        <span className="font-mono text-[var(--text-secondary)]">
                                             H {toUnitTemp(today.temp_max_f, unit)}° · L{" "}
                                             {toUnitTemp(today.temp_min_f, unit)}°
                                         </span>
                                     )}
                                     {usingLocalStation && reg && (
-                                        <span className="rounded-md bg-black/25 px-1.5 py-0.5 font-mono text-[11px] text-emerald-200">
+                                        <span className="rounded-md bg-[var(--status-ok-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--status-ok)]">
                                             Regional {toUnitTemp(reg.temp_f, unit)}°
                                             {typeof localStation?.regional_temp_delta_f === "number"
                                                 ? ` (${localStation.regional_temp_delta_f >= 0 ? "+" : ""}${
@@ -735,32 +690,32 @@ export function WeatherPage() {
                             </div>
                         </div>
 
-                        {/* Quick Hero Pills */}
+                        {/* Quick Summary Tiles */}
                         <div className="grid grid-cols-3 gap-2 sm:w-auto">
-                            <div className="rounded-2xl border border-white/15 bg-black/22 px-3 py-2 backdrop-blur-md">
-                                <div className="text-[10px] font-semibold uppercase tracking-wider text-white/65">
+                            <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                     Humidity
                                 </div>
-                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums">
+                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
                                     {Math.round(cur.humidity_pct)}%
                                 </div>
                             </div>
-                            <div className="rounded-2xl border border-white/15 bg-black/22 px-3 py-2 backdrop-blur-md">
-                                <div className="text-[10px] font-semibold uppercase tracking-wider text-white/65">
+                            <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                     Wind
                                 </div>
-                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums">
+                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
                                     {toUnitWind(cur.wind_speed_mph, unit)}{" "}
-                                    <span className="text-[10.5px] font-normal text-white/75">
+                                    <span className="text-[10.5px] font-normal text-[var(--text-muted)]">
                                         {toCardinal(cur.wind_dir_deg)}
                                     </span>
                                 </div>
                             </div>
-                            <div className="rounded-2xl border border-white/15 bg-black/22 px-3 py-2 backdrop-blur-md">
-                                <div className="text-[10px] font-semibold uppercase tracking-wider text-white/65">
+                            <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                     AQI
                                 </div>
-                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums">
+                                <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
                                     {forecast?.air_quality?.us_aqi ?? "—"}
                                 </div>
                             </div>
@@ -776,30 +731,22 @@ export function WeatherPage() {
                 )}
             </section>
 
-            {/* Interactive Live Doppler Radar Hero */}
+            {/* Seamless Live Radar Preview */}
             {configured && (
-                <section className="sentinel-surface-card space-y-3 rounded-3xl p-3.5 sm:p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-                        <div className="flex items-center gap-2.5">
-                            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                <Radio className="h-4.5 w-4.5" />
-                            </span>
-                            <div>
-                                <h2 className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
-                                    Live NOAA NEXRAD Doppler Radar
-                                </h2>
-                                <p className="text-[11.5px] text-[var(--text-muted)]">
-                                    Free real-time WSR-88D precipitation, GOES-East clouds &amp; 25/50 mi
-                                    storm rings
-                                </p>
-                            </div>
+                <section className="sentinel-surface-card space-y-3 rounded-3xl p-4 sm:p-5">
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                        <div className="flex items-center gap-2">
+                            <Radio className="h-4 w-4 text-[var(--accent)]" />
+                            <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                                Live Radar
+                            </h2>
                         </div>
                         <Link
                             to="/radar"
-                            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                         >
                             <Expand className="h-3.5 w-3.5" />
-                            Open Radar Studio
+                            <span>Full Screen</span>
                         </Link>
                     </div>
 

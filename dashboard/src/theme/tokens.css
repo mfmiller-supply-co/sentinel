@@ -1450,6 +1450,12 @@ select:focus-visible {
     backdrop-filter: blur(6px);
 }
 
+@media (max-width: 767px) {
+    .sentinel-radar-map .leaflet-control-attribution {
+        display: none !important;
+    }
+}
+
 .sentinel-radar-map .leaflet-control-attribution a {
     color: var(--text-secondary) !important;
     text-decoration: none;
