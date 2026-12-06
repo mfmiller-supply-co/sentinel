@@ -3,22 +3,9 @@ import "leaflet/dist/leaflet.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import L from "leaflet";
-import {
-    AlertTriangle,
-    Cloud,
-    Crosshair,
-    Expand,
-    Layers,
-    Minus,
-    Pause,
-    Play,
-    Plus,
-    Radio,
-    RefreshCw,
-    Target,
-    X,
-} from "lucide-react";
+import { AlertTriangle, Crosshair, Expand, Minus, Pause, Play, Plus, Radio, X } from "lucide-react";
 import { api, type RadarFrame, type WeatherAlertItem } from "../api/client";
 import { useLocalWeather } from "../hooks/useLocalWeather";
 
@@ -451,17 +438,17 @@ export function LiveWeatherRadar({
     fullscreenOpen,
     onFullscreenChange,
 }: LiveWeatherRadarProps) {
+    const navigate = useNavigate();
     const { location, configured } = useLocalWeather();
     const [theme, setTheme] = useState<"dark" | "light">(readDomTheme);
-    const [sourceOverride, setSourceOverride] = useState<RadarSourceKey | null>(null);
     const [playing, setPlaying] = useState(true);
     const [fastSpeed, setFastSpeed] = useState(false);
     const [frameIdx, setFrameIdx] = useState<number>(-1);
-    const [radarOpacity, setRadarOpacity] = useState(0.76);
-    const [showSatellite, setShowSatellite] = useState(false);
-    const [showRangeRings, setShowRangeRings] = useState(variant === "card" || variant === "hero");
     const [alertsOpen, setAlertsOpen] = useState(false);
     const [internalFullscreen, setInternalFullscreen] = useState(false);
+    const radarOpacity = 0.78;
+    const showSatellite = false;
+    const showRangeRings = variant === "card" || variant === "hero";
     const fullscreen = fullscreenOpen ?? internalFullscreen;
     const setFullscreen = (next: boolean) => {
         if (onFullscreenChange) {
@@ -502,12 +489,7 @@ export function LiveWeatherRadar({
         return () => window.removeEventListener("keydown", onKey);
     }, [fullscreen, onFullscreenChange]);
 
-    const {
-        data: meta,
-        isLoading,
-        isFetching,
-        refetch,
-    } = useQuery({
+    const { data: meta, isLoading } = useQuery({
         queryKey: ["weather-radar-meta", location.latitude.toFixed(3), location.longitude.toFixed(3)],
         queryFn: () => api.getWeatherRadarMeta(location.latitude, location.longitude),
         enabled: configured,
@@ -516,19 +498,11 @@ export function LiveWeatherRadar({
     });
 
     const activeSource: RadarSourceKey = useMemo(() => {
-        if (sourceOverride) {
-            if (sourceOverride === "rainviewer" && (meta?.rainviewer_frames.length ?? 0) > 0) {
-                return "rainviewer";
-            }
-            if (sourceOverride === "nexrad" && (meta?.nexrad_frames.length ?? 0) > 0) {
-                return "nexrad";
-            }
-        }
         if (meta?.default_source === "rainviewer" && meta.rainviewer_frames.length > 0) {
             return "rainviewer";
         }
         return "nexrad";
-    }, [meta, sourceOverride]);
+    }, [meta]);
 
     const frames: RadarFrame[] = useMemo(() => {
         if (!meta) return [];
@@ -586,7 +560,6 @@ export function LiveWeatherRadar({
     const satelliteUrl = meta?.satellite_tile_url ?? "/api/v1/weather/radar/tile/goes-ir/{z}/{x}/{y}?v=2";
     const alerts = meta?.alerts ?? [];
     const primaryAlert = alerts[0];
-    const hasGlobal = (meta?.rainviewer_frames.length ?? 0) > 0;
     const isPopover = variant === "popover";
     const resolvedZoom = initialZoom ?? (variant === "card" ? 8 : 7);
 
@@ -693,16 +666,16 @@ export function LiveWeatherRadar({
                     )}
                 </div>
 
-                {/* Top Right: Map Actions (Zoom / Recenter / Expand / Close Fullscreen) */}
+                {/* Top Right: Clean Minimal Map Actions */}
                 <div className="absolute top-2.5 right-2.5 z-[550] flex items-center gap-1">
                     {!compactHud && (
-                        <>
+                        <div className="hidden items-center gap-1 sm:flex">
                             <button
                                 type="button"
                                 onClick={() => zoomBy(activeMapRef, 1)}
                                 title="Zoom in"
                                 aria-label="Zoom in"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-black/68 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
                             >
                                 <Plus className="h-3.5 w-3.5" />
                             </button>
@@ -711,7 +684,7 @@ export function LiveWeatherRadar({
                                 onClick={() => zoomBy(activeMapRef, -1)}
                                 title="Zoom out"
                                 aria-label="Zoom out"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-black/68 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
                             >
                                 <Minus className="h-3.5 w-3.5" />
                             </button>
@@ -720,11 +693,11 @@ export function LiveWeatherRadar({
                                 onClick={() => recenter(activeMapRef, isFull ? 8 : resolvedZoom)}
                                 title="Re-center on home"
                                 aria-label="Re-center on home"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-black/68 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
                             >
                                 <Crosshair className="h-3.5 w-3.5" />
                             </button>
-                        </>
+                        </div>
                     )}
 
                     {isFull ? (
@@ -733,17 +706,17 @@ export function LiveWeatherRadar({
                             onClick={() => setFullscreen(false)}
                             title="Exit fullscreen radar"
                             aria-label="Exit fullscreen radar"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-white/20 bg-black/75 text-white shadow-md backdrop-blur-md transition hover:bg-black/95"
+                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-black/75 text-white shadow-md backdrop-blur-md transition hover:bg-black/95"
                         >
                             <X className="h-4 w-4" />
                         </button>
                     ) : (
                         <button
                             type="button"
-                            onClick={() => setFullscreen(true)}
-                            title="Expand full-screen Doppler radar"
-                            aria-label="Expand full-screen Doppler radar"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-black/68 text-white/90 shadow-md backdrop-blur-md transition hover:bg-black/85 hover:text-white"
+                            onClick={() => void navigate({ to: "/radar" })}
+                            title="Open Full-Screen Radar Studio"
+                            aria-label="Open Full-Screen Radar Studio"
+                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/70 text-white shadow-md backdrop-blur-md transition hover:bg-black/90"
                         >
                             <Expand className="h-3.5 w-3.5" />
                         </button>
@@ -753,146 +726,47 @@ export function LiveWeatherRadar({
                 {/* Active NWS Weather Alerts Drawer */}
                 <RadarAlertsDrawer alerts={alerts} open={alertsOpen} onClose={() => setAlertsOpen(false)} />
 
-                {/* Bottom Floating Playback Timeline + Layer Controls */}
+                {/* Ultra-Slim Single-Row Bottom Floating Scrubber Pill (never blocks the map!) */}
                 <div
-                    className={`absolute inset-x-2.5 z-[550] flex flex-col gap-2 rounded-2xl border border-white/15 bg-black/74 px-2.5 py-2 text-white shadow-lg backdrop-blur-md ${
+                    className={`absolute inset-x-2.5 z-[550] flex items-center gap-2 rounded-full border border-white/15 bg-black/70 px-2 py-1.5 text-white shadow-lg backdrop-blur-md ${
                         isFull ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]" : "bottom-2.5"
                     }`}
                 >
-                    <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setPlaying((p) => !p)}
+                        aria-label={playing ? "Pause radar animation" : "Play radar animation"}
+                        className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow transition active:scale-95"
+                    >
+                        {playing ? (
+                            <Pause className="h-3.5 w-3.5" />
+                        ) : (
+                            <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+                        )}
+                    </button>
+
+                    <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, frames.length - 1)}
+                        value={safeIdx}
+                        onChange={(e) => {
+                            setPlaying(false);
+                            setFrameIdx(Number(e.target.value));
+                        }}
+                        aria-label="Radar timeline scrubber"
+                        className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
+                    />
+
+                    {!compactHud && (
                         <button
                             type="button"
-                            onClick={() => setPlaying((p) => !p)}
-                            aria-label={playing ? "Pause radar animation" : "Play radar animation"}
-                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow transition active:scale-95"
+                            onClick={() => setFastSpeed((f) => !f)}
+                            title="Playback speed"
+                            className="shrink-0 cursor-pointer rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[10.5px] font-bold text-white/90 hover:bg-white/20"
                         >
-                            {playing ? (
-                                <Pause className="h-3.5 w-3.5" />
-                            ) : (
-                                <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
-                            )}
+                            {fastSpeed ? "2×" : "1×"}
                         </button>
-
-                        <input
-                            type="range"
-                            min={0}
-                            max={Math.max(0, frames.length - 1)}
-                            value={safeIdx}
-                            onChange={(e) => {
-                                setPlaying(false);
-                                setFrameIdx(Number(e.target.value));
-                            }}
-                            aria-label="Radar timeline scrubber"
-                            className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
-                        />
-
-                        {!compactHud && (
-                            <button
-                                type="button"
-                                onClick={() => setFastSpeed((f) => !f)}
-                                title="Playback speed"
-                                className="shrink-0 cursor-pointer rounded-lg border border-white/15 bg-white/10 px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-white/90 hover:bg-white/20"
-                            >
-                                {fastSpeed ? "2×" : "1×"}
-                            </button>
-                        )}
-                    </div>
-
-                    {compactHud ? (
-                        <RadarReflectivityLegend compact />
-                    ) : (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5 text-[11px]">
-                            {/* Source & Overlay Toggles */}
-                            <div className="flex flex-wrap items-center gap-1.5">
-                                {hasGlobal && (
-                                    <div className="inline-flex rounded-lg border border-white/15 bg-white/8 p-0.5 text-[10.5px] font-semibold">
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setSourceOverride("nexrad");
-                                                setFrameIdx(-1);
-                                            }}
-                                            className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
-                                                activeSource === "nexrad"
-                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                    : "text-white/75 hover:text-white"
-                                            }`}
-                                        >
-                                            NEXRAD 5m
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setSourceOverride("rainviewer");
-                                                setFrameIdx(-1);
-                                            }}
-                                            className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
-                                                activeSource === "rainviewer"
-                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                    : "text-white/75 hover:text-white"
-                                            }`}
-                                        >
-                                            Global 2h
-                                        </button>
-                                    </div>
-                                )}
-
-                                <button
-                                    type="button"
-                                    onClick={() => setShowSatellite((s) => !s)}
-                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold transition ${
-                                        showSatellite
-                                            ? "border-sky-400/60 bg-sky-500/25 text-sky-200"
-                                            : "border-white/15 bg-white/8 text-white/75 hover:text-white"
-                                    }`}
-                                >
-                                    <Cloud className="h-3 w-3" />
-                                    Clouds
-                                </button>
-
-                                {!isFull && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowRangeRings((r) => !r)}
-                                        title="Toggle 25mi / 50mi range rings"
-                                        className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold transition ${
-                                            showRangeRings
-                                                ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
-                                                : "border-white/15 bg-white/8 text-white/75 hover:text-white"
-                                        }`}
-                                    >
-                                        <Target className="h-3 w-3" />
-                                        25/50mi
-                                    </button>
-                                )}
-                            </div>
-
-                            {/* Opacity & Refresh */}
-                            <div className="flex items-center gap-2">
-                                <label className="hidden items-center gap-1.5 text-[10.5px] text-white/75 sm:inline-flex">
-                                    <Layers className="h-3 w-3" />
-                                    <input
-                                        type="range"
-                                        min={0.35}
-                                        max={0.95}
-                                        step={0.05}
-                                        value={radarOpacity}
-                                        onChange={(e) => setRadarOpacity(Number(e.target.value))}
-                                        aria-label="Radar opacity"
-                                        className="h-1 w-16 cursor-pointer accent-[var(--accent)]"
-                                    />
-                                </label>
-                                <button
-                                    type="button"
-                                    onClick={() => void refetch()}
-                                    title="Refresh radar frames"
-                                    aria-label="Refresh radar frames"
-                                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-white/8 text-white/80 hover:bg-white/20 hover:text-white"
-                                >
-                                    <RefreshCw className={`h-3 w-3 ${isFetching ? "animate-spin" : ""}`} />
-                                </button>
-                            </div>
-                        </div>
                     )}
                 </div>
             </div>

@@ -965,7 +965,7 @@ export function RadarPage() {
             className={
                 zenFullscreen
                     ? "fixed inset-0 z-[125] h-[100dvh] w-screen overflow-hidden bg-[#0d1117]"
-                    : "relative h-full w-full min-h-[calc(100dvh-7.5rem)] overflow-hidden bg-[#0d1117] md:min-h-[calc(100dvh-2rem)]"
+                    : "relative h-[calc(var(--app-height)-3.75rem)] w-full overflow-hidden bg-[#0d1117] md:h-full md:min-h-[calc(100dvh-2rem)]"
             }
         >
             {/* Full-Bleed Leaflet Radar Map */}
@@ -1103,37 +1103,46 @@ export function RadarPage() {
                 </div>
             </div>
 
+            {/* WHISPER-THIN FLOATING LEGEND PILL (Top-Left beneath header, zero bottom clutter!) */}
+            <div
+                className={`pointer-events-none absolute left-3 z-[550] w-[172px] rounded-full border border-white/12 bg-black/58 px-2.5 py-1 shadow-md backdrop-blur-md sm:w-[210px] ${
+                    zenFullscreen ? "top-[calc(max(0.75rem,env(safe-area-inset-top))+2.85rem)]" : "top-14"
+                }`}
+            >
+                <RadarLegendBar mode={primaryMode} />
+            </div>
+
             {/* RIGHT FLOATING MAP ZOOM & RECENTER CONTROLS */}
-            <div className="pointer-events-auto absolute top-1/2 right-3 z-[560] flex -translate-y-1/2 flex-col gap-1.5">
+            <div className="pointer-events-auto absolute top-1/2 right-2.5 z-[560] flex -translate-y-1/2 flex-col gap-1.5 sm:right-3">
                 <button
                     type="button"
                     onClick={() => zoomBy(1)}
                     aria-label="Zoom in"
-                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/18 bg-black/72 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
                 >
-                    <Plus className="h-4 w-4" />
+                    <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
                 <button
                     type="button"
                     onClick={() => zoomBy(-1)}
                     aria-label="Zoom out"
-                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/18 bg-black/72 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
                 >
-                    <Minus className="h-4 w-4" />
+                    <Minus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
                 <button
                     type="button"
                     onClick={recenterHome}
                     aria-label="Re-center on home"
-                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/18 bg-black/72 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
                 >
-                    <Crosshair className="h-4 w-4" />
+                    <Crosshair className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
                 <button
                     type="button"
                     onClick={() => void refetchMeta()}
                     aria-label="Refresh radar"
-                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/18 bg-black/72 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/18 bg-black/68 text-white shadow-lg backdrop-blur-md transition hover:bg-black/90 sm:h-9 sm:w-9"
                 >
                     <RefreshCw className={`h-3.5 w-3.5 ${metaFetching ? "animate-spin" : ""}`} />
                 </button>
@@ -1350,6 +1359,40 @@ export function RadarPage() {
                             </div>
                         </div>
 
+                        {/* Radar Timeline Source */}
+                        <div className="space-y-1.5">
+                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/55">
+                                Radar Source &amp; Range
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                                {(
+                                    [
+                                        { id: "combined", label: "Past + HRRR (+12h)" },
+                                        { id: "live", label: "NEXRAD Live (-50m)" },
+                                        { id: "forecast", label: "HRRR Forecast (+12h)" },
+                                        { id: "global", label: "RainViewer Global 2h" },
+                                    ] as const
+                                ).map((m) => (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setPrimaryMode("radar");
+                                            setTimelineMode(m.id);
+                                            setFrameIdx(-1);
+                                        }}
+                                        className={`cursor-pointer rounded-xl border px-2.5 py-2 text-left text-[11px] font-semibold transition ${
+                                            timelineMode === m.id && primaryMode === "radar"
+                                                ? "border-[var(--accent)] bg-[var(--accent)]/20 text-white"
+                                                : "border-white/12 bg-white/5 text-white/75 hover:bg-white/10"
+                                        }`}
+                                    >
+                                        {m.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
                         {/* Radar Opacity Slider */}
                         <div className="space-y-1">
                             <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-white/55">
@@ -1372,25 +1415,24 @@ export function RadarPage() {
                 </div>
             )}
 
-            {/* BOTTOM FLOATING TIMELINE + FORECAST DOCK */}
+            {/* ULTRA-SLIM BOTTOM FLOATING TIMELINE + FORECAST DOCK */}
             <div
-                className={`pointer-events-auto absolute inset-x-3 z-[580] mx-auto max-w-3xl rounded-3xl border border-white/16 bg-slate-950/84 px-3.5 py-2.5 text-white shadow-2xl backdrop-blur-xl ${
+                className={`pointer-events-auto absolute inset-x-3 z-[580] mx-auto max-w-2xl rounded-2xl border border-white/15 bg-slate-950/78 px-3 py-2 text-white shadow-2xl backdrop-blur-xl ${
                     zenFullscreen
                         ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
-                        : "bottom-[calc(4.9rem+env(safe-area-inset-bottom,0px))] md:bottom-4"
+                        : "bottom-[calc(5.2rem+env(safe-area-inset-bottom,0px))] md:bottom-4"
                 }`}
             >
                 {primaryMode === "radar" ? (
-                    <div className="space-y-2">
-                        {/* Row 1: Mode Switcher + Active Frame Clock + Live Jump */}
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="no-scrollbar flex items-center gap-1 overflow-x-auto rounded-xl border border-white/12 bg-white/6 p-0.5 text-[11px] font-semibold">
+                    <div className="space-y-1.5">
+                        {/* Row 1: Compact 3-way Mode Pill + Live Clock (guaranteed single line on mobile) */}
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="inline-flex shrink-0 items-center rounded-full border border-white/12 bg-white/6 p-0.5 text-[10.5px] font-semibold">
                                 {(
                                     [
-                                        { id: "combined", label: "Past + Forecast" },
-                                        { id: "live", label: "Live -50m" },
-                                        { id: "forecast", label: "HRRR +12h" },
-                                        { id: "global", label: "Global 2h" },
+                                        { id: "combined", label: "Both" },
+                                        { id: "live", label: "Live" },
+                                        { id: "forecast", label: "+12h" },
                                     ] as const
                                 ).map((m) => (
                                     <button
@@ -1400,7 +1442,7 @@ export function RadarPage() {
                                             setTimelineMode(m.id);
                                             setFrameIdx(-1);
                                         }}
-                                        className={`shrink-0 cursor-pointer rounded-lg px-2 py-1 transition ${
+                                        className={`cursor-pointer rounded-full px-2.5 py-0.5 transition ${
                                             timelineMode === m.id
                                                 ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                                 : "text-white/75 hover:text-white"
@@ -1411,12 +1453,12 @@ export function RadarPage() {
                                 ))}
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
                                 {currentFrame && (
-                                    <div className="inline-flex items-center gap-1.5 font-mono text-xs font-bold tabular-nums">
+                                    <div className="inline-flex items-center gap-1.5 font-mono text-[11.5px] font-bold tabular-nums">
                                         <span>{formatFrameClock(currentFrame.timestamp)}</span>
                                         <span
-                                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                            className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
                                                 currentFrame.kind === "live"
                                                     ? "bg-emerald-500/25 text-emerald-300"
                                                     : currentFrame.kind === "forecast" ||
@@ -1425,9 +1467,7 @@ export function RadarPage() {
                                                       : "bg-sky-500/25 text-sky-200"
                                             }`}
                                         >
-                                            {currentFrame.kind === "forecast"
-                                                ? `HRRR ${currentFrame.label}`
-                                                : currentFrame.label}
+                                            {currentFrame.label}
                                         </span>
                                     </div>
                                 )}
@@ -1438,9 +1478,9 @@ export function RadarPage() {
                                             setPlaying(false);
                                             setFrameIdx(liveFrameIndex);
                                         }}
-                                        className="cursor-pointer rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[10.5px] font-bold text-emerald-300 hover:bg-emerald-500/30"
+                                        className="cursor-pointer rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[9.5px] font-bold text-emerald-300 hover:bg-emerald-500/30"
                                     >
-                                        LIVE
+                                        NOW
                                     </button>
                                 )}
                             </div>
@@ -1452,7 +1492,7 @@ export function RadarPage() {
                                 type="button"
                                 onClick={() => setPlaying((p) => !p)}
                                 aria-label={playing ? "Pause radar" : "Play radar"}
-                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow transition active:scale-95"
+                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow transition active:scale-95"
                             >
                                 {playing ? (
                                     <Pause className="h-3.5 w-3.5" />
@@ -1465,7 +1505,7 @@ export function RadarPage() {
                                 type="button"
                                 onClick={() => stepFrame(-1)}
                                 aria-label="Previous frame"
-                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-white/8 text-white/85 hover:bg-white/15 sm:flex"
+                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/12 bg-white/8 text-white/85 hover:bg-white/15 sm:flex"
                             >
                                 <ChevronLeft className="h-4 w-4" />
                             </button>
@@ -1496,7 +1536,7 @@ export function RadarPage() {
                                 type="button"
                                 onClick={() => stepFrame(1)}
                                 aria-label="Next frame"
-                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-white/8 text-white/85 hover:bg-white/15 sm:flex"
+                                className="hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/12 bg-white/8 text-white/85 hover:bg-white/15 sm:flex"
                             >
                                 <ChevronRight className="h-4 w-4" />
                             </button>
@@ -1504,25 +1544,25 @@ export function RadarPage() {
                             <button
                                 type="button"
                                 onClick={() => setFastSpeed((f) => !f)}
-                                className="shrink-0 cursor-pointer rounded-lg border border-white/15 bg-white/10 px-2 py-1 font-mono text-[11px] font-bold text-white/90 hover:bg-white/20"
+                                className="shrink-0 cursor-pointer rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[10.5px] font-bold text-white/90 hover:bg-white/20"
                             >
                                 {fastSpeed ? "2×" : "1×"}
                             </button>
                         </div>
 
-                        {/* Row 3: Legend + Quick Mobile Overlay Toggles */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5">
-                            <div className="min-w-[160px] flex-1">
-                                <RadarLegendBar mode="radar" />
-                            </div>
+                        {/* Desktop-Only Quick Overlay Chips (Mobile uses the Overlays sheet so map stays 85%+ clear!) */}
+                        <div className="hidden items-center justify-between gap-2 border-t border-white/10 pt-1.5 sm:flex">
+                            <span className="text-[10.5px] text-white/60">
+                                Tap anywhere on map for distance &amp; warning info
+                            </span>
                             <div className="flex items-center gap-1 text-[10.5px] font-semibold">
                                 <button
                                     type="button"
                                     onClick={() => setShowWindFlow((v) => !v)}
-                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 transition ${
+                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 transition ${
                                         showWindFlow
                                             ? "border-sky-400/60 bg-sky-500/25 text-sky-200"
-                                            : "border-white/12 bg-white/6 text-white/75"
+                                            : "border-white/12 bg-white/6 text-white/75 hover:text-white"
                                     }`}
                                 >
                                     <Wind className="h-3 w-3" />
@@ -1531,10 +1571,10 @@ export function RadarPage() {
                                 <button
                                     type="button"
                                     onClick={() => setShowTemps((v) => !v)}
-                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 transition ${
+                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 transition ${
                                         showTemps
                                             ? "border-orange-400/60 bg-orange-500/25 text-orange-200"
-                                            : "border-white/12 bg-white/6 text-white/75"
+                                            : "border-white/12 bg-white/6 text-white/75 hover:text-white"
                                     }`}
                                 >
                                     <Thermometer className="h-3 w-3" />
@@ -1543,10 +1583,10 @@ export function RadarPage() {
                                 <button
                                     type="button"
                                     onClick={() => setShowGoesIr((v) => !v)}
-                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 transition ${
+                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 transition ${
                                         showGoesIr
                                             ? "border-violet-400/60 bg-violet-500/25 text-violet-200"
-                                            : "border-white/12 bg-white/6 text-white/75"
+                                            : "border-white/12 bg-white/6 text-white/75 hover:text-white"
                                     }`}
                                 >
                                     <Cloud className="h-3 w-3" />
@@ -1556,26 +1596,21 @@ export function RadarPage() {
                         </div>
                     </div>
                 ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                            <span className="rounded-lg bg-sky-500/25 px-2 py-1 text-xs font-bold text-sky-200">
-                                {primaryMode === "echo_tops"
-                                    ? "NOAA NEXRAD Echo Tops"
-                                    : primaryMode === "precip_1h"
-                                      ? "NOAA MRMS 1-Hour Rainfall"
-                                      : "NOAA MRMS 24-Hour Rainfall"}
-                            </span>
-                            <button
-                                type="button"
-                                onClick={() => setPrimaryMode("radar")}
-                                className="cursor-pointer rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/20"
-                            >
-                                Back to Animated Doppler
-                            </button>
-                        </div>
-                        <div className="min-w-[180px] flex-1 max-w-xs">
-                            <RadarLegendBar mode={primaryMode} />
-                        </div>
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="truncate rounded-full bg-sky-500/25 px-2.5 py-1 text-xs font-bold text-sky-200">
+                            {primaryMode === "echo_tops"
+                                ? "Echo Tops (kft)"
+                                : primaryMode === "precip_1h"
+                                  ? "1h Rainfall"
+                                  : "24h Rainfall"}
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setPrimaryMode("radar")}
+                            className="shrink-0 cursor-pointer rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-semibold text-white hover:bg-white/20"
+                        >
+                            Animated Doppler
+                        </button>
                     </div>
                 )}
             </div>

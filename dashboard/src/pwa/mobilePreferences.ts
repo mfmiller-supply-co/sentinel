@@ -24,6 +24,18 @@ export const ALL_DOCK_CANDIDATES = [
         description: "Thermostats & room temperature sensors",
     },
     {
+        path: "/weather",
+        label: "Weather",
+        exact: false,
+        description: "10-day forecast, AQI, NWS alerts & local weather station",
+    },
+    {
+        path: "/radar",
+        label: "Radar",
+        exact: false,
+        description: "Full-screen NOAA NEXRAD + HRRR forecast radar & overlays",
+    },
+    {
         path: "/appliances",
         label: "Devices",
         exact: false,
