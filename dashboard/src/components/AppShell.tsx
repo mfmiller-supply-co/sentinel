@@ -632,7 +632,13 @@ export function AppShell({
                                 } md:px-6 md:pt-3 ${showDesktopDock ? "md:pb-24" : "md:pb-4"}`
                               : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
                                     keyboardOpen ? "pb-6" : "pb-28"
-                                } sm:px-6 md:pt-4 ${showDesktopDock ? "md:pb-24" : "md:pb-8"}`
+                                } sm:px-6 md:pt-4 ${
+                                    showDesktopDock
+                                        ? "md:pb-28"
+                                        : showDesktopAiFooter
+                                          ? "md:pb-20"
+                                          : "md:pb-8"
+                                }`
                     } ${
                         isRadarRoute
                             ? ""
@@ -656,6 +662,18 @@ export function AppShell({
                         {children}
                     </div>
                 </main>
+
+                {/* Desktop Accent-Tinted Bottom Fade-Out Scrim so scrolling cards vanish into the footer */}
+                {!isRadarRoute &&
+                    !isAssistantRoute &&
+                    (showDesktopAiFooter || (showDesktopDock && !kioskMode)) && (
+                        <div
+                            aria-hidden="true"
+                            className={`sentinel-desktop-footer-fade pointer-events-none absolute inset-x-0 z-10 hidden md:block ${
+                                showDesktopAiFooter ? "bottom-[38px] h-[68px]" : "bottom-0 h-24"
+                            }`}
+                        />
+                    )}
 
                 <ShellCommandRailAndDocks
                     session={session}
