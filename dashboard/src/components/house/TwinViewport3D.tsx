@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Lightbulb, Video, Wifi } from "lucide-react";
+import { Bell, Car, Footprints, Lightbulb, Package, PawPrint, Radar, Video, Wifi } from "lucide-react";
 import * as THREE from "three";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
+import type { TwinLiveCameraDetection } from "./twinCameraPresence";
 import {
     TwinEngine,
     getCachedTwinPoster,
@@ -38,9 +39,11 @@ export interface TwinViewport3DProps {
     liveSkyEnabled: boolean;
     atmosphere: TwinAtmosphereState | null;
     placementMode: boolean;
+    calibrationPickMode?: boolean;
     activePresets: ReadonlyArray<TwinCameraPreset>;
     devicePins: ReadonlyArray<TwinViewportDevicePin>;
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
+    liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
@@ -54,6 +57,7 @@ export interface TwinViewport3DProps {
         floorId: string,
         hitAssetId?: string,
     ) => void;
+    onCalibrationPickPoint?: (positionZUp: [number, number, number]) => void;
     onSelectPreset: (preset: TwinCameraPreset) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
     onViewSettled?: () => void;
@@ -72,9 +76,11 @@ export function TwinViewport3D({
     liveSkyEnabled,
     atmosphere,
     placementMode,
+    calibrationPickMode = false,
     activePresets,
     devicePins,
     ambientLights,
+    liveDetections = [],
     selectedAssetId,
     selectedPinResourceId,
     hiddenAssetIds,
@@ -83,6 +89,7 @@ export function TwinViewport3D({
     onSelectPin,
     onSelectRoom,
     onPlaceAtPoint,
+    onCalibrationPickPoint,
     onSelectPreset,
     onLoadProgress,
     onViewSettled,
@@ -165,8 +172,20 @@ export function TwinViewport3D({
             });
         }
 
+        for (const det of liveDetections) {
+            const [x, y, z] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
+            const heightOffset = det.kind === "person" || det.kind === "doorbell" ? 2.05 : 1.15;
+            entries.push({
+                id: `pres:${det.id}`,
+                kind: "presence",
+                floorId: det.floorId,
+                worldPos: new THREE.Vector3(x, y + heightOffset, z),
+                priority: 160,
+            });
+        }
+
         return entries;
-    }, [activePresets, devicePins, sceneData.rooms, sceneData.equipment, roomFloorById]);
+    }, [activePresets, devicePins, liveDetections, sceneData.rooms, sceneData.equipment, roomFloorById]);
 
     // Mount Three.js engine when sceneData changes
     useEffect(() => {
@@ -224,11 +243,20 @@ export function TwinViewport3D({
             onSelectPin,
             onSelectRoom,
             onPlaceAtPoint,
+            onCalibrationPickPoint,
             onLoadProgress,
             onFirstFrame: () => setCachedPoster(null),
             onViewSettled,
         });
-    }, [onSelectAsset, onSelectPin, onSelectRoom, onPlaceAtPoint, onLoadProgress, onViewSettled]);
+    }, [
+        onSelectAsset,
+        onSelectPin,
+        onSelectRoom,
+        onPlaceAtPoint,
+        onCalibrationPickPoint,
+        onLoadProgress,
+        onViewSettled,
+    ]);
 
     useEffect(() => {
         engineRef.current?.syncState({
@@ -243,11 +271,13 @@ export function TwinViewport3D({
             liveSkyEnabled,
             atmosphere,
             placementMode,
+            calibrationPickMode,
             selectedAssetId,
             selectedPinResourceId,
             hiddenAssetIds,
             devicePins,
             ambientLights,
+            liveDetections,
             labelMeta,
         });
     }, [
@@ -262,11 +292,13 @@ export function TwinViewport3D({
         liveSkyEnabled,
         atmosphere,
         placementMode,
+        calibrationPickMode,
         selectedAssetId,
         selectedPinResourceId,
         hiddenAssetIds,
         devicePins,
         ambientLights,
+        liveDetections,
         labelMeta,
     ]);
 
@@ -392,6 +424,37 @@ export function TwinViewport3D({
                             </button>
                         );
                     })}
+
+                {liveDetections.map((det) => (
+                    <button
+                        key={`pres:${det.id}`}
+                        data-twin-label={`pres:${det.id}`}
+                        type="button"
+                        onClick={() => onSelectPin(det.resourceId)}
+                        style={{ display: "none", borderColor: `${det.accentHex}aa` }}
+                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/90 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg backdrop-blur-md transition hover:scale-105"
+                    >
+                        <span
+                            className="h-2 w-2 shrink-0 animate-pulse rounded-full"
+                            style={{ backgroundColor: det.accentHex }}
+                        />
+                        {det.kind === "person" ? (
+                            <Footprints className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                        ) : det.kind === "vehicle" ? (
+                            <Car className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                        ) : det.kind === "animal" ? (
+                            <PawPrint className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                        ) : det.kind === "package" ? (
+                            <Package className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                        ) : det.kind === "doorbell" ? (
+                            <Bell className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                        ) : (
+                            <Radar className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                        )}
+                        <span>{det.label}</span>
+                        <span className="text-[10px] font-normal text-zinc-300">· {det.cameraName}</span>
+                    </button>
+                ))}
 
                 {sceneData.equipment.map((eq) => {
                     const selected = selectedAssetId === eq.asset.id;

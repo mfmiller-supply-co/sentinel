@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
-use sentinel_integrations::{CameraTimelineEvent, IntegrationError, IntegrationResult};
+use sentinel_integrations::{CameraTimelineEvent, DetectedObjectBox, IntegrationError, IntegrationResult};
 use serde_json::{Value, json};
 
 use crate::models::{
@@ -878,6 +878,7 @@ impl ProtectClient {
                     .get("thumbnail")
                     .and_then(Value::as_str)
                     .is_some_and(|t| !t.is_empty());
+                let detected_boxes = extract_protect_detected_boxes(&item);
                 Some(CameraTimelineEvent {
                     id,
                     event_type,
@@ -886,6 +887,7 @@ impl ProtectClient {
                     score,
                     smart_detect_types,
                     has_thumbnail,
+                    detected_boxes,
                 })
             })
             .collect();
@@ -937,6 +939,7 @@ impl ProtectClient {
                     .get("thumbnail")
                     .and_then(Value::as_str)
                     .is_some_and(|t| !t.is_empty());
+                let detected_boxes = extract_protect_detected_boxes(&item);
                 Some((
                     camera_id,
                     CameraTimelineEvent {
@@ -947,6 +950,7 @@ impl ProtectClient {
                         score,
                         smart_detect_types,
                         has_thumbnail,
+                        detected_boxes,
                     },
                 ))
             })
@@ -1071,4 +1075,95 @@ fn normalize_protect_rtsp_url(raw: &str, host: &str, rtsp_port: u16) -> String {
         return format!("rtsp://{host}:{rtsp_port}/{alias}");
     }
     without_query.to_string()
+}
+
+/// Extracts normalized object detection bounding boxes from UniFi Protect's
+/// `metadata.detectedThumbnails[].coord` (`[x, y, w, h]`), supporting 0..1, 0..1000,
+/// and 16:9 pixel coordinate scales.
+pub fn extract_protect_detected_boxes(item: &Value) -> Vec<DetectedObjectBox> {
+    let Some(thumbs) = item
+        .pointer("/metadata/detectedThumbnails")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in thumbs {
+        let Some(coord) = entry.get("coord").and_then(Value::as_array) else {
+            continue;
+        };
+        if coord.len() < 4 {
+            continue;
+        }
+        let (Some(x), Some(y), Some(w), Some(h)) = (
+            coord[0].as_f64(),
+            coord[1].as_f64(),
+            coord[2].as_f64(),
+            coord[3].as_f64(),
+        ) else {
+            continue;
+        };
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let max_val = (x + w).max(y + h).max(x).max(y);
+        let (scale_x, scale_y) = if max_val <= 1.05 {
+            (1.0, 1.0)
+        } else if max_val <= 1005.0 {
+            (1000.0, 1000.0)
+        } else if max_val <= 1925.0 {
+            (1920.0, 1080.0)
+        } else {
+            (3840.0, 2160.0)
+        };
+        let u = ((x + w * 0.5) / scale_x).clamp(0.0, 1.0) as f32;
+        let v_bottom = ((y + h) / scale_y).clamp(0.0, 1.0) as f32;
+        let nw = (w / scale_x).clamp(0.01, 1.0) as f32;
+        let nh = (h / scale_y).clamp(0.01, 1.0) as f32;
+        let object_type = entry
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("person")
+            .to_lowercase();
+        let confidence = entry
+            .get("confidence")
+            .and_then(Value::as_u64)
+            .map(|c| c.min(100) as u32);
+        out.push(DetectedObjectBox {
+            object_type,
+            u,
+            v_bottom,
+            w: nw,
+            h: nh,
+            confidence,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod detection_box_tests {
+    use super::extract_protect_detected_boxes;
+    use serde_json::json;
+
+    #[test]
+    fn parses_protect_detected_thumbnails_1000_scale() {
+        let ev = json!({
+            "metadata": {
+                "detectedThumbnails": [
+                    { "type": "person", "confidence": 91, "coord": [400, 300, 200, 400] },
+                    { "type": "vehicle", "confidence": 84, "coord": [100, 500, 300, 250] }
+                ]
+            }
+        });
+        let boxes = extract_protect_detected_boxes(&ev);
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0].object_type, "person");
+        assert!((boxes[0].u - 0.5).abs() < 1e-4);
+        assert!((boxes[0].v_bottom - 0.7).abs() < 1e-4);
+        assert_eq!(boxes[0].confidence, Some(91));
+        assert_eq!(boxes[1].object_type, "vehicle");
+        assert!((boxes[1].u - 0.25).abs() < 1e-4);
+        assert!((boxes[1].v_bottom - 0.75).abs() < 1e-4);
+    }
 }

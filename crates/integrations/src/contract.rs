@@ -71,6 +71,21 @@ pub struct StreamEndpoint {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedObjectBox {
+    pub object_type: String,
+    /// Normalized horizontal center in [0.0, 1.0] (left -> right)
+    pub u: f32,
+    /// Normalized bottom edge in [0.0, 1.0] (top -> bottom, i.e., feet / tires on ground)
+    pub v_bottom: f32,
+    /// Normalized width in [0.0, 1.0]
+    pub w: f32,
+    /// Normalized height in [0.0, 1.0]
+    pub h: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CameraTimelineEvent {
     pub id: String,
     pub event_type: String,
@@ -79,6 +94,8 @@ pub struct CameraTimelineEvent {
     pub score: Option<u32>,
     pub smart_detect_types: Vec<String>,
     pub has_thumbnail: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detected_boxes: Vec<DetectedObjectBox>,
 }
 
 #[async_trait]

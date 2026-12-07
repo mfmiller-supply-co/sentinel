@@ -1,5 +1,6 @@
 import { api, type Resource } from "../../api/client";
 import { resolveLightRgb } from "../LightControls";
+import type { TwinCameraCalibrationPair, TwinCameraGroundCalibration } from "./twinCameraPresence";
 import { buildingZUpToGltf } from "./twinTypes";
 
 export const TWIN_DEVICE_PINS_PREF_KEY = "twin_device_pins";
@@ -195,6 +196,8 @@ export interface TwinDevicePin {
     mountStyle?: "ceiling" | "wall";
     /** Optional Wi-Fi band preset ("2.4" | "5" | "6") */
     wifiBand?: "2.4" | "5" | "6";
+    /** Optional 4-point visual landmark ground calibration (no AprilTags) for exact 3D presence */
+    groundCalibration?: TwinCameraGroundCalibration;
 }
 
 export interface TwinDevicePinsPayload {
@@ -440,6 +443,38 @@ export function computeDevicePinFocusPose(pin: TwinDevicePin): {
     };
 }
 
+function parseGroundCalibration(raw: unknown): TwinCameraGroundCalibration | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const obj = raw as Record<string, unknown>;
+    if (!Array.isArray(obj.pairs) || !Array.isArray(obj.homography) || obj.homography.length !== 9) {
+        return undefined;
+    }
+    const homography = obj.homography.filter((n): n is number => typeof n === "number" && Number.isFinite(n));
+    if (homography.length !== 9) return undefined;
+    const pairs: TwinCameraCalibrationPair[] = [];
+    for (const p of obj.pairs) {
+        if (!p || typeof p !== "object") continue;
+        const po = p as Record<string, unknown>;
+        const uv = po.imageUv;
+        const w = po.worldZUp;
+        if (
+            Array.isArray(uv) &&
+            uv.length >= 2 &&
+            typeof uv[0] === "number" &&
+            typeof uv[1] === "number" &&
+            Array.isArray(w) &&
+            w.length >= 3 &&
+            typeof w[0] === "number" &&
+            typeof w[1] === "number" &&
+            typeof w[2] === "number"
+        ) {
+            pairs.push({ imageUv: [uv[0], uv[1]], worldZUp: [w[0], w[1], w[2]] });
+        }
+    }
+    if (pairs.length < 4) return undefined;
+    return { pairs, homography };
+}
+
 export function parseTwinDevicePinsPref(raw: Record<string, unknown> | undefined): TwinDevicePin[] {
     if (!raw) return [];
     const container =
@@ -479,6 +514,7 @@ export function parseTwinDevicePinsPref(raw: Record<string, unknown> | undefined
             mountStyle: r.mountStyle === "wall" || r.mountStyle === "ceiling" ? r.mountStyle : undefined,
             wifiBand:
                 r.wifiBand === "2.4" || r.wifiBand === "5" || r.wifiBand === "6" ? r.wifiBand : undefined,
+            groundCalibration: parseGroundCalibration(r.groundCalibration),
         });
     }
     return out;

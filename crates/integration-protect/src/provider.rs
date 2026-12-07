@@ -806,6 +806,7 @@ impl IntegrationProvider for UniFiProtectProvider {
                                             "protect_event_type": sm.event_type,
                                             "smart_type": primary,
                                             "smart_detect_types": sm.smart_detect_types,
+                                            "detected_boxes": sm.detected_boxes,
                                             "camera": cname,
                                             "resource_name": cname,
                                             "start_ms": sm.start_ms,
@@ -1686,6 +1687,10 @@ fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("smart_type".into(), json!(primary));
                 obj.insert("smart_detect_types".into(), json!(smart_types));
+                let boxes = crate::client::extract_protect_detected_boxes(item);
+                if !boxes.is_empty() {
+                    obj.insert("detected_boxes".into(), json!(boxes));
+                }
                 if let Some(eid) = item.get("id").and_then(Value::as_str) {
                     obj.insert("event_id".into(), json!(eid));
                 }

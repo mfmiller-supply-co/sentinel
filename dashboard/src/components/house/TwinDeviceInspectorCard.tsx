@@ -9,6 +9,8 @@ import {
     Lightbulb,
     MapPin,
     Power,
+    Radar,
+    Target,
     Trash2,
     Video,
     Volume2,
@@ -21,6 +23,7 @@ import { toast } from "../../store/toastStore";
 import { cameraSnapshotUrl } from "../SmoothCameraSnapshot";
 import type { LiveTransportMode } from "../LiveCameraPlayer";
 import { Badge, Button } from "../ui";
+import type { TwinDetectionKind, TwinLiveCameraDetection } from "./twinCameraPresence";
 import {
     cardinalDirection,
     classifyNetworkRole,
@@ -57,8 +60,13 @@ export function TwinDeviceInspectorCard({
     resource,
     pin,
     linkedModelName,
+    activeDetections = [],
     fullscreen = false,
     onUpdatePin,
+    onSimulateDetection,
+    onClearSimulatedDetections,
+    onStartGroundCalibration,
+    onClearGroundCalibration,
     onOpenModelSpecs,
     onFocus,
     onMovePin,
@@ -68,8 +76,13 @@ export function TwinDeviceInspectorCard({
     resource: Resource;
     pin: TwinDevicePin;
     linkedModelName?: string | null;
+    activeDetections?: ReadonlyArray<TwinLiveCameraDetection>;
     fullscreen?: boolean;
     onUpdatePin: (patch: Partial<TwinDevicePin>) => void;
+    onSimulateDetection?: (kind: TwinDetectionKind) => void;
+    onClearSimulatedDetections?: () => void;
+    onStartGroundCalibration?: (imagePoints: Array<[number, number]>) => void;
+    onClearGroundCalibration?: () => void;
     onOpenModelSpecs?: () => void;
     onFocus: () => void;
     onMovePin: () => void;
@@ -99,6 +112,9 @@ export function TwinDeviceInspectorCard({
     const [muted, setMuted] = useState(true);
     const [transport, setTransport] = useState<LiveTransportMode>("connecting");
     const [toggling, setToggling] = useState(false);
+    const [pickingImagePts, setPickingImagePts] = useState(false);
+    const [draftImagePts, setDraftImagePts] = useState<Array<[number, number]>>([]);
+    const hasCalibration = Boolean(pin.groundCalibration && pin.groundCalibration.pairs.length >= 4);
 
     const handleQuickToggle = async () => {
         if (toggling) return;
@@ -162,7 +178,7 @@ export function TwinDeviceInspectorCard({
 
             {/* Scrollable Body */}
             <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-3.5">
-                {/* Inline Live Camera Stream right on the 3D map */}
+                {/* Inline Live Camera Stream right on the 3D map (or 4-point Ground Calibration Picker) */}
                 {isCamera && (
                     <div className="space-y-2">
                         <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black">
@@ -170,20 +186,56 @@ export function TwinDeviceInspectorCard({
                                 src={cameraSnapshotUrl(resource.id, "main")}
                                 alt=""
                                 aria-hidden="true"
-                                className="absolute inset-0 h-full w-full object-cover opacity-85"
+                                className="absolute inset-0 h-full w-full object-cover opacity-90"
                             />
-                            <Suspense fallback={null}>
-                                <LiveCameraPlayer
-                                    cameraId={resource.id}
-                                    lens="main"
-                                    alt={`${resource.name} live feed`}
-                                    muted={muted}
-                                    fallbackQuality="mobile"
-                                    fit="cover"
-                                    compact
-                                    onTransportChange={setTransport}
-                                />
-                            </Suspense>
+                            {!pickingImagePts && (
+                                <Suspense fallback={null}>
+                                    <LiveCameraPlayer
+                                        cameraId={resource.id}
+                                        lens="main"
+                                        alt={`${resource.name} live feed`}
+                                        muted={muted}
+                                        fallbackQuality="mobile"
+                                        fit="cover"
+                                        compact
+                                        onTransportChange={setTransport}
+                                    />
+                                </Suspense>
+                            )}
+
+                            {pickingImagePts && (
+                                <button
+                                    type="button"
+                                    aria-label="Click 4 ground landmarks on camera image"
+                                    onClick={(e) => {
+                                        if (draftImagePts.length >= 4) return;
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        const u = Math.max(
+                                            0,
+                                            Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)),
+                                        );
+                                        const v = Math.max(
+                                            0,
+                                            Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)),
+                                        );
+                                        setDraftImagePts((prev) => [
+                                            ...prev,
+                                            [Number(u.toFixed(4)), Number(v.toFixed(4))],
+                                        ]);
+                                    }}
+                                    className="absolute inset-0 z-10 cursor-crosshair bg-black/15"
+                                >
+                                    {draftImagePts.map(([u, v], idx) => (
+                                        <span
+                                            key={idx}
+                                            style={{ left: `${u * 100}%`, top: `${v * 100}%` }}
+                                            className="pointer-events-none absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-orange-500 text-[10px] font-bold text-white shadow-md"
+                                        >
+                                            {idx + 1}
+                                        </span>
+                                    ))}
+                                </button>
+                            )}
 
                             {/* Stream Overlay Controls */}
                             <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center justify-between gap-2">
@@ -558,6 +610,145 @@ export function TwinDeviceInspectorCard({
                                 />
                             </label>
                         </div>
+                    </div>
+                )}
+
+                {/* Live 3D Presence & 4-Point Visual Ground Calibration (No AprilTags) */}
+                {isCamera && (
+                    <div className="space-y-2.5 rounded-xl border border-orange-500/30 bg-orange-500/6 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-orange-300">
+                                <Radar className="h-3.5 w-3.5" />
+                                3D Live Presence
+                            </span>
+                            {hasCalibration ? (
+                                <Badge tone="ok">Calibrated (4 pts)</Badge>
+                            ) : (
+                                <Badge tone="neutral">Auto FOV Ray</Badge>
+                            )}
+                        </div>
+
+                        {activeDetections.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                                {activeDetections.map((det) => (
+                                    <span
+                                        key={det.id}
+                                        style={{ borderColor: `${det.accentHex}70`, color: det.accentHex }}
+                                        className="inline-flex items-center gap-1 rounded-full border bg-black/35 px-2 py-0.5 text-[10.5px] font-semibold"
+                                    >
+                                        <span
+                                            className="h-1.5 w-1.5 animate-pulse rounded-full"
+                                            style={{ backgroundColor: det.accentHex }}
+                                        />
+                                        {det.label}
+                                        {det.simulated ? " (test)" : ""}
+                                    </span>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                                Person, vehicle, animal &amp; package detections automatically project onto
+                                your 3D yard in real time.
+                            </p>
+                        )}
+
+                        {pickingImagePts ? (
+                            <div className="space-y-2 rounded-lg border border-orange-400/40 bg-[var(--bg-canvas)]/80 p-2.5">
+                                <div className="text-[11px] font-semibold text-orange-300">
+                                    Step 1 of 2: Click 4 ground landmarks on the snapshot (
+                                    {draftImagePts.length}/4)
+                                </div>
+                                <p className="text-[10.5px] text-[var(--text-muted)]">
+                                    Pick 4 easy-to-spot ground corners (driveway edge, porch post base,
+                                    walkway corner). No AprilTags needed.
+                                </p>
+                                <div className="flex items-center gap-1.5">
+                                    <Button
+                                        size="sm"
+                                        variant="primary"
+                                        disabled={draftImagePts.length < 4}
+                                        onClick={() => {
+                                            if (draftImagePts.length === 4 && onStartGroundCalibration) {
+                                                onStartGroundCalibration(draftImagePts);
+                                                setPickingImagePts(false);
+                                                setDraftImagePts([]);
+                                            }
+                                        }}
+                                        className="flex-1"
+                                    >
+                                        Pick 4 on 3D House →
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        onClick={() => {
+                                            setPickingImagePts(false);
+                                            setDraftImagePts([]);
+                                        }}
+                                    >
+                                        Cancel
+                                    </Button>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="space-y-2">
+                                {onSimulateDetection && (
+                                    <div className="flex flex-wrap items-center gap-1">
+                                        <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                            Test:
+                                        </span>
+                                        {(["person", "vehicle", "package"] as const).map((k) => (
+                                            <button
+                                                key={k}
+                                                type="button"
+                                                onClick={() => onSimulateDetection(k)}
+                                                className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-2 py-0.5 text-[10.5px] font-medium capitalize text-[var(--text-secondary)] transition hover:border-orange-400/60 hover:text-[var(--text-primary)]"
+                                            >
+                                                {k}
+                                            </button>
+                                        ))}
+                                        {activeDetections.some((d) => d.simulated) &&
+                                            onClearSimulatedDetections && (
+                                                <button
+                                                    type="button"
+                                                    onClick={onClearSimulatedDetections}
+                                                    className="cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                                >
+                                                    Clear
+                                                </button>
+                                            )}
+                                    </div>
+                                )}
+
+                                {onStartGroundCalibration && (
+                                    <div className="flex items-center gap-1.5">
+                                        <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            onClick={() => {
+                                                setDraftImagePts([]);
+                                                setPickingImagePts(true);
+                                            }}
+                                            className="flex-1"
+                                        >
+                                            <Target className="h-3.5 w-3.5 text-orange-400" />
+                                            {hasCalibration
+                                                ? "Recalibrate Ground (4 pts)"
+                                                : "Calibrate Ground (4 pts)"}
+                                        </Button>
+                                        {hasCalibration && onClearGroundCalibration && (
+                                            <Button
+                                                size="sm"
+                                                variant="secondary"
+                                                onClick={onClearGroundCalibration}
+                                            >
+                                                Reset
+                                            </Button>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        )}
                     </div>
                 )}
 

@@ -15,10 +15,12 @@ import {
     MapPin,
     Minimize2,
     Moon,
+    Radar,
     RotateCcw,
     Scissors,
     SlidersHorizontal,
     Sun,
+    Target,
     Video,
     Wifi,
     X,
@@ -42,6 +44,12 @@ import {
     type TwinAmbientLightingState,
 } from "../components/house/twinAmbient";
 import { computeLiveAtmosphere } from "../components/house/twinAtmosphere";
+import {
+    extractLiveCameraDetections,
+    solveGroundHomography,
+    type TwinCameraCalibrationPair,
+    type TwinDetectionKind,
+} from "../components/house/twinCameraPresence";
 import type { TwinAmbientLightRenderItem } from "../components/house/twinEngine";
 import {
     classifyNetworkRole,
@@ -203,6 +211,21 @@ export function HouseTwinPage() {
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
     const [placingResourceId, setPlacingResourceId] = useState<string | null>(null);
+    const [calibrationSession, setCalibrationSession] = useState<{
+        resourceId: string;
+        imagePoints: Array<[number, number]>;
+        worldPoints: Array<[number, number, number]>;
+    } | null>(null);
+    const [simulatedDetections, setSimulatedDetections] = useState<
+        Array<{
+            id: string;
+            resourceId: string;
+            kind: TwinDetectionKind;
+            imageUv?: [number, number];
+            timestampMs: number;
+        }>
+    >([]);
+    const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
     const [pinsDraft, setPinsDraft] = useState<TwinDevicePin[] | null>(null);
     const [houseLinksDraft, setHouseLinksDraft] = useState<Record<string, string> | null>(null);
     const [seasonalRulesDraft, setSeasonalRulesDraft] = useState<Record<string, TwinSeasonalRule> | null>(
@@ -344,6 +367,7 @@ export function HouseTwinPage() {
     });
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: events = [] } = useQuery(sentinelQueries.events());
     const { data: houseAssets = [] } = useQuery({
         queryKey: ["house-assets"],
         queryFn: () => api.houseListAssets(),
@@ -548,6 +572,82 @@ export function HouseTwinPage() {
         }
         return out;
     }, [pins, resources, resourcesById, equipmentById, roomFloorById]);
+
+    const resolvedCameraPins = useMemo(() => {
+        const m = new Map<string, TwinDevicePin>();
+        for (const vp of viewportDevicePins) {
+            if (vp.isCamera) m.set(vp.pin.resourceId, vp.pin);
+        }
+        return m;
+    }, [viewportDevicePins]);
+
+    const latestEventMs = useMemo(() => {
+        const ts = events[0]?.timestamp ? Date.parse(events[0].timestamp) : Number.NaN;
+        return Number.isFinite(ts) ? ts : 0;
+    }, [events]);
+    const effectivePresenceNowMs = Math.max(presenceNowMs, latestEventMs);
+
+    const liveDetections = useMemo(
+        () =>
+            extractLiveCameraDetections({
+                events,
+                resourcesById,
+                resolvedCameraPins,
+                nowMs: effectivePresenceNowMs,
+                simulated: simulatedDetections,
+            }),
+        [events, resourcesById, resolvedCameraPins, effectivePresenceNowMs, simulatedDetections],
+    );
+
+    // Tick every 2s ONLY while active detections exist (so detections expire smoothly & GPU stays 0% idle otherwise)
+    useEffect(() => {
+        if (liveDetections.length === 0 && simulatedDetections.length === 0) return;
+        const id = window.setInterval(() => setPresenceNowMs(Date.now()), 2000);
+        return () => window.clearInterval(id);
+    }, [liveDetections.length, simulatedDetections.length]);
+
+    const handleSimulateDetection = useCallback((resourceId: string, kind: TwinDetectionKind) => {
+        const now = Date.now();
+        setPresenceNowMs(now);
+        const uv: [number, number] =
+            kind === "vehicle" ? [0.56, 0.72] : kind === "package" ? [0.48, 0.84] : [0.46, 0.74];
+        setSimulatedDetections((prev) => [
+            ...prev.filter((d) => !(d.resourceId === resourceId && d.kind === kind)),
+            { id: `sim-${resourceId}-${kind}-${now}`, resourceId, kind, imageUv: uv, timestampMs: now },
+        ]);
+        toast.info(`Simulated ${kind} detection on 3D map`);
+    }, []);
+
+    const handleCalibrationPickPoint = useCallback(
+        (posZUp: [number, number, number]) => {
+            if (!calibrationSession) return;
+            const nextWorld = [...calibrationSession.worldPoints, posZUp];
+            if (nextWorld.length < 4) {
+                setCalibrationSession({ ...calibrationSession, worldPoints: nextWorld });
+                return;
+            }
+            const pairs: TwinCameraCalibrationPair[] = calibrationSession.imagePoints.map((uv, idx) => ({
+                imageUv: uv,
+                worldZUp: nextWorld[idx]!,
+            }));
+            const homography = solveGroundHomography(pairs);
+            if (!homography) {
+                toast.err("Could not solve calibration — pick 4 non-collinear ground corners");
+                setCalibrationSession(null);
+                return;
+            }
+            const nextPins = pins.map((p) =>
+                p.resourceId === calibrationSession.resourceId
+                    ? { ...p, groundCalibration: { pairs, homography } }
+                    : p,
+            );
+            persistPins(nextPins, true);
+            setSelectedPinResourceId(calibrationSession.resourceId);
+            setCalibrationSession(null);
+            toast.ok("Camera ground plane calibrated (4 landmarks saved)");
+        },
+        [calibrationSession, pins, persistPins],
+    );
 
     const viewportAmbientLights = useMemo<TwinAmbientLightRenderItem[]>(() => {
         if (!scene) return [];
@@ -1035,9 +1135,11 @@ export function HouseTwinPage() {
                 liveSkyEnabled={liveSkyEnabled}
                 atmosphere={atmosphere}
                 placementMode={Boolean(placingResourceId)}
+                calibrationPickMode={Boolean(calibrationSession)}
                 activePresets={activePresets}
                 devicePins={viewportDevicePins}
                 ambientLights={viewportAmbientLights}
+                liveDetections={liveDetections}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 hiddenAssetIds={hiddenAssetIds}
@@ -1046,6 +1148,7 @@ export function HouseTwinPage() {
                 onSelectPin={handleSelectPin}
                 onSelectRoom={handleSelectRoom}
                 onPlaceAtPoint={handlePlaceAtPoint}
+                onCalibrationPickPoint={handleCalibrationPickPoint}
                 onSelectPreset={handleSelectPreset}
                 onLoadProgress={(loaded, total) => setLoadProgress({ loaded, total })}
                 onViewSettled={handleViewSettled}
@@ -1559,6 +1662,50 @@ export function HouseTwinPage() {
                 </div>
             )}
 
+            {/* 4-Point Visual Ground Calibration Active Banner (No AprilTags) */}
+            {calibrationSession && (
+                <div className="pointer-events-none absolute inset-x-3 top-14 z-30 flex justify-center md:inset-x-auto md:top-16 md:left-1/2 md:-translate-x-1/2">
+                    <div className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-orange-400/70 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
+                        <Target className="h-3.5 w-3.5 shrink-0 animate-pulse text-orange-400" />
+                        <span className="truncate">
+                            Tap landmark <strong>#{calibrationSession.worldPoints.length + 1} of 4</strong> on
+                            the 3D ground matching your snapshot
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setCalibrationSession(null)}
+                            className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Live Camera Detection Presence Alert Pill */}
+            {liveDetections.length > 0 && !placingResource && !calibrationSession && (
+                <div className="pointer-events-none absolute top-14 left-1/2 z-20 -translate-x-1/2 md:top-16">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            const first = liveDetections[0];
+                            if (first) handleSelectPin(first.resourceId);
+                        }}
+                        style={{ borderColor: `${liveDetections[0]!.accentHex}88` }}
+                        className="sentinel-glass-bar pointer-events-auto flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold text-[var(--text-primary)] shadow-lg transition hover:brightness-110 active:scale-95"
+                    >
+                        <Radar
+                            className="h-3.5 w-3.5 shrink-0 animate-pulse"
+                            style={{ color: liveDetections[0]!.accentHex }}
+                        />
+                        <span className="whitespace-nowrap">
+                            {liveDetections[0]!.label} · {liveDetections[0]!.cameraName}
+                            {liveDetections.length > 1 ? ` (+${liveDetections.length - 1})` : ""}
+                        </span>
+                    </button>
+                </div>
+            )}
+
             {/* Click-to-Place Active Banner */}
             {placingResource && (
                 <div className="pointer-events-none absolute inset-x-3 top-14 z-30 flex justify-center md:inset-x-auto md:top-16 md:left-1/2 md:-translate-x-1/2">
@@ -1920,8 +2067,28 @@ export function HouseTwinPage() {
                     resource={selectedPinResource}
                     pin={selectedPin}
                     linkedModelName={selectedPinLinkedEq?.asset.name ?? null}
+                    activeDetections={liveDetections.filter((d) => d.resourceId === selectedPinResource.id)}
                     fullscreen={zenFullscreen}
                     onUpdatePin={handleUpdateSelectedPin}
+                    onSimulateDetection={(kind) => handleSimulateDetection(selectedPinResource.id, kind)}
+                    onClearSimulatedDetections={() =>
+                        setSimulatedDetections((prev) =>
+                            prev.filter((d) => d.resourceId !== selectedPinResource.id),
+                        )
+                    }
+                    onStartGroundCalibration={(imagePoints) => {
+                        setCalibrationSession({
+                            resourceId: selectedPinResource.id,
+                            imagePoints,
+                            worldPoints: [],
+                        });
+                        setSelectedPinResourceId(null);
+                        toast.info("Now tap the matching 4 ground spots on the 3D house");
+                    }}
+                    onClearGroundCalibration={() => {
+                        handleUpdateSelectedPin({ groundCalibration: undefined });
+                        toast.info("Cleared ground calibration (using auto FOV ray)");
+                    }}
                     onOpenModelSpecs={
                         selectedPinLinkedEq
                             ? () => handleSelectAsset(selectedPinLinkedEq.asset.id, true)

@@ -3,6 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
+import type { TwinLiveCameraDetection } from "./twinCameraPresence";
 import { gltfToBuildingZUp, type TwinDevicePin } from "./twinDevices";
 import {
     WIRE_DOMAIN_META,
@@ -23,7 +24,7 @@ export interface CameraFlyCommand {
 
 export interface TwinLabelMeta {
     id: string;
-    kind: "pin" | "room" | "equipment" | "device";
+    kind: "pin" | "room" | "equipment" | "device" | "presence";
     floorId: string;
     worldPos: THREE.Vector3;
     priority: number;
@@ -68,11 +69,13 @@ export interface TwinEngineViewState {
     liveSkyEnabled: boolean;
     atmosphere: TwinAtmosphereState | null;
     placementMode: boolean;
+    calibrationPickMode?: boolean;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
     devicePins: ReadonlyArray<TwinDevicePinRenderItem>;
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
+    liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -86,6 +89,7 @@ export interface TwinEngineCallbacks {
         floorId: string,
         hitAssetId?: string,
     ) => void;
+    onCalibrationPickPoint?: (positionZUp: [number, number, number]) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
     onFirstFrame?: () => void;
     onViewSettled?: () => void;
@@ -367,6 +371,12 @@ export class TwinEngine {
     private readonly equipmentRoots = new Map<string, { group: THREE.Object3D; floorId: string }>();
     private readonly wireGroups = new Map<TwinWireDomain, THREE.Group>();
     private readonly devicePinsGroup = new THREE.Group();
+    private readonly presenceGroup = new THREE.Group();
+    private presenceRipples: Array<{
+        ring: THREE.Mesh;
+        mat: THREE.MeshBasicMaterial;
+        phaseOffset: number;
+    }> = [];
     private readonly cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 100);
     private readonly labelsContainer: HTMLElement | null;
     private readonly labelEls = new Map<string, HTMLElement>();
@@ -612,6 +622,8 @@ export class TwinEngine {
 
         this.devicePinsGroup.name = "twin:device_pins";
         this.scene.add(this.devicePinsGroup);
+        this.presenceGroup.name = "twin:camera_presence";
+        this.scene.add(this.presenceGroup);
 
         this.buildWires(sceneData);
         this.loadSceneGlbs(sceneData, roomFloorById);
@@ -659,13 +671,15 @@ export class TwinEngine {
         const pinsChanged =
             next.devicePins !== this.viewState.devicePins ||
             next.ambientLights !== this.viewState.ambientLights ||
+            next.liveDetections !== this.viewState.liveDetections ||
             next.selectedPinResourceId !== this.viewState.selectedPinResourceId ||
             next.showCameraFovs !== this.viewState.showCameraFovs ||
             next.showWifiCoverage !== this.viewState.showWifiCoverage ||
             atmosphereChanged ||
             shadowVisibilityChanged;
         this.viewState = next;
-        this.renderer.domElement.style.cursor = next.placementMode ? "crosshair" : "grab";
+        this.renderer.domElement.style.cursor =
+            next.placementMode || next.calibrationPickMode ? "crosshair" : "grab";
         this.refreshLabelElements();
         this.applyVisibility();
         if (atmosphereChanged) {
@@ -673,6 +687,7 @@ export class TwinEngine {
         }
         if (pinsChanged) {
             this.rebuildDevicePins();
+            this.rebuildPresenceMarkers();
         }
         if (modeChanged) {
             this.applyViewMode(next.viewMode);
@@ -900,15 +915,20 @@ export class TwinEngine {
                     }
                 }
 
-                if (isCamera && pin.showFov && (showCameraFovs || selected)) {
-                    const frustum = buildCameraFovFrustum(
-                        pin.hfovDeg,
-                        pin.vfovDeg,
-                        pin.rangeM,
-                        accentHex,
-                        selected,
+                if (isCamera) {
+                    const activeDet = (this.viewState.liveDetections ?? []).find(
+                        (d) => d.resourceId === pin.resourceId,
                     );
-                    holder.add(frustum);
+                    if ((pin.showFov && (showCameraFovs || selected)) || activeDet) {
+                        const frustum = buildCameraFovFrustum(
+                            pin.hfovDeg,
+                            pin.vfovDeg,
+                            pin.rangeM,
+                            activeDet ? activeDet.accentHex : accentHex,
+                            selected || Boolean(activeDet),
+                        );
+                        holder.add(frustum);
+                    }
                 }
             }
 
@@ -993,6 +1013,139 @@ export class TwinEngine {
             }
             this.devicePinsGroup.add(holder);
         }
+    }
+
+    private snapGroundY(gx: number, gz: number, fallbackY: number): number {
+        const groundSurfaces: THREE.Object3D[] = [];
+        for (const [floorId, bucket] of this.floorBuckets) {
+            if (
+                floorId === "fl_site" ||
+                isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)
+            ) {
+                groundSurfaces.push(bucket.roomsGroup);
+            }
+        }
+        if (groundSurfaces.length === 0) return fallbackY;
+        this.raycaster.set(new THREE.Vector3(gx, 24, gz), new THREE.Vector3(0, -1, 0));
+        const hits = this.raycaster.intersectObjects(groundSurfaces, true);
+        let bestY = fallbackY;
+        let bestDiff = Number.POSITIVE_INFINITY;
+        for (const h of hits) {
+            const diff = Math.abs(h.point.y - fallbackY);
+            if (diff < 4.5 && diff < bestDiff) {
+                bestDiff = diff;
+                bestY = h.point.y;
+            }
+        }
+        return bestY;
+    }
+
+    private rebuildPresenceMarkers(): void {
+        while (this.presenceGroup.children.length > 0) {
+            const child = this.presenceGroup.children[0];
+            if (!child) break;
+            this.presenceGroup.remove(child);
+            disposeObject3D(child);
+        }
+        this.presenceRipples = [];
+
+        const detections = this.viewState.liveDetections ?? [];
+        if (detections.length === 0) return;
+
+        detections.forEach((det, idx) => {
+            const holder = new THREE.Group();
+            const [gx, gyRaw, gz] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
+            const groundY = this.snapGroundY(gx, gz, gyRaw);
+            holder.position.set(gx, groundY + 0.04, gz);
+            holder.userData.twinPinResourceId = det.resourceId;
+
+            const discRadius = det.kind === "vehicle" ? 1.15 : det.kind === "package" ? 0.36 : 0.45;
+            const discGeom = new THREE.CircleGeometry(discRadius, 28);
+            discGeom.rotateX(-Math.PI / 2);
+            const discMat = new THREE.MeshBasicMaterial({
+                color: det.accentHex,
+                transparent: true,
+                opacity: 0.34,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+            });
+            const disc = new THREE.Mesh(discGeom, discMat);
+            disc.userData.twinPinResourceId = det.resourceId;
+            holder.add(disc);
+
+            for (let rIdx = 0; rIdx < 2; rIdx += 1) {
+                const ringGeom = new THREE.RingGeometry(discRadius * 0.85, discRadius * 1.05, 32);
+                ringGeom.rotateX(-Math.PI / 2);
+                const ringMat = new THREE.MeshBasicMaterial({
+                    color: det.accentHex,
+                    transparent: true,
+                    opacity: 0.72,
+                    side: THREE.DoubleSide,
+                    depthWrite: false,
+                });
+                const ring = new THREE.Mesh(ringGeom, ringMat);
+                ring.position.y = 0.015;
+                ring.userData.twinPinResourceId = det.resourceId;
+                holder.add(ring);
+                this.presenceRipples.push({
+                    ring,
+                    mat: ringMat,
+                    phaseOffset: (idx * 0.27 + rIdx * 0.5) % 1,
+                });
+            }
+
+            if (det.kind === "person" || det.kind === "doorbell") {
+                const bodyGeom = new THREE.CapsuleGeometry(0.22, 0.92, 8, 16);
+                const bodyMat = new THREE.MeshStandardMaterial({
+                    color: det.accentHex,
+                    emissive: det.accentHex,
+                    emissiveIntensity: 0.7,
+                    transparent: true,
+                    opacity: 0.84,
+                    roughness: 0.3,
+                });
+                const body = new THREE.Mesh(bodyGeom, bodyMat);
+                body.position.y = 0.72;
+                body.userData.twinPinResourceId = det.resourceId;
+                holder.add(body);
+
+                const headGeom = new THREE.SphereGeometry(0.16, 14, 12);
+                const head = new THREE.Mesh(headGeom, bodyMat);
+                head.position.y = 1.54;
+                head.userData.twinPinResourceId = det.resourceId;
+                holder.add(head);
+            } else if (det.kind === "vehicle") {
+                const boxGeom = new THREE.BoxGeometry(1.85, 0.9, 3.8);
+                const boxMat = new THREE.MeshStandardMaterial({
+                    color: det.accentHex,
+                    emissive: det.accentHex,
+                    emissiveIntensity: 0.55,
+                    transparent: true,
+                    opacity: 0.42,
+                    roughness: 0.35,
+                });
+                const box = new THREE.Mesh(boxGeom, boxMat);
+                box.position.y = 0.55;
+                box.userData.twinPinResourceId = det.resourceId;
+                holder.add(box);
+            } else {
+                const beaconGeom = new THREE.CylinderGeometry(0.24, 0.28, 0.42, 16);
+                const beaconMat = new THREE.MeshStandardMaterial({
+                    color: det.accentHex,
+                    emissive: det.accentHex,
+                    emissiveIntensity: 0.75,
+                    transparent: true,
+                    opacity: 0.85,
+                    roughness: 0.25,
+                });
+                const beacon = new THREE.Mesh(beaconGeom, beaconMat);
+                beacon.position.y = 0.24;
+                beacon.userData.twinPinResourceId = det.resourceId;
+                holder.add(beacon);
+            }
+
+            this.presenceGroup.add(holder);
+        });
     }
 
     private refreshLabelElements(): void {
@@ -1187,6 +1340,7 @@ export class TwinEngine {
             if (done) {
                 this.meshesReady = true;
                 this.rebuildDevicePins();
+                this.rebuildPresenceMarkers();
             }
             if (!this.disposed) {
                 this.callbacks.onLoadProgress?.(loaded, total);
@@ -1494,6 +1648,23 @@ export class TwinEngine {
         const activeCam = this.viewState.viewMode === "2d" ? this.orthoCam : this.perspCam;
         this.raycaster.setFromCamera(ndc, activeCam);
 
+        // Ground calibration landmark pick mode (4-point visual calibration, no AprilTags!)
+        if (this.viewState.calibrationPickMode && this.callbacks.onCalibrationPickPoint) {
+            const surfaces: THREE.Object3D[] = [];
+            for (const [floorId, bucket] of this.floorBuckets) {
+                if (isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)) {
+                    surfaces.push(bucket.roomsGroup, bucket.equipmentGroup);
+                }
+            }
+            const hits = this.raycaster.intersectObjects(surfaces, true);
+            const firstHit = hits[0];
+            if (firstHit) {
+                const posZUp = gltfToBuildingZUp(firstHit.point.x, firstHit.point.y, firstHit.point.z);
+                this.callbacks.onCalibrationPickPoint(posZUp);
+            }
+            return;
+        }
+
         // Placement mode: raycast against visible rooms/exterior/site surfaces to drop a live device pin
         if (this.viewState.placementMode && this.callbacks.onPlaceAtPoint) {
             const surfaces: THREE.Object3D[] = [];
@@ -1542,8 +1713,8 @@ export class TwinEngine {
             return;
         }
 
-        // 1. Check 3D pinned live devices / cameras first
-        const pinHits = this.raycaster.intersectObjects([this.devicePinsGroup], true);
+        // 1. Check 3D presence beacons & pinned live devices / cameras first
+        const pinHits = this.raycaster.intersectObjects([this.presenceGroup, this.devicePinsGroup], true);
         for (const hit of pinHits) {
             let cur: THREE.Object3D | null = hit.object;
             while (cur) {
@@ -1622,6 +1793,18 @@ export class TwinEngine {
             if (t >= 1) this.flyAnim = null;
         }
 
+        // Animate pulsing radar ripple rings ONLY while active camera detections are present
+        if (this.presenceRipples.length > 0) {
+            animating = true;
+            const cycleMs = 1900;
+            for (const r of this.presenceRipples) {
+                const phase = (now / cycleMs + r.phaseOffset) % 1;
+                const scale = 0.85 + phase * 2.1;
+                r.ring.scale.set(scale, scale, 1);
+                r.mat.opacity = Math.max(0, (1 - phase) * 0.72);
+            }
+        }
+
         this.controls.update();
         this.clampCameraBounds();
 
@@ -1692,6 +1875,9 @@ export class TwinEngine {
             if (entry.kind === "pin") {
                 // On compact phones, curated views live cleanly in the bottom thumb bar so they don't cover the 3D house
                 show = st.showViewsPins && st.viewMode === "3d" && !isMobileViewport;
+            } else if (entry.kind === "presence") {
+                show = true;
+                priority = 160;
             } else if (entry.kind === "device") {
                 const resId = entry.id.slice(4);
                 const isSelected = st.selectedPinResourceId === resId;

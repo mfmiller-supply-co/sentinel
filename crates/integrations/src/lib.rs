@@ -3,8 +3,9 @@ pub mod mock;
 pub mod providers;
 
 pub use contract::{
-    CameraTimelineEvent, DiscoveredResource, IntegrationError, IntegrationProvider,
-    IntegrationRegistry, IntegrationResult, ProviderCommandResult, ProviderEvent, StreamEndpoint,
+    CameraTimelineEvent, DetectedObjectBox, DiscoveredResource, IntegrationError,
+    IntegrationProvider, IntegrationRegistry, IntegrationResult, ProviderCommandResult,
+    ProviderEvent, StreamEndpoint,
 };
 pub use mock::MockHouseholdProvider;
 pub use providers::{
