@@ -47,12 +47,14 @@ function parseSpecs(item: TwinEquipmentItem, page?: TwinServicePage): Array<[str
 export function TwinInspectorDrawer({
     item,
     servicePage,
+    fullscreen = false,
     onFocus,
     onSelectAssetId,
     onClose,
 }: {
     item: TwinEquipmentItem;
     servicePage?: TwinServicePage;
+    fullscreen?: boolean;
     onFocus: () => void;
     onSelectAssetId: (assetId: string) => void;
     onClose: () => void;
@@ -68,7 +70,9 @@ export function TwinInspectorDrawer({
     return (
         <aside
             aria-label={`Inspect ${asset.name}`}
-            className="sentinel-glass-sheet pointer-events-auto absolute inset-x-3 bottom-20 z-30 flex max-h-[54dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:right-16 md:bottom-4 md:max-h-none md:w-[356px]"
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-3 bottom-20 z-30 flex max-h-[54dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[356px] ${
+                fullscreen ? "md:right-4" : "md:right-16"
+            }`}
         >
             {/* Header */}
             <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-[var(--border-subtle)]/80 px-4 py-3.5">

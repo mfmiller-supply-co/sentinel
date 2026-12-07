@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -6,9 +6,11 @@ import {
     Box,
     Cable,
     Compass,
+    Expand,
     Eye,
     Layers,
     Map as MapIcon,
+    Minimize2,
     RotateCcw,
     Scissors,
 } from "lucide-react";
@@ -42,10 +44,20 @@ export function HouseTwinPage() {
     const [visibleWireDomains, setVisibleWireDomains] =
         useState<Record<TwinWireDomain, boolean>>(DEFAULT_WIRE_DOMAINS);
     const [showViewsBar, setShowViewsBar] = useState(true);
+    const [zenFullscreen, setZenFullscreen] = useState(false);
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
     const [cameraCommand, setCameraCommand] = useState<CameraFlyCommand | null>(null);
     const seqRef = useRef(0);
+
+    useEffect(() => {
+        if (!zenFullscreen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") setZenFullscreen(false);
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [zenFullscreen]);
 
     const {
         data: manifest,
@@ -226,7 +238,13 @@ export function HouseTwinPage() {
     }
 
     return (
-        <div className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+        <div
+            className={
+                zenFullscreen
+                    ? "fixed inset-0 z-[125] isolate flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--bg-canvas)]"
+                    : "relative isolate flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
+            }
+        >
             {/* Full-Bleed Three.js PBR Viewport */}
             <TwinViewport3D
                 sceneData={scene}
@@ -245,7 +263,11 @@ export function HouseTwinPage() {
             />
 
             {/* Top Floating HUD: Back + Floor Isolation (Left) & Render/Wire Controls (Right) */}
-            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2 sm:inset-x-4 md:pr-14 lg:flex-row lg:items-start lg:justify-between">
+            <div
+                className={`pointer-events-none absolute inset-x-3 z-20 flex flex-col gap-2 sm:inset-x-4 lg:flex-row lg:items-start lg:justify-between ${
+                    zenFullscreen ? "top-[max(0.75rem,env(safe-area-inset-top))]" : "top-3 md:pr-14"
+                }`}
+            >
                 {/* Left Cluster: Back to House + Floor Isolation Bar */}
                 <div className="flex min-w-0 items-center gap-1.5">
                     <Link
@@ -384,6 +406,26 @@ export function HouseTwinPage() {
                         >
                             <RotateCcw className="h-3.5 w-3.5" />
                         </button>
+
+                        {/* Fullscreen Expand / Exit Toggle */}
+                        <button
+                            type="button"
+                            aria-pressed={zenFullscreen}
+                            onClick={() => setZenFullscreen((v) => !v)}
+                            title={zenFullscreen ? "Exit fullscreen (Esc)" : "Expand fullscreen"}
+                            aria-label={zenFullscreen ? "Exit fullscreen" : "Expand fullscreen"}
+                            className={`sentinel-glass-bar pointer-events-auto flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl shadow-md transition ${
+                                zenFullscreen
+                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {zenFullscreen ? (
+                                <Minimize2 className="h-3.5 w-3.5" />
+                            ) : (
+                                <Expand className="h-3.5 w-3.5" />
+                            )}
+                        </button>
                     </div>
 
                     {/* Per-Domain Wire Toggles (revealed only when Wires is ON) */}
@@ -465,6 +507,7 @@ export function HouseTwinPage() {
                 <TwinInspectorDrawer
                     item={selectedItem}
                     servicePage={selectedServicePage}
+                    fullscreen={zenFullscreen}
                     onFocus={() => handleFocusEquipment(selectedItem.asset.id)}
                     onSelectAssetId={(id) => {
                         setSelectedAssetId(id);

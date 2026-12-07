@@ -12,6 +12,7 @@ import {
     PanelLeftOpen,
     QrCode,
     Search,
+    Settings,
     Sparkles,
     Users,
 } from "lucide-react";
@@ -101,6 +102,9 @@ export function ShellSidebar({
     isItemActive,
     onLogout,
 }: ShellSidebarProps) {
+    const settingsNav = items.find((i) => i.id === "system") ?? null;
+    const settingsActive = settingsNav ? isItemActive(settingsNav) : false;
+
     return (
         <aside
             data-skin-slot="sidebar"
@@ -530,6 +534,21 @@ export function ShellSidebar({
                                 <Maximize2 className="h-[18px] w-[18px]" />
                             )}
                         </button>
+                        {settingsNav && (
+                            <Link
+                                to={settingsNav.path}
+                                title="Settings"
+                                aria-label="Settings"
+                                aria-current={settingsActive ? "page" : undefined}
+                                className={`flex h-9 w-full items-center justify-center rounded-xl transition-colors active:scale-95 ${
+                                    settingsActive
+                                        ? "sentinel-nav-pill-active"
+                                        : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Settings className="h-[18px] w-[18px]" />
+                            </Link>
+                        )}
                         <button
                             type="button"
                             onClick={() => setProfileOpen(true)}
@@ -567,6 +586,25 @@ export function ShellSidebar({
                                 <span className="truncate">Wall View</span>
                             </button>
                         </div>
+
+                        {settingsNav && (
+                            <Link
+                                to={settingsNav.path}
+                                aria-current={settingsActive ? "page" : undefined}
+                                className={`flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-[13px] transition-colors active:scale-[0.98] ${
+                                    settingsActive
+                                        ? "sentinel-nav-pill-active font-semibold"
+                                        : "font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Settings
+                                    className={`h-4 w-4 shrink-0 ${
+                                        settingsActive ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+                                    }`}
+                                />
+                                <span className="min-w-0 flex-1 truncate">Settings</span>
+                            </Link>
+                        )}
 
                         <div className="relative flex w-full items-center justify-between gap-1.5">
                             <button

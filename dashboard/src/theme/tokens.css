@@ -973,18 +973,19 @@ select:focus-visible {
     opacity: 0.55;
 }
 
-/* Content Width Modes */
-[data-skin-width="compact"] [data-skin-slot="main-inner"] {
+/* Content Width Modes (full-bleed canvas routes like /radar and /house/twin always span 100% body width) */
+[data-skin-width="compact"] [data-skin-slot="main-inner"]:not([data-full-bleed="true"]) {
     max-width: 1080px;
     margin-inline: auto;
 }
 
-[data-skin-width="wide"] [data-skin-slot="main-inner"] {
+[data-skin-width="wide"] [data-skin-slot="main-inner"]:not([data-full-bleed="true"]) {
     max-width: 1560px;
     margin-inline: auto;
 }
 
-[data-skin-width="full"] [data-skin-slot="main-inner"] {
+[data-skin-width="full"] [data-skin-slot="main-inner"],
+[data-skin-slot="main-inner"][data-full-bleed="true"] {
     max-width: 100%;
 }
 
