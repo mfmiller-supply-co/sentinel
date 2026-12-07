@@ -663,14 +663,14 @@ export function AppShell({
                     </div>
                 </main>
 
-                {/* Desktop Accent-Tinted Bottom Fade-Out Scrim so scrolling cards vanish into the footer */}
+                {/* Subtle Desktop Bottom Fade-Out Scrim behind the footer so scrolling cards vanish cleanly */}
                 {!isRadarRoute &&
                     !isAssistantRoute &&
                     (showDesktopAiFooter || (showDesktopDock && !kioskMode)) && (
                         <div
                             aria-hidden="true"
-                            className={`sentinel-desktop-footer-fade pointer-events-none absolute inset-x-0 z-10 hidden md:block ${
-                                showDesktopAiFooter ? "bottom-[38px] h-[68px]" : "bottom-0 h-24"
+                            className={`sentinel-desktop-footer-fade pointer-events-none absolute inset-x-0 bottom-0 z-10 hidden md:block ${
+                                showDesktopAiFooter ? "h-[96px]" : "h-24"
                             }`}
                         />
                     )}

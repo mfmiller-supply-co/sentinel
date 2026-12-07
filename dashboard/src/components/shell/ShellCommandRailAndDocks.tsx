@@ -145,14 +145,14 @@ export function ShellCommandRailAndDocks({
                 >
                     <path
                         d="M0 0 L0 16 L16 16 A16 16 0 0 1 0 0 Z"
-                        fill="var(--bg-surface-solid)"
+                        fill="var(--bg-surface)"
                         fillOpacity="0.92"
                     />
                     <path
                         d="M0.5 0 A15.5 15.5 0 0 0 16 15.5"
                         fill="none"
-                        stroke="var(--accent)"
-                        strokeOpacity="0.38"
+                        stroke="var(--border-subtle)"
+                        strokeOpacity="0.8"
                         strokeWidth="1"
                     />
                 </svg>

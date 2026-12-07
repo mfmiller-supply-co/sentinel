@@ -1723,27 +1723,15 @@ select:focus-visible {
     white-space: nowrap;
 }
 
-/* Desktop bottom fade-out scrim so scrolling cards vanish smoothly into the footer */
+/* Subtle desktop bottom fade-out scrim behind the footer so scrolling cards vanish cleanly */
 .sentinel-desktop-footer-fade {
     background: linear-gradient(
         to bottom,
         transparent 0%,
-        color-mix(in srgb, var(--bg-canvas) 24%, color-mix(in srgb, var(--accent) 8%, transparent)) 32%,
-        color-mix(in srgb, var(--bg-canvas) 74%, var(--accent) 16%) 70%,
-        color-mix(in srgb, var(--bg-surface-solid) 78%, var(--accent) 22%) 100%
+        color-mix(in srgb, var(--bg-canvas) 30%, transparent) 38%,
+        color-mix(in srgb, var(--bg-canvas) 82%, color-mix(in srgb, var(--accent) 5%, var(--bg-canvas))) 76%,
+        color-mix(in srgb, var(--bg-canvas) 93%, var(--accent) 7%) 100%
     );
-}
-
-.sentinel-desktop-footer-bar {
-    background: linear-gradient(
-        to right,
-        color-mix(in srgb, var(--bg-surface-solid) 86%, var(--accent) 14%) 0%,
-        color-mix(in srgb, var(--bg-surface-solid) 91%, var(--accent) 9%) 45%,
-        color-mix(in srgb, var(--bg-surface-solid) 88%, var(--accent) 12%) 100%
-    );
-    box-shadow:
-        0 -8px 26px -8px color-mix(in srgb, var(--accent) 28%, transparent),
-        inset 0 1px 0 color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

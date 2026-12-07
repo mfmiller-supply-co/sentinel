@@ -173,23 +173,17 @@ export function DesktopAiFooterBar({
     return (
         <footer
             aria-label="Desktop AI Chat & Context Footer"
-            className={`sentinel-desktop-footer-bar relative z-20 hidden h-[38px] shrink-0 items-center justify-between gap-2 px-3 text-[11.5px] text-[var(--text-secondary)] backdrop-blur-xl select-none md:flex ${
-                connectedToSidebar
-                    ? ""
-                    : "border-t border-[color-mix(in_srgb,var(--accent)_34%,var(--border-subtle))]"
+            className={`relative z-20 hidden h-[38px] shrink-0 items-center justify-between gap-2 bg-[var(--bg-surface)]/92 px-3 text-[11.5px] text-[var(--text-secondary)] backdrop-blur-xl select-none md:flex ${
+                connectedToSidebar ? "" : "border-t border-[var(--border-subtle)]/80"
             }`}
         >
-            {/* Top accent-tinted border starts cleanly at 16px to join the concave SVG inner radius seamlessly */}
+            {/* Top border starts cleanly at 16px to join the concave SVG inner radius seamlessly */}
             {connectedToSidebar && (
                 <span
                     aria-hidden="true"
-                    className={`pointer-events-none absolute top-0 h-px ${
+                    className={`pointer-events-none absolute top-0 h-px bg-[var(--border-subtle)]/80 ${
                         isRightSidebar ? "right-[16px] left-0" : "right-0 left-[16px]"
                     }`}
-                    style={{
-                        background:
-                            "linear-gradient(to right, color-mix(in srgb, var(--accent) 42%, var(--border-subtle)), color-mix(in srgb, var(--accent) 24%, var(--border-subtle)) 55%, color-mix(in srgb, var(--accent) 36%, var(--border-subtle)))",
-                    }}
                 />
             )}
             {/* Left: Sentinel AI Toggle + Linear-style Persistent Chat Tabs */}
