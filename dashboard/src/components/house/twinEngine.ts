@@ -43,6 +43,19 @@ export interface TwinDevicePinRenderItem {
     mountStyle?: "ceiling" | "wall";
 }
 
+export interface TwinAmbientLightRenderItem {
+    assetId: string;
+    positionZUp: [number, number, number];
+    sizeX: number;
+    sizeY: number;
+    sizeZ: number;
+    floorId: string;
+    isOn: boolean;
+    colorHex: string;
+    brightnessPct: number;
+    festiveMulti?: boolean;
+}
+
 export interface TwinEngineViewState {
     activeFloor: string;
     viewMode: "3d" | "2d";
@@ -59,6 +72,7 @@ export interface TwinEngineViewState {
     selectedPinResourceId: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
     devicePins: ReadonlyArray<TwinDevicePinRenderItem>;
+    ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -638,6 +652,7 @@ export class TwinEngine {
             atmosphereChanged;
         const pinsChanged =
             next.devicePins !== this.viewState.devicePins ||
+            next.ambientLights !== this.viewState.ambientLights ||
             next.selectedPinResourceId !== this.viewState.selectedPinResourceId ||
             next.showCameraFovs !== this.viewState.showCameraFovs ||
             next.showWifiCoverage !== this.viewState.showWifiCoverage ||
@@ -886,6 +901,85 @@ export class TwinEngine {
                 }
             }
 
+            this.devicePinsGroup.add(holder);
+        }
+
+        // Scheduled Ambient Lights & Non-Smart Light Groups (Patio String Lights, Christmas Lights, Landscape Lights)
+        const ambientLights = this.viewState.ambientLights ?? [];
+        const festivePalette = ["#ff4d4f", "#22c55e", "#fbbf24", "#38bdf8"];
+        for (const amb of ambientLights) {
+            if (!amb.isOn) continue;
+            if (this.viewState.hiddenAssetIds?.has(amb.assetId)) continue;
+            const visible =
+                activeFloor === "all" ||
+                isFloorVisible(amb.floorId, activeFloor, wallsCutaway) ||
+                amb.assetId === this.viewState.selectedAssetId;
+            if (!visible) continue;
+
+            const bri = Math.max(10, Math.min(100, amb.brightnessPct)) / 100;
+            const eqRoot = this.equipmentRoots.get(amb.assetId);
+            if (eqRoot) {
+                let meshIdx = 0;
+                eqRoot.group.traverse((obj) => {
+                    if (obj instanceof THREE.Mesh) {
+                        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                        for (const m of mats) {
+                            if (m instanceof THREE.MeshStandardMaterial) {
+                                this.lightTintBackup.push({
+                                    mat: m,
+                                    emissive: m.emissive.clone(),
+                                    intensity: m.emissiveIntensity,
+                                });
+                                const tint = amb.festiveMulti
+                                    ? (festivePalette[meshIdx % festivePalette.length] ?? amb.colorHex)
+                                    : amb.colorHex;
+                                m.emissive.set(tint);
+                                m.emissiveIntensity = 0.6 + bri * 1.1;
+                                meshIdx += 1;
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Place 1 PointLight for compact fixtures, or 3 evenly spaced soft PointLights along wide strands
+            // (patio string lights, roofline Christmas lights) so the full run casts a realistic warm glow!
+            const holder = new THREE.Group();
+            const [gx, gy, gz] = buildingZUpToGltf(
+                amb.positionZUp[0],
+                amb.positionZUp[1],
+                amb.positionZUp[2],
+            );
+            holder.position.set(gx, gy, gz);
+
+            const isWideStrand = amb.sizeX > 2.0 || amb.sizeY > 2.0;
+            const basePower = (isNightScene ? 14 : 6.5) * (0.25 + 0.75 * bri);
+            if (isWideStrand) {
+                const alongX = amb.sizeX >= amb.sizeY;
+                const span = Math.min(14, alongX ? amb.sizeX : amb.sizeY);
+                const offsets = [-0.34 * span, 0, 0.34 * span];
+                const strandColors = amb.festiveMulti
+                    ? ["#ff5c5c", "#ffd166", "#34d399"]
+                    : [amb.colorHex, amb.colorHex, amb.colorHex];
+                offsets.forEach((off, idx) => {
+                    const pt = new THREE.PointLight(
+                        strandColors[idx] ?? amb.colorHex,
+                        basePower * 0.62,
+                        8.5,
+                        1.55,
+                    );
+                    if (alongX) {
+                        pt.position.set(off, -0.1, 0);
+                    } else {
+                        pt.position.set(0, -0.1, off);
+                    }
+                    holder.add(pt);
+                });
+            } else {
+                const pt = new THREE.PointLight(amb.colorHex, basePower, 8.5, 1.5);
+                pt.position.set(0, -0.08, 0);
+                holder.add(pt);
+            }
             this.devicePinsGroup.add(holder);
         }
     }

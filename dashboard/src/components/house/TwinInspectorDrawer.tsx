@@ -9,11 +9,23 @@ import {
     ExternalLink,
     Link2,
     MapPin,
+    Sparkles,
     Wrench,
     X,
 } from "lucide-react";
 import type { HouseAsset, Resource } from "../../api/client";
 import { Badge, Button } from "../ui";
+import { TwinAmbientConfigControls } from "./TwinAmbientEditor";
+import {
+    DEFAULT_AMBIENT_CONFIG,
+    EMPTY_AMBIENT_LIGHTING_STATE,
+    describeAmbientSchedule,
+    evaluateAmbientLightOn,
+    resolveEffectiveAmbientConfig,
+    type TwinAmbientLightConfig,
+    type TwinAmbientLightingState,
+} from "./twinAmbient";
+import type { TwinAtmosphereState } from "./twinAtmosphere";
 import {
     SEASONAL_PRESET_META,
     isSeasonalRuleActive,
@@ -63,11 +75,14 @@ export function TwinInspectorDrawer({
     houseAssets = [],
     linkedHouseAssetId = null,
     seasonalRule = null,
+    ambientState = EMPTY_AMBIENT_LIGHTING_STATE,
+    atmosphere = null,
     fullscreen = false,
     onLinkResource,
     onOpenLinkedResource,
     onLinkHouseAsset,
     onSetSeasonalRule,
+    onUpdateAmbientState,
     onFocus,
     onSelectAssetId,
     onClose,
@@ -79,11 +94,14 @@ export function TwinInspectorDrawer({
     houseAssets?: ReadonlyArray<HouseAsset>;
     linkedHouseAssetId?: string | null;
     seasonalRule?: TwinSeasonalRule | null;
+    ambientState?: TwinAmbientLightingState;
+    atmosphere?: TwinAtmosphereState | null;
     fullscreen?: boolean;
     onLinkResource?: (resourceId: string | null) => void;
     onOpenLinkedResource?: (resourceId: string) => void;
     onLinkHouseAsset?: (houseAssetId: string | null) => void;
     onSetSeasonalRule?: (rule: TwinSeasonalRule | null) => void;
+    onUpdateAmbientState?: (next: TwinAmbientLightingState) => void;
     onFocus: () => void;
     onSelectAssetId: (assetId: string) => void;
     onClose: () => void;
@@ -104,6 +122,53 @@ export function TwinInspectorDrawer({
     const linkedResource = linkedResourceId
         ? (resources.find((r) => r.id === linkedResourceId) ?? null)
         : null;
+    const effectiveAmbient = resolveEffectiveAmbientConfig(asset.id, ambientState);
+    const ambientModeValue = effectiveAmbient?.group
+        ? `group:${effectiveAmbient.group.id}`
+        : effectiveAmbient
+          ? "standalone"
+          : "none";
+    const ambientIsLit = effectiveAmbient
+        ? evaluateAmbientLightOn(effectiveAmbient.config, atmosphere)
+        : false;
+
+    const handleAmbientModeChange = (val: string) => {
+        if (!onUpdateAmbientState) return;
+        const nextGroupById = { ...ambientState.assetGroupById };
+        const nextConfigById = { ...ambientState.assetConfigById };
+        if (val === "none") {
+            delete nextGroupById[asset.id];
+            delete nextConfigById[asset.id];
+        } else if (val === "standalone") {
+            delete nextGroupById[asset.id];
+            nextConfigById[asset.id] = effectiveAmbient?.config ?? { ...DEFAULT_AMBIENT_CONFIG };
+        } else if (val.startsWith("group:")) {
+            const gid = val.slice(6);
+            delete nextConfigById[asset.id];
+            nextGroupById[asset.id] = gid;
+        }
+        onUpdateAmbientState({
+            ...ambientState,
+            assetGroupById: nextGroupById,
+            assetConfigById: nextConfigById,
+        });
+    };
+
+    const handleAmbientConfigEdit = (nextCfg: TwinAmbientLightConfig) => {
+        if (!onUpdateAmbientState) return;
+        if (effectiveAmbient?.group) {
+            const gid = effectiveAmbient.group.id;
+            onUpdateAmbientState({
+                ...ambientState,
+                groups: ambientState.groups.map((g) => (g.id === gid ? { ...g, config: nextCfg } : g)),
+            });
+        } else {
+            onUpdateAmbientState({
+                ...ambientState,
+                assetConfigById: { ...ambientState.assetConfigById, [asset.id]: nextCfg },
+            });
+        }
+    };
 
     return (
         <aside
@@ -394,6 +459,56 @@ export function TwinInspectorDrawer({
                                         />
                                     </div>
                                 </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Ambient / Timer Lighting for Non-Smart Lights (Patio String Lights, Christmas Lights, etc.) */}
+                {onUpdateAmbientState && (
+                    <div className="space-y-2.5 rounded-xl border border-yellow-500/30 bg-yellow-500/6 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-yellow-300">
+                                <Sparkles className="h-3.5 w-3.5" />
+                                Ambient / Timer Lighting
+                            </span>
+                            {effectiveAmbient && (
+                                <Badge tone={ambientIsLit ? "ok" : "neutral"}>
+                                    {ambientIsLit
+                                        ? "Lit now"
+                                        : describeAmbientSchedule(effectiveAmbient.config)}
+                                </Badge>
+                            )}
+                        </div>
+                        <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                            Light up non-smart fixtures on a dusk timer or assign to an ambient group (like
+                            Christmas or patio string lights).
+                        </p>
+                        <select
+                            aria-label="Ambient or timer lighting assignment"
+                            value={ambientModeValue}
+                            onChange={(e) => handleAmbientModeChange(e.target.value)}
+                            className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        >
+                            <option value="none">No ambient timer</option>
+                            <option value="standalone">Custom timer (this 3D model only)</option>
+                            {ambientState.groups.map((g) => (
+                                <option key={g.id} value={`group:${g.id}`}>
+                                    Group: {g.name} ({describeAmbientSchedule(g.config)})
+                                </option>
+                            ))}
+                        </select>
+                        {effectiveAmbient && (
+                            <div className="border-t border-[var(--border-subtle)]/60 pt-2">
+                                {effectiveAmbient.group && (
+                                    <div className="mb-2 text-[10.5px] font-medium text-yellow-200/85">
+                                        Editing shared group "{effectiveAmbient.group.name}"
+                                    </div>
+                                )}
+                                <TwinAmbientConfigControls
+                                    config={effectiveAmbient.config}
+                                    onChange={handleAmbientConfigEdit}
+                                />
                             </div>
                         )}
                     </div>

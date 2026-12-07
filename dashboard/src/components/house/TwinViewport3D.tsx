@@ -6,6 +6,7 @@ import {
     TwinEngine,
     getCachedTwinPoster,
     type CameraFlyCommand,
+    type TwinAmbientLightRenderItem,
     type TwinDevicePinRenderItem,
     type TwinLabelMeta,
 } from "./twinEngine";
@@ -39,6 +40,7 @@ export interface TwinViewport3DProps {
     placementMode: boolean;
     activePresets: ReadonlyArray<TwinCameraPreset>;
     devicePins: ReadonlyArray<TwinViewportDevicePin>;
+    ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
@@ -72,6 +74,7 @@ export function TwinViewport3D({
     placementMode,
     activePresets,
     devicePins,
+    ambientLights,
     selectedAssetId,
     selectedPinResourceId,
     hiddenAssetIds,
@@ -244,6 +247,7 @@ export function TwinViewport3D({
             selectedPinResourceId,
             hiddenAssetIds,
             devicePins,
+            ambientLights,
             labelMeta,
         });
     }, [
@@ -262,6 +266,7 @@ export function TwinViewport3D({
         selectedPinResourceId,
         hiddenAssetIds,
         devicePins,
+        ambientLights,
         labelMeta,
     ]);
 

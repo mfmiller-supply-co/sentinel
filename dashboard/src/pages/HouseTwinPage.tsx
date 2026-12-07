@@ -32,7 +32,17 @@ import {
     type CameraFlyCommand,
     type TwinViewportDevicePin,
 } from "../components/house/TwinViewport3D";
+import {
+    AMBIENT_COLOR_PRESETS,
+    EMPTY_AMBIENT_LIGHTING_STATE,
+    evaluateAmbientLightOn,
+    loadTwinAmbientLighting,
+    resolveEffectiveAmbientConfig,
+    saveTwinAmbientLighting,
+    type TwinAmbientLightingState,
+} from "../components/house/twinAmbient";
 import { computeLiveAtmosphere } from "../components/house/twinAtmosphere";
+import type { TwinAmbientLightRenderItem } from "../components/house/twinEngine";
 import {
     classifyNetworkRole,
     computeDevicePinFocusPose,
@@ -77,20 +87,117 @@ const DEFAULT_WIRE_DOMAINS: Record<TwinWireDomain, boolean> = {
     environmental: true,
 };
 
+const TWIN_VIEW_PREFS_STORAGE_KEY = "sentinel.twin.view_prefs.v1";
+const TWIN_VIEW_PREFS_API_KEY = "twin_view_prefs";
+
+interface TwinViewPrefs {
+    wallsCutaway: boolean;
+    wiresEnabled: boolean;
+    visibleWireDomains: Record<TwinWireDomain, boolean>;
+    showViewsBar: boolean;
+    showCameraFovs: boolean;
+    showWifiCoverage: boolean;
+    liveSkyEnabled: boolean;
+    showOffSeasonDecor: boolean;
+}
+
+const DEFAULT_TWIN_VIEW_PREFS: TwinViewPrefs = {
+    wallsCutaway: false,
+    wiresEnabled: false,
+    visibleWireDomains: DEFAULT_WIRE_DOMAINS,
+    showViewsBar: true,
+    showCameraFovs: true,
+    showWifiCoverage: true,
+    liveSkyEnabled: true,
+    showOffSeasonDecor: false,
+};
+
+function sanitizeViewPrefs(raw: unknown): TwinViewPrefs {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_TWIN_VIEW_PREFS;
+    const container =
+        (raw as Record<string, unknown>).value &&
+        typeof (raw as Record<string, unknown>).value === "object" &&
+        !Array.isArray((raw as Record<string, unknown>).value)
+            ? ((raw as Record<string, unknown>).value as Record<string, unknown>)
+            : (raw as Record<string, unknown>);
+    const rawDomains = container.visibleWireDomains as Record<string, unknown> | undefined;
+    return {
+        wallsCutaway:
+            typeof container.wallsCutaway === "boolean"
+                ? container.wallsCutaway
+                : DEFAULT_TWIN_VIEW_PREFS.wallsCutaway,
+        wiresEnabled:
+            typeof container.wiresEnabled === "boolean"
+                ? container.wiresEnabled
+                : DEFAULT_TWIN_VIEW_PREFS.wiresEnabled,
+        visibleWireDomains: {
+            electrical:
+                typeof rawDomains?.electrical === "boolean"
+                    ? rawDomains.electrical
+                    : DEFAULT_WIRE_DOMAINS.electrical,
+            plumbing:
+                typeof rawDomains?.plumbing === "boolean"
+                    ? rawDomains.plumbing
+                    : DEFAULT_WIRE_DOMAINS.plumbing,
+            networking:
+                typeof rawDomains?.networking === "boolean"
+                    ? rawDomains.networking
+                    : DEFAULT_WIRE_DOMAINS.networking,
+            environmental:
+                typeof rawDomains?.environmental === "boolean"
+                    ? rawDomains.environmental
+                    : DEFAULT_WIRE_DOMAINS.environmental,
+        },
+        showViewsBar:
+            typeof container.showViewsBar === "boolean"
+                ? container.showViewsBar
+                : DEFAULT_TWIN_VIEW_PREFS.showViewsBar,
+        showCameraFovs:
+            typeof container.showCameraFovs === "boolean"
+                ? container.showCameraFovs
+                : DEFAULT_TWIN_VIEW_PREFS.showCameraFovs,
+        showWifiCoverage:
+            typeof container.showWifiCoverage === "boolean"
+                ? container.showWifiCoverage
+                : DEFAULT_TWIN_VIEW_PREFS.showWifiCoverage,
+        liveSkyEnabled:
+            typeof container.liveSkyEnabled === "boolean"
+                ? container.liveSkyEnabled
+                : DEFAULT_TWIN_VIEW_PREFS.liveSkyEnabled,
+        showOffSeasonDecor:
+            typeof container.showOffSeasonDecor === "boolean"
+                ? container.showOffSeasonDecor
+                : DEFAULT_TWIN_VIEW_PREFS.showOffSeasonDecor,
+    };
+}
+
+function readLocalTwinViewPrefs(): TwinViewPrefs {
+    if (typeof window === "undefined") return DEFAULT_TWIN_VIEW_PREFS;
+    try {
+        const raw = window.localStorage.getItem(TWIN_VIEW_PREFS_STORAGE_KEY);
+        if (!raw) return DEFAULT_TWIN_VIEW_PREFS;
+        return sanitizeViewPrefs(JSON.parse(raw));
+    } catch {
+        return DEFAULT_TWIN_VIEW_PREFS;
+    }
+}
+
 export function HouseTwinPage() {
     const queryClient = useQueryClient();
+    const [initialPrefs] = useState<TwinViewPrefs>(() => readLocalTwinViewPrefs());
     const [activeFloor, setActiveFloor] = useState<string>("all");
     const [viewMode, setViewMode] = useState<"3d" | "2d">("3d");
-    const [wallsCutaway, setWallsCutaway] = useState(false);
-    const [wiresEnabled, setWiresEnabled] = useState(false);
-    const [visibleWireDomains, setVisibleWireDomains] =
-        useState<Record<TwinWireDomain, boolean>>(DEFAULT_WIRE_DOMAINS);
-    const [showViewsBar, setShowViewsBar] = useState(true);
+    const [wallsCutaway, setWallsCutaway] = useState(initialPrefs.wallsCutaway);
+    const [wiresEnabled, setWiresEnabled] = useState(initialPrefs.wiresEnabled);
+    const [visibleWireDomains, setVisibleWireDomains] = useState<Record<TwinWireDomain, boolean>>(
+        initialPrefs.visibleWireDomains,
+    );
+    const [showViewsBar, setShowViewsBar] = useState(initialPrefs.showViewsBar);
     const [showDevicesDrawer, setShowDevicesDrawer] = useState(false);
     const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
-    const [showCameraFovs, setShowCameraFovs] = useState(true);
-    const [showWifiCoverage, setShowWifiCoverage] = useState(true);
-    const [liveSkyEnabled, setLiveSkyEnabled] = useState(true);
+    const [showCameraFovs, setShowCameraFovs] = useState(initialPrefs.showCameraFovs);
+    const [showWifiCoverage, setShowWifiCoverage] = useState(initialPrefs.showWifiCoverage);
+    const [liveSkyEnabled, setLiveSkyEnabled] = useState(initialPrefs.liveSkyEnabled);
     const [clockMinute, setClockMinute] = useState(() => Math.floor(Date.now() / 60_000));
     const [zenFullscreen, setZenFullscreen] = useState(false);
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
@@ -101,12 +208,16 @@ export function HouseTwinPage() {
     const [seasonalRulesDraft, setSeasonalRulesDraft] = useState<Record<string, TwinSeasonalRule> | null>(
         null,
     );
-    const [showOffSeasonDecor, setShowOffSeasonDecor] = useState(false);
+    const [ambientDraft, setAmbientDraft] = useState<TwinAmbientLightingState | null>(null);
+    const [showOffSeasonDecor, setShowOffSeasonDecor] = useState(initialPrefs.showOffSeasonDecor);
     const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
     const [viewLoadingLabel, setViewLoadingLabel] = useState<string | null>(null);
     const [cameraCommand, setCameraCommand] = useState<CameraFlyCommand | null>(null);
     const seqRef = useRef(0);
     const saveTimerRef = useRef<number | null>(null);
+    const ambientSaveTimerRef = useRef<number | null>(null);
+    const prefsSaveTimerRef = useRef<number | null>(null);
+    const prefsHydratedRef = useRef(false);
     const viewLoadingTimerRef = useRef<number | null>(null);
 
     const beginViewTransition = useCallback((label: string, action: () => void) => {
@@ -157,11 +268,55 @@ export function HouseTwinPage() {
             if (saveTimerRef.current !== null) {
                 window.clearTimeout(saveTimerRef.current);
             }
+            if (ambientSaveTimerRef.current !== null) {
+                window.clearTimeout(ambientSaveTimerRef.current);
+            }
+            if (prefsSaveTimerRef.current !== null) {
+                window.clearTimeout(prefsSaveTimerRef.current);
+            }
             if (viewLoadingTimerRef.current !== null) {
                 window.clearTimeout(viewLoadingTimerRef.current);
             }
         };
     }, []);
+
+    // Persist 3D overlay/layer toggles (FOV, Wi-Fi, Sky, Walls, Wires, Views) across refreshes & devices
+    useEffect(() => {
+        const next: TwinViewPrefs = {
+            wallsCutaway,
+            wiresEnabled,
+            visibleWireDomains,
+            showViewsBar,
+            showCameraFovs,
+            showWifiCoverage,
+            liveSkyEnabled,
+            showOffSeasonDecor,
+        };
+        try {
+            window.localStorage.setItem(TWIN_VIEW_PREFS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+            // ignore storage quota errors
+        }
+        if (!prefsHydratedRef.current) {
+            prefsHydratedRef.current = true;
+            return;
+        }
+        if (prefsSaveTimerRef.current !== null) {
+            window.clearTimeout(prefsSaveTimerRef.current);
+        }
+        prefsSaveTimerRef.current = window.setTimeout(() => {
+            void api.putPreference(TWIN_VIEW_PREFS_API_KEY, next).catch(() => undefined);
+        }, 450);
+    }, [
+        wallsCutaway,
+        wiresEnabled,
+        visibleWireDomains,
+        showViewsBar,
+        showCameraFovs,
+        showWifiCoverage,
+        liveSkyEnabled,
+        showOffSeasonDecor,
+    ]);
 
     const {
         data: manifest,
@@ -207,6 +362,56 @@ export function HouseTwinPage() {
         staleTime: 60_000,
     });
     const seasonalRules = seasonalRulesDraft ?? serverSeasonalRules;
+    const { data: serverAmbientState = EMPTY_AMBIENT_LIGHTING_STATE } = useQuery({
+        queryKey: ["twin-ambient-lighting"],
+        queryFn: loadTwinAmbientLighting,
+        staleTime: 60_000,
+    });
+    const ambientState = ambientDraft ?? serverAmbientState;
+
+    // One-time cross-device hydration if localStorage didn't already have saved view toggles
+    useEffect(() => {
+        try {
+            if (window.localStorage.getItem(TWIN_VIEW_PREFS_STORAGE_KEY)) return;
+        } catch {
+            return;
+        }
+        let cancelled = false;
+        void api
+            .getPreference(TWIN_VIEW_PREFS_API_KEY)
+            .then((raw) => {
+                if (cancelled || !raw || typeof raw !== "object") return;
+                const p = sanitizeViewPrefs(raw);
+                setWallsCutaway(p.wallsCutaway);
+                setWiresEnabled(p.wiresEnabled);
+                setVisibleWireDomains(p.visibleWireDomains);
+                setShowViewsBar(p.showViewsBar);
+                setShowCameraFovs(p.showCameraFovs);
+                setShowWifiCoverage(p.showWifiCoverage);
+                setLiveSkyEnabled(p.liveSkyEnabled);
+                setShowOffSeasonDecor(p.showOffSeasonDecor);
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const handleUpdateAmbientState = useCallback(
+        (next: TwinAmbientLightingState) => {
+            setAmbientDraft(next);
+            queryClient.setQueryData(["twin-ambient-lighting"], next);
+            if (ambientSaveTimerRef.current !== null) {
+                window.clearTimeout(ambientSaveTimerRef.current);
+            }
+            ambientSaveTimerRef.current = window.setTimeout(() => {
+                void saveTwinAmbientLighting(next).catch(() => {
+                    toast.err("Could not save ambient lighting settings");
+                });
+            }, 350);
+        },
+        [queryClient],
+    );
 
     const hiddenAssetIds = useMemo<ReadonlySet<string>>(() => {
         if (showOffSeasonDecor) return new Set<string>();
@@ -343,6 +548,39 @@ export function HouseTwinPage() {
         }
         return out;
     }, [pins, resourcesById, equipmentById, roomFloorById]);
+
+    const viewportAmbientLights = useMemo<TwinAmbientLightRenderItem[]>(() => {
+        if (!scene) return [];
+        const now = new Date(clockMinute * 60_000);
+        const out: TwinAmbientLightRenderItem[] = [];
+        for (const eq of scene.equipment) {
+            // Skip assets already controlled by a linked smart light resource
+            const linkedPin = pinByAssetId.get(eq.asset.id);
+            if (linkedPin) {
+                const linkedRes = resourcesById.get(linkedPin.resourceId);
+                if (linkedRes && isLightResource(linkedRes)) continue;
+            }
+            const eff = resolveEffectiveAmbientConfig(eq.asset.id, ambientState);
+            if (!eff) continue;
+            const isOn = evaluateAmbientLightOn(eff.config, atmosphere, now);
+            const presetMeta = AMBIENT_COLOR_PRESETS[eff.config.colorPreset];
+            const colorHex = eff.config.colorPreset === "custom" ? eff.config.colorHex : presetMeta.hex;
+            const floorId = (eq.asset.room_id && roomFloorById.get(eq.asset.room_id)) || "fl_exterior";
+            out.push({
+                assetId: eq.asset.id,
+                positionZUp: [eq.model.center_x, eq.model.center_y, eq.model.center_z],
+                sizeX: eq.model.size_x || 0.4,
+                sizeY: eq.model.size_y || 0.4,
+                sizeZ: eq.model.size_z || 0.4,
+                floorId,
+                isOn,
+                colorHex,
+                brightnessPct: eff.config.brightnessPct,
+                festiveMulti: Boolean(presetMeta.festiveMulti),
+            });
+        }
+        return out;
+    }, [scene, clockMinute, pinByAssetId, resourcesById, ambientState, atmosphere, roomFloorById]);
 
     const activePresets = useMemo(() => {
         if (activeFloor === "all" || activeFloor === "fl_exterior" || activeFloor === "fl_site") {
@@ -799,6 +1037,7 @@ export function HouseTwinPage() {
                 placementMode={Boolean(placingResourceId)}
                 activePresets={activePresets}
                 devicePins={viewportDevicePins}
+                ambientLights={viewportAmbientLights}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 hiddenAssetIds={hiddenAssetIds}
@@ -1508,12 +1747,15 @@ export function HouseTwinPage() {
                     pinsByResourceId={pinsByResourceId}
                     equipment={scene.equipment}
                     seasonalRules={seasonalRules}
+                    ambientState={ambientState}
+                    atmosphere={atmosphere}
                     showOffSeasonDecor={showOffSeasonDecor}
                     selectedPinResourceId={selectedPinResourceId}
                     selectedAssetId={selectedAssetId}
                     placingResourceId={placingResourceId}
                     fullscreen={zenFullscreen}
                     onToggleShowOffSeason={() => setShowOffSeasonDecor((v) => !v)}
+                    onUpdateAmbientState={handleUpdateAmbientState}
                     onSelectPin={(resourceId) => {
                         handleSelectPin(resourceId);
                     }}
@@ -1670,11 +1912,14 @@ export function HouseTwinPage() {
                     houseAssets={houseAssets}
                     linkedHouseAssetId={houseAssetLinks[selectedItem.asset.id] ?? null}
                     seasonalRule={seasonalRules[selectedItem.asset.id] ?? null}
+                    ambientState={ambientState}
+                    atmosphere={atmosphere}
                     fullscreen={zenFullscreen}
                     onLinkResource={(resId) => handleLinkAssetToResource(selectedItem.asset.id, resId)}
                     onOpenLinkedResource={(resId) => handleSelectPin(resId)}
                     onLinkHouseAsset={(haId) => handleLinkHouseAsset(selectedItem.asset.id, haId)}
                     onSetSeasonalRule={(rule) => handleSetSeasonalRule(selectedItem.asset.id, rule)}
+                    onUpdateAmbientState={handleUpdateAmbientState}
                     onFocus={() => handleFocusEquipment(selectedItem.asset.id)}
                     onSelectAssetId={(id) => {
                         handleSelectAsset(id, true);

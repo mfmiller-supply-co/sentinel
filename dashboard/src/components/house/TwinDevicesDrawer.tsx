@@ -10,6 +10,7 @@ import {
     Router,
     Search,
     Server,
+    Sparkles,
     Thermometer,
     Video,
     Wifi,
@@ -17,6 +18,9 @@ import {
 } from "lucide-react";
 import type { Resource } from "../../api/client";
 import { Badge } from "../ui";
+import { TwinAmbientGroupsTab } from "./TwinAmbientEditor";
+import { EMPTY_AMBIENT_LIGHTING_STATE, type TwinAmbientLightingState } from "./twinAmbient";
+import type { TwinAtmosphereState } from "./twinAtmosphere";
 import {
     classifyNetworkRole,
     describeResourceLiveState,
@@ -32,7 +36,7 @@ import {
 } from "./twinDevices";
 import type { TwinEquipmentItem } from "./twinTypes";
 
-type DevicesTab = "live" | "equipment";
+type DevicesTab = "live" | "ambient" | "equipment";
 
 function ResourceKindIcon({ resource }: { resource: Resource }) {
     const kind = String(resource.kind);
@@ -83,12 +87,15 @@ export function TwinDevicesDrawer({
     pinsByResourceId,
     equipment,
     seasonalRules = {},
+    ambientState = EMPTY_AMBIENT_LIGHTING_STATE,
+    atmosphere = null,
     showOffSeasonDecor = false,
     selectedPinResourceId,
     selectedAssetId,
     placingResourceId,
     fullscreen = false,
     onToggleShowOffSeason,
+    onUpdateAmbientState,
     onSelectPin,
     onStartPlacement,
     onSelectEquipment,
@@ -98,12 +105,15 @@ export function TwinDevicesDrawer({
     pinsByResourceId: ReadonlyMap<string, TwinDevicePin>;
     equipment: ReadonlyArray<TwinEquipmentItem>;
     seasonalRules?: Readonly<Record<string, TwinSeasonalRule>>;
+    ambientState?: TwinAmbientLightingState;
+    atmosphere?: TwinAtmosphereState | null;
     showOffSeasonDecor?: boolean;
     selectedPinResourceId: string | null;
     selectedAssetId: string | null;
     placingResourceId: string | null;
     fullscreen?: boolean;
     onToggleShowOffSeason?: () => void;
+    onUpdateAmbientState?: (next: TwinAmbientLightingState) => void;
     onSelectPin: (resourceId: string) => void;
     onStartPlacement: (resourceId: string) => void;
     onSelectEquipment: (assetId: string) => void;
@@ -160,6 +170,9 @@ export function TwinDevicesDrawer({
     }, [equipment, q]);
 
     const placedCount = pinsByResourceId.size;
+    const ambientCount =
+        ambientState.groups.length +
+        Object.keys(ambientState.assetConfigById).filter((id) => !ambientState.assetGroupById[id]).length;
 
     return (
         <aside
@@ -198,48 +211,72 @@ export function TwinDevicesDrawer({
 
             {/* Tabs + Search */}
             <div className="shrink-0 space-y-2 border-b border-[var(--border-subtle)]/70 px-3 py-2.5">
-                <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-subtle)]/70 p-1">
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--bg-subtle)]/70 p-1">
                     <button
                         type="button"
                         onClick={() => setTab("live")}
-                        className={`flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[11.5px] font-semibold transition ${
+                        className={`flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${
                             tab === "live"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                     >
-                        <Video className="h-3 w-3" />
+                        <Video className="h-3 w-3 shrink-0" />
                         <span>Live ({resources.length})</span>
                     </button>
                     <button
                         type="button"
+                        onClick={() => setTab("ambient")}
+                        className={`flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${
+                            tab === "ambient"
+                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <Sparkles className="h-3 w-3 shrink-0" />
+                        <span>Ambient{ambientCount > 0 ? ` (${ambientCount})` : ""}</span>
+                    </button>
+                    <button
+                        type="button"
                         onClick={() => setTab("equipment")}
-                        className={`flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[11.5px] font-semibold transition ${
+                        className={`flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${
                             tab === "equipment"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                     >
-                        <Box className="h-3 w-3" />
+                        <Box className="h-3 w-3 shrink-0" />
                         <span>3D ({equipment.length})</span>
                     </button>
                 </div>
 
-                <div className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                    <input
-                        type="search"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        placeholder={tab === "live" ? "Filter cameras & devices…" : "Filter 3D equipment…"}
-                        className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                    />
-                </div>
+                {tab !== "ambient" && (
+                    <div className="relative">
+                        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <input
+                            type="search"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            placeholder={
+                                tab === "live" ? "Filter cameras & devices…" : "Filter 3D equipment…"
+                            }
+                            className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                    </div>
+                )}
             </div>
 
             {/* List */}
             <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
-                {tab === "live" ? (
+                {tab === "ambient" && onUpdateAmbientState ? (
+                    <TwinAmbientGroupsTab
+                        ambientState={ambientState}
+                        equipment={equipment}
+                        atmosphere={atmosphere}
+                        onUpdateAmbientState={onUpdateAmbientState}
+                        onSelectEquipment={onSelectEquipment}
+                    />
+                ) : tab === "live" ? (
                     groupedResources.length === 0 ? (
                         <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)]">
                             {resources.length === 0
