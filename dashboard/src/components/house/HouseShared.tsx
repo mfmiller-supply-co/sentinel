@@ -152,11 +152,11 @@ export function formatSpecValue(value: unknown, unit?: string | null): string {
 export function HouseSubNav({ rightSlot }: { rightSlot?: ReactNode }) {
     const pathname = useRouterState({ select: (s) => s.location.pathname });
     const tabs = [
-        { to: "/house", label: "Overview", icon: Home, exact: true },
+        { to: "/house", label: "Devices", icon: Home, exact: true },
         { to: "/house/electrical", label: "Electrical", icon: Zap, exact: false },
-        { to: "/house/relationships", label: "Relationships", icon: GitBranch, exact: false },
+        { to: "/house/relationships", label: "Topology", icon: GitBranch, exact: false },
         { to: "/house/manuals", label: "Manuals", icon: BookOpen, exact: false },
-        { to: "/house/binder", label: "House Binder", icon: FileText, exact: false },
+        { to: "/house/binder", label: "Binder", icon: FileText, exact: false },
     ];
 
     return (
