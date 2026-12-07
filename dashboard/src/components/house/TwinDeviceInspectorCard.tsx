@@ -7,6 +7,8 @@ import {
     Eye,
     EyeOff,
     Lightbulb,
+    Lock,
+    LockOpen,
     MapPin,
     Power,
     Radar,
@@ -96,9 +98,13 @@ export function TwinDeviceInspectorCard({
     const netRole = classifyNetworkRole(resource);
     const kind = String(resource.kind);
     const isToggleable = kind === "light" || kind === "light_group" || kind === "switch" || kind === "outlet";
+    const isLock = kind === "lock";
     const stateObj = (resource.state ?? {}) as Record<string, unknown>;
+    const isLocked = stateObj.locked === true || stateObj.state === "locked";
     const lightVisual = extractSmartLightState(resource);
     const isOn = lightVisual.isOn;
+    const [briDraft, setBriDraft] = useState<number | null>(null);
+    const displayedBri = briDraft ?? Math.round(lightVisual.brightnessPct);
     const mountStyle: "ceiling" | "wall" = pin.mountStyle ?? (netRole === "wall_ap" ? "wall" : "ceiling");
     const connectedClients =
         typeof stateObj.connected_clients === "number"
@@ -129,6 +135,38 @@ export function TwinDeviceInspectorCard({
             toast.ok(`${resource.name} turned ${isOn ? "off" : "on"}`);
         } catch (err) {
             toast.err(err instanceof Error ? err.message : "Could not send command");
+        } finally {
+            setToggling(false);
+        }
+    };
+
+    const handleCommitBrightness = async (nextBri: number) => {
+        setBriDraft(null);
+        try {
+            await api.executeCommand({
+                command_name: "light.set_state",
+                resource_id: resource.id,
+                input: { on: nextBri > 0, brightness: nextBri },
+            });
+            void queryClient.invalidateQueries({ queryKey: ["resources"] });
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not adjust brightness");
+        }
+    };
+
+    const handleToggleLock = async () => {
+        if (toggling) return;
+        setToggling(true);
+        try {
+            await api.executeCommand({
+                command_name: isLocked ? "lock.unlock" : "lock.lock",
+                resource_id: resource.id,
+                input: {},
+            });
+            void queryClient.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`${resource.name} ${isLocked ? "unlocked" : "locked"}`);
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not send lock command");
         } finally {
             setToggling(false);
         }
@@ -454,45 +492,110 @@ export function TwinDeviceInspectorCard({
                     </div>
                 )}
 
-                {/* Quick Control & Live Color Readout for Smart Lights / Switches */}
+                {/* Quick Control & Live Color / Brightness Readout for Smart Lights / Switches */}
                 {isToggleable && (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                            {isLight && (
-                                <span
-                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/15"
-                                    style={{
-                                        backgroundColor: isOn
-                                            ? `${lightVisual.colorHex}33`
-                                            : "var(--bg-canvas)",
-                                        boxShadow: isOn ? `0 0 14px ${lightVisual.colorHex}55` : undefined,
-                                    }}
-                                >
-                                    <Lightbulb
-                                        className="h-4 w-4"
-                                        style={{ color: isOn ? lightVisual.colorHex : "var(--text-muted)" }}
-                                    />
-                                </span>
-                            )}
-                            <div className="min-w-0">
-                                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                                    Live 3D Illumination
+                    <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                                {isLight && (
+                                    <span
+                                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/15"
+                                        style={{
+                                            backgroundColor: isOn
+                                                ? `${lightVisual.colorHex}33`
+                                                : "var(--bg-canvas)",
+                                            boxShadow: isOn
+                                                ? `0 0 14px ${lightVisual.colorHex}55`
+                                                : undefined,
+                                        }}
+                                    >
+                                        <Lightbulb
+                                            className="h-4 w-4"
+                                            style={{
+                                                color: isOn ? lightVisual.colorHex : "var(--text-muted)",
+                                            }}
+                                        />
+                                    </span>
+                                )}
+                                <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                        Live 3D Illumination
+                                    </div>
+                                    <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                        {isOn
+                                            ? `On · ${displayedBri}%${lightVisual.colorTempK ? ` · ${Math.round(lightVisual.colorTempK)}K` : ""}`
+                                            : "Off"}
+                                    </div>
                                 </div>
-                                <div className="truncate text-[11px] text-[var(--text-muted)]">
-                                    {isOn
-                                        ? `On · ${Math.round(lightVisual.brightnessPct)}%${lightVisual.colorTempK ? ` · ${Math.round(lightVisual.colorTempK)}K` : ""}`
-                                        : "Off"}
+                            </div>
+                            <Button
+                                size="sm"
+                                variant={isOn ? "primary" : "secondary"}
+                                disabled={toggling}
+                                onClick={() => void handleQuickToggle()}
+                            >
+                                <Power className="h-3.5 w-3.5" />
+                                {isOn ? "Off" : "On"}
+                            </Button>
+                        </div>
+                        {isLight && (
+                            <label className="block space-y-1">
+                                <div className="flex justify-between text-[10.5px] text-[var(--text-muted)]">
+                                    <span>Brightness</span>
+                                    <span className="font-mono">{displayedBri}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    aria-label={`Brightness for ${resource.name}`}
+                                    min={1}
+                                    max={100}
+                                    step={1}
+                                    value={displayedBri}
+                                    onChange={(e) => setBriDraft(Number(e.target.value))}
+                                    onMouseUp={(e) =>
+                                        void handleCommitBrightness(
+                                            Number((e.target as HTMLInputElement).value),
+                                        )
+                                    }
+                                    onTouchEnd={(e) =>
+                                        void handleCommitBrightness(
+                                            Number((e.target as HTMLInputElement).value),
+                                        )
+                                    }
+                                    className="w-full accent-[var(--accent)]"
+                                />
+                            </label>
+                        )}
+                    </div>
+                )}
+
+                {/* 1-Tap Smart Lock Control */}
+                {isLock && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-canvas)]">
+                                {isLocked ? (
+                                    <Lock className="h-4 w-4 text-emerald-400" />
+                                ) : (
+                                    <LockOpen className="h-4 w-4 text-amber-400" />
+                                )}
+                            </span>
+                            <div>
+                                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                    {isLocked ? "Locked" : "Unlocked"}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                    Direct smart lock control
                                 </div>
                             </div>
                         </div>
                         <Button
                             size="sm"
-                            variant={isOn ? "primary" : "secondary"}
+                            variant={isLocked ? "secondary" : "primary"}
                             disabled={toggling}
-                            onClick={() => void handleQuickToggle()}
+                            onClick={() => void handleToggleLock()}
                         >
-                            <Power className="h-3.5 w-3.5" />
-                            {isOn ? "Off" : "On"}
+                            {isLocked ? "Unlock" : "Lock"}
                         </Button>
                     </div>
                 )}

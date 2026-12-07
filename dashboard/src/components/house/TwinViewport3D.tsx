@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, Car, Footprints, Lightbulb, Package, PawPrint, Radar, Video, Wifi } from "lucide-react";
+import {
+    Bell,
+    Car,
+    Footprints,
+    Lightbulb,
+    Package,
+    PawPrint,
+    Plane,
+    Radar,
+    Thermometer,
+    Video,
+    Wifi,
+} from "lucide-react";
 import * as THREE from "three";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
-import type { TwinLiveCameraDetection } from "./twinCameraPresence";
+import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
 import {
     TwinEngine,
     getCachedTwinPoster,
@@ -11,10 +23,12 @@ import {
     type TwinDevicePinRenderItem,
     type TwinLabelMeta,
 } from "./twinEngine";
+import { projectFlightToGltf } from "./twinFlights";
 import {
     buildingZUpToGltf,
     getRoomCenterGltf,
     type TwinCameraPreset,
+    type TwinFlight,
     type TwinSceneResponse,
     type TwinWireDomain,
 } from "./twinTypes";
@@ -24,6 +38,15 @@ export type { CameraFlyCommand };
 export interface TwinViewportDevicePin extends TwinDevicePinRenderItem {
     label: string;
     subtitle?: string;
+}
+
+export interface TwinRoomClimateBadge {
+    roomId: string;
+    floorId: string;
+    tempLabel: string;
+    humidityPct?: number;
+    tintHex: string;
+    worldPos: [number, number, number];
 }
 
 export interface TwinViewport3DProps {
@@ -36,6 +59,8 @@ export interface TwinViewport3DProps {
     showViewsPins: boolean;
     showCameraFovs: boolean;
     showWifiCoverage: boolean;
+    showFlights?: boolean;
+    showClimate?: boolean;
     liveSkyEnabled: boolean;
     atmosphere: TwinAtmosphereState | null;
     placementMode: boolean;
@@ -44,12 +69,18 @@ export interface TwinViewport3DProps {
     devicePins: ReadonlyArray<TwinViewportDevicePin>;
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
     liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
+    motionTrails?: ReadonlyArray<TwinMotionTrail>;
+    liveFlights?: ReadonlyArray<TwinFlight>;
+    flightsFetchedAtMs?: number;
+    roomClimates?: ReadonlyArray<TwinRoomClimateBadge>;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
+    selectedFlightHex?: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
     cameraCommand: CameraFlyCommand | null;
     onSelectAsset: (assetId: string | null) => void;
     onSelectPin: (resourceId: string | null) => void;
+    onSelectFlight?: (flightHex: string | null) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint: (
         positionZUp: [number, number, number],
@@ -73,6 +104,8 @@ export function TwinViewport3D({
     showViewsPins,
     showCameraFovs,
     showWifiCoverage,
+    showFlights = false,
+    showClimate = false,
     liveSkyEnabled,
     atmosphere,
     placementMode,
@@ -81,12 +114,18 @@ export function TwinViewport3D({
     devicePins,
     ambientLights,
     liveDetections = [],
+    motionTrails = [],
+    liveFlights = [],
+    flightsFetchedAtMs,
+    roomClimates = [],
     selectedAssetId,
     selectedPinResourceId,
+    selectedFlightHex = null,
     hiddenAssetIds,
     cameraCommand,
     onSelectAsset,
     onSelectPin,
+    onSelectFlight,
     onSelectRoom,
     onPlaceAtPoint,
     onCalibrationPickPoint,
@@ -97,10 +136,19 @@ export function TwinViewport3D({
     const mountRef = useRef<HTMLDivElement | null>(null);
     const labelsLayerRef = useRef<HTMLDivElement | null>(null);
     const engineRef = useRef<TwinEngine | null>(null);
+    const [engineEpoch, setEngineEpoch] = useState(0);
     const [webglError, setWebglError] = useState<string | null>(null);
     const [cachedPoster, setCachedPoster] = useState<string | null>(() =>
         getCachedTwinPoster(sceneData.release_id),
     );
+
+    const climateRoomTints = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const rc of roomClimates) {
+            map.set(rc.roomId, rc.tintHex);
+        }
+        return map;
+    }, [roomClimates]);
 
     const roomFloorById = useMemo(() => {
         const m = new Map<string, string>();
@@ -184,13 +232,44 @@ export function TwinViewport3D({
             });
         }
 
-        return entries;
-    }, [activePresets, devicePins, liveDetections, sceneData.rooms, sceneData.equipment, roomFloorById]);
+        for (const fl of liveFlights.slice(0, 12)) {
+            const { pos } = projectFlightToGltf(fl, 0);
+            entries.push({
+                id: `flight:${fl.hex}`,
+                kind: "flight",
+                floorId: "all",
+                worldPos: new THREE.Vector3(pos[0], pos[1] + 2.4, pos[2]),
+                priority: 128,
+            });
+        }
 
-    // Mount Three.js engine when sceneData changes
+        for (const rc of roomClimates) {
+            entries.push({
+                id: `climate:${rc.roomId}`,
+                kind: "climate",
+                floorId: rc.floorId,
+                worldPos: new THREE.Vector3(rc.worldPos[0], rc.worldPos[1] + 0.75, rc.worldPos[2]),
+                priority: 132,
+            });
+        }
+
+        return entries;
+    }, [
+        activePresets,
+        devicePins,
+        liveDetections,
+        liveFlights,
+        roomClimates,
+        sceneData.rooms,
+        sceneData.equipment,
+        roomFloorById,
+    ]);
+
+    // Mount Three.js engine when sceneData changes or recovers from iPadOS WebGL context loss
     useEffect(() => {
         const container = mountRef.current;
         if (!container) return;
+        container.dataset.twinEpoch = String(engineEpoch);
 
         let engine: TwinEngine;
         try {
@@ -213,11 +292,14 @@ export function TwinViewport3D({
                     showViewsPins: true,
                     showCameraFovs: true,
                     showWifiCoverage: true,
+                    showFlights: false,
+                    showClimate: false,
                     liveSkyEnabled: true,
                     atmosphere: null,
                     placementMode: false,
                     selectedAssetId: null,
                     selectedPinResourceId: null,
+                    selectedFlightHex: null,
                     devicePins: [],
                     labelMeta: [],
                 },
@@ -234,23 +316,28 @@ export function TwinViewport3D({
             engine.dispose();
             engineRef.current = null;
         };
-    }, [sceneData, roomFloorById]);
+    }, [sceneData, roomFloorById, engineEpoch]);
 
     // Sync view state & callbacks into imperative Three.js engine
     useEffect(() => {
         engineRef.current?.setCallbacks({
             onSelectAsset,
             onSelectPin,
+            onSelectFlight,
             onSelectRoom,
             onPlaceAtPoint,
             onCalibrationPickPoint,
             onLoadProgress,
             onFirstFrame: () => setCachedPoster(null),
             onViewSettled,
+            onContextLost: () => {
+                window.setTimeout(() => setEngineEpoch((e) => e + 1), 350);
+            },
         });
     }, [
         onSelectAsset,
         onSelectPin,
+        onSelectFlight,
         onSelectRoom,
         onPlaceAtPoint,
         onCalibrationPickPoint,
@@ -268,16 +355,23 @@ export function TwinViewport3D({
             showViewsPins,
             showCameraFovs,
             showWifiCoverage,
+            showFlights,
+            showClimate,
             liveSkyEnabled,
             atmosphere,
             placementMode,
             calibrationPickMode,
             selectedAssetId,
             selectedPinResourceId,
+            selectedFlightHex,
             hiddenAssetIds,
             devicePins,
             ambientLights,
             liveDetections,
+            motionTrails,
+            liveFlights,
+            flightsFetchedAtMs,
+            climateRoomTints,
             labelMeta,
         });
     }, [
@@ -289,16 +383,23 @@ export function TwinViewport3D({
         showViewsPins,
         showCameraFovs,
         showWifiCoverage,
+        showFlights,
+        showClimate,
         liveSkyEnabled,
         atmosphere,
         placementMode,
         calibrationPickMode,
         selectedAssetId,
         selectedPinResourceId,
+        selectedFlightHex,
         hiddenAssetIds,
         devicePins,
         ambientLights,
         liveDetections,
+        motionTrails,
+        liveFlights,
+        flightsFetchedAtMs,
+        climateRoomTints,
         labelMeta,
     ]);
 
@@ -453,6 +554,49 @@ export function TwinViewport3D({
                         )}
                         <span>{det.label}</span>
                         <span className="text-[10px] font-normal text-zinc-300">· {det.cameraName}</span>
+                    </button>
+                ))}
+
+                {liveFlights.slice(0, 12).map((fl) => {
+                    const selected = selectedFlightHex === fl.hex;
+                    const altK =
+                        fl.alt_ft >= 1000 ? `${(fl.alt_ft / 1000).toFixed(1)}k ft` : `${fl.alt_ft} ft`;
+                    return (
+                        <button
+                            key={`flight:${fl.hex}`}
+                            data-twin-label={`flight:${fl.hex}`}
+                            type="button"
+                            onClick={() => onSelectFlight?.(fl.hex)}
+                            style={{ display: "none" }}
+                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shadow-md backdrop-blur-md transition hover:scale-105 ${
+                                selected
+                                    ? "border-amber-300 bg-amber-500/90 text-zinc-950"
+                                    : "border-sky-300/50 bg-slate-950/80 text-sky-100 hover:border-sky-300"
+                            }`}
+                        >
+                            <Plane className="h-3 w-3 shrink-0" />
+                            <span className="font-mono">{fl.callsign}</span>
+                            <span className="opacity-75">{altK}</span>
+                        </button>
+                    );
+                })}
+
+                {roomClimates.map((rc) => (
+                    <button
+                        key={`climate:${rc.roomId}`}
+                        data-twin-label={`climate:${rc.roomId}`}
+                        type="button"
+                        onClick={() => onSelectRoom?.(rc.roomId)}
+                        style={{ display: "none", borderColor: `${rc.tintHex}aa` }}
+                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border bg-zinc-950/88 px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow-md backdrop-blur-md"
+                    >
+                        <Thermometer className="h-3 w-3 shrink-0" style={{ color: rc.tintHex }} />
+                        <span className="font-mono">{rc.tempLabel}</span>
+                        {typeof rc.humidityPct === "number" && (
+                            <span className="font-mono text-[9.5px] opacity-75">
+                                {Math.round(rc.humidityPct)}%
+                            </span>
+                        )}
                     </button>
                 ))}
 

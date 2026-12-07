@@ -3,12 +3,14 @@ import type { DomainEvent, Resource } from "../api/client";
 import { computeLiveAtmosphere, computeLunarState, lunarPhaseName } from "../components/house/twinAtmosphere";
 import {
     applyGroundHomography,
+    buildMotionTrails,
     extractLiveCameraDetections,
     extractReplayDetectionTimeline,
     getDetectionsAtReplayTime,
     projectDetectionToGroundZUp,
     solveGroundHomography,
 } from "../components/house/twinCameraPresence";
+import { projectFlightToGltf } from "../components/house/twinFlights";
 import type { TwinDevicePin } from "../components/house/twinDevices";
 
 describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () => {
@@ -200,5 +202,109 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
         });
         expect(stormyNight.cloudCover).toBeGreaterThan(0.9);
         expect(stormyNight.starVisibility).toBeLessThan(clearNight.starVisibility * 0.4);
+        expect(stormyNight.wetness).toBe(1);
+        expect(stormyNight.snowAccumulation).toBe(0);
+
+        // Accurate snow buildup scales smoothly with real snow_depth (meters)
+        const lightDusting = computeLiveAtmosphere({
+            now: new Date("2025-01-14T16:00:00Z"),
+            latitude: 40.0,
+            longitude: -75.0,
+            locationConfigured: true,
+            weatherCode: 71,
+            snowDepthM: 0.02,
+        });
+        const deepSnow = computeLiveAtmosphere({
+            now: new Date("2025-01-14T16:00:00Z"),
+            latitude: 40.0,
+            longitude: -75.0,
+            locationConfigured: true,
+            weatherCode: 75,
+            snowDepthM: 0.2,
+        });
+        expect(lightDusting.snowAccumulation).toBeGreaterThan(0.15);
+        expect(lightDusting.snowAccumulation).toBeLessThan(0.5);
+        expect(deepSnow.snowAccumulation).toBe(1);
+        expect(deepSnow.wetness).toBe(0);
+    });
+
+    it("builds chronological breadcrumb motion trails and projects live ADS-B flights into the sky layer", () => {
+        const now = Date.parse("2026-12-07T20:00:00Z");
+        const timeline = [
+            {
+                id: "p1",
+                resourceId: "cam-1",
+                cameraName: "Front",
+                kind: "person" as const,
+                label: "Person",
+                accentHex: "#f97316",
+                timestampMs: now - 30_000,
+                worldZUp: [10, 2, 0] as [number, number, number],
+                floorId: "fl_exterior",
+                calibrated: true,
+            },
+            {
+                id: "p2",
+                resourceId: "cam-1",
+                cameraName: "Front",
+                kind: "person" as const,
+                label: "Person",
+                accentHex: "#f97316",
+                timestampMs: now - 15_000,
+                worldZUp: [14, 3.5, 0] as [number, number, number],
+                floorId: "fl_exterior",
+                calibrated: true,
+            },
+            {
+                id: "p3",
+                resourceId: "cam-2",
+                cameraName: "Porch",
+                kind: "person" as const,
+                label: "Person",
+                accentHex: "#f97316",
+                timestampMs: now - 5_000,
+                worldZUp: [18, 4.2, 0] as [number, number, number],
+                floorId: "fl_exterior",
+                calibrated: true,
+            },
+        ];
+        const trails = buildMotionTrails(timeline, now, 60_000);
+        expect(trails).toHaveLength(1);
+        expect(trails[0]?.pointsZUp).toHaveLength(3);
+
+        const f0 = projectFlightToGltf(
+            {
+                hex: "a1b2c3",
+                callsign: "DAL142",
+                lat: 40.05,
+                lon: -75.0,
+                alt_ft: 22_000,
+                ground_speed_kt: 420,
+                track_deg: 90,
+                vertical_rate_fpm: 0,
+                distance_nm: 4.0,
+                bearing_deg: 0,
+            },
+            0,
+        );
+        const f10 = projectFlightToGltf(
+            {
+                hex: "a1b2c3",
+                callsign: "DAL142",
+                lat: 40.05,
+                lon: -75.0,
+                alt_ft: 22_000,
+                ground_speed_kt: 420,
+                track_deg: 90,
+                vertical_rate_fpm: 0,
+                distance_nm: 4.0,
+                bearing_deg: 0,
+            },
+            10,
+        );
+        // Flying due East (track=90°) should advance +X over 10 seconds and stay in the sky layer (24..78m)
+        expect(f10.pos[0]).toBeGreaterThan(f0.pos[0]);
+        expect(f0.pos[1]).toBeGreaterThan(40);
+        expect(f0.pos[1]).toBeLessThan(80);
     });
 });

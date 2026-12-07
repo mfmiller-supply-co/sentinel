@@ -12,6 +12,14 @@ export interface WeatherForecastData {
         windSpeed: number;
         weatherCode: number;
         isDay?: boolean;
+        /** Active total precipitation (mm/hr) */
+        precipitationMm?: number;
+        /** Active rain rate (mm/hr) */
+        rainMm?: number;
+        /** Active snowfall rate (cm/hr) */
+        snowfallCm?: number;
+        /** Real ground snow depth (meters) */
+        snowDepthM?: number;
     };
     daily: Array<{
         date: string;
@@ -138,7 +146,7 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
         queryKey: ["sentinel-weather", loc.latitude, loc.longitude],
         enabled: configured,
         queryFn: async () => {
-            const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
+            const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,precipitation,rain,snowfall,snow_depth&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
             const resp = await fetch(url);
             if (!resp.ok) throw new Error("Weather service unavailable");
             const raw = (await resp.json()) as {
@@ -149,6 +157,10 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
                     wind_speed_10m?: number;
                     weather_code?: number;
                     is_day?: number;
+                    precipitation?: number;
+                    rain?: number;
+                    snowfall?: number;
+                    snow_depth?: number;
                 };
                 daily?: {
                     time?: string[];
@@ -173,6 +185,11 @@ export function useLocalWeather(override?: Partial<WeatherLocationPref>) {
                         typeof raw.current.is_day === "number"
                             ? raw.current.is_day === 1
                             : new Date().getHours() >= 6 && new Date().getHours() < 19,
+                    precipitationMm:
+                        typeof raw.current.precipitation === "number" ? raw.current.precipitation : 0,
+                    rainMm: typeof raw.current.rain === "number" ? raw.current.rain : 0,
+                    snowfallCm: typeof raw.current.snowfall === "number" ? raw.current.snowfall : 0,
+                    snowDepthM: typeof raw.current.snow_depth === "number" ? raw.current.snow_depth : 0,
                 },
                 daily: times.map((date, idx) => ({
                     date,

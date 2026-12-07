@@ -25,6 +25,8 @@ export interface TwinLiveCameraDetection {
     accentHex: string;
     timestampMs: number;
     confidence?: number;
+    /** Optional UniFi Protect native event ID for thumbnail preview */
+    protectEventId?: string;
     /** Normalized bottom-center image point (feet/tires) if available from Protect metadata */
     imageUv?: [number, number];
     /** Projected Building Z-up ground coordinate [x, y, z] */
@@ -32,6 +34,14 @@ export interface TwinLiveCameraDetection {
     floorId: string;
     calibrated: boolean;
     simulated?: boolean;
+}
+
+export interface TwinMotionTrail {
+    id: string;
+    kind: TwinDetectionKind;
+    accentHex: string;
+    /** Chronological Building Z-up ground coordinates [x, y, z] (oldest -> newest) */
+    pointsZUp: Array<[number, number, number]>;
 }
 
 export const DETECTION_STYLE: Record<TwinDetectionKind, { label: string; accentHex: string }> = {
@@ -456,6 +466,12 @@ export function extractReplayDetectionTimeline(opts: {
 
         const payload = (ev.payload ?? {}) as Record<string, unknown>;
         if (ev.event_type === "motion.detected" && payload.motion === false) continue;
+        const protectEventId =
+            typeof payload.protect_event_id === "string"
+                ? payload.protect_event_id
+                : typeof payload.event_id === "string"
+                  ? payload.event_id
+                  : undefined;
 
         const rawBoxes = Array.isArray(payload.detected_boxes)
             ? (payload.detected_boxes as RawDetectedBox[])
@@ -481,6 +497,7 @@ export function extractReplayDetectionTimeline(opts: {
                     accentHex: style.accentHex,
                     timestampMs: tsMs,
                     confidence: typeof box.confidence === "number" ? box.confidence : undefined,
+                    protectEventId,
                     imageUv: [u, v],
                     worldZUp: proj.worldZUp,
                     floorId: pin.floorId,
@@ -517,6 +534,7 @@ export function extractReplayDetectionTimeline(opts: {
             label: style.label,
             accentHex: style.accentHex,
             timestampMs: tsMs,
+            protectEventId,
             imageUv: defaultUv,
             worldZUp: proj.worldZUp,
             floorId: pin.floorId,
@@ -550,4 +568,49 @@ export function getDetectionsAtReplayTime(
         out.push(item);
     }
     return out;
+}
+
+/**
+ * Links consecutive detections of the same object class (person/vehicle/animal) across one or more
+ * cameras within `lookbackMs` (default 90s) into smooth 3D breadcrumb ground trails!
+ */
+export function buildMotionTrails(
+    timeline: ReadonlyArray<TwinLiveCameraDetection>,
+    cursorMs: number,
+    lookbackMs = 90_000,
+): TwinMotionTrail[] {
+    const byKind = new Map<TwinDetectionKind, TwinLiveCameraDetection[]>();
+    for (const det of timeline) {
+        if (det.kind === "package" || det.kind === "doorbell") continue;
+        if (det.timestampMs > cursorMs + 4_000) continue;
+        if (det.timestampMs < cursorMs - lookbackMs) continue;
+        const bucket = byKind.get(det.kind) ?? [];
+        bucket.push(det);
+        byKind.set(det.kind, bucket);
+    }
+
+    const trails: TwinMotionTrail[] = [];
+    for (const [kind, items] of byKind) {
+        items.sort((a, b) => a.timestampMs - b.timestampMs);
+        const pts: Array<[number, number, number]> = [];
+        for (const it of items) {
+            const prev = pts[pts.length - 1];
+            if (prev) {
+                const dist = Math.hypot(it.worldZUp[0] - prev[0], it.worldZUp[1] - prev[1]);
+                // Ignore identical duplicate points (<0.35m) or implausible teleports (>32m)
+                if (dist < 0.35 || dist > 32) continue;
+            }
+            pts.push(it.worldZUp);
+        }
+        if (pts.length >= 2) {
+            const style = DETECTION_STYLE[kind];
+            trails.push({
+                id: `trail:${kind}`,
+                kind,
+                accentHex: style.accentHex,
+                pointsZUp: pts.slice(-16),
+            });
+        }
+    }
+    return trails;
 }

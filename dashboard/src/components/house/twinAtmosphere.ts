@@ -41,6 +41,14 @@ export interface TwinAtmosphereState {
     cloudCover: number;
     /** 0..1 visibility of stars/Milky Way (fades in smoothly through twilight, dimmed by clouds) */
     starVisibility: number;
+    /** 0..1 accurate ground/roof snow accumulation (from real snow_depth or active snowfall) */
+    snowAccumulation: number;
+    /** 0..1 rain wetness & puddle sheen (0 when freezing/snow-covered) */
+    wetness: number;
+    /** 0..1 active precipitation intensity for rain streaks / falling snowflakes */
+    precipIntensity: number;
+    /** Wind speed in mph for subtle rain/snow drift angle */
+    windSpeedMph: number;
 }
 
 export function classifyWmoWeather(code: number | undefined | null): TwinWeatherKind {
@@ -269,7 +277,12 @@ export function computeLiveAtmosphere(params: {
     longitude?: number | null;
     locationConfigured?: boolean;
     weatherCode?: number | null;
+    weatherOverride?: TwinWeatherKind | null;
     isDayHint?: boolean | null;
+    snowDepthM?: number | null;
+    snowfallCm?: number | null;
+    rainMm?: number | null;
+    windSpeedMph?: number | null;
 }): TwinAtmosphereState {
     const now = params.now ?? new Date();
     const { altDeg, azDeg } = computeSolarPosition(
@@ -284,7 +297,49 @@ export function computeLiveAtmosphere(params: {
         params.longitude,
         params.locationConfigured ?? true,
     );
-    const weather = classifyWmoWeather(params.weatherCode);
+    const weather = params.weatherOverride ?? classifyWmoWeather(params.weatherCode);
+
+    // Compute accurate surface snow buildup (0..1), rain wetness/puddles (0..1), and active precip rate (0..1)
+    const rawSnowDepthM = Math.max(0, params.snowDepthM ?? 0);
+    const rawSnowfallCm = Math.max(0, params.snowfallCm ?? 0);
+    const rawRainMm = Math.max(0, params.rainMm ?? 0);
+    const windSpeedMph = Math.max(0, Math.min(60, params.windSpeedMph ?? 6));
+
+    let snowAccumulation = 0;
+    if (params.weatherOverride === "snow") {
+        snowAccumulation = 0.78;
+    } else if (params.weatherOverride) {
+        snowAccumulation = 0;
+    } else if (rawSnowDepthM > 0.002) {
+        // Real snow depth: 0.01m (~0.4") light dusting -> 0.16m (~6"+) full winter blanket
+        snowAccumulation = Math.min(1, Math.pow(rawSnowDepthM / 0.16, 0.72));
+    } else if (weather === "snow" || rawSnowfallCm > 0.05) {
+        snowAccumulation = Math.min(0.85, 0.38 + rawSnowfallCm * 0.22);
+    }
+
+    let wetness = 0;
+    if (snowAccumulation < 0.25) {
+        if (weather === "storm") {
+            wetness = 1.0;
+        } else if (weather === "rain") {
+            wetness = Math.min(1, 0.72 + rawRainMm * 0.08);
+        } else if (rawRainMm > 0.05) {
+            wetness = Math.min(0.95, 0.45 + rawRainMm * 0.15);
+        } else if (weather === "fog") {
+            wetness = 0.28;
+        }
+    }
+
+    let precipIntensity = 0;
+    if (weather === "storm") {
+        precipIntensity = 1.0;
+    } else if (weather === "rain") {
+        precipIntensity = Math.min(1, Math.max(0.55, 0.4 + rawRainMm * 0.15));
+    } else if (weather === "snow") {
+        precipIntensity = Math.min(1, Math.max(0.58, 0.42 + rawSnowfallCm * 0.2));
+    } else if (rawRainMm > 0.1 || rawSnowfallCm > 0.05) {
+        precipIntensity = 0.35;
+    }
 
     const weatherCloudCover: Record<TwinWeatherKind, number> = {
         clear: 0.14,
@@ -370,7 +425,17 @@ export function computeLiveAtmosphere(params: {
 
     const sunScale = weatherSunScale[weather];
     const fogDensity = weatherFog[weather];
-    const celestial = { moon, latitudeDeg, lstDeg, cloudCover, starVisibility };
+    const celestial = {
+        moon,
+        latitudeDeg,
+        lstDeg,
+        cloudCover,
+        starVisibility,
+        snowAccumulation,
+        wetness,
+        precipIntensity,
+        windSpeedMph,
+    };
 
     if (phase === "night") {
         const skyByWeather: Record<TwinWeatherKind, string> = {

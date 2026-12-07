@@ -16,12 +16,14 @@ import {
     MapPin,
     Minimize2,
     Moon,
+    Plane,
     Radar,
     RotateCcw,
     Scissors,
     SlidersHorizontal,
     Sun,
     Target,
+    Thermometer,
     Video,
     Wifi,
     X,
@@ -38,6 +40,7 @@ import {
 import {
     TwinViewport3D,
     type CameraFlyCommand,
+    type TwinRoomClimateBadge,
     type TwinViewportDevicePin,
 } from "../components/house/TwinViewport3D";
 import {
@@ -49,8 +52,9 @@ import {
     saveTwinAmbientLighting,
     type TwinAmbientLightingState,
 } from "../components/house/twinAmbient";
-import { computeLiveAtmosphere } from "../components/house/twinAtmosphere";
+import { computeLiveAtmosphere, type TwinWeatherKind } from "../components/house/twinAtmosphere";
 import {
+    buildMotionTrails,
     extractLiveCameraDetections,
     extractReplayDetectionTimeline,
     getDetectionsAtReplayTime,
@@ -114,6 +118,8 @@ interface TwinViewPrefs {
     showCameraFovs: boolean;
     showWifiCoverage: boolean;
     showPresence: boolean;
+    showFlights: boolean;
+    showClimate: boolean;
     liveSkyEnabled: boolean;
     showOffSeasonDecor: boolean;
 }
@@ -126,6 +132,8 @@ const DEFAULT_TWIN_VIEW_PREFS: TwinViewPrefs = {
     showCameraFovs: true,
     showWifiCoverage: true,
     showPresence: true,
+    showFlights: true,
+    showClimate: false,
     liveSkyEnabled: true,
     showOffSeasonDecor: false,
 };
@@ -182,6 +190,14 @@ function sanitizeViewPrefs(raw: unknown): TwinViewPrefs {
             typeof container.showPresence === "boolean"
                 ? container.showPresence
                 : DEFAULT_TWIN_VIEW_PREFS.showPresence,
+        showFlights:
+            typeof container.showFlights === "boolean"
+                ? container.showFlights
+                : DEFAULT_TWIN_VIEW_PREFS.showFlights,
+        showClimate:
+            typeof container.showClimate === "boolean"
+                ? container.showClimate
+                : DEFAULT_TWIN_VIEW_PREFS.showClimate,
         liveSkyEnabled:
             typeof container.liveSkyEnabled === "boolean"
                 ? container.liveSkyEnabled
@@ -220,6 +236,10 @@ export function HouseTwinPage() {
     const [showCameraFovs, setShowCameraFovs] = useState(initialPrefs.showCameraFovs);
     const [showWifiCoverage, setShowWifiCoverage] = useState(initialPrefs.showWifiCoverage);
     const [showPresence, setShowPresence] = useState(initialPrefs.showPresence);
+    const [showFlights, setShowFlights] = useState(initialPrefs.showFlights);
+    const [showClimate, setShowClimate] = useState(initialPrefs.showClimate);
+    const [selectedFlightHex, setSelectedFlightHex] = useState<string | null>(null);
+    const [weatherPreview, setWeatherPreview] = useState<TwinWeatherKind | null>(null);
     const [dismissedDetectionIds, setDismissedDetectionIds] = useState<string[]>([]);
     const [liveSkyEnabled, setLiveSkyEnabled] = useState(initialPrefs.liveSkyEnabled);
     const [clockMinute, setClockMinute] = useState(() => Math.floor(Date.now() / 60_000));
@@ -334,7 +354,7 @@ export function HouseTwinPage() {
         };
     }, []);
 
-    // Persist 3D overlay/layer toggles (FOV, Wi-Fi, Presence, Sky, Walls, Wires, Views) across refreshes & devices
+    // Persist 3D overlay/layer toggles (FOV, Wi-Fi, Presence, Flights, Climate, Sky, Walls, Wires, Views) across refreshes & devices
     useEffect(() => {
         const next: TwinViewPrefs = {
             wallsCutaway,
@@ -344,6 +364,8 @@ export function HouseTwinPage() {
             showCameraFovs,
             showWifiCoverage,
             showPresence,
+            showFlights,
+            showClimate,
             liveSkyEnabled,
             showOffSeasonDecor,
         };
@@ -370,6 +392,8 @@ export function HouseTwinPage() {
         showCameraFovs,
         showWifiCoverage,
         showPresence,
+        showFlights,
+        showClimate,
         liveSkyEnabled,
         showOffSeasonDecor,
     ]);
@@ -402,8 +426,14 @@ export function HouseTwinPage() {
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: events = [] } = useQuery(sentinelQueries.events());
     const { data: replayEvents = [] } = useQuery({
-        queryKey: ["twin-replay-events"],
-        queryFn: () => api.listEvents({ limit: 400 }),
+        queryKey: ["twin-replay-events", replayRangeHours],
+        queryFn: async () => {
+            try {
+                return await twinApi.motionEvents(replayRangeHours, 800);
+            } catch {
+                return api.listEvents({ limit: 400 });
+            }
+        },
         enabled: replayMode,
         staleTime: 15_000,
     });
@@ -452,6 +482,8 @@ export function HouseTwinPage() {
                 setShowCameraFovs(p.showCameraFovs);
                 setShowWifiCoverage(p.showWifiCoverage);
                 setShowPresence(p.showPresence);
+                setShowFlights(p.showFlights);
+                setShowClimate(p.showClimate);
                 setLiveSkyEnabled(p.liveSkyEnabled);
                 setShowOffSeasonDecor(p.showOffSeasonDecor);
             })
@@ -491,8 +523,27 @@ export function HouseTwinPage() {
     }, [seasonalRules, showOffSeasonDecor, clockMinute, selectedAssetId]);
     const { data: localWeather, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
 
+    const { data: flightsRes } = useQuery({
+        queryKey: ["twin-flights", weatherLoc.latitude, weatherLoc.longitude],
+        queryFn: () => twinApi.flights(weatherLoc.latitude, weatherLoc.longitude, 18),
+        enabled: showFlights && viewMode === "3d",
+        refetchInterval: 15_000,
+        staleTime: 12_000,
+        retry: false,
+    });
+    const liveFlights = useMemo(() => flightsRes?.flights ?? [], [flightsRes]);
+    const flightsFetchedAtMs = flightsRes?.fetched_at_ms;
+    const selectedFlight = useMemo(
+        () => (selectedFlightHex ? (liveFlights.find((f) => f.hex === selectedFlightHex) ?? null) : null),
+        [selectedFlightHex, liveFlights],
+    );
+
     const weatherCode = localWeather?.current?.weatherCode;
     const isDayHint = localWeather?.current?.isDay;
+    const snowDepthM = localWeather?.current?.snowDepthM;
+    const snowfallCm = localWeather?.current?.snowfallCm;
+    const rainMm = localWeather?.current?.rainMm;
+    const windSpeedMph = localWeather?.current?.windSpeed;
     const skyClockMs = replayMode && replaySyncSky ? replayCursorMs : clockMinute * 60_000;
     const atmosphere = useMemo(
         () =>
@@ -502,7 +553,12 @@ export function HouseTwinPage() {
                 longitude: weatherLoc.longitude,
                 locationConfigured: weatherConfigured,
                 weatherCode,
+                weatherOverride: weatherPreview,
                 isDayHint: replayMode && replaySyncSky ? null : isDayHint,
+                snowDepthM,
+                snowfallCm,
+                rainMm,
+                windSpeedMph,
             }),
         [
             skyClockMs,
@@ -510,7 +566,12 @@ export function HouseTwinPage() {
             weatherLoc.longitude,
             weatherConfigured,
             weatherCode,
+            weatherPreview,
             isDayHint,
+            snowDepthM,
+            snowfallCm,
+            rainMm,
+            windSpeedMph,
             replayMode,
             replaySyncSky,
         ],
@@ -696,6 +757,91 @@ export function HouseTwinPage() {
     );
 
     const activeViewportDetections = replayMode ? replayActiveDetections : visibleLiveDetections;
+
+    const activeMotionTrails = useMemo(() => {
+        if (!showPresence) return [];
+        if (replayMode) {
+            return buildMotionTrails(replayTimeline, replayCursorMs, 90_000);
+        }
+        const liveHist = extractReplayDetectionTimeline({
+            events,
+            resourcesById,
+            resolvedCameraPins,
+            windowStartMs: effectivePresenceNowMs - 90_000,
+            windowEndMs: effectivePresenceNowMs + 5_000,
+            simulated: simulatedDetections,
+        });
+        return buildMotionTrails(liveHist, effectivePresenceNowMs, 90_000);
+    }, [
+        showPresence,
+        replayMode,
+        replayTimeline,
+        replayCursorMs,
+        events,
+        resourcesById,
+        resolvedCameraPins,
+        effectivePresenceNowMs,
+        simulatedDetections,
+    ]);
+
+    const roomClimates = useMemo<TwinRoomClimateBadge[]>(() => {
+        if (!showClimate || !scene) return [];
+        const tempResources = resources.filter((r) => {
+            const st = (r.state ?? {}) as Record<string, unknown>;
+            return (
+                typeof st.current_temperature_f === "number" ||
+                typeof st.temperature_f === "number" ||
+                typeof st.temperature === "number"
+            );
+        });
+        if (tempResources.length === 0) return [];
+
+        const badges: TwinRoomClimateBadge[] = [];
+        for (const room of scene.rooms) {
+            const floorId = room.parent_id ?? room.floor_id ?? "fl_main";
+            if (floorId === "fl_site" || floorId === "fl_exterior" || floorId === "fl_framing") continue;
+            const center = getRoomCenterGltf(room);
+            if (!center) continue;
+            const normRoom = room.name.toLowerCase();
+            // Match a room-specific sensor/thermostat by name, or fall back to main thermostat for Living/Kitchen
+            let matched = tempResources.find((r) => {
+                const rn = r.name.toLowerCase();
+                return normRoom.split(/\s+/).some((tok) => tok.length >= 4 && rn.includes(tok));
+            });
+            if (!matched && (normRoom.includes("living") || normRoom.includes("kitchen"))) {
+                matched = tempResources.find((r) => String(r.kind) === "thermostat") ?? tempResources[0];
+            }
+            if (!matched) continue;
+            const st = (matched.state ?? {}) as Record<string, unknown>;
+            const rawTemp =
+                typeof st.current_temperature_f === "number"
+                    ? st.current_temperature_f
+                    : typeof st.temperature_f === "number"
+                      ? st.temperature_f
+                      : typeof st.temperature === "number"
+                        ? st.temperature < 42
+                            ? (st.temperature * 9) / 5 + 32
+                            : st.temperature
+                        : null;
+            if (rawTemp === null || !Number.isFinite(rawTemp)) continue;
+            const humidityPct =
+                typeof st.humidity === "number"
+                    ? st.humidity
+                    : typeof st.relative_humidity === "number"
+                      ? st.relative_humidity
+                      : undefined;
+            const tintHex = rawTemp < 67 ? "#38bdf8" : rawTemp > 73 ? "#f97316" : "#34d399";
+            badges.push({
+                roomId: room.id,
+                floorId,
+                tempLabel: `${Math.round(rawTemp)}°F`,
+                humidityPct,
+                tintHex,
+                worldPos: center,
+            });
+        }
+        return badges;
+    }, [showClimate, scene, resources]);
 
     // Smooth RAF playback clock while replaying motion timeline
     useEffect(() => {
@@ -1308,6 +1454,8 @@ export function HouseTwinPage() {
                 showViewsPins={showViewsBar}
                 showCameraFovs={showCameraFovs}
                 showWifiCoverage={showWifiCoverage}
+                showFlights={showFlights}
+                showClimate={showClimate}
                 liveSkyEnabled={liveSkyEnabled}
                 atmosphere={atmosphere}
                 placementMode={Boolean(placingResourceId)}
@@ -1316,12 +1464,25 @@ export function HouseTwinPage() {
                 devicePins={viewportDevicePins}
                 ambientLights={viewportAmbientLights}
                 liveDetections={activeViewportDetections}
+                motionTrails={activeMotionTrails}
+                liveFlights={liveFlights}
+                flightsFetchedAtMs={flightsFetchedAtMs}
+                roomClimates={roomClimates}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
+                selectedFlightHex={selectedFlightHex}
                 hiddenAssetIds={hiddenAssetIds}
                 cameraCommand={cameraCommand}
                 onSelectAsset={handleSelectAsset}
                 onSelectPin={handleSelectPin}
+                onSelectFlight={(hex) => {
+                    setSelectedFlightHex(hex);
+                    if (hex) {
+                        setSelectedAssetId(null);
+                        setSelectedPinResourceId(null);
+                        setMobileControlsOpen(false);
+                    }
+                }}
                 onSelectRoom={handleSelectRoom}
                 onPlaceAtPoint={handlePlaceAtPoint}
                 onCalibrationPickPoint={handleCalibrationPickPoint}
@@ -1855,6 +2016,48 @@ export function HouseTwinPage() {
 
                             <button
                                 type="button"
+                                aria-pressed={showFlights}
+                                onClick={() => setShowFlights((v) => !v)}
+                                className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
+                                    showFlights
+                                        ? "border-sky-400/60 bg-sky-500/15 text-sky-300"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
+                                }`}
+                            >
+                                <Plane className="h-4 w-4 shrink-0" />
+                                <div className="min-w-0">
+                                    <div className="text-xs font-semibold">Live Flights</div>
+                                    <div className="text-[10.5px] opacity-80">
+                                        {showFlights
+                                            ? liveFlights.length > 0
+                                                ? `${liveFlights.length} Nearby`
+                                                : "Sky Radar On"
+                                            : "Hidden"}
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                aria-pressed={showClimate}
+                                onClick={() => setShowClimate((v) => !v)}
+                                className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
+                                    showClimate
+                                        ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
+                                }`}
+                            >
+                                <Thermometer className="h-4 w-4 shrink-0" />
+                                <div className="min-w-0">
+                                    <div className="text-xs font-semibold">Climate</div>
+                                    <div className="text-[10.5px] opacity-80">
+                                        {showClimate ? "Room Temps On" : "Hidden"}
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
                                 aria-pressed={wiresEnabled}
                                 onClick={() => setWiresEnabled((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
@@ -1872,6 +2075,48 @@ export function HouseTwinPage() {
                                 </div>
                             </button>
                         </div>
+
+                        {/* Live / Preview 3D Weather (Rain & Puddles, Accurate Snow Buildup, Storm) */}
+                        {liveSkyEnabled && (
+                            <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
+                                <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                                    <span>3D Weather</span>
+                                    {weatherPreview && <span className="text-amber-300">Preview Mode</span>}
+                                </div>
+                                <div
+                                    role="group"
+                                    aria-label="3D weather condition"
+                                    className="grid grid-cols-5 gap-1"
+                                >
+                                    {(
+                                        [
+                                            { id: null, label: "Live" },
+                                            { id: "clear", label: "Clear" },
+                                            { id: "rain", label: "Rain" },
+                                            { id: "snow", label: "Snow" },
+                                            { id: "storm", label: "Storm" },
+                                        ] as ReadonlyArray<{ id: TwinWeatherKind | null; label: string }>
+                                    ).map((opt) => {
+                                        const active = weatherPreview === opt.id;
+                                        return (
+                                            <button
+                                                key={opt.label}
+                                                type="button"
+                                                aria-pressed={active}
+                                                onClick={() => setWeatherPreview(opt.id)}
+                                                className={`h-7 cursor-pointer rounded-lg text-[11px] font-semibold transition ${
+                                                    active
+                                                        ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                        : "bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                }`}
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
 
                         {/* Utility Wire Domains when Wires enabled */}
                         {wiresEnabled && (
@@ -1980,6 +2225,7 @@ export function HouseTwinPage() {
                     speed={replaySpeed}
                     syncSky={replaySyncSky}
                     timeline={replayTimeline}
+                    activeDetections={replayActiveDetections}
                     activeCount={replayActiveDetections.length}
                     fullscreen={zenFullscreen}
                     onCursorChange={(ms) => {
@@ -1999,8 +2245,67 @@ export function HouseTwinPage() {
                     onToggleSyncSky={() => setReplaySyncSky((v) => !v)}
                     onJumpPrev={handleJumpPrevEvent}
                     onJumpNext={handleJumpNextEvent}
+                    onSelectCamera={handleSelectPin}
                     onExitReplay={handleExitReplay}
                 />
+            )}
+
+            {/* Selected Overhead ADS-B Flight Telemetry Card */}
+            {selectedFlight && !selectedItem && !selectedPin && (
+                <aside
+                    aria-label={`Flight ${selectedFlight.callsign}`}
+                    className={`sentinel-glass-sheet pointer-events-auto absolute right-3 z-30 w-[268px] rounded-2xl border border-sky-400/50 p-3.5 shadow-2xl ${
+                        zenFullscreen
+                            ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4 md:bottom-5"
+                            : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] md:right-16 md:bottom-5"
+                    }`}
+                >
+                    <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-300">
+                                <Plane className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                                <div className="font-mono text-sm font-bold text-[var(--text-primary)]">
+                                    {selectedFlight.callsign}
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                    {[selectedFlight.aircraft_type, selectedFlight.registration]
+                                        .filter(Boolean)
+                                        .join(" · ") || selectedFlight.hex.toUpperCase()}
+                                </div>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setSelectedFlightHex(null)}
+                            aria-label="Close flight card"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-3 gap-1.5 rounded-xl bg-[var(--bg-subtle)]/50 p-2 text-center font-mono text-[11px]">
+                        <div>
+                            <div className="text-[9.5px] uppercase text-[var(--text-muted)]">Alt</div>
+                            <div className="font-semibold text-[var(--text-primary)]">
+                                {selectedFlight.alt_ft.toLocaleString()} ft
+                            </div>
+                        </div>
+                        <div>
+                            <div className="text-[9.5px] uppercase text-[var(--text-muted)]">Speed</div>
+                            <div className="font-semibold text-[var(--text-primary)]">
+                                {Math.round(selectedFlight.ground_speed_kt)} kt
+                            </div>
+                        </div>
+                        <div>
+                            <div className="text-[9.5px] uppercase text-[var(--text-muted)]">Dist</div>
+                            <div className="font-semibold text-[var(--text-primary)]">
+                                {selectedFlight.distance_nm.toFixed(1)} nm
+                            </div>
+                        </div>
+                    </div>
+                </aside>
             )}
 
             {/* MOBILE BOTTOM THUMB BAR (< md): Spacious Devices + Curated Views (Reset moved to right quick rail) */}

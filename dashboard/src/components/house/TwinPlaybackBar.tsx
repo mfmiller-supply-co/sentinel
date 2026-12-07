@@ -1,4 +1,5 @@
-import { Pause, Play, Radio, SkipBack, SkipForward, Sun } from "lucide-react";
+import { useState } from "react";
+import { Pause, Play, Radio, SkipBack, SkipForward, Sun, Video } from "lucide-react";
 import type { TwinLiveCameraDetection } from "./twinCameraPresence";
 
 export type TwinReplayRangeHours = 1 | 6 | 24;
@@ -21,6 +22,7 @@ export function TwinPlaybackBar({
     speed,
     syncSky,
     timeline,
+    activeDetections = [],
     activeCount,
     fullscreen = false,
     onCursorChange,
@@ -30,6 +32,7 @@ export function TwinPlaybackBar({
     onToggleSyncSky,
     onJumpPrev,
     onJumpNext,
+    onSelectCamera,
     onExitReplay,
 }: {
     windowStartMs: number;
@@ -40,6 +43,7 @@ export function TwinPlaybackBar({
     speed: TwinReplaySpeed;
     syncSky: boolean;
     timeline: ReadonlyArray<TwinLiveCameraDetection>;
+    activeDetections?: ReadonlyArray<TwinLiveCameraDetection>;
     activeCount: number;
     fullscreen?: boolean;
     onCursorChange: (ms: number) => void;
@@ -49,10 +53,19 @@ export function TwinPlaybackBar({
     onToggleSyncSky: () => void;
     onJumpPrev: () => void;
     onJumpNext: () => void;
+    onSelectCamera?: (resourceId: string) => void;
     onExitReplay: () => void;
 }) {
+    const [failedThumbIds, setFailedThumbIds] = useState<string[]>([]);
     const spanMs = Math.max(1000, windowEndMs - windowStartMs);
     const pct = Math.max(0, Math.min(100, ((cursorMs - windowStartMs) / spanMs) * 100));
+    const featuredDet = activeDetections[0] ?? null;
+    const thumbUrl = featuredDet
+        ? featuredDet.protectEventId
+            ? `/api/v1/resources/${encodeURIComponent(featuredDet.resourceId)}/events/${encodeURIComponent(featuredDet.protectEventId)}/thumbnail`
+            : `/api/v1/resources/${encodeURIComponent(featuredDet.resourceId)}/camera/snapshot`
+        : null;
+    const showThumbImg = Boolean(featuredDet && thumbUrl && !failedThumbIds.includes(featuredDet.id));
 
     const cycleSpeed = () => {
         const idx = SPEEDS.indexOf(speed);
@@ -63,12 +76,53 @@ export function TwinPlaybackBar({
     return (
         <div
             aria-label="3D Motion Playback"
-            className={`pointer-events-none absolute inset-x-2.5 z-20 flex justify-center md:inset-x-6 ${
+            className={`pointer-events-none absolute inset-x-2.5 z-20 flex flex-col items-center gap-2 md:inset-x-6 ${
                 fullscreen
                     ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:bottom-5"
                     : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] md:bottom-5"
             }`}
         >
+            {/* Floating Event Snapshot Thumbnail Preview above scrubber when an event is active */}
+            {featuredDet && (
+                <button
+                    type="button"
+                    onClick={() => onSelectCamera?.(featuredDet.resourceId)}
+                    className="sentinel-glass-sheet pointer-events-auto flex max-w-[260px] cursor-pointer items-center gap-2.5 overflow-hidden rounded-xl border border-[var(--border-strong)]/80 p-1.5 pr-3 text-left shadow-xl transition hover:border-[var(--accent)] active:scale-98"
+                >
+                    <div className="relative h-12 w-20 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-canvas)]">
+                        {showThumbImg && thumbUrl ? (
+                            <img
+                                src={thumbUrl}
+                                alt={`${featuredDet.label} on ${featuredDet.cameraName}`}
+                                onError={() =>
+                                    setFailedThumbIds((prev) =>
+                                        prev.includes(featuredDet.id) ? prev : [...prev, featuredDet.id],
+                                    )
+                                }
+                                className="h-full w-full object-cover"
+                            />
+                        ) : (
+                            <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]">
+                                <Video className="h-4 w-4" />
+                            </div>
+                        )}
+                        <span
+                            className="absolute bottom-1 left-1 h-2 w-2 rounded-full ring-1 ring-black/60"
+                            style={{ backgroundColor: featuredDet.accentHex }}
+                        />
+                    </div>
+                    <div className="min-w-0">
+                        <div className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                            {featuredDet.label} · {featuredDet.cameraName}
+                        </div>
+                        <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                            {formatReplayClock(featuredDet.timestampMs)}
+                            {featuredDet.confidence ? ` · ${Math.round(featuredDet.confidence)}%` : ""}
+                        </div>
+                    </div>
+                </button>
+            )}
+
             <div className="sentinel-glass-sheet pointer-events-auto w-full max-w-[680px] space-y-2 rounded-2xl border border-[var(--border-strong)]/80 px-3.5 py-2.5 shadow-2xl">
                 {/* Top Controls Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2">

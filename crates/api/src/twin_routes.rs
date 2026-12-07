@@ -4,8 +4,10 @@
 //! active pointer at `{data_dir}/twin/current.txt`. Compatible with Sentinel Studio's
 //! Settings → Test & Push client (`GET /twin/health` + `PUT /twin/releases/{id}/files`).
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path as StdPath, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration as StdDuration, Instant, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -13,16 +15,18 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use sentinel_core::PermissionScope;
+use sentinel_core::{DomainEvent, PermissionScope};
 
 use crate::{ApiError, ApiState, authenticate};
 
 const MAX_RELEASE_ID_LEN: usize = 128;
 const MAX_TWIN_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+const FLIGHTS_CACHE_TTL: StdDuration = StdDuration::from_secs(12);
 
 pub fn twin_router() -> Router<ApiState> {
     Router::new()
@@ -31,6 +35,8 @@ pub fn twin_router() -> Router<ApiState> {
         .route("/twin/scene", get(get_twin_scene))
         .route("/twin/service-pages", get(get_twin_service_pages))
         .route("/twin/assets/{*path}", get(get_twin_asset))
+        .route("/twin/motion-events", get(get_twin_motion_events))
+        .route("/twin/flights", get(get_twin_flights))
 }
 
 /// Dedicated upload router for `.stwin` release artifacts (allows payloads up to 64 MiB).
@@ -507,9 +513,353 @@ async fn get_twin_asset(
         .map_err(|e| ApiError::internal(e.to_string(), corr))
 }
 
+#[derive(Debug, Deserialize)]
+struct TwinMotionEventsQuery {
+    hours: Option<i64>,
+    limit: Option<usize>,
+}
+
+/// Lossless camera motion & smart-detection history for 3D House Replay (not crowded out by
+/// high-volume light/climate/network events).
+async fn get_twin_motion_events(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(query): Query<TwinMotionEventsQuery>,
+) -> Result<Json<Vec<DomainEvent>>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+
+    let hours = query.hours.unwrap_or(24).clamp(1, 72);
+    let limit = query.limit.unwrap_or(800).clamp(1, 1_000);
+    let since = Utc::now() - ChronoDuration::hours(hours);
+    let per_type_limit = (limit as i64).min(600);
+    let store = state.app.store();
+
+    let mut merged = Vec::with_capacity(limit.min(512));
+    let mut seen_ids = HashSet::new();
+    for ev_type in ["smart.detected", "doorbell.ring", "motion.detected"] {
+        let rows = store
+            .list_events_by_type_since(ev_type, since, per_type_limit)
+            .await
+            .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?;
+        for ev in rows {
+            if seen_ids.insert(ev.id) {
+                merged.push(ev);
+            }
+        }
+    }
+
+    merged.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
+    merged.truncate(limit);
+    Ok(Json(merged))
+}
+
+#[derive(Debug, Deserialize)]
+struct TwinFlightsQuery {
+    lat: Option<f64>,
+    lon: Option<f64>,
+    radius_nm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TwinFlight {
+    pub hex: String,
+    pub callsign: String,
+    pub registration: Option<String>,
+    pub aircraft_type: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+    pub alt_ft: i32,
+    pub ground_speed_kt: f64,
+    pub track_deg: f64,
+    pub vertical_rate_fpm: i32,
+    pub distance_nm: f64,
+    pub bearing_deg: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TwinFlightsResponse {
+    source: &'static str,
+    fetched_at_ms: i64,
+    flights: Vec<TwinFlight>,
+}
+
+struct CachedFlightsEntry {
+    fetched_at: Instant,
+    response: TwinFlightsResponse,
+}
+
+fn flights_cache() -> &'static Mutex<HashMap<String, CachedFlightsEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedFlightsEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn flights_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(StdDuration::from_secs(6))
+            .user_agent("Sentinel-Home-Control/1.0")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn haversine_nm_and_bearing(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> (f64, f64) {
+    let r_nm = 3440.065;
+    let phi1 = lat1.to_radians();
+    let phi2 = lat2.to_radians();
+    let dphi = (lat2 - lat1).to_radians();
+    let dlam = (lon2 - lon1).to_radians();
+
+    let a = (dphi / 2.0).sin().powi(2) + phi1.cos() * phi2.cos() * (dlam / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).max(0.0).sqrt());
+    let dist_nm = r_nm * c;
+
+    let y = dlam.sin() * phi2.cos();
+    let x = phi1.cos() * phi2.sin() - phi1.sin() * phi2.cos() * dlam.cos();
+    let bearing = (y.atan2(x).to_degrees() + 360.0) % 360.0;
+    (dist_nm, bearing)
+}
+
+fn parse_adsb_flights(
+    body: &Value,
+    home_lat: f64,
+    home_lon: f64,
+    radius_nm: f64,
+) -> Vec<TwinFlight> {
+    let Some(list) = body.get("ac").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ac in list {
+        let Some(hex) = ac.get("hex").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if hex.is_empty() {
+            continue;
+        }
+        let (Some(lat), Some(lon)) = (
+            ac.get("lat").and_then(Value::as_f64),
+            ac.get("lon").and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        if !lat.is_finite() || !lon.is_finite() {
+            continue;
+        }
+
+        // Skip ground traffic; keep airborne aircraft with usable altitude
+        let alt_val = ac.get("alt_baro").or_else(|| ac.get("alt_geom"));
+        if alt_val.and_then(Value::as_str) == Some("ground") {
+            continue;
+        }
+        let alt_ft = alt_val
+            .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)))
+            .unwrap_or(0.0)
+            .round() as i32;
+        if alt_ft < 150 {
+            continue;
+        }
+
+        let (distance_nm, bearing_deg) = haversine_nm_and_bearing(home_lat, home_lon, lat, lon);
+        if distance_nm > radius_nm * 1.15 {
+            continue;
+        }
+
+        let callsign = ac
+            .get("flight")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| hex.to_uppercase());
+        let registration = ac
+            .get("r")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let aircraft_type = ac
+            .get("t")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let ground_speed_kt = ac.get("gs").and_then(Value::as_f64).unwrap_or(0.0);
+        let track_deg = ac.get("track").and_then(Value::as_f64).unwrap_or(0.0);
+        let vertical_rate_fpm = ac
+            .get("baro_rate")
+            .or_else(|| ac.get("geom_rate"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .round() as i32;
+
+        out.push(TwinFlight {
+            hex: hex.to_string(),
+            callsign,
+            registration,
+            aircraft_type,
+            lat,
+            lon,
+            alt_ft,
+            ground_speed_kt,
+            track_deg,
+            vertical_rate_fpm,
+            distance_nm: (distance_nm * 100.0).round() / 100.0,
+            bearing_deg: (bearing_deg * 10.0).round() / 10.0,
+        });
+    }
+
+    out.sort_by(|a, b| a.distance_nm.total_cmp(&b.distance_nm));
+    out.truncate(24);
+    out
+}
+
+/// Live nearby ADS-B aircraft feed for the 3D House sky airspace overlay (cached 12s per location).
+async fn get_twin_flights(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(query): Query<TwinFlightsQuery>,
+) -> Result<Json<TwinFlightsResponse>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+
+    let (lat, lon) = match (query.lat, query.lon) {
+        (Some(la), Some(lo))
+            if la.is_finite()
+                && lo.is_finite()
+                && (-90.0..=90.0).contains(&la)
+                && (-180.0..=180.0).contains(&lo)
+                && !(la.abs() < 0.001 && lo.abs() < 0.001) =>
+        {
+            (la, lo)
+        }
+        _ => {
+            let pref = state
+                .app
+                .store()
+                .get_preference("home_location")
+                .await
+                .ok()
+                .flatten();
+            let parsed = pref.as_ref().and_then(|v| {
+                let la = v.get("latitude").and_then(Value::as_f64)?;
+                let lo = v.get("longitude").and_then(Value::as_f64)?;
+                if (-90.0..=90.0).contains(&la)
+                    && (-180.0..=180.0).contains(&lo)
+                    && !(la.abs() < 0.001 && lo.abs() < 0.001)
+                {
+                    Some((la, lo))
+                } else {
+                    None
+                }
+            });
+            match parsed {
+                Some(coords) => coords,
+                None => {
+                    return Ok(Json(TwinFlightsResponse {
+                        source: "unconfigured",
+                        fetched_at_ms: Utc::now().timestamp_millis(),
+                        flights: Vec::new(),
+                    }));
+                }
+            }
+        }
+    };
+
+    let radius_nm = query.radius_nm.unwrap_or(18.0).clamp(5.0, 40.0);
+    let cache_key = format!("{lat:.2}:{lon:.2}:{}", radius_nm.round() as i32);
+    if let Ok(guard) = flights_cache().lock()
+        && let Some(entry) = guard.get(&cache_key)
+        && entry.fetched_at.elapsed() < FLIGHTS_CACHE_TTL
+    {
+        return Ok(Json(entry.response.clone()));
+    }
+
+    let url = format!(
+        "https://api.adsb.lol/v2/lat/{lat:.4}/lon/{lon:.4}/dist/{}",
+        radius_nm.round() as i32
+    );
+    let fetched_at_ms = Utc::now().timestamp_millis();
+    let flights = match flights_http_client().get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+            Ok(body) => parse_adsb_flights(&body, lat, lon, radius_nm),
+            Err(_) => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+
+    let response = TwinFlightsResponse {
+        source: "adsb.lol",
+        fetched_at_ms,
+        flights,
+    };
+    if let Ok(mut guard) = flights_cache().lock() {
+        if guard.len() > 16 {
+            guard.clear();
+        }
+        guard.insert(
+            cache_key,
+            CachedFlightsEntry {
+                fetched_at: Instant::now(),
+                response: response.clone(),
+            },
+        );
+    }
+
+    Ok(Json(response))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computes_haversine_distance_and_bearing_for_flights() {
+        // 1 degree of latitude north is ~60 nautical miles at bearing 0°
+        let (dist_n, bear_n) = haversine_nm_and_bearing(40.0, -75.0, 41.0, -75.0);
+        assert!((dist_n - 60.0).abs() < 0.5);
+        assert!(bear_n < 1.0 || bear_n > 359.0);
+
+        // Due East should be ~90°
+        let (_dist_e, bear_e) = haversine_nm_and_bearing(40.0, -75.0, 40.0, -74.5);
+        assert!((bear_e - 90.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn parses_adsb_payload_and_filters_ground_traffic() {
+        let sample = json!({
+            "ac": [
+                {
+                    "hex": "a1b2c3",
+                    "flight": "DAL142  ",
+                    "r": "N142DL",
+                    "t": "B738",
+                    "lat": 40.08,
+                    "lon": -74.92,
+                    "alt_baro": 18500,
+                    "gs": 395.4,
+                    "track": 245.2,
+                    "baro_rate": -1200
+                },
+                {
+                    "hex": "dead01",
+                    "flight": "GND01",
+                    "lat": 40.01,
+                    "lon": -75.01,
+                    "alt_baro": "ground",
+                    "gs": 12.0
+                }
+            ]
+        });
+        let flights = parse_adsb_flights(&sample, 40.0, -75.0, 18.0);
+        assert_eq!(flights.len(), 1);
+        assert_eq!(flights[0].callsign, "DAL142");
+        assert_eq!(flights[0].aircraft_type.as_deref(), Some("B738"));
+        assert_eq!(flights[0].alt_ft, 18500);
+        assert!(flights[0].distance_nm > 1.0 && flights[0].distance_nm < 10.0);
+    }
 
     #[test]
     fn validates_release_id_and_blocks_traversal() {

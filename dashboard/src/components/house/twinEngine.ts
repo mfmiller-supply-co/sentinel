@@ -3,14 +3,17 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
-import type { TwinLiveCameraDetection } from "./twinCameraPresence";
+import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
 import { gltfToBuildingZUp, type TwinDevicePin } from "./twinDevices";
+import { TwinFlightsRig } from "./twinFlights";
 import { TwinSkyRig } from "./twinSky";
+import { attachExteriorWeatherShader, TwinWeatherRig } from "./twinWeather";
 import {
     WIRE_DOMAIN_META,
     buildingZUpToGltf,
     normalizeWireDomain,
     resolveTwinAssetUrl,
+    type TwinFlight,
     type TwinSceneResponse,
     type TwinWireDomain,
 } from "./twinTypes";
@@ -25,7 +28,7 @@ export interface CameraFlyCommand {
 
 export interface TwinLabelMeta {
     id: string;
-    kind: "pin" | "room" | "equipment" | "device" | "presence";
+    kind: "pin" | "room" | "equipment" | "device" | "presence" | "flight" | "climate";
     floorId: string;
     worldPos: THREE.Vector3;
     priority: number;
@@ -67,22 +70,30 @@ export interface TwinEngineViewState {
     showViewsPins: boolean;
     showCameraFovs: boolean;
     showWifiCoverage: boolean;
+    showFlights?: boolean;
+    showClimate?: boolean;
     liveSkyEnabled: boolean;
     atmosphere: TwinAtmosphereState | null;
     placementMode: boolean;
     calibrationPickMode?: boolean;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
+    selectedFlightHex?: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
     devicePins: ReadonlyArray<TwinDevicePinRenderItem>;
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
     liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
+    motionTrails?: ReadonlyArray<TwinMotionTrail>;
+    liveFlights?: ReadonlyArray<TwinFlight>;
+    flightsFetchedAtMs?: number;
+    climateRoomTints?: ReadonlyMap<string, string>;
     labelMeta: TwinLabelMeta[];
 }
 
 export interface TwinEngineCallbacks {
     onSelectAsset: (assetId: string | null) => void;
     onSelectPin?: (resourceId: string | null) => void;
+    onSelectFlight?: (flightHex: string | null) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint?: (
         positionZUp: [number, number, number],
@@ -94,6 +105,7 @@ export interface TwinEngineCallbacks {
     onLoadProgress?: (loaded: number, total: number) => void;
     onFirstFrame?: () => void;
     onViewSettled?: () => void;
+    onContextLost?: () => void;
 }
 
 // ── Module-Level GLB Binary Cache & Instant-Return Frame Snapshot Cache ──────
@@ -368,12 +380,22 @@ export class TwinEngine {
     private readonly orthoCam: THREE.OrthographicCamera;
     private readonly controls: OrbitControls;
     private readonly floorBuckets = new Map<string, FloorBucket>();
-    private readonly roomShellMaterials: Array<{ mat: THREE.Material; floorId: string }> = [];
+    private readonly roomShellMaterials: Array<{
+        mat: THREE.Material;
+        floorId: string;
+        roomId?: string;
+        origEmissive?: THREE.Color;
+        origEmissiveIntensity?: number;
+    }> = [];
     private readonly equipmentRoots = new Map<string, { group: THREE.Object3D; floorId: string }>();
     private readonly wireGroups = new Map<TwinWireDomain, THREE.Group>();
     private readonly devicePinsGroup = new THREE.Group();
     private readonly presenceGroup = new THREE.Group();
     private readonly skyRig: TwinSkyRig;
+    private readonly weatherRig: TwinWeatherRig;
+    private readonly flightsRig: TwinFlightsRig;
+    private baseRimIntensity = 0.45;
+    private contextLost = false;
     private skyDriftTimer: number | null = null;
     private presenceRipples: Array<{
         ring: THREE.Mesh;
@@ -629,11 +651,16 @@ export class TwinEngine {
         this.scene.add(this.presenceGroup);
         this.skyRig = new TwinSkyRig();
         this.scene.add(this.skyRig.group);
+        this.weatherRig = new TwinWeatherRig();
+        this.scene.add(this.weatherRig.group);
+        this.flightsRig = new TwinFlightsRig();
+        this.scene.add(this.flightsRig.group);
 
         this.buildWires(sceneData);
         this.loadSceneGlbs(sceneData, roomFloorById);
         this.applyAtmosphere();
         this.rebuildDevicePins();
+        this.syncFlights();
         this.applyVisibility();
 
         this.themeObserver = new MutationObserver(() => {
@@ -649,6 +676,8 @@ export class TwinEngine {
         renderer.domElement.addEventListener("pointerup", this.handlePointerUp);
         renderer.domElement.addEventListener("wheel", this.handleWakeInteraction, { passive: true });
         renderer.domElement.addEventListener("touchstart", this.handleWakeInteraction, { passive: true });
+        renderer.domElement.addEventListener("webglcontextlost", this.handleContextLost, false);
+        renderer.domElement.addEventListener("webglcontextrestored", this.handleContextRestored, false);
 
         this.resizeObs = new ResizeObserver(this.handleResize);
         this.resizeObs.observe(container);
@@ -677,11 +706,21 @@ export class TwinEngine {
             next.devicePins !== this.viewState.devicePins ||
             next.ambientLights !== this.viewState.ambientLights ||
             next.liveDetections !== this.viewState.liveDetections ||
+            next.motionTrails !== this.viewState.motionTrails ||
             next.selectedPinResourceId !== this.viewState.selectedPinResourceId ||
             next.showCameraFovs !== this.viewState.showCameraFovs ||
             next.showWifiCoverage !== this.viewState.showWifiCoverage ||
             atmosphereChanged ||
             shadowVisibilityChanged;
+        const flightsChanged =
+            next.liveFlights !== this.viewState.liveFlights ||
+            next.flightsFetchedAtMs !== this.viewState.flightsFetchedAtMs ||
+            next.selectedFlightHex !== this.viewState.selectedFlightHex ||
+            next.showFlights !== this.viewState.showFlights ||
+            atmosphereChanged;
+        const climateChanged =
+            next.showClimate !== this.viewState.showClimate ||
+            next.climateRoomTints !== this.viewState.climateRoomTints;
         this.viewState = next;
         this.renderer.domElement.style.cursor =
             next.placementMode || next.calibrationPickMode ? "crosshair" : "grab";
@@ -693,6 +732,12 @@ export class TwinEngine {
         if (pinsChanged) {
             this.rebuildDevicePins();
             this.rebuildPresenceMarkers();
+        }
+        if (flightsChanged) {
+            this.syncFlights();
+        }
+        if (climateChanged) {
+            this.applyClimateRoomTints();
         }
         if (modeChanged) {
             this.applyViewMode(next.viewMode);
@@ -755,14 +800,17 @@ export class TwinEngine {
 
             this.rimLight.color.set(atm.rimHex);
             this.rimLight.intensity = atm.rimIntensity;
+            this.baseRimIntensity = atm.rimIntensity;
 
             this.skyRig.setVisible(true);
             this.skyRig.applyAtmosphere(atm);
+            this.weatherRig.applyAtmosphere(atm, true);
             this.setSkyDriftActive(true);
             return;
         }
 
         this.skyRig.setVisible(false);
+        this.weatherRig.applyAtmosphere(null, false);
         this.setSkyDriftActive(false);
 
         // Neutral Studio Lighting for interior floor inspection & 2D Plan
@@ -783,6 +831,43 @@ export class TwinEngine {
 
         this.rimLight.color.setHex(0xcbd5ff);
         this.rimLight.intensity = 0.45;
+        this.baseRimIntensity = 0.45;
+    }
+
+    private syncFlights(): void {
+        const visible =
+            Boolean(this.viewState.showFlights) &&
+            this.viewState.viewMode === "3d" &&
+            (this.viewState.activeFloor === "all" ||
+                this.viewState.activeFloor === "fl_exterior" ||
+                this.viewState.activeFloor === "fl_site" ||
+                this.viewState.activeFloor === "fl_framing");
+        this.flightsRig.syncFlights(
+            this.viewState.liveFlights ?? [],
+            this.viewState.flightsFetchedAtMs ?? Date.now(),
+            this.viewState.selectedFlightHex ?? null,
+            visible,
+        );
+    }
+
+    private applyClimateRoomTints(): void {
+        const enabled = Boolean(this.viewState.showClimate);
+        const tints = this.viewState.climateRoomTints;
+        for (const entry of this.roomShellMaterials) {
+            if (!(entry.mat instanceof THREE.MeshStandardMaterial)) continue;
+            if (!entry.origEmissive) {
+                entry.origEmissive = entry.mat.emissive.clone();
+                entry.origEmissiveIntensity = entry.mat.emissiveIntensity;
+            }
+            const hex = enabled && entry.roomId ? tints?.get(entry.roomId) : undefined;
+            if (hex) {
+                entry.mat.emissive.set(hex);
+                entry.mat.emissiveIntensity = 0.22;
+            } else {
+                entry.mat.emissive.copy(entry.origEmissive);
+                entry.mat.emissiveIntensity = entry.origEmissiveIntensity ?? 0;
+            }
+        }
     }
 
     private rebuildDevicePins(): void {
@@ -1080,7 +1165,42 @@ export class TwinEngine {
         this.presenceRipples = [];
 
         const detections = this.viewState.liveDetections ?? [];
-        if (detections.length === 0) return;
+        const trails = this.viewState.motionTrails ?? [];
+        if (detections.length === 0 && trails.length === 0) return;
+
+        // Render smooth terrain-snapped breadcrumb motion trails
+        for (const trail of trails) {
+            if (trail.pointsZUp.length < 2) continue;
+            const curvePts: THREE.Vector3[] = [];
+            for (const pt of trail.pointsZUp) {
+                const [gx, gyRaw, gz] = buildingZUpToGltf(pt[0], pt[1], pt[2]);
+                const gy = this.snapGroundY(gx, gz, gyRaw) + 0.08;
+                curvePts.push(new THREE.Vector3(gx, gy, gz));
+            }
+            const curve = new THREE.CatmullRomCurve3(curvePts, false, "catmullrom", 0.35);
+            const sampled = curve.getPoints(Math.min(48, curvePts.length * 8));
+            const lineGeom = new THREE.BufferGeometry().setFromPoints(sampled);
+            const lineMat = new THREE.LineBasicMaterial({
+                color: trail.accentHex,
+                transparent: true,
+                opacity: 0.72,
+                depthWrite: false,
+            });
+            const line = new THREE.Line(lineGeom, lineMat);
+            this.presenceGroup.add(line);
+
+            const dotGeom = new THREE.SphereGeometry(0.11, 10, 8);
+            const dotMat = new THREE.MeshBasicMaterial({
+                color: trail.accentHex,
+                transparent: true,
+                opacity: 0.65,
+            });
+            for (let i = 0; i < curvePts.length - 1; i += 1) {
+                const dot = new THREE.Mesh(dotGeom, dotMat);
+                dot.position.copy(curvePts[i]!);
+                this.presenceGroup.add(dot);
+            }
+        }
 
         detections.forEach((det, idx) => {
             const holder = new THREE.Group();
@@ -1289,8 +1409,12 @@ export class TwinEngine {
         this.renderer.domElement.removeEventListener("pointerup", this.handlePointerUp);
         this.renderer.domElement.removeEventListener("wheel", this.handleWakeInteraction);
         this.renderer.domElement.removeEventListener("touchstart", this.handleWakeInteraction);
+        this.renderer.domElement.removeEventListener("webglcontextlost", this.handleContextLost);
+        this.renderer.domElement.removeEventListener("webglcontextrestored", this.handleContextRestored);
         this.controls.dispose();
         this.skyRig.dispose();
+        this.weatherRig.dispose();
+        this.flightsRig.dispose();
         disposeObject3D(this.scene);
         this.envTarget.dispose();
         this.renderer.dispose();
@@ -1371,8 +1495,10 @@ export class TwinEngine {
             const done = loaded >= total;
             if (done) {
                 this.meshesReady = true;
+                this.weatherRig.snapPuddlesToTerrain((gx, gz, fy) => this.snapGroundY(gx, gz, fy));
                 this.rebuildDevicePins();
                 this.rebuildPresenceMarkers();
+                this.applyClimateRoomTints();
             }
             if (!this.disposed) {
                 this.callbacks.onLoadProgress?.(loaded, total);
@@ -1432,12 +1558,20 @@ export class TwinEngine {
                             const isGround = obj.name === "SiteTerrain";
                             obj.castShadow = !isGround;
                             obj.receiveShadow = true;
+                            const isExteriorSurface = floorId === "fl_site" || floorId === "fl_exterior";
                             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                             for (const m of mats) {
                                 if (m) {
                                     m.side = THREE.DoubleSide;
                                     if (shouldClip) m.clippingPlanes = [this.cutPlane];
-                                    this.roomShellMaterials.push({ mat: m, floorId });
+                                    if (isExteriorSurface && m instanceof THREE.MeshStandardMaterial) {
+                                        attachExteriorWeatherShader(m, this.weatherRig.surfaceUniforms);
+                                    }
+                                    this.roomShellMaterials.push({
+                                        mat: m,
+                                        floorId,
+                                        roomId: shell.room_id,
+                                    });
                                 }
                             }
                         }
@@ -1501,11 +1635,20 @@ export class TwinEngine {
                         disposeObject3D(gltf.scene);
                         return;
                     }
+                    const isExteriorEq = floorId === "fl_site" || floorId === "fl_exterior";
                     gltf.scene.traverse((obj) => {
                         obj.userData.twinAssetId = eq.asset.id;
                         if (obj instanceof THREE.Mesh) {
                             obj.castShadow = true;
                             obj.receiveShadow = true;
+                            if (isExteriorEq) {
+                                const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                                for (const m of mats) {
+                                    if (m instanceof THREE.MeshStandardMaterial) {
+                                        attachExteriorWeatherShader(m, this.weatherRig.surfaceUniforms);
+                                    }
+                                }
+                            }
                         }
                     });
                     holder.add(gltf.scene);
@@ -1645,6 +1788,21 @@ export class TwinEngine {
         this.scheduleRender();
     };
 
+    private readonly handleContextLost = (e: Event) => {
+        e.preventDefault();
+        this.contextLost = true;
+        this.rafRunning = false;
+        window.cancelAnimationFrame(this.rafId);
+        this.setSkyDriftActive(false);
+        this.callbacks.onContextLost?.();
+    };
+
+    private readonly handleContextRestored = () => {
+        this.contextLost = false;
+        this.applyAtmosphere();
+        this.scheduleRender(true);
+    };
+
     private readonly handleResize = () => {
         const w = Math.max(1, this.container.clientWidth);
         const h = Math.max(1, this.container.clientHeight);
@@ -1745,11 +1903,18 @@ export class TwinEngine {
             return;
         }
 
-        // 1. Check 3D presence beacons & pinned live devices / cameras first
-        const pinHits = this.raycaster.intersectObjects([this.presenceGroup, this.devicePinsGroup], true);
+        // 1. Check 3D live flights, presence beacons & pinned live devices / cameras first
+        const pinHits = this.raycaster.intersectObjects(
+            [this.flightsRig.group, this.presenceGroup, this.devicePinsGroup],
+            true,
+        );
         for (const hit of pinHits) {
             let cur: THREE.Object3D | null = hit.object;
             while (cur) {
+                if (typeof cur.userData.twinFlightHex === "string") {
+                    this.callbacks.onSelectFlight?.(cur.userData.twinFlightHex);
+                    return;
+                }
                 if (typeof cur.userData.twinPinResourceId === "string") {
                     this.callbacks.onSelectPin?.(cur.userData.twinPinResourceId);
                     return;
@@ -1807,7 +1972,7 @@ export class TwinEngine {
     };
 
     private readonly animate = (now: number) => {
-        if (this.disposed) {
+        if (this.disposed || this.contextLost) {
             this.rafRunning = false;
             return;
         }
@@ -1835,6 +2000,20 @@ export class TwinEngine {
                 r.ring.scale.set(scale, scale, 1);
                 r.mat.opacity = Math.max(0, (1 - phase) * 0.72);
             }
+        }
+
+        // Smooth 3D precipitation (rain streaks, snowflakes, puddle splashes) & subtle storm lightning
+        if (this.weatherRig.hasActiveAnimation) {
+            animating = true;
+            const lightning = this.weatherRig.updateFrame(now);
+            this.rimLight.intensity = this.baseRimIntensity + lightning * 2.8;
+        } else {
+            this.rimLight.intensity = this.baseRimIntensity;
+        }
+
+        // Smooth dead-reckoning & aviation strobes for live nearby flights
+        if (this.flightsRig.hasFlights) {
+            this.flightsRig.updateFrame(now);
         }
 
         this.controls.update();
@@ -1911,6 +2090,19 @@ export class TwinEngine {
             } else if (entry.kind === "presence") {
                 show = true;
                 priority = 160;
+            } else if (entry.kind === "flight") {
+                show =
+                    Boolean(st.showFlights) &&
+                    st.viewMode === "3d" &&
+                    (st.activeFloor === "all" ||
+                        st.activeFloor === "fl_exterior" ||
+                        st.activeFloor === "fl_site" ||
+                        st.activeFloor === "fl_framing");
+                priority = 128;
+            } else if (entry.kind === "climate") {
+                show =
+                    Boolean(st.showClimate) && isFloorVisible(entry.floorId, st.activeFloor, st.wallsCutaway);
+                priority = 132;
             } else if (entry.kind === "device") {
                 const resId = entry.id.slice(4);
                 const isSelected = st.selectedPinResourceId === resId;

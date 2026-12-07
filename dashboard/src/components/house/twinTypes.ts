@@ -1,4 +1,5 @@
 import { apiFetch } from "../../api/http";
+import type { DomainEvent } from "../../api/client";
 
 export interface TwinReleaseArtifact {
     relative_path: string;
@@ -424,9 +425,46 @@ export const WIRE_DOMAIN_META: Record<
     environmental: { label: "Site / Septic", shortLabel: "Site", colorHex: 0x34d399, cssColor: "#34d399" },
 };
 
+export interface TwinFlight {
+    hex: string;
+    callsign: string;
+    registration?: string | null;
+    aircraft_type?: string | null;
+    lat: number;
+    lon: number;
+    alt_ft: number;
+    ground_speed_kt: number;
+    track_deg: number;
+    vertical_rate_fpm: number;
+    distance_nm: number;
+    bearing_deg: number;
+}
+
+export interface TwinFlightsResponse {
+    source: string;
+    fetched_at_ms: number;
+    flights: TwinFlight[];
+}
+
 export const twinApi = {
     health: () => apiFetch<{ ok: boolean; active_release_id: string | null }>("/api/v1/twin/health"),
     manifest: () => apiFetch<TwinReleaseManifest>("/api/v1/twin/manifest"),
     scene: () => apiFetch<TwinSceneResponse>("/api/v1/twin/scene"),
     servicePages: () => apiFetch<TwinServicePagesResponse>("/api/v1/twin/service-pages"),
+    motionEvents: (hours = 24, limit = 800) =>
+        apiFetch<DomainEvent[]>(
+            `/api/v1/twin/motion-events?hours=${encodeURIComponent(String(hours))}&limit=${encodeURIComponent(String(limit))}`,
+        ),
+    flights: (lat?: number, lon?: number, radiusNm = 18) => {
+        const qs = new URLSearchParams({ radius_nm: String(radiusNm) });
+        if (
+            typeof lat === "number" &&
+            typeof lon === "number" &&
+            (Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001)
+        ) {
+            qs.set("lat", lat.toFixed(4));
+            qs.set("lon", lon.toFixed(4));
+        }
+        return apiFetch<TwinFlightsResponse>(`/api/v1/twin/flights?${qs.toString()}`);
+    },
 };
