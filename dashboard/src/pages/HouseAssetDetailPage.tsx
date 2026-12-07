@@ -30,6 +30,11 @@ import {
 import { HouseAssetAutomationsTab } from "../components/house/HouseAssetAutomationsTab";
 import { HouseAssetModals } from "../components/house/HouseAssetModals";
 import {
+    AssetSpecsTable,
+    MaintenanceTasksTable,
+    ServiceHistoryTable,
+} from "../components/house/HouseRegistryTables";
+import {
     HouseMediaViewerModal,
     HousePdfSplitLayout,
     HouseSubNav,
@@ -41,7 +46,7 @@ import {
     systemIcon,
     type MediaPreviewTarget,
 } from "../components/house/HouseShared";
-import { MaintenanceTaskCard, formatShortDate } from "../components/house/UpcomingMaintenanceCard";
+import { formatShortDate } from "../components/house/UpcomingMaintenanceCard";
 import {
     formatSpecKey,
     matchAutomationsForAsset,
@@ -543,9 +548,9 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                             )}
                         </div>
 
-                        {/* Clean Human-Readable Specs Grid */}
-                        <div className="sentinel-surface-card space-y-3 rounded-2xl p-4 sm:p-5">
-                            <div className="flex items-center justify-between gap-2">
+                        {/* Clean Sortable Key Specs Table (cards on mobile) */}
+                        <div className="space-y-2.5">
+                            <div className="flex items-center justify-between gap-2 px-0.5">
                                 <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                                     Key Specs ({detail.specifications.length})
                                 </h2>
@@ -556,35 +561,15 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                             </div>
 
                             {detail.specifications.length === 0 ? (
-                                <p className="text-xs text-[var(--text-muted)]">
+                                <div className="sentinel-surface-card rounded-2xl p-4 text-xs text-[var(--text-muted)]">
                                     No specs recorded yet — add filter sizes, amperage, capacity, or part
                                     numbers.
-                                </p>
-                            ) : (
-                                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                                    {detail.specifications.map((sp) => (
-                                        <div
-                                            key={sp.id}
-                                            className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/35 p-3"
-                                        >
-                                            <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                                                {formatSpecKey(sp.spec_key)}
-                                            </div>
-                                            <div className="font-mono text-[15px] font-semibold text-[var(--text-primary)]">
-                                                {formatSpecValue(sp.value, sp.unit)}
-                                            </div>
-                                            {sp.source_ref && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleSourceClick(sp.source_ref ?? "")}
-                                                    className="w-fit cursor-pointer truncate font-mono text-[11px] text-[var(--accent)] hover:underline"
-                                                >
-                                                    Source: {sp.source_ref}
-                                                </button>
-                                            )}
-                                        </div>
-                                    ))}
                                 </div>
+                            ) : (
+                                <AssetSpecsTable
+                                    specs={detail.specifications}
+                                    onSourceClick={handleSourceClick}
+                                />
                             )}
                         </div>
 
@@ -714,14 +699,14 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                 {/* TAB 2: MAINTENANCE TODOS */}
                 {activeTab === "maintenance" && (
                     <div className="space-y-4">
-                        <div className="sentinel-surface-card space-y-3.5 rounded-2xl p-4 sm:p-5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                                 <div>
                                     <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                                         Maintenance Todos ({detail.maintenance_tasks.length})
                                     </h2>
                                     <p className="text-xs text-[var(--text-muted)]">
-                                        Tap Mark Done to log history and roll the next due date forward.
+                                        Tap Done to log history and roll the next due date forward.
                                     </p>
                                 </div>
                                 <Button
@@ -756,25 +741,21 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                                     }
                                 />
                             ) : (
-                                <div className="grid gap-3 md:grid-cols-2">
-                                    {detail.maintenance_tasks.map((t) => (
-                                        <MaintenanceTaskCard
-                                            key={t.id}
-                                            task={t}
-                                            nowMs={nowMs}
-                                            hideAssetLink
-                                            busy={
-                                                completeTaskMutation.isPending &&
-                                                completeTaskMutation.variables?.id === t.id
-                                            }
-                                            onComplete={(task) => completeTaskMutation.mutate(task)}
-                                            onEdit={(task) => {
-                                                setEditingTask(task);
-                                                setTaskOpen(true);
-                                            }}
-                                        />
-                                    ))}
-                                </div>
+                                <MaintenanceTasksTable
+                                    tasks={detail.maintenance_tasks}
+                                    nowMs={nowMs}
+                                    hideAssetColumn
+                                    busyTaskId={
+                                        completeTaskMutation.isPending
+                                            ? (completeTaskMutation.variables?.id ?? null)
+                                            : null
+                                    }
+                                    onComplete={(task) => completeTaskMutation.mutate(task)}
+                                    onEdit={(task) => {
+                                        setEditingTask(task);
+                                        setTaskOpen(true);
+                                    }}
+                                />
                             )}
                         </div>
 
@@ -1037,8 +1018,8 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
 
                 {/* TAB 4: SERVICE & ACTIVITY HISTORY */}
                 {activeTab === "history" && (
-                    <div className="sentinel-surface-card space-y-4 rounded-2xl p-4 sm:p-5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                             <div>
                                 <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                                     Service History ({detail.maintenance_entries.length})
@@ -1056,7 +1037,7 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                         {detail.maintenance_entries.length === 0 && resolvedQuestions.length === 0 ? (
                             <EmptyState
                                 title="No history logged yet"
-                                description="Log a repair or tap Mark Done on a maintenance todo to start this device's timeline."
+                                description="Log a repair or tap Done on a maintenance todo to start this device's timeline."
                                 action={
                                     <Button
                                         size="sm"
@@ -1068,63 +1049,46 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                                 }
                             />
                         ) : (
-                            <div className="relative space-y-2.5 pl-4 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-px before:bg-[var(--border-subtle)]">
-                                {detail.maintenance_entries.map((e) => (
-                                    <div
-                                        key={e.id}
-                                        className="relative rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5"
-                                    >
-                                        <span
-                                            aria-hidden="true"
-                                            className="absolute top-4 -left-[13px] h-2 w-2 rounded-full bg-[var(--accent)] ring-4 ring-[var(--bg-surface)]"
-                                        />
-                                        <div className="flex flex-wrap items-start justify-between gap-2">
-                                            <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                                                {e.work_performed}
-                                            </span>
-                                            <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)]">
-                                                {formatShortDate(e.service_date) ??
-                                                    e.service_date ??
-                                                    "Undated"}
-                                            </span>
-                                        </div>
-                                        {e.provider && (
-                                            <div className="mt-0.5 text-xs text-[var(--text-muted)]">
-                                                {e.provider}
-                                            </div>
-                                        )}
-                                        {e.notes && (
-                                            <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                                                {e.notes}
-                                            </p>
-                                        )}
-                                    </div>
-                                ))}
+                            <>
+                                {detail.maintenance_entries.length > 0 && (
+                                    <ServiceHistoryTable
+                                        entries={detail.maintenance_entries}
+                                        hideAssetColumn
+                                        searchPlaceholder={
+                                            detail.maintenance_entries.length >= 6
+                                                ? "Filter history…"
+                                                : undefined
+                                        }
+                                    />
+                                )}
 
-                                {resolvedQuestions.map((q) => (
-                                    <div
-                                        key={q.id}
-                                        className="relative rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/25 p-3.5"
-                                    >
-                                        <span
-                                            aria-hidden="true"
-                                            className="absolute top-4 -left-[13px] h-2 w-2 rounded-full bg-[var(--status-ok)] ring-4 ring-[var(--bg-surface)]"
-                                        />
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <Badge tone="ok">Verified Finding</Badge>
-                                            <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                                {formatShortDate(q.resolved_at) ?? "Resolved"}
-                                            </span>
+                                {resolvedQuestions.length > 0 && (
+                                    <div className="sentinel-surface-card space-y-2.5 rounded-2xl p-4">
+                                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                            Verified Findings ({resolvedQuestions.length})
                                         </div>
-                                        <div className="mt-1.5 text-xs font-medium text-[var(--text-primary)]">
-                                            {q.resolution_answer}
-                                        </div>
-                                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                                            {q.question}
-                                        </div>
+                                        {resolvedQuestions.map((q) => (
+                                            <div
+                                                key={q.id}
+                                                className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/25 p-3"
+                                            >
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <Badge tone="ok">Verified Finding</Badge>
+                                                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                                        {formatShortDate(q.resolved_at) ?? "Resolved"}
+                                                    </span>
+                                                </div>
+                                                <div className="mt-1.5 text-xs font-medium text-[var(--text-primary)]">
+                                                    {q.resolution_answer}
+                                                </div>
+                                                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                                                    {q.question}
+                                                </div>
+                                            </div>
+                                        ))}
                                     </div>
-                                ))}
-                            </div>
+                                )}
+                            </>
                         )}
                     </div>
                 )}

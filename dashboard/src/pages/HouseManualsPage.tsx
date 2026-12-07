@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createColumnHelper } from "@tanstack/react-table";
 import { Link } from "@tanstack/react-router";
 import {
     AlertTriangle,
@@ -23,7 +24,9 @@ import {
     WifiOff,
     Wrench,
 } from "lucide-react";
-import { api, sentinelQueries, type HouseMaintenanceTask } from "../api/client";
+import { api, sentinelQueries, type HouseDocument, type HouseMaintenanceTask } from "../api/client";
+import { HouseDataTable } from "../components/house/HouseDataTable";
+import { MaintenanceTasksTable, ServiceHistoryTable } from "../components/house/HouseRegistryTables";
 import {
     HouseMediaViewerModal,
     HousePdfSplitLayout,
@@ -32,7 +35,7 @@ import {
     type MediaPreviewTarget,
 } from "../components/house/HouseShared";
 import { MaintenanceTaskModal } from "../components/house/MaintenanceTaskModal";
-import { MaintenanceTaskCard, formatShortDate } from "../components/house/UpcomingMaintenanceCard";
+import { formatShortDate } from "../components/house/UpcomingMaintenanceCard";
 import {
     Badge,
     Button,
@@ -51,6 +54,216 @@ import {
     unpinManualOffline,
 } from "../pwa/offlineVault";
 import { toast } from "../store/toastStore";
+
+const manualCol = createColumnHelper<HouseDocument>();
+
+function buildManualColumns(opts: {
+    assetMap: Map<string, string>;
+    pinnedSet: Set<string>;
+    busyDocId: string | null;
+    onOpenPdf: (doc: HouseDocument) => void;
+    onTogglePin: (docId: string, attachmentId: string, title: string) => void;
+    onCopyForAi: (docId: string, title: string) => void;
+    onReindex: (docId: string) => void;
+    onArchiveLink: (docId: string, url: string, title: string) => void;
+    onShare: (doc: HouseDocument) => void;
+    onDelete: (docId: string, title: string) => void;
+}) {
+    return [
+        manualCol.accessor("title", {
+            header: "Manual",
+            cell: (info) => {
+                const doc = info.row.original;
+                return (
+                    <div className="min-w-0 max-w-md">
+                        <div className="font-semibold text-[var(--text-primary)]">{doc.title}</div>
+                        {doc.revision_match_to_owner_paperwork === false ? (
+                            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--status-warn)]">
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                <span>
+                                    Rev {doc.archived_revision} ≠ {doc.owner_paperwork_revision}
+                                </span>
+                            </div>
+                        ) : doc.applicability ? (
+                            <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+                                {doc.applicability}
+                            </div>
+                        ) : null}
+                    </div>
+                );
+            },
+        }),
+        manualCol.accessor(
+            (row) => row.linked_asset_ids.map((aid) => opts.assetMap.get(aid) ?? aid).join(", "),
+            {
+                id: "devices",
+                header: "Device",
+                cell: (info) => {
+                    const doc = info.row.original;
+                    if (doc.linked_asset_ids.length === 0) {
+                        return <span className="text-[var(--text-muted)]">—</span>;
+                    }
+                    const visible = doc.linked_asset_ids.slice(0, 2);
+                    const extra = doc.linked_asset_ids.length - visible.length;
+                    return (
+                        <div className="flex flex-wrap items-center gap-1">
+                            {visible.map((aid) => (
+                                <Link
+                                    key={aid}
+                                    to="/house/assets/$assetId"
+                                    params={{ assetId: aid }}
+                                    className="max-w-[160px] truncate rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                                >
+                                    {opts.assetMap.get(aid) ?? aid}
+                                </Link>
+                            ))}
+                            {extra > 0 && (
+                                <span className="text-[11px] text-[var(--text-muted)]">+{extra}</span>
+                            )}
+                        </div>
+                    );
+                },
+            },
+        ),
+        manualCol.accessor((row) => row.page_count ?? 0, {
+            id: "format",
+            header: "Format",
+            cell: (info) => {
+                const doc = info.row.original;
+                const isPdf =
+                    doc.archive_status === "downloaded_original_pdf" ||
+                    doc.archive_status === "user_uploaded";
+                return (
+                    <div className="flex flex-wrap items-center gap-1 whitespace-nowrap">
+                        <Badge tone={isPdf ? "ok" : "neutral"}>
+                            {isPdf ? (doc.page_count ? `PDF · ${doc.page_count}p` : "PDF") : "Link"}
+                        </Badge>
+                        {opts.pinnedSet.has(doc.id) && <Badge tone="info">Offline</Badge>}
+                    </div>
+                );
+            },
+        }),
+        manualCol.display({
+            id: "actions",
+            header: "",
+            meta: { align: "right" },
+            enableSorting: false,
+            cell: (info) => {
+                const doc = info.row.original;
+                const busy = opts.busyDocId === doc.id;
+                return (
+                    <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                        {doc.attachment_id ? (
+                            <>
+                                <Button
+                                    size="sm"
+                                    variant="primary"
+                                    className="!min-h-[30px] !px-2.5 !text-[11.5px]"
+                                    onClick={() => opts.onOpenPdf(doc)}
+                                >
+                                    <BookOpen className="h-3.5 w-3.5" />
+                                    Read
+                                </Button>
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    title={
+                                        opts.pinnedSet.has(doc.id)
+                                            ? "Saved offline — click to unpin"
+                                            : "Save PDF offline"
+                                    }
+                                    aria-label="Toggle offline pin"
+                                    onClick={() =>
+                                        opts.onTogglePin(doc.id, doc.attachment_id ?? "", doc.title)
+                                    }
+                                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                >
+                                    {opts.pinnedSet.has(doc.id) ? (
+                                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                    ) : (
+                                        <Pin className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    title="Copy indexed text for AI"
+                                    aria-label="Copy for AI"
+                                    onClick={() => opts.onCopyForAi(doc.id, doc.title)}
+                                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--accent)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                                >
+                                    {busy ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <Sparkles className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    title="Re-index searchable PDF text"
+                                    aria-label="Re-index PDF"
+                                    onClick={() => opts.onReindex(doc.id)}
+                                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                </button>
+                            </>
+                        ) : doc.url ? (
+                            <>
+                                <a
+                                    href={doc.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-2.5 text-[11.5px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                                >
+                                    Open
+                                    <ExternalLink className="h-3 w-3" />
+                                </a>
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    title="Archive PDF locally"
+                                    aria-label="Archive PDF"
+                                    onClick={() => opts.onArchiveLink(doc.id, doc.url ?? "", doc.title)}
+                                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                >
+                                    {busy ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <Download className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                            </>
+                        ) : null}
+                        <button
+                            type="button"
+                            disabled={busy}
+                            title="Share manual"
+                            aria-label="Share manual"
+                            onClick={() => opts.onShare(doc)}
+                            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                            <Share2 className="h-3.5 w-3.5" />
+                        </button>
+                        {doc.archive_status === "user_uploaded" && (
+                            <button
+                                type="button"
+                                disabled={busy}
+                                title={`Delete ${doc.title}`}
+                                aria-label={`Delete ${doc.title}`}
+                                onClick={() => opts.onDelete(doc.id, doc.title)}
+                                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] disabled:opacity-50"
+                            >
+                                <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                        )}
+                    </div>
+                );
+            },
+        }),
+    ];
+}
 
 function NasManualsFolderBar() {
     const queryClient = useQueryClient();
@@ -773,7 +986,7 @@ export function HouseManualsPage() {
                             ]}
                         />
 
-                        {/* Document Catalog */}
+                        {/* Document Catalog — Sortable TanStack Table on desktop, clean cards on mobile */}
                         {docsLoading ? (
                             <p className="py-8 text-center text-[14.5px] text-[var(--text-muted)] sm:text-xs">
                                 Loading documents…
@@ -784,8 +997,46 @@ export function HouseManualsPage() {
                                 description="Import your House baseline ZIP bundle to archive and index manufacturer PDFs."
                             />
                         ) : (
-                            <div className="grid gap-3 lg:grid-cols-2">
-                                {filteredDocs.map((doc) => {
+                            <HouseDataTable<HouseDocument>
+                                data={filteredDocs}
+                                initialSorting={[{ id: "title", desc: false }]}
+                                getRowId={(doc) => doc.id}
+                                isRowHighlighted={(doc) =>
+                                    mediaTarget?.kind === "pdf" &&
+                                    Boolean(doc.attachment_id) &&
+                                    mediaTarget.attachmentId === doc.attachment_id
+                                }
+                                onRowClick={(doc) => {
+                                    if (doc.attachment_id) {
+                                        setMediaTarget({
+                                            kind: "pdf",
+                                            attachmentId: doc.attachment_id,
+                                            title: doc.title,
+                                            document: doc,
+                                        });
+                                    }
+                                }}
+                                columns={buildManualColumns({
+                                    assetMap,
+                                    pinnedSet,
+                                    busyDocId,
+                                    onOpenPdf: (doc) =>
+                                        setMediaTarget({
+                                            kind: "pdf",
+                                            attachmentId: doc.attachment_id ?? "",
+                                            title: doc.title,
+                                            document: doc,
+                                        }),
+                                    onTogglePin: (docId, attachmentId, title) =>
+                                        void handleTogglePinOffline(docId, attachmentId, title),
+                                    onCopyForAi: (docId, title) => void handleCopyManualForAi(docId, title),
+                                    onReindex: (docId) => void handleReindexDoc(docId),
+                                    onArchiveLink: (docId, url, title) =>
+                                        void handleArchiveLinkDoc(docId, url, title),
+                                    onShare: (doc) => void handleShareManual(doc),
+                                    onDelete: (docId, title) => void handleDeleteDoc(docId, title),
+                                })}
+                                renderMobileCard={(doc) => {
                                     const scopeMeta = matchScopeMeta(doc.match_scope);
                                     const isViewing =
                                         mediaTarget?.kind === "pdf" &&
@@ -793,18 +1044,16 @@ export function HouseManualsPage() {
                                         mediaTarget.attachmentId === doc.attachment_id;
                                     return (
                                         <div
-                                            key={doc.id}
-                                            className={`sentinel-surface-card flex flex-col justify-between gap-3 rounded-xl p-4 transition sm:rounded-[var(--radius-md)] sm:p-4 ${
+                                            className={`sentinel-surface-card flex flex-col justify-between gap-3 rounded-xl p-4 transition ${
                                                 isViewing
                                                     ? "border-[var(--accent)] ring-1 ring-[var(--accent)]/40"
                                                     : ""
                                             }`}
                                         >
                                             <div className="space-y-2">
-                                                <div className="text-[15.5px] font-semibold leading-snug text-[var(--text-primary)] sm:text-[13.5px]">
+                                                <div className="text-[15px] font-semibold leading-snug text-[var(--text-primary)]">
                                                     {doc.title}
                                                 </div>
-
                                                 <div className="flex flex-wrap gap-1.5">
                                                     <Badge
                                                         tone={
@@ -822,36 +1071,12 @@ export function HouseManualsPage() {
                                                               : "External Link"}
                                                     </Badge>
                                                     <Badge tone={scopeMeta.tone}>{scopeMeta.label}</Badge>
-                                                    {doc.archived_revision && (
-                                                        <Badge tone="neutral">
-                                                            Rev {doc.archived_revision}
-                                                        </Badge>
-                                                    )}
-                                                    {doc.extracted_text_status === "indexed" && (
-                                                        <Badge tone="info">
-                                                            Searchable ({doc.page_count ?? "?"}p)
-                                                        </Badge>
+                                                    {doc.page_count && (
+                                                        <Badge tone="info">{doc.page_count}p</Badge>
                                                     )}
                                                 </div>
-
-                                                {doc.revision_match_to_owner_paperwork === false && (
-                                                    <div className="flex items-start gap-2 rounded-lg bg-[var(--status-warn-bg)] px-3 py-2 text-[13px] text-[var(--status-warn)] sm:text-[11px]">
-                                                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-                                                        <span>
-                                                            Archived rev{" "}
-                                                            <code className="font-mono">
-                                                                {doc.archived_revision}
-                                                            </code>{" "}
-                                                            differs from photographed booklet{" "}
-                                                            <code className="font-mono">
-                                                                {doc.owner_paperwork_revision}
-                                                            </code>
-                                                        </span>
-                                                    </div>
-                                                )}
-
                                                 {doc.applicability && (
-                                                    <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
+                                                    <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
                                                         {doc.applicability}
                                                     </p>
                                                 )}
@@ -865,14 +1090,13 @@ export function HouseManualsPage() {
                                                                 key={aid}
                                                                 to="/house/assets/$assetId"
                                                                 params={{ assetId: aid }}
-                                                                className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--accent)] hover:underline sm:text-[11px]"
+                                                                className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent)] hover:underline"
                                                             >
                                                                 {assetMap.get(aid) ?? aid}
                                                             </Link>
                                                         ))}
                                                     </div>
                                                 )}
-
                                                 <div className="flex flex-wrap items-center gap-2">
                                                     {doc.attachment_id ? (
                                                         <>
@@ -888,11 +1112,8 @@ export function HouseManualsPage() {
                                                                     })
                                                                 }
                                                             >
-                                                                <BookOpen className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                                                <BookOpen className="h-3.5 w-3.5" />
                                                                 Read PDF
-                                                                {doc.page_count
-                                                                    ? ` (${doc.page_count}p)`
-                                                                    : ""}
                                                             </Button>
                                                             <Button
                                                                 size="sm"
@@ -902,11 +1123,6 @@ export function HouseManualsPage() {
                                                                         : "ghost"
                                                                 }
                                                                 disabled={busyDocId === doc.id}
-                                                                title={
-                                                                    pinnedSet.has(doc.id)
-                                                                        ? "Saved offline on this device — tap to unpin"
-                                                                        : "Save PDF on this device for offline reading"
-                                                                }
                                                                 onClick={() =>
                                                                     void handleTogglePinOffline(
                                                                         doc.id,
@@ -920,87 +1136,28 @@ export function HouseManualsPage() {
                                                                 ) : (
                                                                     <Pin className="h-3.5 w-3.5" />
                                                                 )}
-                                                                {pinnedSet.has(doc.id)
-                                                                    ? "Saved Offline"
-                                                                    : "Save Offline"}
+                                                                {pinnedSet.has(doc.id) ? "Offline" : "Pin"}
                                                             </Button>
                                                             <Button
                                                                 size="sm"
                                                                 variant="ghost"
                                                                 disabled={busyDocId === doc.id}
-                                                                onClick={() => void handleShareManual(doc)}
-                                                            >
-                                                                <Share2 className="h-3.5 w-3.5" />
-                                                                Share
-                                                            </Button>
-                                                            <Button
-                                                                size="sm"
-                                                                variant="secondary"
-                                                                disabled={busyDocId === doc.id}
-                                                                onClick={() =>
-                                                                    void handleCopyManualForAi(
-                                                                        doc.id,
-                                                                        doc.title,
-                                                                    )
-                                                                }
-                                                            >
-                                                                {busyDocId === doc.id ? (
-                                                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                                                ) : (
-                                                                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                                )}
-                                                                Copy for AI
-                                                            </Button>
-                                                            <Button
-                                                                size="sm"
-                                                                variant="ghost"
-                                                                title="Re-extract searchable PDF text"
-                                                                disabled={busyDocId === doc.id}
-                                                                onClick={() => void handleReindexDoc(doc.id)}
-                                                            >
-                                                                <RefreshCw className="h-3.5 w-3.5" />
-                                                                Re-index
-                                                            </Button>
-                                                        </>
-                                                    ) : doc.url ? (
-                                                        <>
-                                                            <a
-                                                                href={doc.url}
-                                                                target="_blank"
-                                                                rel="noreferrer"
-                                                                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-3 text-[13px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)] sm:min-h-0 sm:h-8 sm:text-xs"
-                                                            >
-                                                                Open Reference
-                                                                <ExternalLink className="h-3.5 w-3.5" />
-                                                            </a>
-                                                            <Button
-                                                                size="sm"
-                                                                variant="secondary"
-                                                                disabled={busyDocId === doc.id}
-                                                                onClick={() =>
-                                                                    void handleArchiveLinkDoc(
-                                                                        doc.id,
-                                                                        doc.url ?? "",
-                                                                        doc.title,
-                                                                    )
-                                                                }
-                                                            >
-                                                                {busyDocId === doc.id ? (
-                                                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                                                ) : (
-                                                                    <Download className="h-3.5 w-3.5" />
-                                                                )}
-                                                                Archive PDF
-                                                            </Button>
-                                                            <Button
-                                                                size="sm"
-                                                                variant="ghost"
                                                                 onClick={() => void handleShareManual(doc)}
                                                             >
                                                                 <Share2 className="h-3.5 w-3.5" />
                                                                 Share
                                                             </Button>
                                                         </>
+                                                    ) : doc.url ? (
+                                                        <a
+                                                            href={doc.url}
+                                                            target="_blank"
+                                                            rel="noreferrer"
+                                                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-3 text-xs font-medium text-[var(--accent)]"
+                                                        >
+                                                            Open Reference
+                                                            <ExternalLink className="h-3.5 w-3.5" />
+                                                        </a>
                                                     ) : null}
                                                     {doc.archive_status === "user_uploaded" && (
                                                         <Button
@@ -1020,8 +1177,8 @@ export function HouseManualsPage() {
                                             </div>
                                         </div>
                                     );
-                                })}
-                            </div>
+                                }}
+                            />
                         )}
                     </div>
                 )}
@@ -1050,38 +1207,11 @@ export function HouseManualsPage() {
                                 description="Log filter changes, tank flushes, septic pumpouts, HVAC tune-ups, or electrical work."
                             />
                         ) : (
-                            <div className="space-y-2.5">
-                                {entries.map((e) => (
-                                    <div
-                                        key={e.id}
-                                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3.5"
-                                    >
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="text-[15px] font-semibold text-[var(--text-primary)] sm:text-xs">
-                                                {e.work_performed}
-                                            </div>
-                                            <span className="font-mono text-[12.5px] text-[var(--text-muted)] sm:text-[11px]">
-                                                {e.service_date ?? "Date unknown"}
-                                            </span>
-                                        </div>
-                                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--text-muted)] sm:text-[11px]">
-                                            <Link
-                                                to="/house/assets/$assetId"
-                                                params={{ assetId: e.asset_id }}
-                                                className="font-medium text-[var(--accent)] hover:underline"
-                                            >
-                                                {e.asset_name ?? assetMap.get(e.asset_id) ?? e.asset_id}
-                                            </Link>
-                                            {e.provider && <span>• {e.provider}</span>}
-                                        </div>
-                                        {e.notes && (
-                                            <p className="mt-1.5 text-[14px] text-[var(--text-secondary)] sm:text-xs">
-                                                {e.notes}
-                                            </p>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
+                            <ServiceHistoryTable
+                                entries={entries}
+                                assetMap={assetMap}
+                                searchPlaceholder="Filter service history…"
+                            />
                         )}
                     </Section>
                 )}
@@ -1110,24 +1240,21 @@ export function HouseManualsPage() {
                                 description="Schedule reminders for HVAC filter replacements, septic inspections, well water testing, or anode rod checks."
                             />
                         ) : (
-                            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                                {tasks.map((t) => (
-                                    <MaintenanceTaskCard
-                                        key={t.id}
-                                        task={t}
-                                        nowMs={nowMs}
-                                        busy={
-                                            completeTaskMutation.isPending &&
-                                            completeTaskMutation.variables?.id === t.id
-                                        }
-                                        onComplete={(task) => completeTaskMutation.mutate(task)}
-                                        onEdit={(task) => {
-                                            setEditingTask(task);
-                                            setTaskOpen(true);
-                                        }}
-                                    />
-                                ))}
-                            </div>
+                            <MaintenanceTasksTable
+                                tasks={tasks}
+                                nowMs={nowMs}
+                                busyTaskId={
+                                    completeTaskMutation.isPending
+                                        ? (completeTaskMutation.variables?.id ?? null)
+                                        : null
+                                }
+                                onComplete={(task) => completeTaskMutation.mutate(task)}
+                                onEdit={(task) => {
+                                    setEditingTask(task);
+                                    setTaskOpen(true);
+                                }}
+                                searchPlaceholder="Filter maintenance tasks…"
+                            />
                         )}
                     </Section>
                 )}

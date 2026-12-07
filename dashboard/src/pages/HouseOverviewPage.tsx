@@ -11,16 +11,23 @@ import {
     Cpu,
     FolderOpen,
     HelpCircle,
-    History,
+    LayoutGrid,
     MapPin,
     RefreshCw,
     Search,
+    Table2,
     Upload,
     Workflow,
     Wrench,
     Zap,
 } from "lucide-react";
-import { api, sentinelQueries, type HouseAsset, type HouseVerificationQuestion } from "../api/client";
+import { api, sentinelQueries, type HouseVerificationQuestion } from "../api/client";
+import {
+    HouseDevicesTable,
+    HouseMaintenanceTasksSection,
+    ServiceHistoryTable,
+    type HouseDeviceRow,
+} from "../components/house/HouseRegistryTables";
 import {
     HouseImportModal,
     HouseMediaViewerModal,
@@ -32,7 +39,6 @@ import {
     systemIcon,
     type MediaPreviewTarget,
 } from "../components/house/HouseShared";
-import { UpcomingMaintenanceCard, formatShortDate } from "../components/house/UpcomingMaintenanceCard";
 import { matchAutomationsForAsset, summarizeTasksByAsset } from "../components/house/houseHelpers";
 import {
     Badge,
@@ -53,10 +59,19 @@ function isProQuestion(q: HouseVerificationQuestion): boolean {
 
 type OverviewTab = "devices" | "maintenance" | "history" | "checklist";
 type QuickFilter = "all" | "attention" | "live";
+type DevicesDisplayMode = "table" | "cards";
+
+const DEVICES_VIEW_KEY = "sentinel-house-devices-view";
+
+function readDevicesViewMode(): DevicesDisplayMode {
+    if (typeof window === "undefined") return "table";
+    return window.localStorage.getItem(DEVICES_VIEW_KEY) === "cards" ? "cards" : "table";
+}
 
 export function HouseOverviewPage() {
     const queryClient = useQueryClient();
     const [activeView, setActiveView] = useState<OverviewTab>("devices");
+    const [devicesView, setDevicesView] = useState<DevicesDisplayMode>(readDevicesViewMode);
     const [selectedSystemId, setSelectedSystemId] = useState<string | null>(null);
     const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
     const [searchQuery, setSearchQuery] = useState("");
@@ -237,6 +252,153 @@ export function HouseOverviewPage() {
         () => (selectedSystemId ? new Set(visibleAssets.map((a) => a.id)) : null),
         [selectedSystemId, visibleAssets],
     );
+
+    const deviceRows = useMemo<HouseDeviceRow[]>(() => {
+        return visibleAssets.map((asset) => {
+            const sys = systemMap.get(asset.system_id);
+            const brandModel = [asset.manufacturer, asset.model ?? asset.candidate_model]
+                .filter(Boolean)
+                .join(" · ");
+            return {
+                asset,
+                systemName: sys?.name ?? "",
+                systemSlug: sys?.slug ?? "",
+                brandModel,
+                taskSummary: taskSummaryByAsset.get(asset.id),
+                manualCount: manualCountByAsset.get(asset.id) ?? 0,
+                automationCount: automationCountByAsset.get(asset.id) ?? 0,
+                isLive: asset.connectivity_status === "connected" || Boolean(asset.linked_resource_id),
+            };
+        });
+    }, [visibleAssets, systemMap, taskSummaryByAsset, manualCountByAsset, automationCountByAsset]);
+
+    const filteredHistory = useMemo(() => {
+        const list = overview?.recent_maintenance ?? [];
+        if (!filteredAssetIds) return list;
+        return list.filter((m) => filteredAssetIds.has(m.asset_id));
+    }, [overview, filteredAssetIds]);
+
+    const handleDevicesViewChange = (mode: DevicesDisplayMode) => {
+        setDevicesView(mode);
+        try {
+            window.localStorage.setItem(DEVICES_VIEW_KEY, mode);
+        } catch {
+            // ignore storage errors
+        }
+    };
+
+    const renderDeviceCard = (row: HouseDeviceRow) => {
+        const {
+            asset,
+            systemName,
+            systemSlug,
+            brandModel,
+            taskSummary: taskMeta,
+            manualCount,
+            automationCount,
+            isLive,
+        } = row;
+        const eqMeta = equipmentStatusMeta(asset.equipment_status);
+        const connMeta = connectivityStatusMeta(asset.connectivity_status);
+        return (
+            <Link
+                key={asset.id}
+                to="/house/assets/$assetId"
+                params={{ assetId: asset.id }}
+                className="sentinel-surface-card group flex min-w-0 flex-col justify-between gap-3 rounded-2xl p-4 transition hover:border-[var(--accent)] active:scale-[0.99]"
+            >
+                <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                        <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                            {systemIcon(systemSlug)}
+                            {isLive && (
+                                <span
+                                    title="Live connected"
+                                    className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--status-ok)] ring-2 ring-[var(--bg-surface)]"
+                                />
+                            )}
+                        </span>
+                        <div className="min-w-0">
+                            <div className="truncate text-[14.5px] font-semibold leading-snug text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                {asset.name}
+                            </div>
+                            <div className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                                {brandModel || systemName || asset.category}
+                            </div>
+                            {asset.location_text && (
+                                <div className="mt-1 inline-flex max-w-full items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                                    <MapPin className="h-3 w-3 shrink-0 opacity-75" />
+                                    <span className="truncate">{asset.location_text}</span>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                    <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--accent)]" />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)]/70 pt-2.5">
+                    {taskMeta && taskMeta.overdue > 0 ? (
+                        <Badge tone="err">
+                            <Wrench className="h-3 w-3" />
+                            {taskMeta.overdue} overdue
+                        </Badge>
+                    ) : taskMeta && taskMeta.dueSoon > 0 ? (
+                        <Badge tone="warn">
+                            <Wrench className="h-3 w-3" />
+                            {taskMeta.dueSoon} due soon
+                        </Badge>
+                    ) : taskMeta && taskMeta.total > 0 ? (
+                        <Badge tone="neutral">
+                            <Wrench className="h-3 w-3" />
+                            {taskMeta.total} {taskMeta.total === 1 ? "todo" : "todos"}
+                        </Badge>
+                    ) : null}
+
+                    {manualCount > 0 && (
+                        <Badge tone="info">
+                            <BookOpen className="h-3 w-3" />
+                            {manualCount} {manualCount === 1 ? "manual" : "manuals"}
+                        </Badge>
+                    )}
+
+                    {automationCount > 0 && (
+                        <Badge tone="accent">
+                            <Workflow className="h-3 w-3" />
+                            {automationCount} {automationCount === 1 ? "rule" : "rules"}
+                        </Badge>
+                    )}
+
+                    {asset.import_conflicts.length > 0 && (
+                        <Badge tone="err">
+                            <AlertTriangle className="h-3 w-3" />
+                            Conflict
+                        </Badge>
+                    )}
+
+                    {!taskMeta?.total &&
+                        manualCount === 0 &&
+                        automationCount === 0 &&
+                        asset.import_conflicts.length === 0 && (
+                            <Badge
+                                tone={
+                                    isLive
+                                        ? connMeta.tone
+                                        : asset.equipment_status === "needs_verification"
+                                          ? "neutral"
+                                          : eqMeta.tone
+                                }
+                            >
+                                {isLive
+                                    ? connMeta.label
+                                    : asset.equipment_status === "needs_verification"
+                                      ? systemName || "Device"
+                                      : eqMeta.label}
+                            </Badge>
+                        )}
+                </div>
+            </Link>
+        );
+    };
 
     return (
         <HousePdfSplitLayout
@@ -637,39 +799,76 @@ export function HouseOverviewPage() {
                             </div>
 
                             {activeView === "devices" && (
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                    {(
-                                        [
-                                            { id: "all", label: "All" },
-                                            { id: "attention", label: "Needs Action" },
-                                            { id: "live", label: "Live" },
-                                        ] as const
-                                    ).map((opt) => (
+                                <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+                                    <div className="flex items-center gap-1.5">
+                                        {(
+                                            [
+                                                { id: "all", label: "All" },
+                                                { id: "attention", label: "Needs Action" },
+                                                { id: "live", label: "Live" },
+                                            ] as const
+                                        ).map((opt) => (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() => setQuickFilter(opt.id)}
+                                                className={`h-8 cursor-pointer rounded-lg border px-2.5 text-[11.5px] font-semibold transition ${
+                                                    quickFilter === opt.id
+                                                        ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                                }`}
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    <div
+                                        role="group"
+                                        aria-label="Devices layout"
+                                        className="hidden items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 md:inline-flex"
+                                    >
                                         <button
-                                            key={opt.id}
                                             type="button"
-                                            onClick={() => setQuickFilter(opt.id)}
-                                            className={`h-8 cursor-pointer rounded-lg border px-2.5 text-[11.5px] font-semibold transition ${
-                                                quickFilter === opt.id
-                                                    ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                            aria-label="Table view"
+                                            title="Table view"
+                                            onClick={() => handleDevicesViewChange("table")}
+                                            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition ${
+                                                devicesView === "table"
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                             }`}
                                         >
-                                            {opt.label}
+                                            <Table2 className="h-3.5 w-3.5" />
+                                            <span>Table</span>
                                         </button>
-                                    ))}
+                                        <button
+                                            type="button"
+                                            aria-label="Cards view"
+                                            title="Cards view"
+                                            onClick={() => handleDevicesViewChange("cards")}
+                                            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition ${
+                                                devicesView === "cards"
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            <LayoutGrid className="h-3.5 w-3.5" />
+                                            <span>Cards</span>
+                                        </button>
+                                    </div>
                                 </div>
                             )}
                         </div>
 
-                        {/* TAB 1: CLEAN HOME DEVICES GRID */}
+                        {/* TAB 1: HOME DEVICES (Sortable TanStack Table on desktop + Cards toggle/mobile) */}
                         {activeView === "devices" && (
                             <section aria-label="Home devices" className="space-y-3">
                                 {assetsLoading ? (
                                     <div className="py-10 text-center text-xs text-[var(--text-muted)]">
                                         Loading devices…
                                     </div>
-                                ) : visibleAssets.length === 0 ? (
+                                ) : deviceRows.length === 0 ? (
                                     <EmptyState
                                         title={
                                             allAssets.length === 0
@@ -701,163 +900,34 @@ export function HouseOverviewPage() {
                                             )
                                         }
                                     />
+                                ) : devicesView === "table" ? (
+                                    <HouseDevicesTable rows={deviceRows} renderCard={renderDeviceCard} />
                                 ) : (
                                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                                        {visibleAssets.map((asset: HouseAsset) => {
-                                            const sys = systemMap.get(asset.system_id);
-                                            const taskMeta = taskSummaryByAsset.get(asset.id);
-                                            const manualCount = manualCountByAsset.get(asset.id) ?? 0;
-                                            const autoCount = automationCountByAsset.get(asset.id) ?? 0;
-                                            const isLive =
-                                                asset.connectivity_status === "connected" ||
-                                                Boolean(asset.linked_resource_id);
-                                            const eqMeta = equipmentStatusMeta(asset.equipment_status);
-                                            const connMeta = connectivityStatusMeta(
-                                                asset.connectivity_status,
-                                            );
-                                            const brandModel = [
-                                                asset.manufacturer,
-                                                asset.model ?? asset.candidate_model,
-                                            ]
-                                                .filter(Boolean)
-                                                .join(" · ");
-
-                                            return (
-                                                <Link
-                                                    key={asset.id}
-                                                    to="/house/assets/$assetId"
-                                                    params={{ assetId: asset.id }}
-                                                    className="sentinel-surface-card group flex min-w-0 flex-col justify-between gap-3 rounded-2xl p-4 transition hover:border-[var(--accent)] active:scale-[0.99]"
-                                                >
-                                                    {/* Top row: Icon + Name + Model + Chevron */}
-                                                    <div className="flex items-start justify-between gap-3">
-                                                        <div className="flex min-w-0 items-start gap-3">
-                                                            <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                                                {systemIcon(sys?.slug ?? "")}
-                                                                {isLive && (
-                                                                    <span
-                                                                        title="Live connected"
-                                                                        className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--status-ok)] ring-2 ring-[var(--bg-surface)]"
-                                                                    />
-                                                                )}
-                                                            </span>
-                                                            <div className="min-w-0">
-                                                                <div className="truncate text-[14.5px] font-semibold leading-snug text-[var(--text-primary)] group-hover:text-[var(--accent)]">
-                                                                    {asset.name}
-                                                                </div>
-                                                                <div className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
-                                                                    {brandModel ||
-                                                                        sys?.name ||
-                                                                        asset.category}
-                                                                </div>
-                                                                {asset.location_text && (
-                                                                    <div className="mt-1 inline-flex max-w-full items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                                                                        <MapPin className="h-3 w-3 shrink-0 opacity-75" />
-                                                                        <span className="truncate">
-                                                                            {asset.location_text}
-                                                                        </span>
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        </div>
-                                                        <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--accent)]" />
-                                                    </div>
-
-                                                    {/* Bottom scannable chip strip (todos, manuals, automations, status) */}
-                                                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)]/70 pt-2.5">
-                                                        {taskMeta && taskMeta.overdue > 0 ? (
-                                                            <Badge tone="err">
-                                                                <Wrench className="h-3 w-3" />
-                                                                {taskMeta.overdue} overdue
-                                                            </Badge>
-                                                        ) : taskMeta && taskMeta.dueSoon > 0 ? (
-                                                            <Badge tone="warn">
-                                                                <Wrench className="h-3 w-3" />
-                                                                {taskMeta.dueSoon} due soon
-                                                            </Badge>
-                                                        ) : taskMeta && taskMeta.total > 0 ? (
-                                                            <Badge tone="neutral">
-                                                                <Wrench className="h-3 w-3" />
-                                                                {taskMeta.total}{" "}
-                                                                {taskMeta.total === 1 ? "todo" : "todos"}
-                                                            </Badge>
-                                                        ) : null}
-
-                                                        {manualCount > 0 && (
-                                                            <Badge tone="info">
-                                                                <BookOpen className="h-3 w-3" />
-                                                                {manualCount}{" "}
-                                                                {manualCount === 1 ? "manual" : "manuals"}
-                                                            </Badge>
-                                                        )}
-
-                                                        {autoCount > 0 && (
-                                                            <Badge tone="accent">
-                                                                <Workflow className="h-3 w-3" />
-                                                                {autoCount}{" "}
-                                                                {autoCount === 1 ? "rule" : "rules"}
-                                                            </Badge>
-                                                        )}
-
-                                                        {asset.import_conflicts.length > 0 && (
-                                                            <Badge tone="err">
-                                                                <AlertTriangle className="h-3 w-3" />
-                                                                Conflict
-                                                            </Badge>
-                                                        )}
-
-                                                        {!taskMeta?.total &&
-                                                            manualCount === 0 &&
-                                                            autoCount === 0 &&
-                                                            asset.import_conflicts.length === 0 && (
-                                                                <Badge
-                                                                    tone={
-                                                                        isLive
-                                                                            ? connMeta.tone
-                                                                            : asset.equipment_status ===
-                                                                                "needs_verification"
-                                                                              ? "neutral"
-                                                                              : eqMeta.tone
-                                                                    }
-                                                                >
-                                                                    {isLive
-                                                                        ? connMeta.label
-                                                                        : asset.equipment_status ===
-                                                                            "needs_verification"
-                                                                          ? (sys?.name ?? "Device")
-                                                                          : eqMeta.label}
-                                                                </Badge>
-                                                            )}
-                                                    </div>
-                                                </Link>
-                                            );
-                                        })}
+                                        {deviceRows.map(renderDeviceCard)}
                                     </div>
                                 )}
                             </section>
                         )}
 
-                        {/* TAB 2: MAINTENANCE TODOS */}
+                        {/* TAB 2: MAINTENANCE TODOS (Sortable TanStack Table on desktop + Cards on mobile) */}
                         {activeView === "maintenance" && (
-                            <UpcomingMaintenanceCard
-                                variant="full"
-                                maxItems={24}
+                            <HouseMaintenanceTasksSection
                                 filterAssetIds={filteredAssetIds}
                                 defaultAssetId={visibleAssets[0]?.id ?? allAssets[0]?.id}
                             />
                         )}
 
-                        {/* TAB 3: SERVICE HISTORY TIMELINE */}
+                        {/* TAB 3: SERVICE HISTORY (Sortable TanStack Table on desktop + Cards on mobile) */}
                         {activeView === "history" && (
-                            <div className="sentinel-surface-card space-y-3 rounded-2xl p-4 sm:p-5">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2">
-                                        <History className="h-4 w-4 text-[var(--accent)]" />
-                                        <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                                            Service History
-                                            {selectedSystem ? ` · ${selectedSystem.system.name}` : ""}
-                                        </h2>
-                                    </div>
+                            <ServiceHistoryTable
+                                entries={filteredHistory}
+                                searchPlaceholder={
+                                    selectedSystem
+                                        ? `Filter ${selectedSystem.system.name} history…`
+                                        : "Filter service history…"
+                                }
+                                toolbarRight={
                                     <Link
                                         to="/house/manuals"
                                         search={{ tab: "maintenance" }}
@@ -865,60 +935,14 @@ export function HouseOverviewPage() {
                                     >
                                         Full log →
                                     </Link>
-                                </div>
-
-                                {overview.recent_maintenance.length === 0 ? (
+                                }
+                                emptyState={
                                     <EmptyState
                                         title="No service history logged yet"
                                         description="Complete a maintenance todo or open any device to record a service visit."
                                     />
-                                ) : (
-                                    <div className="relative space-y-2.5 pl-4 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-px before:bg-[var(--border-subtle)]">
-                                        {overview.recent_maintenance
-                                            .filter(
-                                                (m) => !filteredAssetIds || filteredAssetIds.has(m.asset_id),
-                                            )
-                                            .map((m) => (
-                                                <div
-                                                    key={m.id}
-                                                    className="relative rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/35 p-3.5"
-                                                >
-                                                    <span
-                                                        aria-hidden="true"
-                                                        className="absolute top-4 -left-[13px] h-2 w-2 rounded-full bg-[var(--accent)] ring-4 ring-[var(--bg-surface)]"
-                                                    />
-                                                    <div className="flex flex-wrap items-start justify-between gap-2">
-                                                        <div className="min-w-0">
-                                                            <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                                                                {m.work_performed}
-                                                            </div>
-                                                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)]">
-                                                                <Link
-                                                                    to="/house/assets/$assetId"
-                                                                    params={{ assetId: m.asset_id }}
-                                                                    className="font-medium text-[var(--accent)] hover:underline"
-                                                                >
-                                                                    {m.asset_name ?? m.asset_id}
-                                                                </Link>
-                                                                {m.provider && <span>· {m.provider}</span>}
-                                                            </div>
-                                                            {m.notes && (
-                                                                <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
-                                                                    {m.notes}
-                                                                </p>
-                                                            )}
-                                                        </div>
-                                                        <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)]">
-                                                            {formatShortDate(m.service_date) ??
-                                                                m.service_date ??
-                                                                "Undated"}
-                                                        </span>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                    </div>
-                                )}
-                            </div>
+                                }
+                            />
                         )}
 
                         {/* TAB 4: VERIFICATION CHECKLIST (cleanly tucked out of the main device grid) */}

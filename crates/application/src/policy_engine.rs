@@ -1729,7 +1729,6 @@ impl AppService {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub async fn simulate_policy_evaluation(
         &self,
         actor: &ActorContext,
