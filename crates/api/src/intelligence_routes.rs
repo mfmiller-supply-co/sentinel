@@ -1492,6 +1492,27 @@ fn extract_smart_detect_types(payload: &Value) -> Vec<String> {
     deduped
 }
 
+fn is_smart_type_allowed(
+    t: &str,
+    allow_person: bool,
+    allow_package: bool,
+    allow_vehicle: bool,
+    allow_animal: bool,
+    allow_audio: bool,
+    allow_motion: bool,
+) -> bool {
+    match t {
+        "alrmsmoke" | "smoke" | "alrmcmonx" | "co" => true,
+        "person" | "face" => allow_person,
+        "package" => allow_package,
+        "vehicle" | "licenseplate" | "license_plate" => allow_vehicle,
+        "animal" => allow_animal,
+        other if other.starts_with("alrm") || other == "speak" || other == "bark" => allow_audio,
+        "motion" => allow_motion,
+        _ => allow_motion,
+    }
+}
+
 fn format_smart_label(raw: &str) -> String {
     match raw {
         "package" => "Package".into(),
@@ -1578,6 +1599,38 @@ async fn get_notifications(
     let limit = q.limit.unwrap_or(60).clamp(5, 120);
     let store = state.app.store();
     let read_state = load_notif_state(store, &actor).await;
+
+    // Respect household camera alert rules (same calm defaults as Web Push in service/push.rs:
+    // Person + Package ON; noisy Vehicle / Animal / Audio (e.g. alrmSpeak) / generic Motion OFF).
+    let rules_val = store
+        .get_preference("camera_alert_rules")
+        .await
+        .ok()
+        .flatten();
+    let rule_bool = |key: &str, default: bool| -> bool {
+        rules_val
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(default)
+    };
+    let allow_person = rule_bool("person", true);
+    let allow_package = rule_bool("package", true);
+    let allow_vehicle = rule_bool("vehicle", false);
+    let allow_animal = rule_bool("animal", false);
+    let allow_audio = rule_bool("audio", false);
+    let allow_motion = rule_bool("motion", false);
+    let muted_camera_ids: std::collections::HashSet<String> = rules_val
+        .as_ref()
+        .and_then(|v| v.get("muted_camera_ids"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
 
     let resources = store
         .list_resources()
@@ -1711,23 +1764,68 @@ async fn get_notifications(
                     ))
                 }
                 "smart.detected" => {
-                    let types = extract_smart_detect_types(&ev.payload);
-                    let label = if types.is_empty() {
-                        "Smart detection".into()
+                    if ev
+                        .resource_id
+                        .is_some_and(|rid| muted_camera_ids.contains(&rid.to_string()))
+                    {
+                        None
                     } else {
-                        types
-                            .iter()
-                            .map(|t| format_smart_label(t))
-                            .collect::<Vec<_>>()
-                            .join(" & ")
-                    };
-                    Some((
-                        "security",
-                        "info",
-                        format!("{label} at {res_name}"),
-                        "UniFi Protect · Tap to view clip".into(),
-                        camera_clip_route(&ev, "timeline", true),
-                    ))
+                        let allowed_types: Vec<String> = extract_smart_detect_types(&ev.payload)
+                            .into_iter()
+                            .filter(|t| {
+                                is_smart_type_allowed(
+                                    t,
+                                    allow_person,
+                                    allow_package,
+                                    allow_vehicle,
+                                    allow_animal,
+                                    allow_audio,
+                                    allow_motion,
+                                )
+                            })
+                            .collect();
+                        if allowed_types.is_empty() {
+                            None
+                        } else {
+                            let label = allowed_types
+                                .iter()
+                                .map(|t| format_smart_label(t))
+                                .collect::<Vec<_>>()
+                                .join(" & ");
+                            Some((
+                                "security",
+                                "info",
+                                format!("{label} at {res_name}"),
+                                "UniFi Protect · Tap to view clip".into(),
+                                camera_clip_route(&ev, "timeline", true),
+                            ))
+                        }
+                    }
+                }
+                "motion.detected" => {
+                    let is_motion_start = ev
+                        .payload
+                        .get("motion")
+                        .or_else(|| ev.payload.pointer("/raw/motion"))
+                        .or_else(|| ev.payload.pointer("/state_patch/motion_detected"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if !allow_motion
+                        || !is_motion_start
+                        || ev
+                            .resource_id
+                            .is_some_and(|rid| muted_camera_ids.contains(&rid.to_string()))
+                    {
+                        None
+                    } else {
+                        Some((
+                            "security",
+                            "info",
+                            format!("Motion at {res_name}"),
+                            "UniFi Protect · Tap to view clip".into(),
+                            camera_clip_route(&ev, "timeline", true),
+                        ))
+                    }
                 }
                 "presence.member_home" => {
                     let member = ev

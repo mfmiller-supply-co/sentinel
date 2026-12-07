@@ -771,10 +771,21 @@ impl IntegrationProvider for UniFiProtectProvider {
                                     seen_smart_events.clear();
                                 }
                                 for (cam_id, sm) in recent {
+                                    // Protect can create an in-progress smart event before populating
+                                    // smartDetectTypes; wait until types arrive (or the event ends)
+                                    // so we don't lock the event ID in as generic motion prematurely.
+                                    if sm.smart_detect_types.is_empty() && sm.end_ms.is_none() {
+                                        continue;
+                                    }
                                     if !seen_smart_events.insert(sm.id.clone()) {
                                         continue;
                                     }
                                     if !seeded_smart {
+                                        continue;
+                                    }
+                                    if sm.smart_detect_types.is_empty()
+                                        && sm.event_type == "smartAudioDetect"
+                                    {
                                         continue;
                                     }
                                     let primary = pick_primary_smart_type(&sm.smart_detect_types);
@@ -792,6 +803,7 @@ impl IntegrationProvider for UniFiProtectProvider {
                                         health: None,
                                         payload: json!({
                                             "event_id": sm.id,
+                                            "protect_event_type": sm.event_type,
                                             "smart_type": primary,
                                             "smart_detect_types": sm.smart_detect_types,
                                             "camera": cname,
@@ -1596,12 +1608,18 @@ impl IntegrationProvider for UniFiProtectProvider {
 fn pick_primary_smart_type(types: &[String]) -> String {
     let lower: Vec<String> = types.iter().map(|s| s.to_ascii_lowercase()).collect();
     for priority in [
+        "alrmsmoke",
+        "smoke",
+        "alrmcmonx",
+        "co",
         "package",
         "person",
         "face",
         "vehicle",
         "licenseplate",
+        "license_plate",
         "animal",
+        "motion",
     ] {
         if lower.iter().any(|t| t == priority) {
             return priority.to_string();

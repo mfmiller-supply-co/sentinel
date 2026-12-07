@@ -248,30 +248,38 @@ impl AppService {
             .map(str::to_ascii_lowercase)
             .or_else(|| smart_types.first().cloned());
 
-        if !is_ring {
-            if is_motion_start {
-                if !allow_motion {
-                    return;
-                }
-            } else if is_smart {
-                let effective_types: Vec<&str> = if smart_types.is_empty() {
-                    primary_smart.as_deref().into_iter().collect()
-                } else {
-                    smart_types.iter().map(String::as_str).collect()
-                };
-                let category_allowed = effective_types.iter().any(|t| match *t {
+        let allowed_smart_types: Vec<String> = if is_smart {
+            let effective_types: Vec<String> = if smart_types.is_empty() {
+                primary_smart.iter().cloned().collect()
+            } else {
+                smart_types.clone()
+            };
+            effective_types
+                .into_iter()
+                .filter(|t| match t.as_str() {
                     "alrmsmoke" | "smoke" | "alrmcmonx" | "co" => true,
                     "person" | "face" => allow_person,
                     "package" => allow_package,
                     "vehicle" | "licenseplate" | "license_plate" => allow_vehicle,
                     "animal" => allow_animal,
-                    t if t.starts_with("alrm") || t == "speak" || t == "bark" => allow_audio,
+                    other if other.starts_with("alrm") || other == "speak" || other == "bark" => {
+                        allow_audio
+                    }
                     "motion" => allow_motion,
                     _ => allow_motion,
-                });
-                if !category_allowed {
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if !is_ring {
+            if is_motion_start {
+                if !allow_motion {
                     return;
                 }
+            } else if is_smart && allowed_smart_types.is_empty() {
+                return;
             }
         }
 
@@ -461,19 +469,43 @@ impl AppService {
                 ],
             }
         } else if is_smart {
-            let primary_key = primary_smart.as_deref().unwrap_or("activity");
-            let primary_label = format_smart_label(primary_key);
-            let all_labels: Vec<String> = if smart_types.is_empty() {
-                vec![primary_label.clone()]
-            } else {
-                let mut seen = BTreeSet::new();
-                smart_types
-                    .iter()
-                    .map(|t| format_smart_label(t))
-                    .filter(|l| seen.insert(l.clone()))
-                    .collect()
+            let pick_primary = |types: &[String]| -> String {
+                for priority in [
+                    "alrmsmoke",
+                    "smoke",
+                    "alrmcmonx",
+                    "co",
+                    "package",
+                    "person",
+                    "face",
+                    "vehicle",
+                    "licenseplate",
+                    "license_plate",
+                    "animal",
+                    "motion",
+                ] {
+                    if types.iter().any(|t| t == priority) {
+                        return priority.to_string();
+                    }
+                }
+                types
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "activity".to_string())
             };
-            let detail = all_labels.join(" & ");
+            let primary_key = pick_primary(&allowed_smart_types);
+            let primary_label = format_smart_label(&primary_key);
+            let mut seen = BTreeSet::new();
+            let all_labels: Vec<String> = allowed_smart_types
+                .iter()
+                .map(|t| format_smart_label(t))
+                .filter(|l| seen.insert(l.clone()))
+                .collect();
+            let detail = if all_labels.is_empty() {
+                primary_label.clone()
+            } else {
+                all_labels.join(" & ")
+            };
             let clip_url = deep_link_url("timeline", true, None);
             let porch_url = deep_link_url("timeline", true, Some("porch_lights"));
             let snooze_url = deep_link_url("timeline", true, Some("snooze_30m"));
