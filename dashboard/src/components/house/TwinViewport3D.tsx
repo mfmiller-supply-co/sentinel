@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Video } from "lucide-react";
 import * as THREE from "three";
-import { TwinEngine, type CameraFlyCommand, type TwinLabelMeta } from "./twinEngine";
+import {
+    TwinEngine,
+    type CameraFlyCommand,
+    type TwinDevicePinRenderItem,
+    type TwinLabelMeta,
+} from "./twinEngine";
 import {
     buildingZUpToGltf,
     getRoomCenterGltf,
@@ -11,6 +17,11 @@ import {
 
 export type { CameraFlyCommand };
 
+export interface TwinViewportDevicePin extends TwinDevicePinRenderItem {
+    label: string;
+    subtitle?: string;
+}
+
 export interface TwinViewport3DProps {
     sceneData: TwinSceneResponse;
     activeFloor: string;
@@ -19,10 +30,16 @@ export interface TwinViewport3DProps {
     wiresEnabled: boolean;
     visibleWireDomains: Record<TwinWireDomain, boolean>;
     showViewsPins: boolean;
+    showCameraFovs: boolean;
+    placementMode: boolean;
     activePresets: ReadonlyArray<TwinCameraPreset>;
+    devicePins: ReadonlyArray<TwinViewportDevicePin>;
     selectedAssetId: string | null;
+    selectedPinResourceId: string | null;
     cameraCommand: CameraFlyCommand | null;
     onSelectAsset: (assetId: string | null) => void;
+    onSelectPin: (resourceId: string | null) => void;
+    onPlaceAtPoint: (positionZUp: [number, number, number], autoYawDeg: number, floorId: string) => void;
     onSelectPreset: (preset: TwinCameraPreset) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
 }
@@ -35,10 +52,16 @@ export function TwinViewport3D({
     wiresEnabled,
     visibleWireDomains,
     showViewsPins,
+    showCameraFovs,
+    placementMode,
     activePresets,
+    devicePins,
     selectedAssetId,
+    selectedPinResourceId,
     cameraCommand,
     onSelectAsset,
+    onSelectPin,
+    onPlaceAtPoint,
     onSelectPreset,
     onLoadProgress,
 }: TwinViewport3DProps) {
@@ -100,8 +123,23 @@ export function TwinViewport3D({
             });
         }
 
+        for (const dp of devicePins) {
+            const [x, y, z] = buildingZUpToGltf(
+                dp.pin.positionZUp[0],
+                dp.pin.positionZUp[1],
+                dp.pin.positionZUp[2],
+            );
+            entries.push({
+                id: `dev:${dp.pin.resourceId}`,
+                kind: "device",
+                floorId: dp.pin.floorId,
+                worldPos: new THREE.Vector3(x, y + 0.34, z),
+                priority: 108,
+            });
+        }
+
         return entries;
-    }, [activePresets, sceneData.rooms, sceneData.equipment, roomFloorById]);
+    }, [activePresets, devicePins, sceneData.rooms, sceneData.equipment, roomFloorById]);
 
     // Mount Three.js engine when sceneData changes
     useEffect(() => {
@@ -127,7 +165,11 @@ export function TwinViewport3D({
                         environmental: true,
                     },
                     showViewsPins: true,
+                    showCameraFovs: true,
+                    placementMode: false,
                     selectedAssetId: null,
+                    selectedPinResourceId: null,
+                    devicePins: [],
                     labelMeta: [],
                 },
                 { onSelectAsset: () => {} },
@@ -147,8 +189,13 @@ export function TwinViewport3D({
 
     // Sync view state & callbacks into imperative Three.js engine
     useEffect(() => {
-        engineRef.current?.setCallbacks({ onSelectAsset, onLoadProgress });
-    }, [onSelectAsset, onLoadProgress]);
+        engineRef.current?.setCallbacks({
+            onSelectAsset,
+            onSelectPin,
+            onPlaceAtPoint,
+            onLoadProgress,
+        });
+    }, [onSelectAsset, onSelectPin, onPlaceAtPoint, onLoadProgress]);
 
     useEffect(() => {
         engineRef.current?.syncState({
@@ -158,7 +205,11 @@ export function TwinViewport3D({
             wiresEnabled,
             visibleWireDomains,
             showViewsPins,
+            showCameraFovs,
+            placementMode,
             selectedAssetId,
+            selectedPinResourceId,
+            devicePins,
             labelMeta,
         });
     }, [
@@ -168,7 +219,11 @@ export function TwinViewport3D({
         wiresEnabled,
         visibleWireDomains,
         showViewsPins,
+        showCameraFovs,
+        placementMode,
         selectedAssetId,
+        selectedPinResourceId,
+        devicePins,
         labelMeta,
     ]);
 
@@ -227,6 +282,39 @@ export function TwinViewport3D({
                         >
                             {room.name}
                         </div>
+                    );
+                })}
+
+                {devicePins.map((dp) => {
+                    const selected = selectedPinResourceId === dp.pin.resourceId;
+                    return (
+                        <button
+                            key={`dev:${dp.pin.resourceId}`}
+                            data-twin-label={`dev:${dp.pin.resourceId}`}
+                            type="button"
+                            onClick={() => onSelectPin(dp.pin.resourceId)}
+                            style={{ display: "none" }}
+                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shadow-md backdrop-blur-md transition-colors ${
+                                selected
+                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "border-emerald-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                            }`}
+                        >
+                            {dp.isCamera ? (
+                                <Video
+                                    className={`h-3 w-3 shrink-0 ${
+                                        selected ? "text-[var(--accent-fg)]" : "text-emerald-400"
+                                    }`}
+                                />
+                            ) : (
+                                <span
+                                    aria-hidden="true"
+                                    className="h-2 w-2 shrink-0 rounded-full"
+                                    style={{ backgroundColor: selected ? "currentColor" : dp.accentHex }}
+                                />
+                            )}
+                            <span>{dp.label}</span>
+                        </button>
                     );
                 })}
 

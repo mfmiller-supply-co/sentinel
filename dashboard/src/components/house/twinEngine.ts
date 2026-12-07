@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { gltfToBuildingZUp, type TwinDevicePin } from "./twinDevices";
 import {
     WIRE_DOMAIN_META,
     buildingZUpToGltf,
@@ -19,10 +20,16 @@ export interface CameraFlyCommand {
 
 export interface TwinLabelMeta {
     id: string;
-    kind: "pin" | "room" | "equipment";
+    kind: "pin" | "room" | "equipment" | "device";
     floorId: string;
     worldPos: THREE.Vector3;
     priority: number;
+}
+
+export interface TwinDevicePinRenderItem {
+    pin: TwinDevicePin;
+    accentHex: string;
+    isCamera: boolean;
 }
 
 export interface TwinEngineViewState {
@@ -32,12 +39,18 @@ export interface TwinEngineViewState {
     wiresEnabled: boolean;
     visibleWireDomains: Record<TwinWireDomain, boolean>;
     showViewsPins: boolean;
+    showCameraFovs: boolean;
+    placementMode: boolean;
     selectedAssetId: string | null;
+    selectedPinResourceId: string | null;
+    devicePins: ReadonlyArray<TwinDevicePinRenderItem>;
     labelMeta: TwinLabelMeta[];
 }
 
 export interface TwinEngineCallbacks {
     onSelectAsset: (assetId: string | null) => void;
+    onSelectPin?: (resourceId: string | null) => void;
+    onPlaceAtPoint?: (positionZUp: [number, number, number], autoYawDeg: number, floorId: string) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
 }
 
@@ -76,7 +89,7 @@ function cutawayHeightForFloor(activeFloor: string): number {
 
 function disposeObject3D(root: THREE.Object3D): void {
     root.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
             obj.geometry?.dispose();
             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
             for (const m of mats) {
@@ -84,6 +97,106 @@ function disposeObject3D(root: THREE.Object3D): void {
             }
         }
     });
+}
+
+function buildCameraFovFrustum(
+    hfovDeg: number,
+    vfovDeg: number,
+    rangeM: number,
+    accentHex: string,
+    selected: boolean,
+): THREE.Group {
+    const group = new THREE.Group();
+    const clampedH = Math.max(20, Math.min(172, hfovDeg));
+    const clampedV = Math.max(15, Math.min(140, vfovDeg));
+    const reach = Math.max(1.5, Math.min(35, rangeM));
+
+    const halfW = reach * Math.tan((clampedH * Math.PI) / 360);
+    const halfH = reach * Math.tan((clampedV * Math.PI) / 360);
+
+    // Local camera space: apex at (0,0,0), aiming along -Z
+    const tl = [-halfW, halfH, -reach];
+    const tr = [halfW, halfH, -reach];
+    const br = [halfW, -halfH, -reach];
+    const bl = [-halfW, -halfH, -reach];
+
+    // 4 translucent pyramid side faces
+    const faceVerts = new Float32Array([
+        0,
+        0,
+        0,
+        ...tl,
+        ...tr,
+        0,
+        0,
+        0,
+        ...tr,
+        ...br,
+        0,
+        0,
+        0,
+        ...br,
+        ...bl,
+        0,
+        0,
+        0,
+        ...bl,
+        ...tl,
+    ]);
+    const faceGeom = new THREE.BufferGeometry();
+    faceGeom.setAttribute("position", new THREE.BufferAttribute(faceVerts, 3));
+    faceGeom.computeVertexNormals();
+    const faceMat = new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: selected ? 0.22 : 0.11,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+    });
+    const faceMesh = new THREE.Mesh(faceGeom, faceMat);
+    faceMesh.renderOrder = 4;
+    group.add(faceMesh);
+
+    // Crisp wireframe frustum edges (4 rays from apex + far rectangle)
+    const edgeVerts = new Float32Array([
+        0,
+        0,
+        0,
+        ...tl,
+        0,
+        0,
+        0,
+        ...tr,
+        0,
+        0,
+        0,
+        ...br,
+        0,
+        0,
+        0,
+        ...bl,
+        ...tl,
+        ...tr,
+        ...tr,
+        ...br,
+        ...br,
+        ...bl,
+        ...bl,
+        ...tl,
+    ]);
+    const edgeGeom = new THREE.BufferGeometry();
+    edgeGeom.setAttribute("position", new THREE.BufferAttribute(edgeVerts, 3));
+    const edgeMat = new THREE.LineBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: selected ? 0.92 : 0.5,
+        depthWrite: false,
+    });
+    const edges = new THREE.LineSegments(edgeGeom, edgeMat);
+    edges.renderOrder = 5;
+    group.add(edges);
+
+    return group;
 }
 
 export class TwinEngine {
@@ -98,6 +211,7 @@ export class TwinEngine {
     private readonly roomShellMaterials: Array<{ mat: THREE.Material; floorId: string }> = [];
     private readonly equipmentRoots = new Map<string, { group: THREE.Object3D; floorId: string }>();
     private readonly wireGroups = new Map<TwinWireDomain, THREE.Group>();
+    private readonly devicePinsGroup = new THREE.Group();
     private readonly cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 100);
     private readonly labelsContainer: HTMLElement | null;
     private readonly labelEls = new Map<string, HTMLElement>();
@@ -234,8 +348,12 @@ export class TwinEngine {
             this.ensureFloorBucket(f.id);
         }
 
+        this.devicePinsGroup.name = "twin:device_pins";
+        this.scene.add(this.devicePinsGroup);
+
         this.buildWires(sceneData);
         this.loadSceneGlbs(sceneData, roomFloorById);
+        this.rebuildDevicePins();
         this.applyVisibility();
 
         this.themeObserver = new MutationObserver(() => {
@@ -266,14 +384,98 @@ export class TwinEngine {
     public syncState(next: TwinEngineViewState): void {
         const modeChanged = next.viewMode !== this.viewState.viewMode;
         const selChanged = next.selectedAssetId !== this.viewState.selectedAssetId;
+        const pinsChanged =
+            next.devicePins !== this.viewState.devicePins ||
+            next.selectedPinResourceId !== this.viewState.selectedPinResourceId ||
+            next.showCameraFovs !== this.viewState.showCameraFovs ||
+            next.activeFloor !== this.viewState.activeFloor ||
+            next.wallsCutaway !== this.viewState.wallsCutaway;
         this.viewState = next;
+        this.renderer.domElement.style.cursor = next.placementMode ? "crosshair" : "grab";
         this.refreshLabelElements();
         this.applyVisibility();
+        if (pinsChanged) {
+            this.rebuildDevicePins();
+        }
         if (modeChanged) {
             this.applyViewMode(next.viewMode);
         }
         if (selChanged) {
             this.applySelectionHighlight(next.selectedAssetId);
+        }
+    }
+
+    private rebuildDevicePins(): void {
+        while (this.devicePinsGroup.children.length > 0) {
+            const child = this.devicePinsGroup.children[0];
+            if (!child) break;
+            this.devicePinsGroup.remove(child);
+            disposeObject3D(child);
+        }
+
+        const { devicePins, selectedPinResourceId, showCameraFovs, activeFloor, wallsCutaway } =
+            this.viewState;
+
+        for (const item of devicePins) {
+            const { pin, accentHex, isCamera } = item;
+            const visible =
+                activeFloor === "all" ||
+                isFloorVisible(pin.floorId, activeFloor, wallsCutaway) ||
+                pin.resourceId === selectedPinResourceId;
+            if (!visible) continue;
+
+            const selected = pin.resourceId === selectedPinResourceId;
+            const holder = new THREE.Group();
+            const [gx, gy, gz] = buildingZUpToGltf(
+                pin.positionZUp[0],
+                pin.positionZUp[1],
+                pin.positionZUp[2],
+            );
+            holder.position.set(gx, gy, gz);
+            holder.rotation.order = "YXZ";
+            holder.rotation.y = (-pin.yawDeg * Math.PI) / 180;
+            holder.rotation.x = (pin.pitchDeg * Math.PI) / 180;
+            holder.userData.twinPinResourceId = pin.resourceId;
+
+            // Sleek 3D pin housing (orb + camera lens barrel for cameras)
+            const orbGeom = new THREE.SphereGeometry(selected ? 0.16 : 0.13, 18, 14);
+            const orbMat = new THREE.MeshStandardMaterial({
+                color: accentHex,
+                emissive: accentHex,
+                emissiveIntensity: selected ? 0.9 : 0.45,
+                roughness: 0.25,
+                metalness: 0.35,
+            });
+            const orb = new THREE.Mesh(orbGeom, orbMat);
+            orb.userData.twinPinResourceId = pin.resourceId;
+            holder.add(orb);
+
+            if (isCamera) {
+                const barrelGeom = new THREE.CylinderGeometry(0.065, 0.085, 0.22, 14);
+                barrelGeom.rotateX(Math.PI / 2);
+                const barrelMat = new THREE.MeshStandardMaterial({
+                    color: 0x18181b,
+                    roughness: 0.3,
+                    metalness: 0.7,
+                });
+                const barrel = new THREE.Mesh(barrelGeom, barrelMat);
+                barrel.position.set(0, 0, -0.14);
+                barrel.userData.twinPinResourceId = pin.resourceId;
+                holder.add(barrel);
+
+                if (pin.showFov && (showCameraFovs || selected)) {
+                    const frustum = buildCameraFovFrustum(
+                        pin.hfovDeg,
+                        pin.vfovDeg,
+                        pin.rangeM,
+                        accentHex,
+                        selected,
+                    );
+                    holder.add(frustum);
+                }
+            }
+
+            this.devicePinsGroup.add(holder);
         }
     }
 
@@ -612,6 +814,64 @@ export class TwinEngine {
         const activeCam = this.viewState.viewMode === "2d" ? this.orthoCam : this.perspCam;
         this.raycaster.setFromCamera(ndc, activeCam);
 
+        // Placement mode: raycast against visible rooms/exterior/site surfaces to drop a live device pin
+        if (this.viewState.placementMode && this.callbacks.onPlaceAtPoint) {
+            const surfaces: THREE.Object3D[] = [];
+            for (const [floorId, bucket] of this.floorBuckets) {
+                if (isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)) {
+                    surfaces.push(bucket.roomsGroup, bucket.equipmentGroup);
+                }
+            }
+            const hits = this.raycaster.intersectObjects(surfaces, true);
+            const firstHit = hits[0];
+            if (firstHit) {
+                const worldPt = firstHit.point.clone();
+                let autoYawDeg = 180;
+                if (firstHit.face) {
+                    const normalMatrix = new THREE.Matrix3().getNormalMatrix(firstHit.object.matrixWorld);
+                    const worldNormal = firstHit.face.normal.clone().applyMatrix3(normalMatrix).normalize();
+                    worldPt.addScaledVector(worldNormal, 0.08);
+                    const horizLen = Math.hypot(worldNormal.x, worldNormal.z);
+                    if (horizLen > 0.25) {
+                        const rawDeg = (Math.atan2(worldNormal.x, -worldNormal.z) * 180) / Math.PI;
+                        autoYawDeg = Math.round(((rawDeg % 360) + 360) % 360);
+                    }
+                }
+                // Infer floor bucket from hit ancestor name ("rooms:<floorId>" / "equip:<floorId>")
+                let inferredFloor =
+                    this.viewState.activeFloor !== "all" ? this.viewState.activeFloor : "fl_exterior";
+                let cur: THREE.Object3D | null = firstHit.object;
+                while (cur) {
+                    if (cur.name.startsWith("rooms:")) {
+                        inferredFloor = cur.name.slice(6);
+                        break;
+                    }
+                    if (cur.name.startsWith("equip:")) {
+                        inferredFloor = cur.name.slice(6);
+                        break;
+                    }
+                    cur = cur.parent;
+                }
+                const posZUp = gltfToBuildingZUp(worldPt.x, worldPt.y, worldPt.z);
+                this.callbacks.onPlaceAtPoint(posZUp, autoYawDeg, inferredFloor);
+            }
+            return;
+        }
+
+        // 1. Check 3D pinned live devices / cameras first
+        const pinHits = this.raycaster.intersectObjects([this.devicePinsGroup], true);
+        for (const hit of pinHits) {
+            let cur: THREE.Object3D | null = hit.object;
+            while (cur) {
+                if (typeof cur.userData.twinPinResourceId === "string") {
+                    this.callbacks.onSelectPin?.(cur.userData.twinPinResourceId);
+                    return;
+                }
+                cur = cur.parent;
+            }
+        }
+
+        // 2. Check 3D Twin equipment meshes
         const pickables: THREE.Object3D[] = [];
         for (const [floorId, bucket] of this.floorBuckets) {
             if (isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)) {
@@ -630,6 +890,7 @@ export class TwinEngine {
             }
         }
         this.callbacks.onSelectAsset(null);
+        this.callbacks.onSelectPin?.(null);
     };
 
     private readonly animate = (now: number) => {
@@ -679,6 +940,14 @@ export class TwinEngine {
 
             if (entry.kind === "pin") {
                 show = st.showViewsPins && st.viewMode === "3d";
+            } else if (entry.kind === "device") {
+                const resId = entry.id.slice(4);
+                const isSelected = st.selectedPinResourceId === resId;
+                show =
+                    st.activeFloor === "all" ||
+                    isFloorVisible(entry.floorId, st.activeFloor, st.wallsCutaway) ||
+                    isSelected;
+                priority = isSelected ? 140 : 108;
             } else if (entry.kind === "room") {
                 show = isFloorVisible(entry.floorId, st.activeFloor, st.wallsCutaway);
             } else if (entry.kind === "equipment") {

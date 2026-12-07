@@ -1,21 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
     ArrowLeft,
     Box,
     Cable,
     Compass,
+    Cpu,
     Expand,
     Eye,
     Layers,
     Map as MapIcon,
+    MapPin,
     Minimize2,
     RotateCcw,
     Scissors,
+    Video,
 } from "lucide-react";
+import { sentinelQueries } from "../api/client";
+import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspectorCard";
+import { TwinDevicesDrawer } from "../components/house/TwinDevicesDrawer";
 import { TwinInspectorDrawer } from "../components/house/TwinInspectorDrawer";
-import { TwinViewport3D, type CameraFlyCommand } from "../components/house/TwinViewport3D";
+import {
+    TwinViewport3D,
+    type CameraFlyCommand,
+    type TwinViewportDevicePin,
+} from "../components/house/TwinViewport3D";
+import {
+    computeDevicePinFocusPose,
+    defaultFovForResource,
+    describeResourceLiveState,
+    deviceAccentHex,
+    isCameraLikeResource,
+    loadTwinDevicePins,
+    saveTwinDevicePins,
+    type TwinDevicePin,
+} from "../components/house/twinDevices";
 import {
     CURATED_CAMERA_PRESETS,
     WIRE_DOMAIN_META,
@@ -26,6 +46,7 @@ import {
     type TwinWireDomain,
 } from "../components/house/twinTypes";
 import { Button, EmptyState } from "../components/ui";
+import { toast } from "../store/toastStore";
 
 const FLOOR_ORDER = ["fl_site", "fl_framing", "fl_lower", "fl_main", "fl_exterior"];
 
@@ -37,6 +58,7 @@ const DEFAULT_WIRE_DOMAINS: Record<TwinWireDomain, boolean> = {
 };
 
 export function HouseTwinPage() {
+    const queryClient = useQueryClient();
     const [activeFloor, setActiveFloor] = useState<string>("all");
     const [viewMode, setViewMode] = useState<"3d" | "2d">("3d");
     const [wallsCutaway, setWallsCutaway] = useState(false);
@@ -44,20 +66,37 @@ export function HouseTwinPage() {
     const [visibleWireDomains, setVisibleWireDomains] =
         useState<Record<TwinWireDomain, boolean>>(DEFAULT_WIRE_DOMAINS);
     const [showViewsBar, setShowViewsBar] = useState(true);
+    const [showDevicesDrawer, setShowDevicesDrawer] = useState(false);
+    const [showCameraFovs, setShowCameraFovs] = useState(true);
     const [zenFullscreen, setZenFullscreen] = useState(false);
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+    const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
+    const [placingResourceId, setPlacingResourceId] = useState<string | null>(null);
+    const [pinsDraft, setPinsDraft] = useState<TwinDevicePin[] | null>(null);
     const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
     const [cameraCommand, setCameraCommand] = useState<CameraFlyCommand | null>(null);
     const seqRef = useRef(0);
+    const saveTimerRef = useRef<number | null>(null);
 
     useEffect(() => {
-        if (!zenFullscreen) return;
+        if (!zenFullscreen && !placingResourceId) return;
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") setZenFullscreen(false);
+            if (e.key === "Escape") {
+                if (placingResourceId) setPlacingResourceId(null);
+                else setZenFullscreen(false);
+            }
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [zenFullscreen]);
+    }, [zenFullscreen, placingResourceId]);
+
+    useEffect(() => {
+        return () => {
+            if (saveTimerRef.current !== null) {
+                window.clearTimeout(saveTimerRef.current);
+            }
+        };
+    }, []);
 
     const {
         data: manifest,
@@ -83,6 +122,57 @@ export function HouseTwinPage() {
         enabled: Boolean(manifest),
         staleTime: 60_000,
     });
+
+    const { data: resources = [] } = useQuery(sentinelQueries.resources());
+
+    const { data: serverPins = [] } = useQuery({
+        queryKey: ["twin-device-pins"],
+        queryFn: loadTwinDevicePins,
+        staleTime: 60_000,
+    });
+
+    const pins = pinsDraft ?? serverPins;
+
+    const persistPins = useCallback(
+        (nextPins: TwinDevicePin[], immediate = false) => {
+            setPinsDraft(nextPins);
+            queryClient.setQueryData(["twin-device-pins"], nextPins);
+            if (saveTimerRef.current !== null) {
+                window.clearTimeout(saveTimerRef.current);
+                saveTimerRef.current = null;
+            }
+            const flush = () => {
+                void saveTwinDevicePins(nextPins).catch(() => {
+                    toast.err("Could not save 3D device placement");
+                });
+            };
+            if (immediate) {
+                flush();
+            } else {
+                saveTimerRef.current = window.setTimeout(flush, 350);
+            }
+        },
+        [queryClient],
+    );
+
+    const resourcesById = useMemo(() => new Map(resources.map((r) => [r.id, r])), [resources]);
+    const pinsByResourceId = useMemo(() => new Map(pins.map((p) => [p.resourceId, p])), [pins]);
+
+    const viewportDevicePins = useMemo<TwinViewportDevicePin[]>(() => {
+        const out: TwinViewportDevicePin[] = [];
+        for (const pin of pins) {
+            const res = resourcesById.get(pin.resourceId);
+            if (!res) continue;
+            out.push({
+                pin,
+                label: res.name,
+                subtitle: describeResourceLiveState(res),
+                accentHex: deviceAccentHex(res),
+                isCamera: isCameraLikeResource(res),
+            });
+        }
+        return out;
+    }, [pins, resourcesById]);
 
     const orderedFloors = useMemo(() => {
         if (!scene) return [];
@@ -183,8 +273,89 @@ export function HouseTwinPage() {
         }
     };
 
+    const handleSelectAsset = useCallback((assetId: string | null) => {
+        setSelectedAssetId(assetId);
+        if (assetId) setSelectedPinResourceId(null);
+    }, []);
+
+    const handleSelectPin = useCallback(
+        (resourceId: string | null) => {
+            setSelectedPinResourceId(resourceId);
+            if (resourceId) {
+                setSelectedAssetId(null);
+                const pin = pinsByResourceId.get(resourceId);
+                if (pin) {
+                    const pose = computeDevicePinFocusPose(pin);
+                    setViewMode("3d");
+                    flyToPose(pose.target, pose.position);
+                }
+            }
+        },
+        [pinsByResourceId, flyToPose],
+    );
+
+    const handlePlaceAtPoint = useCallback(
+        (positionZUp: [number, number, number], autoYawDeg: number, floorId: string) => {
+            if (!placingResourceId) return;
+            const res = resourcesById.get(placingResourceId);
+            if (!res) {
+                setPlacingResourceId(null);
+                return;
+            }
+            const existing = pinsByResourceId.get(placingResourceId);
+            const defaults = defaultFovForResource(res);
+            const nextPin: TwinDevicePin = existing
+                ? {
+                      ...existing,
+                      positionZUp,
+                      floorId,
+                      yawDeg: autoYawDeg,
+                  }
+                : {
+                      resourceId: res.id,
+                      positionZUp,
+                      floorId,
+                      yawDeg: autoYawDeg,
+                      pitchDeg: defaults.pitchDeg,
+                      hfovDeg: defaults.hfovDeg,
+                      vfovDeg: defaults.vfovDeg,
+                      rangeM: defaults.rangeM,
+                      showFov: true,
+                  };
+            const nextPins = [...pins.filter((p) => p.resourceId !== res.id), nextPin];
+            persistPins(nextPins, true);
+            setPlacingResourceId(null);
+            setSelectedAssetId(null);
+            setSelectedPinResourceId(res.id);
+            toast.ok(`Placed ${res.name} on 3D House`);
+        },
+        [placingResourceId, resourcesById, pinsByResourceId, pins, persistPins],
+    );
+
+    const handleUpdateSelectedPin = useCallback(
+        (patch: Partial<TwinDevicePin>) => {
+            if (!selectedPinResourceId) return;
+            const nextPins = pins.map((p) =>
+                p.resourceId === selectedPinResourceId ? { ...p, ...patch } : p,
+            );
+            persistPins(nextPins, false);
+        },
+        [selectedPinResourceId, pins, persistPins],
+    );
+
+    const handleRemoveSelectedPin = useCallback(() => {
+        if (!selectedPinResourceId) return;
+        const res = resourcesById.get(selectedPinResourceId);
+        const nextPins = pins.filter((p) => p.resourceId !== selectedPinResourceId);
+        persistPins(nextPins, true);
+        setSelectedPinResourceId(null);
+        if (res) toast.info(`Removed ${res.name} pin`);
+    }, [selectedPinResourceId, resourcesById, pins, persistPins]);
+
     const handleResetView = () => {
         setSelectedAssetId(null);
+        setSelectedPinResourceId(null);
+        setPlacingResourceId(null);
         setViewMode("3d");
         setActiveFloor("all");
         setWallsCutaway(false);
@@ -203,6 +374,11 @@ export function HouseTwinPage() {
     const selectedServicePage = selectedAssetId
         ? servicePagesRes?.service_pages?.[selectedAssetId]
         : undefined;
+    const selectedPinResource = selectedPinResourceId
+        ? (resourcesById.get(selectedPinResourceId) ?? null)
+        : null;
+    const selectedPin = selectedPinResourceId ? (pinsByResourceId.get(selectedPinResourceId) ?? null) : null;
+    const placingResource = placingResourceId ? (resourcesById.get(placingResourceId) ?? null) : null;
 
     const isLoading = manifestLoading || (Boolean(manifest) && sceneLoading);
     const streamingDone = !loadProgress || loadProgress.loaded >= loadProgress.total;
@@ -254,10 +430,16 @@ export function HouseTwinPage() {
                 wiresEnabled={wiresEnabled}
                 visibleWireDomains={visibleWireDomains}
                 showViewsPins={showViewsBar}
+                showCameraFovs={showCameraFovs}
+                placementMode={Boolean(placingResourceId)}
                 activePresets={activePresets}
+                devicePins={viewportDevicePins}
                 selectedAssetId={selectedAssetId}
+                selectedPinResourceId={selectedPinResourceId}
                 cameraCommand={cameraCommand}
-                onSelectAsset={setSelectedAssetId}
+                onSelectAsset={handleSelectAsset}
+                onSelectPin={handleSelectPin}
+                onPlaceAtPoint={handlePlaceAtPoint}
                 onSelectPreset={handleSelectPreset}
                 onLoadProgress={(loaded, total) => setLoadProgress({ loaded, total })}
             />
@@ -381,6 +563,42 @@ export function HouseTwinPage() {
                             <span>Wires</span>
                         </button>
 
+                        {/* Devices List Toggle */}
+                        <button
+                            type="button"
+                            aria-pressed={showDevicesDrawer}
+                            onClick={() => setShowDevicesDrawer((v) => !v)}
+                            className={`sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold whitespace-nowrap shadow-md transition ${
+                                showDevicesDrawer
+                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <Cpu className="h-3.5 w-3.5" />
+                            <span>Devices</span>
+                            {pins.length > 0 && (
+                                <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 font-mono text-[10px] font-bold text-emerald-400">
+                                    {pins.length}
+                                </span>
+                            )}
+                        </button>
+
+                        {/* Camera FOV Cones Toggle */}
+                        <button
+                            type="button"
+                            aria-pressed={showCameraFovs}
+                            onClick={() => setShowCameraFovs((v) => !v)}
+                            title="Toggle 3D camera field-of-view cones"
+                            className={`sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold whitespace-nowrap shadow-md transition ${
+                                showCameraFovs
+                                    ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <Video className="h-3.5 w-3.5" />
+                            <span>FOV</span>
+                        </button>
+
                         {/* Views Toggle Chip */}
                         <button
                             type="button"
@@ -473,8 +691,52 @@ export function HouseTwinPage() {
                 </div>
             )}
 
+            {/* Click-to-Place Active Banner */}
+            {placingResource && (
+                <div className="pointer-events-none absolute top-28 left-1/2 z-30 -translate-x-1/2 sm:top-16">
+                    <div className="sentinel-glass-bar pointer-events-auto flex items-center gap-2.5 rounded-full border border-emerald-400/60 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
+                        <MapPin className="h-3.5 w-3.5 shrink-0 animate-bounce text-emerald-400" />
+                        <span>
+                            Click anywhere on the 3D house to place <strong>{placingResource.name}</strong>
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setPlacingResourceId(null)}
+                            className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Collapsible Searchable Devices Panel (Left) */}
+            {showDevicesDrawer && (
+                <TwinDevicesDrawer
+                    resources={resources}
+                    pinsByResourceId={pinsByResourceId}
+                    equipment={scene.equipment}
+                    selectedPinResourceId={selectedPinResourceId}
+                    selectedAssetId={selectedAssetId}
+                    placingResourceId={placingResourceId}
+                    onSelectPin={(resourceId) => {
+                        handleSelectPin(resourceId);
+                    }}
+                    onStartPlacement={(resourceId) => {
+                        setPlacingResourceId(resourceId);
+                        setSelectedAssetId(null);
+                        setSelectedPinResourceId(null);
+                    }}
+                    onSelectEquipment={(assetId) => {
+                        handleSelectAsset(assetId);
+                        handleFocusEquipment(assetId);
+                    }}
+                    onClose={() => setShowDevicesDrawer(false)}
+                />
+            )}
+
             {/* Floating Bottom Curated Inspection Views Bar (filtered to active floor) */}
-            {showViewsBar && activePresets.length > 0 && !selectedItem && (
+            {showViewsBar && activePresets.length > 0 && !selectedItem && !selectedPin && (
                 <div className="pointer-events-none absolute inset-x-3 bottom-24 z-20 flex justify-center sm:inset-x-6 md:bottom-5">
                     <div
                         role="group"
@@ -500,6 +762,27 @@ export function HouseTwinPage() {
                         ))}
                     </div>
                 </div>
+            )}
+
+            {/* Click-to-Inspect Live Camera Feed & FOV / Smart Device Card */}
+            {selectedPinResource && selectedPin && (
+                <TwinDeviceInspectorCard
+                    resource={selectedPinResource}
+                    pin={selectedPin}
+                    fullscreen={zenFullscreen}
+                    onUpdatePin={handleUpdateSelectedPin}
+                    onFocus={() => {
+                        const pose = computeDevicePinFocusPose(selectedPin);
+                        setViewMode("3d");
+                        flyToPose(pose.target, pose.position);
+                    }}
+                    onMovePin={() => {
+                        setPlacingResourceId(selectedPinResource.id);
+                        setSelectedPinResourceId(null);
+                    }}
+                    onRemovePin={handleRemoveSelectedPin}
+                    onClose={() => setSelectedPinResourceId(null)}
+                />
             )}
 
             {/* Click-to-Inspect Equipment Drawer + 1:1 House Registry Links */}

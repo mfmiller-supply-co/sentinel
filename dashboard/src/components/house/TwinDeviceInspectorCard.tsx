@@ -1,0 +1,368 @@
+import { Suspense, lazy, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import {
+    Crosshair,
+    ExternalLink,
+    Eye,
+    EyeOff,
+    MapPin,
+    Power,
+    Trash2,
+    Video,
+    Volume2,
+    VolumeX,
+    X,
+} from "lucide-react";
+import { api, type Resource } from "../../api/client";
+import { toast } from "../../store/toastStore";
+import { cameraSnapshotUrl } from "../SmoothCameraSnapshot";
+import type { LiveTransportMode } from "../LiveCameraPlayer";
+import { Badge, Button } from "../ui";
+import {
+    cardinalDirection,
+    describeResourceLiveState,
+    isCameraLikeResource,
+    type TwinDevicePin,
+} from "./twinDevices";
+
+const LiveCameraPlayer = lazy(() =>
+    import("../LiveCameraPlayer").then((m) => ({ default: m.LiveCameraPlayer })),
+);
+
+const FOV_PRESETS: ReadonlyArray<{ label: string; hfovDeg: number; vfovDeg: number }> = [
+    { label: "85° Bullet", hfovDeg: 85, vfovDeg: 48 },
+    { label: "105° Turret", hfovDeg: 105, vfovDeg: 58 },
+    { label: "138° Doorbell", hfovDeg: 138, vfovDeg: 95 },
+    { label: "160° Wide", hfovDeg: 160, vfovDeg: 90 },
+];
+
+export function TwinDeviceInspectorCard({
+    resource,
+    pin,
+    fullscreen = false,
+    onUpdatePin,
+    onFocus,
+    onMovePin,
+    onRemovePin,
+    onClose,
+}: {
+    resource: Resource;
+    pin: TwinDevicePin;
+    fullscreen?: boolean;
+    onUpdatePin: (patch: Partial<TwinDevicePin>) => void;
+    onFocus: () => void;
+    onMovePin: () => void;
+    onRemovePin: () => void;
+    onClose: () => void;
+}) {
+    const isCamera = isCameraLikeResource(resource);
+    const kind = String(resource.kind);
+    const isToggleable = kind === "light" || kind === "light_group" || kind === "switch" || kind === "outlet";
+    const stateObj = (resource.state ?? {}) as Record<string, unknown>;
+    const isOn = stateObj.on === true || stateObj.power === true || stateObj.state === "on";
+
+    const [muted, setMuted] = useState(true);
+    const [transport, setTransport] = useState<LiveTransportMode>("connecting");
+    const [toggling, setToggling] = useState(false);
+
+    const handleQuickToggle = async () => {
+        if (toggling) return;
+        setToggling(true);
+        try {
+            await api.executeCommand({
+                command_name: isOn ? "turn_off" : "turn_on",
+                resource_id: resource.id,
+            });
+            toast.ok(`${resource.name} turned ${isOn ? "off" : "on"}`);
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not send command");
+        } finally {
+            setToggling(false);
+        }
+    };
+
+    return (
+        <aside
+            aria-label={`Inspect ${resource.name}`}
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-3 bottom-20 z-30 flex max-h-[60dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[376px] ${
+                fullscreen ? "md:right-4" : "md:right-16"
+            }`}
+        >
+            {/* Header */}
+            <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-[var(--border-subtle)]/80 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={isCamera ? "ok" : "accent"}>{kind.replaceAll("_", " ")}</Badge>
+                        <Badge tone="neutral">{describeResourceLiveState(resource)}</Badge>
+                    </div>
+                    <h2 className="mt-1 truncate text-[15px] font-semibold text-[var(--text-primary)]">
+                        {resource.name}
+                    </h2>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                    <Button size="sm" variant="secondary" onClick={onFocus} title="Focus 3D camera">
+                        <Crosshair className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        Focus
+                    </Button>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close device inspector"
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                        <X className="h-4 w-4" />
+                    </button>
+                </div>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-3.5">
+                {/* Inline Live Camera Stream right on the 3D map */}
+                {isCamera && (
+                    <div className="space-y-2">
+                        <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black">
+                            <img
+                                src={cameraSnapshotUrl(resource.id, "main")}
+                                alt=""
+                                aria-hidden="true"
+                                className="absolute inset-0 h-full w-full object-cover opacity-85"
+                            />
+                            <Suspense fallback={null}>
+                                <LiveCameraPlayer
+                                    cameraId={resource.id}
+                                    lens="main"
+                                    alt={`${resource.name} live feed`}
+                                    muted={muted}
+                                    fallbackQuality="mobile"
+                                    fit="cover"
+                                    compact
+                                    onTransportChange={setTransport}
+                                />
+                            </Suspense>
+
+                            {/* Stream Overlay Controls */}
+                            <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                                    <span>
+                                        {transport === "h264"
+                                            ? "LIVE · H.264"
+                                            : transport === "mjpeg"
+                                              ? "LIVE · MJPEG"
+                                              : "CONNECTING…"}
+                                    </span>
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setMuted((m) => !m)}
+                                    aria-label={muted ? "Unmute camera audio" : "Mute camera audio"}
+                                    className="pointer-events-auto flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm transition hover:bg-black/85"
+                                >
+                                    {muted ? (
+                                        <VolumeX className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                            <Link
+                                to="/security"
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] hover:underline"
+                            >
+                                <Video className="h-3.5 w-3.5" />
+                                <span>Open in Cameras</span>
+                                <ExternalLink className="h-3 w-3" />
+                            </Link>
+                            <button
+                                type="button"
+                                onClick={() => onUpdatePin({ showFov: !pin.showFov })}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                                {pin.showFov ? (
+                                    <Eye className="h-3 w-3 text-emerald-400" />
+                                ) : (
+                                    <EyeOff className="h-3 w-3" />
+                                )}
+                                <span>{pin.showFov ? "FOV Visible" : "FOV Hidden"}</span>
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {/* Quick Control for Lights / Switches */}
+                {isToggleable && (
+                    <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
+                        <div>
+                            <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                Live Power Control
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                                Currently {isOn ? "On" : "Off"}
+                            </div>
+                        </div>
+                        <Button
+                            size="sm"
+                            variant={isOn ? "primary" : "secondary"}
+                            disabled={toggling}
+                            onClick={() => void handleQuickToggle()}
+                        >
+                            <Power className="h-3.5 w-3.5" />
+                            {isOn ? "Turn Off" : "Turn On"}
+                        </Button>
+                    </div>
+                )}
+
+                {/* Camera 3D FOV & Aim Controls */}
+                {isCamera && (
+                    <div className="space-y-3 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/35 p-3">
+                        <div className="flex items-center justify-between">
+                            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                3D Field of View (FOV)
+                            </span>
+                            <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                                {Math.round(pin.yawDeg)}° {cardinalDirection(pin.yawDeg)} · {pin.hfovDeg}°
+                            </span>
+                        </div>
+
+                        {/* Lens Presets */}
+                        <div className="flex flex-wrap gap-1">
+                            {FOV_PRESETS.map((preset) => {
+                                const active = pin.hfovDeg === preset.hfovDeg;
+                                return (
+                                    <button
+                                        key={preset.label}
+                                        type="button"
+                                        onClick={() =>
+                                            onUpdatePin({
+                                                hfovDeg: preset.hfovDeg,
+                                                vfovDeg: preset.vfovDeg,
+                                                showFov: true,
+                                            })
+                                        }
+                                        className={`cursor-pointer rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
+                                            active
+                                                ? "border-emerald-400/70 bg-emerald-500/15 text-emerald-300"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        {/* Sliders */}
+                        <div className="space-y-2.5 text-xs">
+                            <label className="block space-y-1">
+                                <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                                    <span>Aim Azimuth (Yaw)</span>
+                                    <span className="font-mono">
+                                        {Math.round(pin.yawDeg)}° ({cardinalDirection(pin.yawDeg)})
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={359}
+                                    step={1}
+                                    value={Math.round(pin.yawDeg)}
+                                    onChange={(e) => onUpdatePin({ yawDeg: Number(e.target.value) })}
+                                    className="w-full accent-[var(--accent)]"
+                                />
+                            </label>
+
+                            <label className="block space-y-1">
+                                <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                                    <span>Vertical Tilt (Pitch)</span>
+                                    <span className="font-mono">{Math.round(pin.pitchDeg)}°</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={-75}
+                                    max={15}
+                                    step={1}
+                                    value={Math.round(pin.pitchDeg)}
+                                    onChange={(e) => onUpdatePin({ pitchDeg: Number(e.target.value) })}
+                                    className="w-full accent-[var(--accent)]"
+                                />
+                            </label>
+
+                            <label className="block space-y-1">
+                                <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                                    <span>Horizontal FOV</span>
+                                    <span className="font-mono">{Math.round(pin.hfovDeg)}°</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={45}
+                                    max={170}
+                                    step={1}
+                                    value={Math.round(pin.hfovDeg)}
+                                    onChange={(e) => {
+                                        const h = Number(e.target.value);
+                                        onUpdatePin({
+                                            hfovDeg: h,
+                                            vfovDeg: Math.max(25, Math.min(120, Math.round(h * 0.56))),
+                                        });
+                                    }}
+                                    className="w-full accent-[var(--accent)]"
+                                />
+                            </label>
+
+                            <label className="block space-y-1">
+                                <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                                    <span>Coverage Reach</span>
+                                    <span className="font-mono">{pin.rangeM.toFixed(1)} m</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={3}
+                                    max={25}
+                                    step={0.5}
+                                    value={pin.rangeM}
+                                    onChange={(e) => onUpdatePin({ rangeM: Number(e.target.value) })}
+                                    className="w-full accent-[var(--accent)]"
+                                />
+                            </label>
+                        </div>
+                    </div>
+                )}
+
+                {/* Position & Actions */}
+                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/30 p-3">
+                    <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[var(--text-muted)]">3D Coordinates (E, N, Up)</span>
+                        <span className="font-mono text-[var(--text-secondary)]">
+                            {pin.positionZUp.map((v) => `${v.toFixed(1)}m`).join(", ")}
+                        </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <Button size="sm" variant="secondary" onClick={onMovePin} className="flex-1">
+                            <MapPin className="h-3.5 w-3.5" />
+                            Reposition
+                        </Button>
+                        <Link to="/resources/$id" params={{ id: resource.id }} className="flex-1">
+                            <Button size="sm" variant="secondary" className="w-full">
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                Details
+                            </Button>
+                        </Link>
+                        <button
+                            type="button"
+                            onClick={onRemovePin}
+                            title="Remove pin from 3D house"
+                            aria-label="Remove pin from 3D house"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-muted)] transition hover:border-[var(--status-err)]/50 hover:text-[var(--status-err)]"
+                        >
+                            <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </aside>
+    );
+}
