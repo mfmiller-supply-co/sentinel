@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
     WIRE_DOMAIN_META,
@@ -58,12 +59,11 @@ function readCanvasThemeColor(): THREE.Color {
 
 function isFloorVisible(floorId: string, activeFloor: string, wallsCutaway: boolean): boolean {
     if (activeFloor === "all") {
-        if (floorId === "fl_framing") return false;
-        if (wallsCutaway && floorId === "fl_exterior") return false;
+        if (wallsCutaway && (floorId === "fl_exterior" || floorId === "fl_framing")) return false;
         return true;
     }
     if (activeFloor === "fl_exterior") {
-        return floorId === "fl_exterior" || floorId === "fl_site";
+        return floorId === "fl_exterior" || floorId === "fl_site" || floorId === "fl_framing";
     }
     return floorId === activeFloor;
 }
@@ -90,6 +90,7 @@ export class TwinEngine {
     private readonly container: HTMLElement;
     private readonly renderer: THREE.WebGLRenderer;
     private readonly scene: THREE.Scene;
+    private readonly envTarget: THREE.WebGLRenderTarget;
     private readonly perspCam: THREE.PerspectiveCamera;
     private readonly orthoCam: THREE.OrthographicCamera;
     private readonly controls: OrbitControls;
@@ -167,7 +168,14 @@ export class TwinEngine {
         this.scene = scene;
         const bgColor = readCanvasThemeColor();
         scene.background = bgColor;
-        scene.fog = new THREE.FogExp2(bgColor.getHex(), 0.0055);
+        scene.fog = new THREE.FogExp2(bgColor.getHex(), 0.0045);
+
+        // Soft studio IBL reflections for metals, glass, appliances, and wood
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        this.envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+        scene.environment = this.envTarget.texture;
+        scene.environmentIntensity = 0.55;
+        pmrem.dispose();
 
         // Studio PBR Lighting Rig: warm sunlit key + cool sky hemisphere + subtle rim
         const hemi = new THREE.HemisphereLight(0xe0ecff, 0x3b352e, 0.95);
@@ -306,6 +314,7 @@ export class TwinEngine {
         this.renderer.domElement.removeEventListener("pointerup", this.handlePointerUp);
         this.controls.dispose();
         disposeObject3D(this.scene);
+        this.envTarget.dispose();
         this.renderer.dispose();
     }
 
@@ -392,7 +401,8 @@ export class TwinEngine {
                         this.viewState.wallsCutaway && (floorId === "fl_lower" || floorId === "fl_main");
                     root.traverse((obj) => {
                         if (obj instanceof THREE.Mesh) {
-                            obj.castShadow = floorId !== "fl_site";
+                            const isGround = obj.name === "SiteTerrain";
+                            obj.castShadow = !isGround;
                             obj.receiveShadow = true;
                             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                             for (const m of mats) {
