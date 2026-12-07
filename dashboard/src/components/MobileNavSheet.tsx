@@ -97,6 +97,12 @@ export function MobileNavSheet({
     const mobilePrefs = useMobilePrefs();
     const [quickMenuPath, setQuickMenuPath] = useState<string | null>(null);
     const [dragIndex, setDragIndex] = useState<number | null>(null);
+    const [lastPathname, setLastPathname] = useState(pathname);
+    if (lastPathname !== pathname) {
+        setLastPathname(pathname);
+        if (dragIndex !== null) setDragIndex(null);
+        if (quickMenuPath !== null) setQuickMenuPath(null);
+    }
     const dockRef = useRef<HTMLDivElement>(null);
     const suppressClickRef = useRef(false);
     const longPressTimerRef = useRef<number | null>(null);
@@ -110,6 +116,7 @@ export function MobileNavSheet({
     } | null>(null);
 
     const { canAccessPath } = useSession();
+    const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname || "/";
 
     const visibleDockTabs = useMemo(() => {
         const mapped: Array<{
@@ -151,10 +158,30 @@ export function MobileNavSheet({
         }
     }, []);
 
-    useEffect(() => clearLongPressTimer, [clearLongPressTimer]);
+    const resetTransientDrag = useCallback(() => {
+        clearLongPressTimer();
+        touchDragRef.current = null;
+        setDragIndex(null);
+    }, [clearLongPressTimer]);
+
+    useEffect(() => {
+        const onReset = () => resetTransientDrag();
+        const onVisibility = () => {
+            if (document.visibilityState !== "visible") {
+                resetTransientDrag();
+            }
+        };
+        window.addEventListener("blur", onReset);
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            window.removeEventListener("blur", onReset);
+            document.removeEventListener("visibilitychange", onVisibility);
+            clearLongPressTimer();
+        };
+    }, [clearLongPressTimer, resetTransientDrag]);
 
     const isPathActive = (path: string, exact = false) =>
-        exact ? pathname === path : pathname === path || pathname.startsWith(`${path}/`);
+        exact ? normalizedPath === path : normalizedPath === path || normalizedPath.startsWith(`${path}/`);
 
     const isMoreActive =
         visibleSheetPaths.some((path) => isPathActive(path)) ||
@@ -163,7 +190,14 @@ export function MobileNavSheet({
     const slotCount = visibleDockTabs.length + 1;
     const moreSlotIndex = visibleDockTabs.length;
     const matchedTabIndex = visibleDockTabs.findIndex((tab) => isPathActive(tab.path, tab.exact));
-    const activeSlotIndex = open || isMoreActive ? moreSlotIndex : matchedTabIndex >= 0 ? matchedTabIndex : 0;
+    const activeSlotIndex =
+        open || isMoreActive
+            ? moreSlotIndex
+            : matchedTabIndex >= 0
+              ? matchedTabIndex
+              : normalizedPath === "/"
+                ? 0
+                : moreSlotIndex;
 
     const isDragging = dragIndex !== null;
     const displayFloatIndex = dragIndex ?? activeSlotIndex;
@@ -309,12 +343,19 @@ export function MobileNavSheet({
                     onPointerMove={handleDockPointerMove}
                     onPointerUp={(e) => finishDockDrag(e, false)}
                     onPointerCancel={(e) => finishDockDrag(e, true)}
+                    onLostPointerCapture={() => resetTransientDrag()}
                     onContextMenu={(e) => e.preventDefault()}
                     onClickCapture={(e) => {
                         if (suppressClickRef.current) {
                             e.preventDefault();
                             e.stopPropagation();
                             suppressClickRef.current = false;
+                        }
+                    }}
+                    onChangeCapture={(e) => {
+                        if (suppressClickRef.current) {
+                            e.preventDefault();
+                            e.stopPropagation();
                         }
                     }}
                     style={{
@@ -348,8 +389,13 @@ export function MobileNavSheet({
                                 ariaLabel={tab.label}
                                 ariaCurrent={active ? "page" : undefined}
                                 onClick={() => {
+                                    if (suppressClickRef.current) {
+                                        suppressClickRef.current = false;
+                                        return;
+                                    }
+                                    resetTransientDrag();
                                     if (open) onOpenChange(false);
-                                    if (active && pathname === tab.path) {
+                                    if (active && normalizedPath === tab.path) {
                                         onScrollToTop?.();
                                     } else {
                                         void navigate({ to: tab.path });
@@ -375,6 +421,11 @@ export function MobileNavSheet({
 
                     <HapticTapButton
                         onClick={() => {
+                            if (suppressClickRef.current) {
+                                suppressClickRef.current = false;
+                                return;
+                            }
+                            resetTransientDrag();
                             onOpenChange(!open);
                         }}
                         ariaLabel="More"

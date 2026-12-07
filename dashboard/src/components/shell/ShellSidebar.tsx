@@ -269,10 +269,7 @@ export function ShellSidebar({
                             : item.id === "system"
                               ? "People"
                               : item.shortLabel;
-                        const active =
-                            item.id === "assistant"
-                                ? aiDockOpen || isItemActive(item)
-                                : isItemActive(item);
+                        const active = isItemActive(item);
                         if (item.id === "assistant" && showDesktopAiFooter) {
                             return (
                                 <button
@@ -285,13 +282,21 @@ export function ShellSidebar({
                                     className={`group relative flex w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 transition-all duration-150 active:scale-95 ${
                                         active
                                             ? "sentinel-nav-pill-active font-semibold"
-                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            : aiDockOpen
+                                              ? "border border-[var(--accent)]/35 bg-[var(--accent-soft)]/45 font-semibold text-[var(--accent)]"
+                                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
                                     <Icon className="h-[18px] w-[18px] shrink-0 text-[var(--accent)]" />
                                     <span className="max-w-full truncate text-[10.5px] font-medium leading-none">
                                         {shortLabel}
                                     </span>
+                                    {aiDockOpen && !active && (
+                                        <span
+                                            aria-hidden="true"
+                                            className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                                        />
+                                    )}
                                 </button>
                             );
                         }
@@ -299,25 +304,31 @@ export function ShellSidebar({
                             <Link
                                 key={item.id}
                                 to={item.path}
+                                activeOptions={{ exact: item.path === "/" }}
                                 search={isWrappedGift ? { wrapped: "1" } : undefined}
                                 title={label}
                                 aria-label={label}
+                                aria-current={active ? "page" : undefined}
                                 className={`group relative flex w-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 transition-all duration-150 active:scale-95 ${
-                                    isWrappedGift
-                                        ? "sentinel-gift-unopened font-semibold"
-                                        : active
-                                          ? "sentinel-nav-pill-active font-semibold"
-                                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    active
+                                        ? "sentinel-nav-pill-active font-semibold"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 }`}
                             >
                                 <Icon
                                     className={`h-[18px] w-[18px] shrink-0 ${
-                                        isWrappedGift ? "text-[var(--accent)]" : ""
+                                        isWrappedGift || active ? "text-[var(--accent)]" : ""
                                     }`}
                                 />
                                 <span className="max-w-full truncate text-[10.5px] font-medium leading-none">
                                     {shortLabel}
                                 </span>
+                                {isWrappedGift && (
+                                    <span
+                                        aria-hidden="true"
+                                        className="absolute top-1.5 right-1.5 h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]"
+                                    />
+                                )}
                                 {item.id === "reader" && unreadFeedCount > 0 && (
                                     <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)]">
                                         {unreadFeedCount > 99 ? "99+" : unreadFeedCount}
@@ -357,14 +368,13 @@ export function ShellSidebar({
                                             <Link
                                                 key={item.id}
                                                 to={item.path}
+                                                activeOptions={{ exact: item.path === "/" }}
                                                 search={isWrappedGift ? { wrapped: "1" } : undefined}
                                                 aria-current={active ? "page" : undefined}
                                                 className={`group flex min-h-[38px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[13.5px] transition-all duration-150 active:scale-[0.98] ${
-                                                    isWrappedGift
-                                                        ? "sentinel-gift-unopened font-semibold"
-                                                        : active
-                                                          ? "sentinel-nav-pill-active font-semibold"
-                                                          : "font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]"
+                                                    active
+                                                        ? "sentinel-nav-pill-active font-semibold"
+                                                        : "font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]"
                                                 }`}
                                             >
                                                 <Icon
@@ -377,6 +387,11 @@ export function ShellSidebar({
                                                 <span className="min-w-0 flex-1 truncate">
                                                     {label}
                                                 </span>
+                                                {isWrappedGift && (
+                                                    <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                                                        New
+                                                    </span>
+                                                )}
                                                 {item.id === "reader" && unreadFeedCount > 0 && (
                                                     <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent)]">
                                                         {unreadFeedCount > 99
@@ -437,6 +452,8 @@ export function ShellSidebar({
                                                                     <Link
                                                                         key={item.id}
                                                                         to={item.path}
+                                                                        activeOptions={{ exact: item.path === "/" }}
+                                                                        aria-current={active ? "page" : undefined}
                                                                         className={`flex min-h-[34px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
                                                                             active
                                                                                 ? "sentinel-nav-pill-active font-semibold"

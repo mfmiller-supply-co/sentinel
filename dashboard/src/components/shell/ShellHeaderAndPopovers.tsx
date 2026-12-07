@@ -181,10 +181,7 @@ export function ShellHeaderAndPopovers({
                     >
                         {primaryItems.slice(0, 9).map((item) => {
                             const Icon = item.id === "system" ? Users : item.icon;
-                            const active =
-                                item.id === "assistant"
-                                    ? aiDockOpen || isItemActive(item)
-                                    : isItemActive(item);
+                            const active = isItemActive(item);
                             if (item.id === "assistant" && showDesktopAiFooter) {
                                 return (
                                     <button
@@ -195,7 +192,9 @@ export function ShellHeaderAndPopovers({
                                         className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
                                             active
                                                 ? "sentinel-nav-pill-active font-semibold"
-                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                : aiDockOpen
+                                                  ? "border border-[var(--accent)]/35 bg-[var(--accent-soft)]/45 font-semibold text-[var(--accent)]"
+                                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
                                         <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -207,6 +206,8 @@ export function ShellHeaderAndPopovers({
                                 <Link
                                     key={item.id}
                                     to={item.path}
+                                    activeOptions={{ exact: item.path === "/" }}
+                                    aria-current={active ? "page" : undefined}
                                     className={`inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
                                         active
                                             ? "sentinel-nav-pill-active font-semibold"

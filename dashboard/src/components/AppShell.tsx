@@ -194,7 +194,24 @@ export function AppShell({
 
     const [wsStatus, setWsStatus] = useState<WsStatusSnapshot>(() => wsClient.getStatus());
     const [showWsBanner, setShowWsBanner] = useState(false);
-    const pathname = useRouterState({ select: (s) => s.location.pathname });
+    const rawPathname = useRouterState({ select: (s) => s.location.pathname });
+    const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, "") : rawPathname || "/";
+
+    // Close transient navigation sheets/popovers on any route change (including browser
+    // back/forward, iOS edge swipe-back, push deep links, and command palette jumps) so
+    // the "More" tab or a header popover can never remain stuck active after navigation.
+    const [lastNavPathname, setLastNavPathname] = useState(pathname);
+    if (lastNavPathname !== pathname) {
+        setLastNavPathname(pathname);
+        if (weatherOpen) setWeatherOpen(false);
+        if (themeMenuOpen) setThemeMenuOpen(false);
+        if (inspectMenuOpen) setInspectMenuOpen(false);
+    }
+    useEffect(() => {
+        if (pathname && useUiStore.getState().mobileMenuOpen) {
+            useUiStore.getState().setMobileMenuOpen(false);
+        }
+    }, [pathname]);
 
     const clockText = useLiveClock(true);
 
