@@ -3,13 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import {
     ArrowLeftRight,
     Camera,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
     Clock,
     Download,
     History,
     MessageSquare,
     Package,
+    Pause,
     PictureInPicture2,
     Play,
     Radio,
@@ -125,6 +128,11 @@ export function CameraFullscreenPlayer({
     const [clipError, setClipError] = useState<string | null>(null);
     const [clipReady, setClipReady] = useState(false);
     const [clipSpeed, setClipSpeed] = useState<1 | 2 | 4 | 8>(1);
+    const [clipPaused, setClipPaused] = useState(false);
+    const [clipEnded, setClipEnded] = useState(false);
+    const [clipTime, setClipTime] = useState(0);
+    const [clipDuration, setClipDuration] = useState(0);
+    const [timelineDrawerOpen, setTimelineDrawerOpen] = useState(() => !initialTimestampMs);
     const [savingClip, setSavingClip] = useState(false);
     const [clipAutoRetried, setClipAutoRetried] = useState(false);
     const [preferMatchedEvent, setPreferMatchedEvent] = useState(false);
@@ -378,6 +386,39 @@ export function CameraFullscreenPlayer({
     const clipUrl = effectiveClip
         ? `/api/v1/resources/${encodeURIComponent(cam.id)}/clip?start=${effectiveClip.start}&end=${effectiveClip.end}`
         : null;
+
+    const [prevClipUrl, setPrevClipUrl] = useState(clipUrl);
+    if (clipUrl !== prevClipUrl) {
+        setPrevClipUrl(clipUrl);
+        setClipReady(false);
+        setClipPaused(false);
+        setClipEnded(false);
+        setClipTime(0);
+        setClipDuration(0);
+    }
+
+    const toggleClipPlayback = useCallback(() => {
+        const v = clipVideoRef.current;
+        if (!v) return;
+        if (v.ended) {
+            v.currentTime = 0;
+            void v.play().catch(() => undefined);
+            return;
+        }
+        if (v.paused) {
+            void v.play().catch(() => undefined);
+        } else {
+            v.pause();
+        }
+    }, []);
+
+    const formatClipSec = (secs: number): string => {
+        if (!Number.isFinite(secs) || secs < 0) return "0:00";
+        const whole = Math.floor(secs);
+        const m = Math.floor(whole / 60);
+        const s = whole % 60;
+        return `${m}:${String(s).padStart(2, "0")}`;
+    };
 
     const jumpDetection = useCallback(
         (delta: -1 | 1) => {
@@ -677,7 +718,8 @@ export function CameraFullscreenPlayer({
                     {/* Row 2 on mobile/tablet, right-aligned cluster on desktop */}
                     <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto lg:justify-end">
                         <div className="flex items-center gap-1.5">
-                            {mode === "live" && transport === "h264" && (
+                            {((mode === "live" && transport === "h264") ||
+                                (mode === "timeline" && Boolean(clipUrl))) && (
                                 <button
                                     type="button"
                                     onClick={() =>
@@ -688,7 +730,7 @@ export function CameraFullscreenPlayer({
                                         })
                                     }
                                     aria-label={muted ? "Unmute camera audio" : "Mute camera audio"}
-                                    title={muted ? "Unmute live audio" : "Mute live audio"}
+                                    title={muted ? "Unmute audio" : "Mute audio"}
                                     className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:px-3 sm:text-[12px] ${
                                         muted
                                             ? "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -994,14 +1036,17 @@ export function CameraFullscreenPlayer({
                             ref={clipVideoRef}
                             key={clipUrl}
                             src={clipUrl}
-                            controls
                             autoPlay
                             muted={muted}
                             playsInline
                             preload="auto"
+                            onClick={toggleClipPlayback}
                             onLoadedMetadata={() => {
                                 const v = clipVideoRef.current;
                                 if (!v || !clipUrl || !effectiveClip) return;
+                                if (Number.isFinite(v.duration) && v.duration > 0) {
+                                    setClipDuration(v.duration);
+                                }
                                 if (clipSeekAppliedRef.current === clipUrl) return;
                                 clipSeekAppliedRef.current = clipUrl;
                                 const requestedSpanSec = Math.max(
@@ -1021,6 +1066,25 @@ export function CameraFullscreenPlayer({
                                     }
                                 }
                             }}
+                            onTimeUpdate={() => {
+                                const v = clipVideoRef.current;
+                                if (!v) return;
+                                setClipTime(v.currentTime);
+                                if (Number.isFinite(v.duration) && v.duration > 0) {
+                                    setClipDuration(v.duration);
+                                }
+                            }}
+                            onPlay={() => {
+                                setClipPaused(false);
+                                setClipEnded(false);
+                            }}
+                            onPause={() => {
+                                setClipPaused(true);
+                            }}
+                            onEnded={() => {
+                                setClipPaused(true);
+                                setClipEnded(true);
+                            }}
                             onLoadedData={() => {
                                 setClipReady(true);
                                 const v = clipVideoRef.current;
@@ -1036,6 +1100,8 @@ export function CameraFullscreenPlayer({
                             }}
                             onPlaying={() => {
                                 setClipReady(true);
+                                setClipPaused(false);
+                                setClipEnded(false);
                                 if (clipVideoRef.current) {
                                     clipVideoRef.current.playbackRate = clipSpeed;
                                 }
@@ -1083,7 +1149,7 @@ export function CameraFullscreenPlayer({
                                     "Clip unavailable at this second — pick an event below or watch live.",
                                 );
                             }}
-                            className={`absolute inset-0 z-10 h-full w-full bg-[var(--bg-terminal)] object-contain transition-opacity duration-300 ease-out ${
+                            className={`absolute inset-0 z-10 h-full w-full cursor-pointer bg-[var(--bg-terminal)] object-contain transition-opacity duration-300 ease-out ${
                                 clipReady ? "opacity-100" : "opacity-0"
                             }`}
                         />
@@ -1176,8 +1242,113 @@ export function CameraFullscreenPlayer({
                 <InPlayerIntercomBar cameraId={cam.id} cameraName={cam.name} />
             )}
 
-            {/* Bottom Interactive Timeline Scrubber & Detection Events Strip */}
-            {mode === "timeline" && (
+            {/* Clean Below-Video Clip Playback Bar (never overlaps the video frame!) */}
+            {mode === "timeline" && clipUrl && !isScrubbing && !clipError && (
+                <div
+                    className={`shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/95 px-3.5 py-2 backdrop-blur-xl sm:px-5 ${
+                        timelineDrawerOpen ? "" : "pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
+                    }`}
+                >
+                    <div className="flex items-center gap-2.5">
+                        <button
+                            type="button"
+                            onClick={toggleClipPlayback}
+                            aria-label={clipEnded ? "Replay clip" : clipPaused ? "Play clip" : "Pause clip"}
+                            title={clipEnded ? "Replay clip" : clipPaused ? "Play" : "Pause"}
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition hover:brightness-110 active:scale-95"
+                        >
+                            {clipEnded ? (
+                                <RotateCcw className="h-3.5 w-3.5" />
+                            ) : clipPaused ? (
+                                <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                            ) : (
+                                <Pause className="h-3.5 w-3.5 fill-current" />
+                            )}
+                        </button>
+
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                            {formatClipSec(clipTime)}
+                        </span>
+
+                        <input
+                            type="range"
+                            min={0}
+                            max={clipDuration > 0 ? clipDuration : 1}
+                            step={0.1}
+                            value={Math.min(clipTime, clipDuration > 0 ? clipDuration : 1)}
+                            onChange={(e) => {
+                                const next = Number(e.target.value);
+                                setClipTime(next);
+                                if (clipVideoRef.current && Number.isFinite(next)) {
+                                    clipVideoRef.current.currentTime = next;
+                                }
+                            }}
+                            aria-label="Seek within clip"
+                            className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
+                        />
+
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                            {formatClipSec(clipDuration)}
+                        </span>
+
+                        {!timelineDrawerOpen && (
+                            <div className="hidden items-center gap-1 sm:flex">
+                                <button
+                                    type="button"
+                                    onClick={() => seekClipBy(-10)}
+                                    className="h-7 cursor-pointer rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2 font-mono text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                                >
+                                    −10s
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => seekClipBy(10)}
+                                    className="h-7 cursor-pointer rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2 font-mono text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                                >
+                                    +10s
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setClipSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : s === 4 ? 8 : 1))
+                                    }
+                                    title="Playback speed"
+                                    className="h-7 cursor-pointer rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                                >
+                                    {clipSpeed}×
+                                </button>
+                            </div>
+                        )}
+
+                        <button
+                            type="button"
+                            onClick={() => setTimelineDrawerOpen((o) => !o)}
+                            aria-expanded={timelineDrawerOpen}
+                            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
+                                timelineDrawerOpen
+                                    ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <span>
+                                {timelineDrawerOpen
+                                    ? "Hide"
+                                    : filteredTimelineEvents.length > 0
+                                      ? `Timeline (${filteredTimelineEvents.length})`
+                                      : "Timeline"}
+                            </span>
+                            {timelineDrawerOpen ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                            )}
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Bottom Interactive Timeline Scrubber & Detection Events Strip (collapsible on notification clips) */}
+            {mode === "timeline" && (timelineDrawerOpen || !clipUrl || Boolean(clipError) || isScrubbing) && (
                 <CameraTimelineScrubber
                     cameraId={cam.id}
                     windowHours={windowHours}
