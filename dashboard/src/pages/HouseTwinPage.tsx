@@ -1051,7 +1051,9 @@ export function HouseTwinPage() {
                 onViewSettled={handleViewSettled}
             />
 
-            {/* COMPACT TOUCH & TABLET TOP HUD (< xl): Single clean row for iPhone, iPad Portrait & iPad Landscape */}
+            {/* COMPACT TOUCH & TABLET TOP HUD (< xl):
+                - Phone (< md): ALL 6 floors visible at once + Layers button, plus Apple-Maps-style right quick rail (2D/3D, Reset, Fullscreen)
+                - iPad (md..xl): Single clean row with House, Floors, 3D/2D, Devices, Reset, Layers */}
             <div
                 className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-1.5 sm:inset-x-3.5 xl:hidden ${
                     zenFullscreen ? "top-[max(0.6rem,env(safe-area-inset-top))]" : "top-2.5 md:top-3 md:pr-14"
@@ -1061,21 +1063,21 @@ export function HouseTwinPage() {
                     to="/house"
                     title="Back to House Registry"
                     aria-label="Back to House Registry"
-                    className="sentinel-glass-bar pointer-events-auto flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] shadow-md transition active:scale-95 md:h-11 md:w-auto md:gap-1.5 md:px-3"
+                    className="sentinel-glass-bar pointer-events-auto hidden h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-[var(--text-secondary)] shadow-md transition active:scale-95 md:flex"
                 >
                     <ArrowLeft className="h-4 w-4" />
-                    <span className="hidden text-xs font-semibold md:inline">House</span>
+                    <span className="text-xs font-semibold">House</span>
                 </Link>
 
                 <div
                     role="group"
                     aria-label="Floor isolation"
-                    className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-10 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-xl p-1 shadow-md md:h-11 md:flex-initial"
+                    className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-10 min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto rounded-xl p-1 shadow-md md:h-11 md:flex-initial md:justify-start"
                 >
                     <button
                         type="button"
                         onClick={() => handleSelectFloor("all")}
-                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition md:h-9 md:px-3 ${
+                        className={`inline-flex h-8 flex-1 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition md:h-9 md:flex-initial md:px-3 md:text-xs ${
                             activeFloor === "all"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1094,7 +1096,7 @@ export function HouseTwinPage() {
                                 key={f.id}
                                 type="button"
                                 onClick={() => handleSelectFloor(f.id)}
-                                className={`inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap transition md:h-9 md:px-2.5 ${
+                                className={`inline-flex h-8 flex-1 shrink-0 cursor-pointer items-center justify-center rounded-lg px-1.5 text-[11.5px] font-semibold whitespace-nowrap transition md:h-9 md:flex-initial md:px-2.5 md:text-xs ${
                                     active
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1114,7 +1116,7 @@ export function HouseTwinPage() {
                     type="button"
                     onClick={() => handleSwitchViewMode(viewMode === "3d" ? "2d" : "3d")}
                     aria-label={viewMode === "3d" ? "Switch to 2D Plan" : "Switch to 3D View"}
-                    className={`sentinel-glass-bar pointer-events-auto flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold shadow-md transition active:scale-95 md:h-11 md:px-3.5 ${
+                    className={`sentinel-glass-bar pointer-events-auto hidden h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold shadow-md transition active:scale-95 md:flex ${
                         viewMode === "2d"
                             ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
                             : "text-[var(--text-primary)]"
@@ -1186,6 +1188,62 @@ export function HouseTwinPage() {
                     <span className="hidden text-xs font-semibold md:inline">Layers</span>
                 </button>
             </div>
+
+            {/* PHONE APPLE-MAPS-STYLE RIGHT QUICK RAIL (< md): 3D/2D, Reset, Fullscreen */}
+            {!mobileControlsOpen && !showDevicesDrawer && !selectedItem && !selectedPin && (
+                <div
+                    className={`pointer-events-none absolute right-2.5 z-20 flex flex-col gap-1.5 md:hidden ${
+                        zenFullscreen ? "top-[calc(max(0.6rem,env(safe-area-inset-top))+3.25rem)]" : "top-14"
+                    }`}
+                >
+                    <div className="sentinel-glass-bar pointer-events-auto flex flex-col overflow-hidden rounded-2xl shadow-lg">
+                        <button
+                            type="button"
+                            onClick={() => handleSwitchViewMode(viewMode === "3d" ? "2d" : "3d")}
+                            aria-label={viewMode === "3d" ? "Switch to 2D Plan" : "Switch to 3D View"}
+                            className={`flex h-10 w-10 cursor-pointer flex-col items-center justify-center text-[10px] font-bold transition active:scale-95 ${
+                                viewMode === "2d"
+                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {viewMode === "2d" ? (
+                                <MapIcon className="h-3.5 w-3.5" />
+                            ) : (
+                                <Box className="h-3.5 w-3.5" />
+                            )}
+                            <span className="mt-0.5 leading-none">{viewMode === "2d" ? "2D" : "3D"}</span>
+                        </button>
+                        <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
+                        <button
+                            type="button"
+                            onClick={handleResetView}
+                            aria-label="Reset camera view"
+                            className="flex h-10 w-10 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition active:scale-95 active:text-[var(--text-primary)]"
+                        >
+                            <RotateCcw className="h-4 w-4" />
+                        </button>
+                        <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
+                        <button
+                            type="button"
+                            aria-pressed={zenFullscreen}
+                            onClick={() => setZenFullscreen((v) => !v)}
+                            aria-label={zenFullscreen ? "Exit fullscreen" : "Expand fullscreen"}
+                            className={`flex h-10 w-10 cursor-pointer items-center justify-center transition active:scale-95 ${
+                                zenFullscreen
+                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "text-[var(--text-secondary)]"
+                            }`}
+                        >
+                            {zenFullscreen ? (
+                                <Minimize2 className="h-4 w-4" />
+                            ) : (
+                                <Expand className="h-4 w-4" />
+                            )}
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* DESKTOP TOP HUD (>= xl): Back + Floor Isolation (Left) & Render/Wire Controls (Right) */}
             <div
@@ -1775,10 +1833,10 @@ export function HouseTwinPage() {
                 />
             )}
 
-            {/* MOBILE BOTTOM THUMB BAR (< md): Devices + Curated Views + Reset */}
+            {/* MOBILE BOTTOM THUMB BAR (< md): Spacious Devices + Curated Views (Reset moved to right quick rail) */}
             {!selectedItem && !selectedPin && !showDevicesDrawer && !mobileControlsOpen && (
                 <div
-                    className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-1.5 md:hidden ${
+                    className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-2 md:hidden ${
                         zenFullscreen
                             ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
                             : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)]"
@@ -1792,9 +1850,9 @@ export function HouseTwinPage() {
                             setSelectedAssetId(null);
                             setSelectedPinResourceId(null);
                         }}
-                        className="sentinel-glass-bar pointer-events-auto inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-2xl px-3 text-xs font-semibold text-[var(--text-primary)] shadow-lg active:scale-95"
+                        className="sentinel-glass-bar pointer-events-auto inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-2xl px-3.5 text-xs font-semibold text-[var(--text-primary)] shadow-lg active:scale-95"
                     >
-                        <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <Cpu className="h-4 w-4 text-[var(--accent)]" />
                         <span>Devices</span>
                         {pins.length > 0 && (
                             <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10px] font-bold text-emerald-400">
@@ -1807,14 +1865,14 @@ export function HouseTwinPage() {
                         <div
                             role="group"
                             aria-label="Curated camera views"
-                            className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-10 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-2xl p-1 shadow-lg"
+                            className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-11 min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-2xl p-1 shadow-lg"
                         >
                             {activePresets.map((preset) => (
                                 <button
                                     key={preset.id}
                                     type="button"
                                     onClick={() => handleSelectPreset(preset)}
-                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition active:scale-95 active:bg-[var(--accent-soft)]"
+                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3 text-xs font-semibold whitespace-nowrap text-[var(--text-primary)] transition active:scale-95 active:bg-[var(--accent-soft)]"
                                 >
                                     <span aria-hidden="true" className="text-[11px] text-[var(--accent)]">
                                         ◎
@@ -1824,15 +1882,6 @@ export function HouseTwinPage() {
                             ))}
                         </div>
                     )}
-
-                    <button
-                        type="button"
-                        onClick={handleResetView}
-                        aria-label="Reset camera view"
-                        className="sentinel-glass-bar pointer-events-auto flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-2xl text-[var(--text-secondary)] shadow-lg active:scale-95"
-                    >
-                        <RotateCcw className="h-4 w-4" />
-                    </button>
                 </div>
             )}
 

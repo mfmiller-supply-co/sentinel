@@ -121,7 +121,7 @@ export function TwinDeviceInspectorCard({
     return (
         <aside
             aria-label={`Inspect ${resource.name}`}
-            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[52dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[376px] ${
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[62dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[376px] ${
                 fullscreen
                     ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4"
                     : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] md:right-16"

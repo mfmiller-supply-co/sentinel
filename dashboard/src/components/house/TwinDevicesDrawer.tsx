@@ -177,7 +177,7 @@ export function TwinDevicesDrawer({
     return (
         <aside
             aria-label="3D House Devices"
-            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[50dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:left-4 md:max-h-none md:w-[316px] ${
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[62dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:left-4 md:max-h-none md:w-[316px] ${
                 fullscreen
                     ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
                     : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)]"
@@ -215,7 +215,7 @@ export function TwinDevicesDrawer({
                     <button
                         type="button"
                         onClick={() => setTab("live")}
-                        className={`flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition md:h-7 ${
                             tab === "live"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -227,7 +227,7 @@ export function TwinDevicesDrawer({
                     <button
                         type="button"
                         onClick={() => setTab("ambient")}
-                        className={`flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition md:h-7 ${
                             tab === "ambient"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -239,7 +239,7 @@ export function TwinDevicesDrawer({
                     <button
                         type="button"
                         onClick={() => setTab("equipment")}
-                        className={`flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition md:h-7 ${
                             tab === "equipment"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

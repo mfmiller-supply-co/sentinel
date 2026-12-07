@@ -159,6 +159,10 @@ function isFloorVisible(floorId: string, activeFloor: string, wallsCutaway: bool
     if (activeFloor === "fl_exterior") {
         return floorId === "fl_exterior" || floorId === "fl_site" || floorId === "fl_framing";
     }
+    if (activeFloor === "fl_framing") {
+        // Onion-peel view: show the structural frame sitting directly on top of the foundation & terrain
+        return floorId === "fl_framing" || floorId === "fl_site";
+    }
     return floorId === activeFloor;
 }
 
@@ -574,8 +578,10 @@ export class TwinEngine {
         const controls = new OrbitControls(perspCam, renderer.domElement);
         controls.enableDamping = true;
         controls.dampingFactor = 0.08;
+        controls.rotateSpeed = isMobile ? 0.72 : 0.9;
+        controls.zoomSpeed = isMobile ? 0.9 : 1.0;
         controls.enablePan = true;
-        controls.panSpeed = 0.9;
+        controls.panSpeed = isMobile ? 0.85 : 0.95;
         controls.screenSpacePanning = false;
         controls.minPolarAngle = 0.08;
         controls.maxPolarAngle = Math.PI * 0.465;
@@ -683,7 +689,12 @@ export class TwinEngine {
     private isLiveAtmosphereActive(): boolean {
         const { liveSkyEnabled, atmosphere, activeFloor, viewMode } = this.viewState;
         if (!liveSkyEnabled || !atmosphere || viewMode !== "3d") return false;
-        return activeFloor === "all" || activeFloor === "fl_exterior" || activeFloor === "fl_site";
+        return (
+            activeFloor === "all" ||
+            activeFloor === "fl_exterior" ||
+            activeFloor === "fl_framing" ||
+            activeFloor === "fl_site"
+        );
     }
 
     private applyAtmosphere(): void {
@@ -1679,7 +1690,8 @@ export class TwinEngine {
             let priority = entry.priority;
 
             if (entry.kind === "pin") {
-                show = st.showViewsPins && st.viewMode === "3d";
+                // On compact phones, curated views live cleanly in the bottom thumb bar so they don't cover the 3D house
+                show = st.showViewsPins && st.viewMode === "3d" && !isMobileViewport;
             } else if (entry.kind === "device") {
                 const resId = entry.id.slice(4);
                 const isSelected = st.selectedPinResourceId === resId;
