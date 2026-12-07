@@ -29,6 +29,7 @@ import { LinkedDevicesPanel } from "../components/LinkedDevicesPanel";
 import { OnboardingWizard } from "../components/OnboardingWizard";
 import { PwaAppCard } from "../components/PwaManager";
 import { RolesManagerCard } from "../components/RolesManagerCard";
+import { ServerUpdateCard } from "../components/ServerUpdateCard";
 import { SynologyBackupCard } from "../components/SynologyBackupCard";
 import {
     DEFAULT_SEARCH_ENGINES,
@@ -378,6 +379,8 @@ export function SystemPage() {
                             },
                         ]}
                     />
+
+                    <ServerUpdateCard />
 
                     <Section
                         title="System Tools"

@@ -44,6 +44,7 @@ import type {
     SpaceKind,
     SubscribePushRequest,
     SystemDiagnostics,
+    SystemUpdateStatus,
     TrustState,
     UpdateLinkedDeviceRequest,
     UpdateResourceAssignmentRequest,
@@ -327,6 +328,11 @@ export const endpointsCore = {
         }),
 
     systemDiagnostics: () => apiFetch<SystemDiagnostics>("/api/v1/system/diagnostics"),
+    getSystemUpdateStatus: () => apiFetch<SystemUpdateStatus>("/api/v1/system/update/status"),
+    applySystemUpdate: () =>
+        apiFetch<{ started: boolean; message: string }>("/api/v1/system/update/apply", {
+            method: "POST",
+        }),
     securityPosture: () => apiFetch<SecurityPosture>("/api/v1/security/posture"),
     runtimeIntrospection: () => apiFetch<RuntimeIntrospection>("/api/v1/runtime/introspection"),
     listLiveState: () => apiFetch<LiveResourceState[]>("/api/v1/runtime/live-state"),

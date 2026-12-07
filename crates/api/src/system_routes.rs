@@ -334,3 +334,193 @@ pub(crate) async fn put_preference(
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(json!({"key": key, "value": req.value})))
 }
+
+const DEFAULT_UPDATE_REPO: &str = "thesandybridge/sentinel";
+const DEFAULT_UPDATE_CHANNEL: &str = "rolling-main";
+
+fn find_updater_binary() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("SENTINEL_UPDATER_BIN") {
+        let p = std::path::PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let user_bin = std::path::PathBuf::from(home).join(".local/bin/sentinel-update");
+        if user_bin.is_file() {
+            return Some(user_bin);
+        }
+    }
+    let sys_bin = std::path::PathBuf::from("/usr/local/bin/sentinel-update");
+    if sys_bin.is_file() {
+        return Some(sys_bin);
+    }
+    None
+}
+
+fn current_short_sha(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+pub(crate) async fn get_system_update_status(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(sentinel_core::PermissionScope::Admin) {
+        return Err(ApiError::from_domain(
+            sentinel_core::DomainError::Forbidden("Admin scope required".into()),
+            corr,
+        ));
+    }
+
+    let current_sha = option_env!("SENTINEL_BUILD_SHA").unwrap_or("dev");
+    let current_built_at = option_env!("SENTINEL_BUILD_TIME").unwrap_or("");
+    let repo = std::env::var("SENTINEL_REPO").unwrap_or_else(|_| DEFAULT_UPDATE_REPO.to_string());
+    let channel =
+        std::env::var("SENTINEL_CHANNEL").unwrap_or_else(|_| DEFAULT_UPDATE_CHANNEL.to_string());
+    let manifest_url = format!("https://github.com/{repo}/releases/download/{channel}/latest.json");
+
+    let updater_path = find_updater_binary();
+    let updater_configured = updater_path.is_some();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("SentinelHomeHub/1.0")
+        .build();
+
+    let (latest_sha, latest_short_sha, latest_built_at, latest_message, check_error) = match client
+    {
+        Ok(c) => match c.get(&manifest_url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(v) => {
+                    let sha = v.get("sha").and_then(Value::as_str).map(ToOwned::to_owned);
+                    let short_sha = v
+                        .get("short_sha")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .or_else(|| sha.as_deref().map(current_short_sha));
+                    let built_at = v
+                        .get("built_at")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    let message = v
+                        .get("commit_message")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    (sha, short_sha, built_at, message, None)
+                }
+                Err(err) => (
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(format!("Invalid manifest: {err}")),
+                ),
+            },
+            Ok(resp) => (
+                None,
+                None,
+                None,
+                None,
+                Some(format!(
+                    "No rolling build published yet (HTTP {})",
+                    resp.status()
+                )),
+            ),
+            Err(err) => (None, None, None, None, Some(format!("Check failed: {err}"))),
+        },
+        Err(err) => (
+            None,
+            None,
+            None,
+            None,
+            Some(format!("HTTP client error: {err}")),
+        ),
+    };
+
+    let update_available = match (&latest_sha, current_sha) {
+        (Some(latest), cur) if !latest.is_empty() && cur != "dev" => {
+            !latest.starts_with(cur) && !cur.starts_with(latest.as_str())
+        }
+        (Some(latest), _) if !latest.is_empty() => true,
+        _ => false,
+    };
+
+    Ok(Json(json!({
+        "channel": channel,
+        "repo": repo,
+        "current_version": env!("CARGO_PKG_VERSION"),
+        "current_sha": current_sha,
+        "current_short_sha": current_short_sha(current_sha),
+        "current_built_at": if current_built_at.is_empty() { Value::Null } else { Value::String(current_built_at.to_string()) },
+        "latest_sha": latest_sha,
+        "latest_short_sha": latest_short_sha,
+        "latest_built_at": latest_built_at,
+        "latest_message": latest_message,
+        "update_available": update_available,
+        "updater_configured": updater_configured,
+        "check_error": check_error,
+    })))
+}
+
+pub(crate) async fn post_system_update_apply(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(sentinel_core::PermissionScope::Admin) {
+        return Err(ApiError::from_domain(
+            sentinel_core::DomainError::Forbidden("Admin scope required".into()),
+            corr,
+        ));
+    }
+
+    let Some(updater) = find_updater_binary() else {
+        return Err(ApiError::from_domain(
+            sentinel_core::DomainError::Validation(
+                "Auto-updater is not installed on this host yet. Run setup-auto-update.sh once on the host.".into(),
+            ),
+            corr,
+        ));
+    };
+
+    let updater_str = updater.to_string_lossy().to_string();
+
+    // Trigger via systemd-run --user so the updater runs in its own cgroup and survives
+    // `systemctl --user restart sentinel`; fall back to a detached background shell if unavailable.
+    let started_via_systemd = tokio::process::Command::new("systemd-run")
+        .args([
+            "--user",
+            "--no-block",
+            "--on-active=1",
+            "--unit=sentinel-manual-update",
+            &updater_str,
+            "--force",
+        ])
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+
+    if !started_via_systemd {
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 1 && exec \"$1\" --force >/dev/null 2>&1")
+            .arg("sentinel-update-launcher")
+            .arg(&updater_str)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "started": true,
+            "message": "Update started — Sentinel will download, verify, and restart automatically.",
+        })),
+    ))
+}

@@ -1,0 +1,112 @@
+name: Rolling Build (main)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "LICENSE"
+      - "**/*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: rolling-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-dashboard:
+    name: Build Dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: dashboard/pnpm-lock.yaml
+      - name: Install & Build Dashboard
+        working-directory: dashboard
+        run: |
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rolling-dashboard-dist
+          path: dashboard/dist
+          retention-days: 1
+
+  build-and-publish:
+    name: Build & Publish Linux x86_64 Rolling Binary
+    needs: build-dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-dashboard-dist
+          path: dashboard/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary with embedded build metadata
+        env:
+          SENTINEL_BUILD_SHA: ${{ github.sha }}
+        run: |
+          export SENTINEL_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "SENTINEL_BUILD_TIME=${SENTINEL_BUILD_TIME}" >> "$GITHUB_ENV"
+          cargo build --release -p sentinel-server --bin sentinel
+      - name: Package tarball, SHA256, and latest.json manifest
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          mkdir -p dist-out
+          cp target/release/sentinel dist-out/sentinel
+          tar -C dist-out -czf sentinel-linux-x86_64.tar.gz sentinel
+          sha256sum sentinel-linux-x86_64.tar.gz > sentinel-linux-x86_64.tar.gz.sha256
+          TAR_SHA256="$(awk '{print $1}' sentinel-linux-x86_64.tar.gz.sha256)"
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          FIRST_LINE="$(printf '%s' "${COMMIT_MSG:-Manual build}" | head -n 1)"
+          python3 - "$COMMIT_SHA" "$SHORT_SHA" "$SENTINEL_BUILD_TIME" "$FIRST_LINE" "$TAR_SHA256" <<'PY'
+          import json, sys
+          manifest = {
+              "channel": "rolling-main",
+              "sha": sys.argv[1],
+              "short_sha": sys.argv[2],
+              "built_at": sys.argv[3],
+              "commit_message": sys.argv[4],
+              "tarball": "sentinel-linux-x86_64.tar.gz",
+              "sha256": sys.argv[5],
+          }
+          with open("latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
+          cat latest.json
+      - name: Move rolling-main tag to current HEAD
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa rolling-main -m "Rolling main build (${GITHUB_SHA:0:7})"
+          git push origin refs/tags/rolling-main --force
+      - name: Publish rolling-main prerelease assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rolling-main
+          name: "Rolling Main (latest)"
+          body: |
+            Automated rolling build from `main`.
+            - **Commit**: `${{ github.sha }}`
+            - **Built at**: `${{ env.SENTINEL_BUILD_TIME }}`
+          prerelease: true
+          make_latest: false
+          files: |
+            sentinel-linux-x86_64.tar.gz
+            sentinel-linux-x86_64.tar.gz.sha256
+            latest.json

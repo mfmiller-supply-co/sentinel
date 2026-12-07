@@ -83,6 +83,22 @@ export type AccessTokenSummary = components["schemas"]["AccessTokenSummary"];
 export type CreatedToken = components["schemas"]["CreatedToken"];
 export type PermissionScope = components["schemas"]["PermissionScope"];
 export type SystemDiagnostics = components["schemas"]["SystemDiagnostics"];
+
+export interface SystemUpdateStatus {
+    channel: string;
+    repo: string;
+    current_version: string;
+    current_sha: string;
+    current_short_sha: string;
+    current_built_at?: string | null;
+    latest_sha?: string | null;
+    latest_short_sha?: string | null;
+    latest_built_at?: string | null;
+    latest_message?: string | null;
+    update_available: boolean;
+    updater_configured: boolean;
+    check_error?: string | null;
+}
 export type SecurityPosture = components["schemas"]["SecurityPosture"];
 export type RuntimeIntrospection = components["schemas"]["RuntimeIntrospection"];
 export type LiveResourceState = components["schemas"]["LiveResourceState"];
