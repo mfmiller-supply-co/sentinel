@@ -38,6 +38,7 @@ const DOORBELL_ALERTS_KEY = "sentinel.pwa.doorbell-alerts.v1";
 const DETECTION_ALERTS_KEY = "sentinel.pwa.detection-alerts.v1";
 const SWAP_GUARD_KEY = "sentinel.pwa.last-swap-ts.v1";
 const RESUME_AUTO_APPLY_WINDOW_MS = 8_000;
+const POST_SWAP_COOLDOWN_MS = 20_000;
 
 function detectStandalone(): boolean {
     if (typeof window === "undefined") return false;
@@ -91,7 +92,7 @@ function recentlySwapped(): boolean {
     if (typeof window === "undefined") return false;
     try {
         const last = Number(window.sessionStorage.getItem(SWAP_GUARD_KEY) ?? "0");
-        return Date.now() - last < 10_000;
+        return Date.now() - last < POST_SWAP_COOLDOWN_MS;
     } catch {
         return false;
     }
@@ -173,6 +174,14 @@ function canAutoApplyNow(): boolean {
     return isLaunchSplashVisible() || Date.now() <= autoApplyUntilMs;
 }
 
+function performSingleReload(): void {
+    if (reloadingForUpdate) return;
+    reloadingForUpdate = true;
+    markSwappedNow();
+    emit({ isApplyingUpdate: true, updateReady: false, isUpdating: false });
+    window.setTimeout(() => window.location.reload(), 160);
+}
+
 function triggerSeamlessSwap(waiting: ServiceWorker): void {
     if (pendingSwap || reloadingForUpdate) return;
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
@@ -181,10 +190,32 @@ function triggerSeamlessSwap(waiting: ServiceWorker): void {
 
     setLaunchSplashStatus("Updating Sentinel…");
     emit({ isUpdating: false, isApplyingUpdate: true, updateReady: false });
+
+    // On iOS/iPadOS standalone PWAs, controllerchange can occasionally be delayed or skipped even after
+    // the waiting worker activates. Watch statechange AND arm a fallback reload so tapping Update always completes.
+    const onStateChange = () => {
+        if (waiting.state === "activated" || waiting.state === "redundant") {
+            waiting.removeEventListener("statechange", onStateChange);
+            performSingleReload();
+        }
+    };
+    waiting.addEventListener("statechange", onStateChange);
+
     // Let the themed Sentinel splash / update overlay paint smoothly before activating & reloading
     window.setTimeout(() => {
-        waiting.postMessage({ type: "SKIP_WAITING" });
-    }, 200);
+        try {
+            waiting.postMessage({ type: "SKIP_WAITING" });
+        } catch {
+            performSingleReload();
+            return;
+        }
+        window.setTimeout(() => {
+            if (!reloadingForUpdate) {
+                waiting.removeEventListener("statechange", onStateChange);
+                performSingleReload();
+            }
+        }, 1800);
+    }, 180);
 }
 
 async function refreshExistingPushState(reg: ServiceWorkerRegistration): Promise<void> {
@@ -207,6 +238,18 @@ function watchRegistration(reg: ServiceWorkerRegistration): void {
 
     const handleWaitingWorker = () => {
         if (reg.waiting && navigator.serviceWorker.controller) {
+            if (recentlySwapped()) {
+                // We just finished reloading from an update click; on iPadOS WebKit a lingering waiting
+                // reference can briefly appear if another tab is open. Quietly nudge skipWaiting without
+                // re-showing the "Update" badge in an infinite loop!
+                try {
+                    reg.waiting.postMessage({ type: "SKIP_WAITING" });
+                } catch {
+                    // ignore
+                }
+                emit({ swStatus: "active", updateReady: false, isUpdating: false, isApplyingUpdate: false });
+                return;
+            }
             if (canAutoApplyNow()) {
                 // Seamless auto-update on app launch or foreground resume (never while hidden on iOS!)
                 triggerSeamlessSwap(reg.waiting);
@@ -350,13 +393,17 @@ export function initPwa(): void {
             if (reloadingForUpdate) return;
             // Never reload while backgrounded on iOS (prevents frozen black WebView snapshot)
             if (document.visibilityState !== "visible") return;
+            if (!pendingSwap && recentlySwapped()) {
+                // This controllerchange is the tail end of the reload we JUST completed (e.g. clients.claim()
+                // settling on iPadOS WebKit). Never re-arm the Update banner!
+                emit({ swStatus: "active", updateReady: false, isUpdating: false, isApplyingUpdate: false });
+                return;
+            }
             if (!pendingSwap && !canAutoApplyNow()) {
                 emit({ swStatus: "update-ready", updateReady: true, isUpdating: false });
                 return;
             }
-            reloadingForUpdate = true;
-            emit({ isApplyingUpdate: true });
-            window.setTimeout(() => window.location.reload(), 160);
+            performSingleReload();
         });
 
         // Register immediately at boot (don't wait for window.load) so updates start checking
@@ -405,8 +452,7 @@ export function applyPwaUpdate(): void {
         triggerSeamlessSwap(swRegistration.waiting);
         return;
     }
-    emit({ isApplyingUpdate: true, updateReady: false });
-    window.setTimeout(() => window.location.reload(), 200);
+    performSingleReload();
 }
 
 export async function checkForPwaUpdate(): Promise<"update-found" | "up-to-date" | "unavailable"> {

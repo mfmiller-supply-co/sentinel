@@ -56,8 +56,10 @@ const WIFI_BAND_PRESETS: ReadonlyArray<{
 export function TwinDeviceInspectorCard({
     resource,
     pin,
+    linkedModelName,
     fullscreen = false,
     onUpdatePin,
+    onOpenModelSpecs,
     onFocus,
     onMovePin,
     onRemovePin,
@@ -65,8 +67,10 @@ export function TwinDeviceInspectorCard({
 }: {
     resource: Resource;
     pin: TwinDevicePin;
+    linkedModelName?: string | null;
     fullscreen?: boolean;
     onUpdatePin: (patch: Partial<TwinDevicePin>) => void;
+    onOpenModelSpecs?: () => void;
     onFocus: () => void;
     onMovePin: () => void;
     onRemovePin: () => void;
@@ -117,10 +121,17 @@ export function TwinDeviceInspectorCard({
     return (
         <aside
             aria-label={`Inspect ${resource.name}`}
-            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-3 bottom-20 z-30 flex max-h-[60dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[376px] ${
-                fullscreen ? "md:right-4" : "md:right-16"
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[52dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[376px] ${
+                fullscreen
+                    ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4"
+                    : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] md:right-16"
             }`}
         >
+            {/* Mobile Sheet Handle */}
+            <div className="flex shrink-0 justify-center pt-2 pb-0.5 md:hidden" aria-hidden="true">
+                <span className="h-1 w-9 rounded-full bg-[var(--text-muted)]/35" />
+            </div>
+
             {/* Header */}
             <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-[var(--border-subtle)]/80 px-4 py-3">
                 <div className="min-w-0 flex-1">
@@ -550,18 +561,31 @@ export function TwinDeviceInspectorCard({
                     </div>
                 )}
 
-                {/* Position & Actions */}
+                {/* Position / 3D Model Binding & Actions */}
                 <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/30 p-3">
-                    <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--text-muted)]">3D Coordinates (E, N, Up)</span>
-                        <span className="font-mono text-[var(--text-secondary)]">
-                            {pin.positionZUp.map((v) => `${v.toFixed(1)}m`).join(", ")}
-                        </span>
-                    </div>
+                    {linkedModelName ? (
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-[var(--text-muted)]">3D Model</span>
+                            <button
+                                type="button"
+                                onClick={onOpenModelSpecs}
+                                className="cursor-pointer truncate font-semibold text-[var(--accent)] hover:underline"
+                            >
+                                {linkedModelName} →
+                            </button>
+                        </div>
+                    ) : (
+                        <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-[var(--text-muted)]">3D Coordinates (E, N, Up)</span>
+                            <span className="font-mono text-[var(--text-secondary)]">
+                                {pin.positionZUp.map((v) => `${v.toFixed(1)}m`).join(", ")}
+                            </span>
+                        </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                         <Button size="sm" variant="secondary" onClick={onMovePin} className="flex-1">
                             <MapPin className="h-3.5 w-3.5" />
-                            Reposition
+                            {linkedModelName ? "Rebind / Move" : "Reposition"}
                         </Button>
                         <Link to="/resources/$id" params={{ id: resource.id }} className="flex-1">
                             <Button size="sm" variant="secondary" className="w-full">

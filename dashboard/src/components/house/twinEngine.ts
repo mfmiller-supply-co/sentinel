@@ -17,6 +17,8 @@ export interface CameraFlyCommand {
     seq: number;
     target: [number, number, number];
     position: [number, number, number];
+    /** When true, keeps the current camera horizontal viewing azimuth and uses distance/elevation from `position` */
+    preserveAzimuth?: boolean;
 }
 
 export interface TwinLabelMeta {
@@ -29,6 +31,8 @@ export interface TwinLabelMeta {
 
 export interface TwinDevicePinRenderItem {
     pin: TwinDevicePin;
+    /** True when bound to an actual 3D .glb model in scene.equipment — suppresses synthetic bubble geometry! */
+    hasRealModel?: boolean;
     accentHex: string;
     isCamera: boolean;
     isWifiAp: boolean;
@@ -53,6 +57,7 @@ export interface TwinEngineViewState {
     placementMode: boolean;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
+    hiddenAssetIds?: ReadonlySet<string>;
     devicePins: ReadonlyArray<TwinDevicePinRenderItem>;
     labelMeta: TwinLabelMeta[];
 }
@@ -60,9 +65,16 @@ export interface TwinEngineViewState {
 export interface TwinEngineCallbacks {
     onSelectAsset: (assetId: string | null) => void;
     onSelectPin?: (resourceId: string | null) => void;
-    onPlaceAtPoint?: (positionZUp: [number, number, number], autoYawDeg: number, floorId: string) => void;
+    onSelectRoom?: (roomId: string) => void;
+    onPlaceAtPoint?: (
+        positionZUp: [number, number, number],
+        autoYawDeg: number,
+        floorId: string,
+        hitAssetId?: string,
+    ) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
     onFirstFrame?: () => void;
+    onViewSettled?: () => void;
 }
 
 // ── Module-Level GLB Binary Cache & Instant-Return Frame Snapshot Cache ──────
@@ -361,6 +373,20 @@ export class TwinEngine {
         emissive: THREE.Color;
         intensity: number;
     }> = [];
+    private lightTintBackup: Array<{
+        mat: THREE.MeshStandardMaterial;
+        emissive: THREE.Color;
+        intensity: number;
+    }> = [];
+    private readonly panBounds: {
+        minX: number;
+        maxX: number;
+        minY: number;
+        maxY: number;
+        minZ: number;
+        maxZ: number;
+    };
+    private readonly dioramaMinCamY: number;
     private pointerDown = { x: 0, y: 0, active: false };
     private readonly prevCamPos = new THREE.Vector3();
     private readonly prevTarget = new THREE.Vector3();
@@ -370,6 +396,7 @@ export class TwinEngine {
     private meshesReady = false;
     private settleFrames = 0;
     private firstFrameEmitted = false;
+    private viewTransitionPending = false;
     private disposed = false;
     private rafId = 0;
 
@@ -484,21 +511,78 @@ export class TwinEngine {
         orthoCam.lookAt(13.1, 0, -4.5);
         this.orthoCam = orthoCam;
 
+        // Compute bounded panning box & ground-floor minimum camera height directly from the house diorama
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        let minZ = Number.POSITIVE_INFINITY;
+        let maxZ = Number.NEGATIVE_INFINITY;
+        for (const r of sceneData.rooms) {
+            const fl = r.parent_id ?? r.floor_id ?? "fl_main";
+            if (fl === "fl_site") continue;
+            if (
+                typeof r.bbox_min_x === "number" &&
+                typeof r.bbox_max_x === "number" &&
+                typeof r.bbox_min_y === "number" &&
+                typeof r.bbox_max_y === "number" &&
+                typeof r.bbox_min_z === "number" &&
+                typeof r.bbox_max_z === "number"
+            ) {
+                const [gx1, gy1, gz1] = buildingZUpToGltf(r.bbox_min_x, r.bbox_min_y, r.bbox_min_z);
+                const [gx2, gy2, gz2] = buildingZUpToGltf(r.bbox_max_x, r.bbox_max_y, r.bbox_max_z);
+                minX = Math.min(minX, gx1, gx2);
+                maxX = Math.max(maxX, gx1, gx2);
+                minY = Math.min(minY, gy1, gy2);
+                maxY = Math.max(maxY, gy1, gy2);
+                minZ = Math.min(minZ, gz1, gz2);
+                maxZ = Math.max(maxZ, gz1, gz2);
+            }
+        }
+        if (!Number.isFinite(minX)) {
+            minX = -2;
+            maxX = 28;
+            minY = 0;
+            maxY = 7.5;
+            minZ = -14;
+            maxZ = 4;
+        }
+        this.panBounds = {
+            minX: minX - 10,
+            maxX: maxX + 10,
+            minY: Math.max(0.25, minY + 0.25),
+            maxY: Math.max(6.5, maxY + 1.5),
+            minZ: minZ - 10,
+            maxZ: maxZ + 10,
+        };
+        this.dioramaMinCamY = Math.max(0.65, minY + 0.45);
+
         const controls = new OrbitControls(perspCam, renderer.domElement);
         controls.enableDamping = true;
         controls.dampingFactor = 0.08;
-        controls.maxPolarAngle = Math.PI * 0.495;
+        controls.enablePan = true;
+        controls.panSpeed = 0.9;
+        controls.screenSpacePanning = false;
+        controls.minPolarAngle = 0.08;
+        controls.maxPolarAngle = Math.PI * 0.465;
         controls.minDistance = 1.1;
-        controls.maxDistance = 95;
+        controls.maxDistance = 68;
+        controls.minZoom = 0.55;
+        controls.maxZoom = 6.0;
+        controls.touches = {
+            ONE: THREE.TOUCH.ROTATE,
+            TWO: THREE.TOUCH.DOLLY_PAN,
+        };
         if (restored) {
             controls.target.set(...restored.target);
         } else {
             controls.target.set(13.1, 3.2, -2.0);
         }
+        this.controls = controls;
         controls.update();
+        this.clampCameraBounds();
         controls.addEventListener("start", this.handleControlStart);
         controls.addEventListener("change", this.handleControlChange);
-        this.controls = controls;
         this.prevCamPos.copy(perspCam.position);
         this.prevTarget.copy(controls.target);
 
@@ -550,6 +634,7 @@ export class TwinEngine {
         const shadowVisibilityChanged =
             next.activeFloor !== this.viewState.activeFloor ||
             next.wallsCutaway !== this.viewState.wallsCutaway ||
+            next.hiddenAssetIds !== this.viewState.hiddenAssetIds ||
             atmosphereChanged;
         const pinsChanged =
             next.devicePins !== this.viewState.devicePins ||
@@ -573,6 +658,9 @@ export class TwinEngine {
         }
         if (selChanged) {
             this.applySelectionHighlight(next.selectedAssetId);
+        }
+        if (shadowVisibilityChanged || modeChanged) {
+            this.viewTransitionPending = true;
         }
         this.scheduleRender(shadowVisibilityChanged);
     }
@@ -627,6 +715,12 @@ export class TwinEngine {
     }
 
     private rebuildDevicePins(): void {
+        for (const prev of this.lightTintBackup) {
+            prev.mat.emissive.copy(prev.emissive);
+            prev.mat.emissiveIntensity = prev.intensity;
+        }
+        this.lightTintBackup = [];
+
         while (this.devicePinsGroup.children.length > 0) {
             const child = this.devicePinsGroup.children[0];
             if (!child) break;
@@ -646,7 +740,7 @@ export class TwinEngine {
         const isNightScene = this.isLiveAtmosphereActive() && Boolean(this.viewState.atmosphere?.isNight);
 
         for (const item of devicePins) {
-            const { pin, accentHex, isCamera, isWifiAp, isLight } = item;
+            const { pin, accentHex, isCamera, isWifiAp, isLight, hasRealModel } = item;
             const visible =
                 activeFloor === "all" ||
                 isFloorVisible(pin.floorId, activeFloor, wallsCutaway) ||
@@ -666,70 +760,84 @@ export class TwinEngine {
             holder.rotation.x = isCamera ? (pin.pitchDeg * Math.PI) / 180 : 0;
             holder.userData.twinPinResourceId = pin.resourceId;
 
+            // When bound to a real 3D .glb model, animate the actual model's light/emissive/FOV/RF dome
+            // with ZERO synthetic floating bubble!
             if (isLight && !isCamera) {
                 const lightOn = Boolean(item.lightOn);
                 const colorHex = item.lightColorHex ?? "#ffcf8c";
                 const bri = Math.max(5, Math.min(100, item.lightBrightnessPct ?? 100)) / 100;
 
-                const bulbGeom = new THREE.SphereGeometry(selected ? 0.16 : 0.125, 18, 14);
-                const bulbMat = new THREE.MeshStandardMaterial({
-                    color: lightOn ? colorHex : "#52525b",
-                    emissive: lightOn ? colorHex : "#18181b",
-                    emissiveIntensity: lightOn ? 1.4 + bri * 1.4 : 0.08,
-                    roughness: 0.2,
-                    metalness: 0.1,
-                });
-                const bulb = new THREE.Mesh(bulbGeom, bulbMat);
-                bulb.userData.twinPinResourceId = pin.resourceId;
-                holder.add(bulb);
+                if (!hasRealModel) {
+                    // Compact architectural fixture node only when no 3D .glb exists yet
+                    const bulbGeom = new THREE.SphereGeometry(selected ? 0.1 : 0.075, 14, 12);
+                    const bulbMat = new THREE.MeshStandardMaterial({
+                        color: lightOn ? colorHex : "#52525b",
+                        emissive: lightOn ? colorHex : "#18181b",
+                        emissiveIntensity: lightOn ? 1.4 + bri * 1.4 : 0.08,
+                        roughness: 0.2,
+                        metalness: 0.1,
+                    });
+                    const bulb = new THREE.Mesh(bulbGeom, bulbMat);
+                    bulb.userData.twinPinResourceId = pin.resourceId;
+                    holder.add(bulb);
+                } else if (pin.linkedAssetId) {
+                    // Tint the real 3D fixture mesh's emissive material gently when ON
+                    const eqRoot = this.equipmentRoots.get(pin.linkedAssetId);
+                    if (eqRoot && lightOn) {
+                        eqRoot.group.traverse((obj) => {
+                            if (obj instanceof THREE.Mesh) {
+                                const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                                for (const m of mats) {
+                                    if (m instanceof THREE.MeshStandardMaterial) {
+                                        this.lightTintBackup.push({
+                                            mat: m,
+                                            emissive: m.emissive.clone(),
+                                            intensity: m.emissiveIntensity,
+                                        });
+                                        m.emissive.set(colorHex);
+                                        m.emissiveIntensity = 0.55 + bri * 0.9;
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
 
                 if (lightOn) {
-                    // Soft translucent glow halo around active smart lights
-                    const haloGeom = new THREE.SphereGeometry(0.28 + bri * 0.22, 16, 12);
-                    const haloMat = new THREE.MeshBasicMaterial({
-                        color: colorHex,
-                        transparent: true,
-                        opacity: (isNightScene ? 0.34 : 0.2) * bri,
-                        depthWrite: false,
-                    });
-                    const halo = new THREE.Mesh(haloGeom, haloMat);
-                    halo.renderOrder = 4;
-                    holder.add(halo);
-
-                    // Real 3D PointLight illuminating surrounding walls, porch, furniture, and yard in the live color!
-                    const power = (isNightScene ? 14 : 6.5) * (0.25 + 0.75 * bri);
-                    const ptLight = new THREE.PointLight(colorHex, power, 8.5, 1.5);
-                    ptLight.position.set(0, -0.05, 0);
+                    // Real 3D PointLight illuminating surrounding walls, porch, furniture, and yard in live color
+                    const power = (isNightScene ? 15 : 7.0) * (0.25 + 0.75 * bri);
+                    const ptLight = new THREE.PointLight(colorHex, power, 9.0, 1.5);
+                    ptLight.position.set(0, -0.08, 0);
                     holder.add(ptLight);
                 }
             } else if (isWifiAp) {
                 const mount = pin.mountStyle ?? item.mountStyle ?? "ceiling";
-                if (mount === "wall") {
-                    // Sleek In-Wall AP rectangular faceplate
-                    const plateGeom = new THREE.BoxGeometry(0.11, 0.16, 0.045);
-                    const plateMat = new THREE.MeshStandardMaterial({
-                        color: 0xf4f4f5,
-                        emissive: accentHex,
-                        emissiveIntensity: selected ? 0.55 : 0.2,
-                        roughness: 0.35,
-                        metalness: 0.15,
-                    });
-                    const plate = new THREE.Mesh(plateGeom, plateMat);
-                    plate.userData.twinPinResourceId = pin.resourceId;
-                    holder.add(plate);
-                } else {
-                    // Sleek Ceiling AP saucer disc with glowing blue status ring
-                    const discGeom = new THREE.CylinderGeometry(0.14, 0.15, 0.04, 24);
-                    const discMat = new THREE.MeshStandardMaterial({
-                        color: 0xf4f4f5,
-                        emissive: accentHex,
-                        emissiveIntensity: selected ? 0.55 : 0.2,
-                        roughness: 0.3,
-                        metalness: 0.15,
-                    });
-                    const disc = new THREE.Mesh(discGeom, discMat);
-                    disc.userData.twinPinResourceId = pin.resourceId;
-                    holder.add(disc);
+                if (!hasRealModel) {
+                    if (mount === "wall") {
+                        const plateGeom = new THREE.BoxGeometry(0.11, 0.16, 0.045);
+                        const plateMat = new THREE.MeshStandardMaterial({
+                            color: 0xf4f4f5,
+                            emissive: accentHex,
+                            emissiveIntensity: selected ? 0.55 : 0.2,
+                            roughness: 0.35,
+                            metalness: 0.15,
+                        });
+                        const plate = new THREE.Mesh(plateGeom, plateMat);
+                        plate.userData.twinPinResourceId = pin.resourceId;
+                        holder.add(plate);
+                    } else {
+                        const discGeom = new THREE.CylinderGeometry(0.14, 0.15, 0.04, 24);
+                        const discMat = new THREE.MeshStandardMaterial({
+                            color: 0xf4f4f5,
+                            emissive: accentHex,
+                            emissiveIntensity: selected ? 0.55 : 0.2,
+                            roughness: 0.3,
+                            metalness: 0.15,
+                        });
+                        const disc = new THREE.Mesh(discGeom, discMat);
+                        disc.userData.twinPinResourceId = pin.resourceId;
+                        holder.add(disc);
+                    }
                 }
 
                 if (pin.showFov && (showWifiCoverage || selected)) {
@@ -737,42 +845,44 @@ export class TwinEngine {
                     holder.add(dome);
                 }
             } else {
-                // Sleek 3D pin housing (orb + camera lens barrel for cameras)
-                const orbGeom = new THREE.SphereGeometry(selected ? 0.16 : 0.13, 18, 14);
-                const orbMat = new THREE.MeshStandardMaterial({
-                    color: accentHex,
-                    emissive: accentHex,
-                    emissiveIntensity: selected ? 0.9 : 0.45,
-                    roughness: 0.25,
-                    metalness: 0.35,
-                });
-                const orb = new THREE.Mesh(orbGeom, orbMat);
-                orb.userData.twinPinResourceId = pin.resourceId;
-                holder.add(orb);
-
-                if (isCamera) {
-                    const barrelGeom = new THREE.CylinderGeometry(0.065, 0.085, 0.22, 14);
-                    barrelGeom.rotateX(Math.PI / 2);
-                    const barrelMat = new THREE.MeshStandardMaterial({
-                        color: 0x18181b,
-                        roughness: 0.3,
-                        metalness: 0.7,
+                if (!hasRealModel) {
+                    // Compact architectural hardware marker only when no 3D .glb exists yet
+                    const orbGeom = new THREE.SphereGeometry(selected ? 0.1 : 0.075, 16, 12);
+                    const orbMat = new THREE.MeshStandardMaterial({
+                        color: accentHex,
+                        emissive: accentHex,
+                        emissiveIntensity: selected ? 0.85 : 0.35,
+                        roughness: 0.25,
+                        metalness: 0.35,
                     });
-                    const barrel = new THREE.Mesh(barrelGeom, barrelMat);
-                    barrel.position.set(0, 0, -0.14);
-                    barrel.userData.twinPinResourceId = pin.resourceId;
-                    holder.add(barrel);
+                    const orb = new THREE.Mesh(orbGeom, orbMat);
+                    orb.userData.twinPinResourceId = pin.resourceId;
+                    holder.add(orb);
 
-                    if (pin.showFov && (showCameraFovs || selected)) {
-                        const frustum = buildCameraFovFrustum(
-                            pin.hfovDeg,
-                            pin.vfovDeg,
-                            pin.rangeM,
-                            accentHex,
-                            selected,
-                        );
-                        holder.add(frustum);
+                    if (isCamera) {
+                        const barrelGeom = new THREE.CylinderGeometry(0.045, 0.06, 0.16, 14);
+                        barrelGeom.rotateX(Math.PI / 2);
+                        const barrelMat = new THREE.MeshStandardMaterial({
+                            color: 0x18181b,
+                            roughness: 0.3,
+                            metalness: 0.7,
+                        });
+                        const barrel = new THREE.Mesh(barrelGeom, barrelMat);
+                        barrel.position.set(0, 0, -0.1);
+                        barrel.userData.twinPinResourceId = pin.resourceId;
+                        holder.add(barrel);
                     }
+                }
+
+                if (isCamera && pin.showFov && (showCameraFovs || selected)) {
+                    const frustum = buildCameraFovFrustum(
+                        pin.hfovDeg,
+                        pin.vfovDeg,
+                        pin.rangeM,
+                        accentHex,
+                        selected,
+                    );
+                    holder.add(frustum);
                 }
             }
 
@@ -792,21 +902,75 @@ export class TwinEngine {
 
     public flyTo(cmd: CameraFlyCommand): void {
         if (this.viewState.viewMode === "2d") {
-            this.orthoCam.position.set(cmd.target[0], 55, cmd.target[2]);
-            this.controls.target.set(cmd.target[0], 0, cmd.target[2]);
+            const b = this.panBounds;
+            const tx = Math.max(b.minX, Math.min(b.maxX, cmd.target[0]));
+            const tz = Math.max(b.minZ, Math.min(b.maxZ, cmd.target[2]));
+            this.orthoCam.position.set(tx, 55, tz);
+            this.controls.target.set(tx, 0, tz);
             this.controls.update();
+            this.clampCameraBounds();
             this.scheduleRender();
             return;
         }
+        const b = this.panBounds;
+        const endTarget = new THREE.Vector3(
+            Math.max(b.minX, Math.min(b.maxX, cmd.target[0])),
+            Math.max(b.minY, Math.min(b.maxY, cmd.target[1])),
+            Math.max(b.minZ, Math.min(b.maxZ, cmd.target[2])),
+        );
+        let endPos = new THREE.Vector3(...cmd.position);
+        if (cmd.preserveAzimuth) {
+            const reqOffset = endPos.clone().sub(endTarget);
+            const horizDist = Math.hypot(reqOffset.x, reqOffset.z);
+            const curOffsetX = this.perspCam.position.x - this.controls.target.x;
+            const curOffsetZ = this.perspCam.position.z - this.controls.target.z;
+            const curHoriz = Math.hypot(curOffsetX, curOffsetZ);
+            if (curHoriz > 0.35 && horizDist > 0.1) {
+                const az = Math.atan2(curOffsetX, curOffsetZ);
+                endPos = new THREE.Vector3(
+                    endTarget.x + Math.sin(az) * horizDist,
+                    endTarget.y + Math.max(1.2, reqOffset.y),
+                    endTarget.z + Math.cos(az) * horizDist,
+                );
+            }
+        }
+        endPos.y = Math.max(this.dioramaMinCamY, endPos.y);
         this.flyAnim = {
             startPos: this.perspCam.position.clone(),
-            endPos: new THREE.Vector3(...cmd.position),
+            endPos,
             startTarget: this.controls.target.clone(),
-            endTarget: new THREE.Vector3(...cmd.target),
+            endTarget,
             startedAt: performance.now(),
-            durationMs: 560,
+            durationMs: 520,
         };
         this.scheduleRender();
+    }
+
+    private clampCameraBounds(): void {
+        const b = this.panBounds;
+        const prevTx = this.controls.target.x;
+        const prevTy = this.controls.target.y;
+        const prevTz = this.controls.target.z;
+
+        const clampedX = Math.max(b.minX, Math.min(b.maxX, prevTx));
+        const clampedY = this.viewState.viewMode === "2d" ? 0 : Math.max(b.minY, Math.min(b.maxY, prevTy));
+        const clampedZ = Math.max(b.minZ, Math.min(b.maxZ, prevTz));
+
+        const dx = clampedX - prevTx;
+        const dy = clampedY - prevTy;
+        const dz = clampedZ - prevTz;
+        if (dx !== 0 || dy !== 0 || dz !== 0) {
+            this.controls.target.set(clampedX, clampedY, clampedZ);
+            const cam = this.viewState.viewMode === "2d" ? this.orthoCam : this.perspCam;
+            cam.position.x += dx;
+            cam.position.z += dz;
+            if (this.viewState.viewMode === "3d") {
+                cam.position.y += dy;
+            }
+        }
+        if (this.viewState.viewMode === "3d" && this.perspCam.position.y < this.dioramaMinCamY) {
+            this.perspCam.position.y = this.dioramaMinCamY;
+        }
     }
 
     public dispose(): void {
@@ -917,6 +1081,7 @@ export class TwinEngine {
             const done = loaded >= total;
             if (done) {
                 this.meshesReady = true;
+                this.rebuildDevicePins();
             }
             if (!this.disposed) {
                 this.callbacks.onLoadProgress?.(loaded, total);
@@ -961,9 +1126,17 @@ export class TwinEngine {
                     }
                     const root = gltf.scene;
                     root.position.set(0, 0, 0);
+                    const isInteriorRoom =
+                        floorId !== "fl_site" && floorId !== "fl_exterior" && floorId !== "fl_framing";
+                    if (isInteriorRoom && shell.room_id) {
+                        root.userData.twinRoomId = shell.room_id;
+                    }
                     const shouldClip =
                         this.viewState.wallsCutaway && (floorId === "fl_lower" || floorId === "fl_main");
                     root.traverse((obj) => {
+                        if (isInteriorRoom && shell.room_id) {
+                            obj.userData.twinRoomId = shell.room_id;
+                        }
                         if (obj instanceof THREE.Mesh) {
                             const isGround = obj.name === "SiteTerrain";
                             obj.castShadow = !isGround;
@@ -1000,6 +1173,7 @@ export class TwinEngine {
                 ((eq.model.roll_deg ?? 0) * Math.PI) / 180,
             );
             holder.userData.twinAssetId = eq.asset.id;
+            holder.visible = !this.viewState.hiddenAssetIds?.has(eq.asset.id);
             bucket.equipmentGroup.add(holder);
             this.equipmentRoots.set(eq.asset.id, { group: holder, floorId });
 
@@ -1072,11 +1246,15 @@ export class TwinEngine {
     }
 
     private applyVisibility(): void {
-        const { activeFloor, wallsCutaway, wiresEnabled, visibleWireDomains } = this.viewState;
+        const { activeFloor, wallsCutaway, wiresEnabled, visibleWireDomains, hiddenAssetIds } =
+            this.viewState;
         for (const [floorId, bucket] of this.floorBuckets) {
             const visible = isFloorVisible(floorId, activeFloor, wallsCutaway);
             bucket.roomsGroup.visible = visible;
             bucket.equipmentGroup.visible = visible;
+        }
+        for (const [assetId, entry] of this.equipmentRoots) {
+            entry.group.visible = !hiddenAssetIds?.has(assetId);
         }
 
         this.cutPlane.constant = cutawayHeightForFloor(activeFloor);
@@ -1104,6 +1282,10 @@ export class TwinEngine {
             this.controls.object = this.orthoCam;
             this.controls.enableRotate = false;
             this.controls.screenSpacePanning = true;
+            this.controls.touches = {
+                ONE: THREE.TOUCH.PAN,
+                TWO: THREE.TOUCH.DOLLY_PAN,
+            };
             this.orthoCam.position.set(13.1, 55, -4.5);
             this.controls.target.set(13.1, 0, -4.5);
             this.orthoCam.zoom = 1.05;
@@ -1113,6 +1295,10 @@ export class TwinEngine {
             this.controls.object = this.perspCam;
             this.controls.enableRotate = true;
             this.controls.screenSpacePanning = false;
+            this.controls.touches = {
+                ONE: THREE.TOUCH.ROTATE,
+                TWO: THREE.TOUCH.DOLLY_PAN,
+            };
             this.controls.update();
         }
     }
@@ -1160,6 +1346,7 @@ export class TwinEngine {
     };
 
     private readonly handleControlChange = () => {
+        this.clampCameraBounds();
         this.scheduleRender();
     };
 
@@ -1191,7 +1378,8 @@ export class TwinEngine {
         if (!this.pointerDown.active) return;
         this.pointerDown.active = false;
         const dist = Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y);
-        if (dist > 6) return;
+        const maxTapDist = e.pointerType === "touch" ? 14 : 6;
+        if (dist > maxTapDist) return;
 
         const rect = this.renderer.domElement.getBoundingClientRect();
         const ndc = new THREE.Vector2(
@@ -1224,11 +1412,15 @@ export class TwinEngine {
                         autoYawDeg = Math.round(((rawDeg % 360) + 360) % 360);
                     }
                 }
-                // Infer floor bucket from hit ancestor name ("rooms:<floorId>" / "equip:<floorId>")
+                // Infer floor bucket AND detect if user tapped directly on an existing 3D equipment model
                 let inferredFloor =
                     this.viewState.activeFloor !== "all" ? this.viewState.activeFloor : "fl_exterior";
+                let hitAssetId: string | undefined;
                 let cur: THREE.Object3D | null = firstHit.object;
                 while (cur) {
+                    if (!hitAssetId && typeof cur.userData.twinAssetId === "string") {
+                        hitAssetId = cur.userData.twinAssetId;
+                    }
                     if (cur.name.startsWith("rooms:")) {
                         inferredFloor = cur.name.slice(6);
                         break;
@@ -1240,7 +1432,7 @@ export class TwinEngine {
                     cur = cur.parent;
                 }
                 const posZUp = gltfToBuildingZUp(worldPt.x, worldPt.y, worldPt.z);
-                this.callbacks.onPlaceAtPoint(posZUp, autoYawDeg, inferredFloor);
+                this.callbacks.onPlaceAtPoint(posZUp, autoYawDeg, inferredFloor, hitAssetId);
             }
             return;
         }
@@ -1276,6 +1468,32 @@ export class TwinEngine {
                 cur = cur.parent;
             }
         }
+        // 3. Check clickable interior room shells so tapping a room centers the camera there
+        if (this.callbacks.onSelectRoom) {
+            const roomPickables: THREE.Object3D[] = [];
+            for (const [floorId, bucket] of this.floorBuckets) {
+                if (
+                    floorId !== "fl_site" &&
+                    floorId !== "fl_exterior" &&
+                    floorId !== "fl_framing" &&
+                    isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)
+                ) {
+                    roomPickables.push(bucket.roomsGroup);
+                }
+            }
+            const roomHits = this.raycaster.intersectObjects(roomPickables, true);
+            for (const hit of roomHits) {
+                let cur: THREE.Object3D | null = hit.object;
+                while (cur) {
+                    if (typeof cur.userData.twinRoomId === "string") {
+                        this.callbacks.onSelectRoom(cur.userData.twinRoomId);
+                        return;
+                    }
+                    cur = cur.parent;
+                }
+            }
+        }
+
         this.callbacks.onSelectAsset(null);
         this.callbacks.onSelectPin?.(null);
     };
@@ -1300,6 +1518,7 @@ export class TwinEngine {
         }
 
         this.controls.update();
+        this.clampCameraBounds();
 
         const camMoved =
             this.prevCamPos.distanceToSquared(activeCam.position) > 1e-8 ||
@@ -1321,6 +1540,10 @@ export class TwinEngine {
                 this.firstFrameEmitted = true;
                 this.callbacks.onFirstFrame?.();
             }
+            if (this.viewTransitionPending) {
+                this.viewTransitionPending = false;
+                this.callbacks.onViewSettled?.();
+            }
         } else {
             this.settleFrames += 1;
         }
@@ -1339,6 +1562,7 @@ export class TwinEngine {
         if (width <= 0 || height <= 0) return;
 
         const st = this.viewState;
+        const isMobileViewport = width < 640;
         const camDist =
             st.viewMode === "2d"
                 ? 24 / Math.max(0.2, this.orthoCam.zoom)
@@ -1371,18 +1595,32 @@ export class TwinEngine {
                     isSelected;
                 priority = isSelected ? 140 : 108;
             } else if (entry.kind === "room") {
-                show = isFloorVisible(entry.floorId, st.activeFloor, st.wallsCutaway);
+                const floorOk = isFloorVisible(entry.floorId, st.activeFloor, st.wallsCutaway);
+                // On mobile, keep zoomed-out All/Exterior views clean by hiding interior room tags until zoomed in or isolated
+                if (
+                    isMobileViewport &&
+                    (st.activeFloor === "all" || st.activeFloor === "fl_exterior") &&
+                    camDist > 16
+                ) {
+                    show = false;
+                } else {
+                    show = floorOk;
+                }
             } else if (entry.kind === "equipment") {
                 const assetId = entry.id.slice(3);
-                const isSelected = st.selectedAssetId === assetId;
-                const floorOk = isFloorVisible(entry.floorId, st.activeFloor, st.wallsCutaway);
-                if (isSelected && floorOk) {
-                    show = true;
-                    priority = 120;
-                } else if (floorOk && camDist < 12) {
-                    show = activeCam.position.distanceTo(entry.worldPos) < 14;
-                } else {
+                if (st.hiddenAssetIds?.has(assetId)) {
                     show = false;
+                } else {
+                    const isSelected = st.selectedAssetId === assetId;
+                    const floorOk = isFloorVisible(entry.floorId, st.activeFloor, st.wallsCutaway);
+                    if (isSelected && floorOk) {
+                        show = true;
+                        priority = 120;
+                    } else if (floorOk && camDist < (isMobileViewport ? 8.5 : 12)) {
+                        show = activeCam.position.distanceTo(entry.worldPos) < (isMobileViewport ? 10 : 14);
+                    } else {
+                        show = false;
+                    }
                 }
             }
 
@@ -1399,7 +1637,9 @@ export class TwinEngine {
 
             const sx = (this.projVec.x * 0.5 + 0.5) * width;
             const sy = (-this.projVec.y * 0.5 + 0.5) * height;
-            if (sx < 16 || sx > width - 16 || sy < 56 || sy > height - 64) {
+            const topPad = isMobileViewport ? 62 : 56;
+            const botPad = isMobileViewport ? 136 : 64;
+            if (sx < 16 || sx > width - 16 || sy < topPad || sy > height - botPad) {
                 el.style.display = "none";
                 continue;
             }

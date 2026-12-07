@@ -2,10 +2,179 @@ import { api, type Resource } from "../../api/client";
 import { buildingZUpToGltf } from "./twinTypes";
 
 export const TWIN_DEVICE_PINS_PREF_KEY = "twin_device_pins";
+export const TWIN_HOUSE_ASSET_LINKS_PREF_KEY = "twin_house_asset_links";
+export const TWIN_SEASONAL_TAGS_PREF_KEY = "twin_seasonal_tags";
+
+export type TwinSeasonalPreset =
+    | "always"
+    | "spring"
+    | "summer"
+    | "fall_halloween"
+    | "winter_holiday"
+    | "custom";
+
+export interface TwinSeasonalRule {
+    preset: Exclude<TwinSeasonalPreset, "always">;
+    /** 1-12 */
+    startMonth?: number;
+    /** 1-31 */
+    startDay?: number;
+    /** 1-12 */
+    endMonth?: number;
+    /** 1-31 */
+    endDay?: number;
+}
+
+export const SEASONAL_PRESET_META: Record<
+    Exclude<TwinSeasonalPreset, "always">,
+    { label: string; shortLabel: string; rangeLabel: string; start: [number, number]; end: [number, number] }
+> = {
+    fall_halloween: {
+        label: "Fall & Halloween",
+        shortLabel: "Fall",
+        rangeLabel: "Sep 15 – Nov 15",
+        start: [9, 15],
+        end: [11, 15],
+    },
+    winter_holiday: {
+        label: "Winter & Holidays",
+        shortLabel: "Winter",
+        rangeLabel: "Nov 20 – Jan 10",
+        start: [11, 20],
+        end: [1, 10],
+    },
+    spring: {
+        label: "Spring",
+        shortLabel: "Spring",
+        rangeLabel: "Mar 20 – Jun 20",
+        start: [3, 20],
+        end: [6, 20],
+    },
+    summer: {
+        label: "Summer",
+        shortLabel: "Summer",
+        rangeLabel: "Jun 21 – Sep 14",
+        start: [6, 21],
+        end: [9, 14],
+    },
+    custom: {
+        label: "Custom Dates",
+        shortLabel: "Seasonal",
+        rangeLabel: "Custom window",
+        start: [10, 1],
+        end: [10, 31],
+    },
+};
+
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function monthDayKey(month: number, day: number): number {
+    return month * 100 + day;
+}
+
+/** Returns true if an asset with this seasonal rule should be visible on `now` (supports Dec→Jan wrap). */
+export function isSeasonalRuleActive(rule: TwinSeasonalRule | undefined, now: Date = new Date()): boolean {
+    if (!rule) return true;
+    const meta = SEASONAL_PRESET_META[rule.preset];
+    if (!meta) return true;
+    const sm = rule.preset === "custom" ? (rule.startMonth ?? meta.start[0]) : meta.start[0];
+    const sd = rule.preset === "custom" ? (rule.startDay ?? meta.start[1]) : meta.start[1];
+    const em = rule.preset === "custom" ? (rule.endMonth ?? meta.end[0]) : meta.end[0];
+    const ed = rule.preset === "custom" ? (rule.endDay ?? meta.end[1]) : meta.end[1];
+
+    const cur = monthDayKey(now.getMonth() + 1, now.getDate());
+    const start = monthDayKey(sm, sd);
+    const end = monthDayKey(em, ed);
+    if (start <= end) {
+        return cur >= start && cur <= end;
+    }
+    // Wraps across year boundary (e.g. Nov 20 → Jan 10)
+    return cur >= start || cur <= end;
+}
+
+export function describeSeasonalRule(rule: TwinSeasonalRule): string {
+    if (rule.preset !== "custom") {
+        return `${SEASONAL_PRESET_META[rule.preset].shortLabel} (${SEASONAL_PRESET_META[rule.preset].rangeLabel})`;
+    }
+    const sm = Math.max(1, Math.min(12, rule.startMonth ?? 10));
+    const sd = Math.max(1, Math.min(31, rule.startDay ?? 1));
+    const em = Math.max(1, Math.min(12, rule.endMonth ?? 10));
+    const ed = Math.max(1, Math.min(31, rule.endDay ?? 31));
+    return `${MONTH_SHORT[sm - 1]} ${sd} – ${MONTH_SHORT[em - 1]} ${ed}`;
+}
+
+export async function loadTwinSeasonalRules(): Promise<Record<string, TwinSeasonalRule>> {
+    try {
+        const res = await api.getPreference(TWIN_SEASONAL_TAGS_PREF_KEY);
+        if (!res || typeof res !== "object" || Array.isArray(res)) return {};
+        const container =
+            res.value && typeof res.value === "object" && !Array.isArray(res.value)
+                ? (res.value as Record<string, unknown>)
+                : (res as Record<string, unknown>);
+        const raw = container.rules ?? container;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+        const out: Record<string, TwinSeasonalRule> = {};
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+            if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+            const r = v as Record<string, unknown>;
+            const preset = r.preset;
+            if (
+                preset === "fall_halloween" ||
+                preset === "winter_holiday" ||
+                preset === "spring" ||
+                preset === "summer" ||
+                preset === "custom"
+            ) {
+                out[k] = {
+                    preset,
+                    startMonth: typeof r.startMonth === "number" ? r.startMonth : undefined,
+                    startDay: typeof r.startDay === "number" ? r.startDay : undefined,
+                    endMonth: typeof r.endMonth === "number" ? r.endMonth : undefined,
+                    endDay: typeof r.endDay === "number" ? r.endDay : undefined,
+                };
+            }
+        }
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+export async function saveTwinSeasonalRules(rules: Record<string, TwinSeasonalRule>): Promise<void> {
+    await api.putPreference(TWIN_SEASONAL_TAGS_PREF_KEY, { version: 1, rules });
+}
+
+export async function loadTwinHouseAssetLinks(): Promise<Record<string, string>> {
+    try {
+        const res = await api.getPreference(TWIN_HOUSE_ASSET_LINKS_PREF_KEY);
+        if (!res || typeof res !== "object" || Array.isArray(res)) return {};
+        const container =
+            res.value && typeof res.value === "object" && !Array.isArray(res.value)
+                ? (res.value as Record<string, unknown>)
+                : (res as Record<string, unknown>);
+        const rawLinks = container.links ?? container;
+        if (!rawLinks || typeof rawLinks !== "object" || Array.isArray(rawLinks)) return {};
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawLinks as Record<string, unknown>)) {
+            if (typeof k === "string" && typeof v === "string" && k.length > 0 && v.length > 0) {
+                out[k] = v;
+            }
+        }
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+export async function saveTwinHouseAssetLinks(links: Record<string, string>): Promise<void> {
+    await api.putPreference(TWIN_HOUSE_ASSET_LINKS_PREF_KEY, { version: 1, links });
+}
 
 export interface TwinDevicePin {
     resourceId: string;
-    /** World position in Building Z-up meters [x=East, y=North, z=Up] */
+    /** Optional 3D Twin equipment asset ID (binds directly to the real 3D .glb model — zero synthetic bubble!) */
+    linkedAssetId?: string;
+    /** World position in Building Z-up meters [x=East, y=North, z=Up] (used when not linked to a 3D model) */
     positionZUp: [number, number, number];
     /** Floor bucket ("fl_exterior" | "fl_site" | "fl_lower" | "fl_main") */
     floorId: string;
@@ -325,6 +494,8 @@ export function parseTwinDevicePinsPref(raw: Record<string, unknown> | undefined
         }
         out.push({
             resourceId: r.resourceId,
+            linkedAssetId:
+                typeof r.linkedAssetId === "string" && r.linkedAssetId ? r.linkedAssetId : undefined,
             positionZUp: [pos[0], pos[1], pos[2]],
             floorId: typeof r.floorId === "string" && r.floorId ? r.floorId : "fl_exterior",
             yawDeg: typeof r.yawDeg === "number" ? r.yawDeg : 180,

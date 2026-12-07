@@ -4,6 +4,7 @@ import {
     Cpu,
     Crosshair,
     Lightbulb,
+    Link2,
     Lock,
     MapPin,
     Router,
@@ -19,12 +20,15 @@ import { Badge } from "../ui";
 import {
     classifyNetworkRole,
     describeResourceLiveState,
+    describeSeasonalRule,
     deviceAccentHex,
     extractSmartLightState,
     isCameraLikeResource,
     isLightResource,
+    isSeasonalRuleActive,
     isWifiApResource,
     type TwinDevicePin,
+    type TwinSeasonalRule,
 } from "./twinDevices";
 import type { TwinEquipmentItem } from "./twinTypes";
 
@@ -78,9 +82,13 @@ export function TwinDevicesDrawer({
     resources,
     pinsByResourceId,
     equipment,
+    seasonalRules = {},
+    showOffSeasonDecor = false,
     selectedPinResourceId,
     selectedAssetId,
     placingResourceId,
+    fullscreen = false,
+    onToggleShowOffSeason,
     onSelectPin,
     onStartPlacement,
     onSelectEquipment,
@@ -89,9 +97,13 @@ export function TwinDevicesDrawer({
     resources: ReadonlyArray<Resource>;
     pinsByResourceId: ReadonlyMap<string, TwinDevicePin>;
     equipment: ReadonlyArray<TwinEquipmentItem>;
+    seasonalRules?: Readonly<Record<string, TwinSeasonalRule>>;
+    showOffSeasonDecor?: boolean;
     selectedPinResourceId: string | null;
     selectedAssetId: string | null;
     placingResourceId: string | null;
+    fullscreen?: boolean;
+    onToggleShowOffSeason?: () => void;
     onSelectPin: (resourceId: string) => void;
     onStartPlacement: (resourceId: string) => void;
     onSelectEquipment: (assetId: string) => void;
@@ -152,17 +164,26 @@ export function TwinDevicesDrawer({
     return (
         <aside
             aria-label="3D House Devices"
-            className="sentinel-glass-sheet pointer-events-auto absolute inset-x-3 bottom-20 z-30 flex max-h-[56dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:left-4 md:max-h-none md:w-[316px]"
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[50dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:left-4 md:max-h-none md:w-[316px] ${
+                fullscreen
+                    ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
+                    : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)]"
+            }`}
         >
+            {/* Mobile Sheet Handle */}
+            <div className="flex shrink-0 justify-center pt-2 pb-0.5 md:hidden" aria-hidden="true">
+                <span className="h-1 w-9 rounded-full bg-[var(--text-muted)]/35" />
+            </div>
+
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-3.5 py-3">
                 <div className="min-w-0">
                     <div className="flex items-center gap-2">
                         <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">Devices</h2>
-                        {placedCount > 0 && <Badge tone="ok">{placedCount} pinned</Badge>}
+                        {placedCount > 0 && <Badge tone="ok">{placedCount} mapped</Badge>}
                     </div>
                     <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                        Pin live cameras &amp; devices or jump to 3D equipment
+                        Link live devices to 3D models or place anywhere on the map
                     </p>
                 </div>
                 <button
@@ -277,17 +298,25 @@ export function TwinDevicesDrawer({
                                                     <button
                                                         type="button"
                                                         onClick={() => onSelectPin(res.id)}
-                                                        title="Focus & inspect on 3D map"
+                                                        title={
+                                                            pin.linkedAssetId
+                                                                ? "Linked to a 3D model — click to focus & inspect"
+                                                                : "Focus & inspect on 3D map"
+                                                        }
                                                         className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2 text-[10.5px] font-semibold text-emerald-400 transition hover:bg-emerald-500/22"
                                                     >
-                                                        <Crosshair className="h-3 w-3" />
-                                                        <span>View</span>
+                                                        {pin.linkedAssetId ? (
+                                                            <Link2 className="h-3 w-3" />
+                                                        ) : (
+                                                            <Crosshair className="h-3 w-3" />
+                                                        )}
+                                                        <span>{pin.linkedAssetId ? "3D" : "View"}</span>
                                                     </button>
                                                 ) : (
                                                     <button
                                                         type="button"
                                                         onClick={() => onStartPlacement(res.id)}
-                                                        title="Click anywhere on the 3D house to place"
+                                                        title="Tap any 3D model to link, or tap any surface to place"
                                                         className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition ${
                                                             placing
                                                                 ? "border-emerald-400 bg-emerald-500 text-zinc-950"
@@ -295,7 +324,7 @@ export function TwinDevicesDrawer({
                                                         }`}
                                                     >
                                                         <MapPin className="h-3 w-3" />
-                                                        <span>{placing ? "Click 3D…" : "Place"}</span>
+                                                        <span>{placing ? "Tap 3D…" : "Link"}</span>
                                                     </button>
                                                 )}
                                             </div>
@@ -311,8 +340,28 @@ export function TwinDevicesDrawer({
                     </div>
                 ) : (
                     <div className="space-y-1">
+                        {Object.keys(seasonalRules).length > 0 && onToggleShowOffSeason && (
+                            <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/8 px-2.5 py-1.5 text-[11px]">
+                                <span className="font-medium text-amber-300">
+                                    {Object.keys(seasonalRules).length} seasonal decor tagged
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={onToggleShowOffSeason}
+                                    className={`cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                                        showOffSeasonDecor
+                                            ? "bg-amber-400 text-zinc-950"
+                                            : "bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {showOffSeasonDecor ? "Showing all" : "Preview off-season"}
+                                </button>
+                            </div>
+                        )}
                         {filteredEquipment.map((eq) => {
                             const selected = selectedAssetId === eq.asset.id;
+                            const rule = seasonalRules[eq.asset.id];
+                            const offSeason = rule ? !isSeasonalRuleActive(rule) : false;
                             return (
                                 <button
                                     key={eq.asset.id}
@@ -325,8 +374,21 @@ export function TwinDevicesDrawer({
                                     }`}
                                 >
                                     <div className="min-w-0 flex-1">
-                                        <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                            {eq.asset.name}
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                {eq.asset.name}
+                                            </span>
+                                            {rule && (
+                                                <span
+                                                    className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold ${
+                                                        offSeason
+                                                            ? "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                            : "bg-amber-500/20 text-amber-300"
+                                                    }`}
+                                                >
+                                                    {offSeason ? "Off-season" : describeSeasonalRule(rule)}
+                                                </span>
+                                            )}
                                         </div>
                                         <div className="truncate text-[10.5px] text-[var(--text-muted)]">
                                             {eq.room_name ?? "House"}

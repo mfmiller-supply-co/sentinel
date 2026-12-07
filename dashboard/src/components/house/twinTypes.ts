@@ -373,6 +373,30 @@ export function getRoomCenterGltf(room: TwinRoom): [number, number, number] | nu
     return null;
 }
 
+/** Extracts room horizontal span (meters) for camera framing when clicking a room */
+export function getRoomSpanMeters(room: TwinRoom): number {
+    if (
+        typeof room.bbox_min_x === "number" &&
+        typeof room.bbox_max_x === "number" &&
+        typeof room.bbox_min_y === "number" &&
+        typeof room.bbox_max_y === "number"
+    ) {
+        return Math.max(
+            Math.abs(room.bbox_max_x - room.bbox_min_x),
+            Math.abs(room.bbox_max_y - room.bbox_min_y),
+            3.0,
+        );
+    }
+    if (room.bounds_min && room.bounds_max) {
+        return Math.max(
+            Math.abs(room.bounds_max[0] - room.bounds_min[0]),
+            Math.abs(room.bounds_max[1] - room.bounds_min[1]),
+            3.0,
+        );
+    }
+    return 4.5;
+}
+
 export function resolveTwinAssetUrl(rawUrl: string, releaseId?: string): string {
     if (rawUrl.startsWith("/api/v1/twin/assets/")) {
         return rawUrl;

@@ -41,12 +41,20 @@ export interface TwinViewport3DProps {
     devicePins: ReadonlyArray<TwinViewportDevicePin>;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
+    hiddenAssetIds?: ReadonlySet<string>;
     cameraCommand: CameraFlyCommand | null;
     onSelectAsset: (assetId: string | null) => void;
     onSelectPin: (resourceId: string | null) => void;
-    onPlaceAtPoint: (positionZUp: [number, number, number], autoYawDeg: number, floorId: string) => void;
+    onSelectRoom?: (roomId: string) => void;
+    onPlaceAtPoint: (
+        positionZUp: [number, number, number],
+        autoYawDeg: number,
+        floorId: string,
+        hitAssetId?: string,
+    ) => void;
     onSelectPreset: (preset: TwinCameraPreset) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
+    onViewSettled?: () => void;
 }
 
 export function TwinViewport3D({
@@ -66,12 +74,15 @@ export function TwinViewport3D({
     devicePins,
     selectedAssetId,
     selectedPinResourceId,
+    hiddenAssetIds,
     cameraCommand,
     onSelectAsset,
     onSelectPin,
+    onSelectRoom,
     onPlaceAtPoint,
     onSelectPreset,
     onLoadProgress,
+    onViewSettled,
 }: TwinViewport3DProps) {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const labelsLayerRef = useRef<HTMLDivElement | null>(null);
@@ -135,6 +146,8 @@ export function TwinViewport3D({
         }
 
         for (const dp of devicePins) {
+            // Skip floating pill bubble when bound to a real 3D model (the real 3D model itself is clickable & labeled!)
+            if (dp.hasRealModel) continue;
             const [x, y, z] = buildingZUpToGltf(
                 dp.pin.positionZUp[0],
                 dp.pin.positionZUp[1],
@@ -206,11 +219,13 @@ export function TwinViewport3D({
         engineRef.current?.setCallbacks({
             onSelectAsset,
             onSelectPin,
+            onSelectRoom,
             onPlaceAtPoint,
             onLoadProgress,
             onFirstFrame: () => setCachedPoster(null),
+            onViewSettled,
         });
-    }, [onSelectAsset, onSelectPin, onPlaceAtPoint, onLoadProgress]);
+    }, [onSelectAsset, onSelectPin, onSelectRoom, onPlaceAtPoint, onLoadProgress, onViewSettled]);
 
     useEffect(() => {
         engineRef.current?.syncState({
@@ -227,6 +242,7 @@ export function TwinViewport3D({
             placementMode,
             selectedAssetId,
             selectedPinResourceId,
+            hiddenAssetIds,
             devicePins,
             labelMeta,
         });
@@ -244,6 +260,7 @@ export function TwinViewport3D({
         placementMode,
         selectedAssetId,
         selectedPinResourceId,
+        hiddenAssetIds,
         devicePins,
         labelMeta,
     ]);
@@ -303,68 +320,73 @@ export function TwinViewport3D({
                         return null;
                     }
                     return (
-                        <div
+                        <button
                             key={`room:${room.id}`}
                             data-twin-label={`room:${room.id}`}
+                            type="button"
+                            onClick={() => onSelectRoom?.(room.id)}
+                            title={`Center camera on ${room.name}`}
                             style={{ display: "none" }}
-                            className="absolute top-0 left-0 items-center rounded-md bg-[var(--bg-canvas)]/72 px-2 py-0.5 text-[10.5px] font-semibold tracking-wide whitespace-nowrap text-[var(--text-secondary)] backdrop-blur-xs"
+                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center rounded-md border border-transparent bg-[var(--bg-canvas)]/76 px-2 py-0.5 text-[10.5px] font-semibold tracking-wide whitespace-nowrap text-[var(--text-secondary)] backdrop-blur-xs transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--bg-surface-solid)]/92 hover:text-[var(--text-primary)]"
                         >
                             {room.name}
-                        </div>
-                    );
-                })}
-
-                {devicePins.map((dp) => {
-                    const selected = selectedPinResourceId === dp.pin.resourceId;
-                    return (
-                        <button
-                            key={`dev:${dp.pin.resourceId}`}
-                            data-twin-label={`dev:${dp.pin.resourceId}`}
-                            type="button"
-                            onClick={() => onSelectPin(dp.pin.resourceId)}
-                            style={{ display: "none" }}
-                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shadow-md backdrop-blur-md transition-colors ${
-                                selected
-                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                    : dp.isWifiAp
-                                      ? "border-sky-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
-                                      : "border-emerald-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
-                            }`}
-                        >
-                            {dp.isCamera ? (
-                                <Video
-                                    className={`h-3 w-3 shrink-0 ${
-                                        selected ? "text-[var(--accent-fg)]" : "text-emerald-400"
-                                    }`}
-                                />
-                            ) : dp.isWifiAp ? (
-                                <Wifi
-                                    className={`h-3 w-3 shrink-0 ${
-                                        selected ? "text-[var(--accent-fg)]" : "text-sky-400"
-                                    }`}
-                                />
-                            ) : dp.isLight ? (
-                                <Lightbulb
-                                    className="h-3 w-3 shrink-0"
-                                    style={{
-                                        color: selected
-                                            ? "currentColor"
-                                            : dp.lightOn
-                                              ? (dp.lightColorHex ?? "#f59e0b")
-                                              : "var(--text-muted)",
-                                    }}
-                                />
-                            ) : (
-                                <span
-                                    aria-hidden="true"
-                                    className="h-2 w-2 shrink-0 rounded-full"
-                                    style={{ backgroundColor: selected ? "currentColor" : dp.accentHex }}
-                                />
-                            )}
-                            <span>{dp.label}</span>
                         </button>
                     );
                 })}
+
+                {devicePins
+                    .filter((dp) => !dp.hasRealModel)
+                    .map((dp) => {
+                        const selected = selectedPinResourceId === dp.pin.resourceId;
+                        return (
+                            <button
+                                key={`dev:${dp.pin.resourceId}`}
+                                data-twin-label={`dev:${dp.pin.resourceId}`}
+                                type="button"
+                                onClick={() => onSelectPin(dp.pin.resourceId)}
+                                style={{ display: "none" }}
+                                className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shadow-md backdrop-blur-md transition-colors ${
+                                    selected
+                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                        : dp.isWifiAp
+                                          ? "border-sky-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                          : "border-emerald-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                }`}
+                            >
+                                {dp.isCamera ? (
+                                    <Video
+                                        className={`h-3 w-3 shrink-0 ${
+                                            selected ? "text-[var(--accent-fg)]" : "text-emerald-400"
+                                        }`}
+                                    />
+                                ) : dp.isWifiAp ? (
+                                    <Wifi
+                                        className={`h-3 w-3 shrink-0 ${
+                                            selected ? "text-[var(--accent-fg)]" : "text-sky-400"
+                                        }`}
+                                    />
+                                ) : dp.isLight ? (
+                                    <Lightbulb
+                                        className="h-3 w-3 shrink-0"
+                                        style={{
+                                            color: selected
+                                                ? "currentColor"
+                                                : dp.lightOn
+                                                  ? (dp.lightColorHex ?? "#f59e0b")
+                                                  : "var(--text-muted)",
+                                        }}
+                                    />
+                                ) : (
+                                    <span
+                                        aria-hidden="true"
+                                        className="h-2 w-2 shrink-0 rounded-full"
+                                        style={{ backgroundColor: selected ? "currentColor" : dp.accentHex }}
+                                    />
+                                )}
+                                <span>{dp.label}</span>
+                            </button>
+                        );
+                    })}
 
                 {sceneData.equipment.map((eq) => {
                     const selected = selectedAssetId === eq.asset.id;

@@ -1,5 +1,5 @@
-const CACHE_NAME = "sentinel-shell-v160";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v82";
+const CACHE_NAME = "sentinel-shell-v162";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v84";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 const MAP_TILE_CACHE = "sentinel-map-tiles-v1";
 const RADAR_TILE_CACHE = "sentinel-radar-tiles-v1";
@@ -204,7 +204,8 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("message", (event) => {
     if (!event.data) return;
     if (event.data.type === "SKIP_WAITING") {
-        void self.skipWaiting();
+        // Wrap in waitUntil so iOS/iPadOS WebKit never suspends the waiting SW before skipWaiting finishes
+        event.waitUntil(self.skipWaiting());
     } else if (event.data.type === "CLEAR_BADGE") {
         unreadBadgeCount = 0;
         if (self.navigator && typeof self.navigator.clearAppBadge === "function") {

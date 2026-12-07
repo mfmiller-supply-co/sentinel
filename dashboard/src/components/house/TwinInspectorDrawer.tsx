@@ -2,16 +2,27 @@ import { Link } from "@tanstack/react-router";
 import {
     ArrowDownRight,
     ArrowUpRight,
+    Calendar,
     CheckCircle2,
     Cpu,
     Crosshair,
     ExternalLink,
+    Link2,
     MapPin,
     Wrench,
     X,
 } from "lucide-react";
+import type { HouseAsset, Resource } from "../../api/client";
 import { Badge, Button } from "../ui";
+import {
+    SEASONAL_PRESET_META,
+    isSeasonalRuleActive,
+    type TwinSeasonalPreset,
+    type TwinSeasonalRule,
+} from "./twinDevices";
 import { TWIN_TO_HOUSE_REGISTRY_MAP, type TwinEquipmentItem, type TwinServicePage } from "./twinTypes";
+
+const MONTH_OPTIONS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function parseSpecs(item: TwinEquipmentItem, page?: TwinServicePage): Array<[string, string]> {
     const out: Array<[string, string]> = [];
@@ -47,33 +58,67 @@ function parseSpecs(item: TwinEquipmentItem, page?: TwinServicePage): Array<[str
 export function TwinInspectorDrawer({
     item,
     servicePage,
+    resources = [],
+    linkedResourceId = null,
+    houseAssets = [],
+    linkedHouseAssetId = null,
+    seasonalRule = null,
     fullscreen = false,
+    onLinkResource,
+    onOpenLinkedResource,
+    onLinkHouseAsset,
+    onSetSeasonalRule,
     onFocus,
     onSelectAssetId,
     onClose,
 }: {
     item: TwinEquipmentItem;
     servicePage?: TwinServicePage;
+    resources?: ReadonlyArray<Resource>;
+    linkedResourceId?: string | null;
+    houseAssets?: ReadonlyArray<HouseAsset>;
+    linkedHouseAssetId?: string | null;
+    seasonalRule?: TwinSeasonalRule | null;
     fullscreen?: boolean;
+    onLinkResource?: (resourceId: string | null) => void;
+    onOpenLinkedResource?: (resourceId: string) => void;
+    onLinkHouseAsset?: (houseAssetId: string | null) => void;
+    onSetSeasonalRule?: (rule: TwinSeasonalRule | null) => void;
     onFocus: () => void;
     onSelectAssetId: (assetId: string) => void;
     onClose: () => void;
 }) {
     const asset = servicePage?.asset ?? item.asset;
-    const registryLink = TWIN_TO_HOUSE_REGISTRY_MAP[asset.id];
+    const defaultRegistryLink = TWIN_TO_HOUSE_REGISTRY_MAP[asset.id];
+    const effectiveHouseAssetId =
+        linkedHouseAssetId === "__none__"
+            ? null
+            : (linkedHouseAssetId ?? defaultRegistryLink?.primaryAssetId ?? null);
     const specs = parseSpecs(item, servicePage);
     const upstream = servicePage?.upstream ?? [];
     const downstream = servicePage?.downstream ?? [];
     const parts = servicePage?.parts ?? [];
     const maintenance = servicePage?.maintenance ?? [];
+    const sortedResources = [...resources].sort((a, b) => a.name.localeCompare(b.name));
+    const sortedHouseAssets = [...houseAssets].sort((a, b) => a.name.localeCompare(b.name));
+    const linkedResource = linkedResourceId
+        ? (resources.find((r) => r.id === linkedResourceId) ?? null)
+        : null;
 
     return (
         <aside
             aria-label={`Inspect ${asset.name}`}
-            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-3 bottom-20 z-30 flex max-h-[54dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[356px] ${
-                fullscreen ? "md:right-4" : "md:right-16"
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[48dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[356px] ${
+                fullscreen
+                    ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4"
+                    : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] md:right-16"
             }`}
         >
+            {/* Mobile Sheet Handle */}
+            <div className="flex shrink-0 justify-center pt-2 pb-0.5 md:hidden" aria-hidden="true">
+                <span className="h-1 w-9 rounded-full bg-[var(--text-muted)]/35" />
+            </div>
+
             {/* Header */}
             <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-[var(--border-subtle)]/80 px-4 py-3.5">
                 <div className="min-w-0 flex-1">
@@ -122,36 +167,233 @@ export function TwinInspectorDrawer({
 
             {/* Scrollable Details Body */}
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 text-xs">
-                {/* Direct 1:1 House Registry Links */}
-                {registryLink && (
-                    <div className="space-y-2 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/35 p-3">
+                {/* Bind Live Smart Device Directly to this 3D Model (Zero Floating Bubbles) */}
+                {onLinkResource && sortedResources.length > 0 && (
+                    <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                                <Link2 className="h-3.5 w-3.5" />
+                                Live Smart Device Link
+                            </span>
+                            {linkedResource && onOpenLinkedResource && (
+                                <button
+                                    type="button"
+                                    onClick={() => onOpenLinkedResource(linkedResource.id)}
+                                    className="cursor-pointer rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/30"
+                                >
+                                    Open Live View →
+                                </button>
+                            )}
+                        </div>
+                        <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                            Bind a live camera, Wi-Fi AP, or smart light directly to this 3D model so it
+                            lights up, casts FOV/RF, and opens on click with no extra bubbles.
+                        </p>
+                        <select
+                            aria-label="Link live smart device to this 3D model"
+                            value={linkedResourceId ?? ""}
+                            onChange={(e) => onLinkResource(e.target.value ? e.target.value : null)}
+                            className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        >
+                            <option value="">Not linked to a live device</option>
+                            {sortedResources.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                    {r.name} ({String(r.kind).replaceAll("_", " ")})
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+
+                {/* House Registry / Service Item Link (Manuals, Maintenance Todos & Service History) */}
+                {(effectiveHouseAssetId || (onLinkHouseAsset && sortedHouseAssets.length > 0)) && (
+                    <div className="space-y-2 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 p-3">
                         <div className="flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]">
                                 <Cpu className="h-3.5 w-3.5" />
-                                House Registry Record
+                                House Registry / Service Item
                             </span>
                         </div>
-                        <Link
-                            to="/house/assets/$assetId"
-                            params={{ assetId: registryLink.primaryAssetId }}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition hover:brightness-110"
-                        >
-                            <span>Open Manuals, Todos &amp; History</span>
-                            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                        </Link>
-                        {registryLink.relatedAssetIds && registryLink.relatedAssetIds.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pt-0.5">
-                                {registryLink.relatedAssetIds.map((rel) => (
-                                    <Link
-                                        key={rel.id}
-                                        to="/house/assets/$assetId"
-                                        params={{ assetId: rel.id }}
-                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                                    >
-                                        <span>{rel.label}</span>
-                                        <ExternalLink className="h-2.5 w-2.5 opacity-65" />
-                                    </Link>
+                        {effectiveHouseAssetId && (
+                            <Link
+                                to="/house/assets/$assetId"
+                                params={{ assetId: effectiveHouseAssetId }}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition hover:brightness-110"
+                            >
+                                <span>Open Manuals, Todos &amp; History</span>
+                                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                            </Link>
+                        )}
+                        {onLinkHouseAsset && sortedHouseAssets.length > 0 && (
+                            <select
+                                aria-label="Link House Registry service item to this 3D model"
+                                value={effectiveHouseAssetId ?? ""}
+                                onChange={(e) => onLinkHouseAsset(e.target.value ? e.target.value : null)}
+                                className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            >
+                                <option value="">Not linked to a service item</option>
+                                {sortedHouseAssets.map((ha) => (
+                                    <option key={ha.id} value={ha.id}>
+                                        {ha.name}
+                                        {ha.category ? ` (${ha.category.replaceAll("_", " ")})` : ""}
+                                    </option>
                                 ))}
+                            </select>
+                        )}
+                        {defaultRegistryLink?.relatedAssetIds &&
+                            defaultRegistryLink.relatedAssetIds.length > 0 &&
+                            effectiveHouseAssetId === defaultRegistryLink.primaryAssetId && (
+                                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                    {defaultRegistryLink.relatedAssetIds.map((rel) => (
+                                        <Link
+                                            key={rel.id}
+                                            to="/house/assets/$assetId"
+                                            params={{ assetId: rel.id }}
+                                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                                        >
+                                            <span>{rel.label}</span>
+                                            <ExternalLink className="h-2.5 w-2.5 opacity-65" />
+                                        </Link>
+                                    ))}
+                                </div>
+                            )}
+                    </div>
+                )}
+
+                {/* Seasonal Decoration Schedule (e.g., Pumpkins in Fall, Wreath in Winter) */}
+                {onSetSeasonalRule && (
+                    <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/8 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                                <Calendar className="h-3.5 w-3.5" />
+                                Seasonal Decoration
+                            </span>
+                            {seasonalRule && (
+                                <Badge tone={isSeasonalRuleActive(seasonalRule) ? "ok" : "neutral"}>
+                                    {isSeasonalRuleActive(seasonalRule) ? "Active today" : "Off-season"}
+                                </Badge>
+                            )}
+                        </div>
+                        <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                            Tag decor like pumpkins, wreaths, or holiday lights to appear automatically only
+                            during their season.
+                        </p>
+                        <select
+                            aria-label="Seasonal visibility schedule"
+                            value={seasonalRule?.preset ?? "always"}
+                            onChange={(e) => {
+                                const val = e.target.value as TwinSeasonalPreset;
+                                if (val === "always") {
+                                    onSetSeasonalRule(null);
+                                } else if (val === "custom") {
+                                    onSetSeasonalRule({
+                                        preset: "custom",
+                                        startMonth: seasonalRule?.startMonth ?? 10,
+                                        startDay: seasonalRule?.startDay ?? 1,
+                                        endMonth: seasonalRule?.endMonth ?? 10,
+                                        endDay: seasonalRule?.endDay ?? 31,
+                                    });
+                                } else {
+                                    onSetSeasonalRule({ preset: val });
+                                }
+                            }}
+                            className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        >
+                            <option value="always">Always visible (year-round)</option>
+                            {(
+                                ["fall_halloween", "winter_holiday", "spring", "summer", "custom"] as const
+                            ).map((preset) => (
+                                <option key={preset} value={preset}>
+                                    {SEASONAL_PRESET_META[preset].label} (
+                                    {SEASONAL_PRESET_META[preset].rangeLabel})
+                                </option>
+                            ))}
+                        </select>
+
+                        {seasonalRule?.preset === "custom" && (
+                            <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                <div className="space-y-1">
+                                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        Starts
+                                    </span>
+                                    <div className="flex gap-1">
+                                        <select
+                                            aria-label="Season start month"
+                                            value={seasonalRule.startMonth ?? 10}
+                                            onChange={(e) =>
+                                                onSetSeasonalRule({
+                                                    ...seasonalRule,
+                                                    startMonth: Number(e.target.value),
+                                                })
+                                            }
+                                            className="h-7 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)]"
+                                        >
+                                            {MONTH_OPTIONS.map((m, i) => (
+                                                <option key={m} value={i + 1}>
+                                                    {m}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <input
+                                            type="number"
+                                            aria-label="Season start day"
+                                            min={1}
+                                            max={31}
+                                            value={seasonalRule.startDay ?? 1}
+                                            onChange={(e) =>
+                                                onSetSeasonalRule({
+                                                    ...seasonalRule,
+                                                    startDay: Math.max(
+                                                        1,
+                                                        Math.min(31, Number(e.target.value) || 1),
+                                                    ),
+                                                })
+                                            }
+                                            className="h-7 w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-center font-mono text-[11px] text-[var(--text-primary)]"
+                                        />
+                                    </div>
+                                </div>
+                                <div className="space-y-1">
+                                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        Ends
+                                    </span>
+                                    <div className="flex gap-1">
+                                        <select
+                                            aria-label="Season end month"
+                                            value={seasonalRule.endMonth ?? 10}
+                                            onChange={(e) =>
+                                                onSetSeasonalRule({
+                                                    ...seasonalRule,
+                                                    endMonth: Number(e.target.value),
+                                                })
+                                            }
+                                            className="h-7 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)]"
+                                        >
+                                            {MONTH_OPTIONS.map((m, i) => (
+                                                <option key={m} value={i + 1}>
+                                                    {m}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <input
+                                            type="number"
+                                            aria-label="Season end day"
+                                            min={1}
+                                            max={31}
+                                            value={seasonalRule.endDay ?? 31}
+                                            onChange={(e) =>
+                                                onSetSeasonalRule({
+                                                    ...seasonalRule,
+                                                    endDay: Math.max(
+                                                        1,
+                                                        Math.min(31, Number(e.target.value) || 1),
+                                                    ),
+                                                })
+                                            }
+                                            className="h-7 w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-center font-mono text-[11px] text-[var(--text-primary)]"
+                                        />
+                                    </div>
+                                </div>
                             </div>
                         )}
                     </div>
