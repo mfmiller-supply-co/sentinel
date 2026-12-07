@@ -7,6 +7,7 @@ import {
     resolveLightRgb,
     rgbToHsv,
 } from "../components/LightControls";
+import { extractSmartLightState } from "../components/house/twinDevices";
 
 function makeResource(overrides: Partial<Resource>): Resource {
     return {
@@ -56,6 +57,37 @@ describe("LightControls color & optimistic state robustness", () => {
         });
         const [wr, , wb] = resolveLightRgb(warmCt);
         expect(wr).toBeGreaterThan(wb);
+
+        // Philips Hue CIE xy color (e.g., Front Porch Sconce set to vivid green or vivid red)
+        const hueGreen = makeResource({
+            manufacturer: "Signify",
+            state: {
+                on: true,
+                brightness: 100,
+                color_mode: "xy",
+                xy: { x: 0.17, y: 0.7 },
+                color_temp_k: 2700,
+            },
+        });
+        const greenTwin = extractSmartLightState(hueGreen);
+        const greenR = Number.parseInt(greenTwin.colorHex.slice(1, 3), 16);
+        const greenG = Number.parseInt(greenTwin.colorHex.slice(3, 5), 16);
+        const greenB = Number.parseInt(greenTwin.colorHex.slice(5, 7), 16);
+        expect(greenG).toBeGreaterThan(200);
+        expect(greenG).toBeGreaterThan(greenR + 100);
+        expect(greenG).toBeGreaterThan(greenB + 100);
+
+        const hueRed = makeResource({
+            manufacturer: "Signify",
+            state: { on: true, brightness: 100, color_mode: "xy", xy: { x: 0.68, y: 0.31 } },
+        });
+        const redTwin = extractSmartLightState(hueRed);
+        const redR = Number.parseInt(redTwin.colorHex.slice(1, 3), 16);
+        const redG = Number.parseInt(redTwin.colorHex.slice(3, 5), 16);
+        const redB = Number.parseInt(redTwin.colorHex.slice(5, 7), 16);
+        expect(redR).toBeGreaterThan(200);
+        expect(redR).toBeGreaterThan(redG + 100);
+        expect(redR).toBeGreaterThan(redB + 100);
     });
 
     it("round-trips hsvToRgb and rgbToHsv for vivid primary hues", () => {

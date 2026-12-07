@@ -810,7 +810,7 @@ export class TwinEngine {
                                             intensity: m.emissiveIntensity,
                                         });
                                         m.emissive.set(colorHex);
-                                        m.emissiveIntensity = 0.55 + bri * 0.9;
+                                        m.emissiveIntensity = 0.85 + bri * 1.25;
                                     }
                                 }
                             }
@@ -820,9 +820,9 @@ export class TwinEngine {
 
                 if (lightOn) {
                     // Real 3D PointLight illuminating surrounding walls, porch, furniture, and yard in live color
-                    const power = (isNightScene ? 15 : 7.0) * (0.25 + 0.75 * bri);
-                    const ptLight = new THREE.PointLight(colorHex, power, 9.0, 1.5);
-                    ptLight.position.set(0, -0.08, 0);
+                    const power = (isNightScene ? 18 : 9.5) * (0.25 + 0.75 * bri);
+                    const ptLight = new THREE.PointLight(colorHex, power, 10.0, 1.45);
+                    ptLight.position.set(0, -0.06, 0);
                     holder.add(ptLight);
                 }
             } else if (isWifiAp) {

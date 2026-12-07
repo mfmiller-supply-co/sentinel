@@ -516,7 +516,7 @@ export function HouseTwinPage() {
             if (!res) continue;
             const netRole = classifyNetworkRole(res);
             const light = isLightResource(res);
-            const lightState = light ? extractSmartLightState(res) : null;
+            const lightState = light ? extractSmartLightState(res, resources) : null;
             const linkedEq = pin.linkedAssetId ? equipmentById.get(pin.linkedAssetId) : undefined;
             const resolvedPin: TwinDevicePin = linkedEq
                 ? {
@@ -547,7 +547,7 @@ export function HouseTwinPage() {
             });
         }
         return out;
-    }, [pins, resourcesById, equipmentById, roomFloorById]);
+    }, [pins, resources, resourcesById, equipmentById, roomFloorById]);
 
     const viewportAmbientLights = useMemo<TwinAmbientLightRenderItem[]>(() => {
         if (!scene) return [];

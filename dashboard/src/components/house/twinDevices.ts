@@ -1,4 +1,5 @@
 import { api, type Resource } from "../../api/client";
+import { resolveLightRgb } from "../LightControls";
 import { buildingZUpToGltf } from "./twinTypes";
 
 export const TWIN_DEVICE_PINS_PREF_KEY = "twin_device_pins";
@@ -289,38 +290,6 @@ export function kelvinToHex(kelvin: number): string {
     return rgbToHex(r, g, b);
 }
 
-/** Converts Hue (0–360) and Saturation (0–100) to vivid sRGB hex for smart light emission. */
-function hsToHex(hueDeg: number, satPct: number): string {
-    const h = (((hueDeg % 360) + 360) % 360) / 60;
-    const s = Math.max(0, Math.min(100, satPct)) / 100;
-    const c = s;
-    const x = c * (1 - Math.abs((h % 2) - 1));
-    const m = 1 - c;
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    if (h < 1) {
-        r = c;
-        g = x;
-    } else if (h < 2) {
-        r = x;
-        g = c;
-    } else if (h < 3) {
-        g = c;
-        b = x;
-    } else if (h < 4) {
-        g = x;
-        b = c;
-    } else if (h < 5) {
-        r = x;
-        b = c;
-    } else {
-        r = c;
-        b = x;
-    }
-    return rgbToHex((r + m) * 255, (g + m) * 255, (b + m) * 255);
-}
-
 export interface SmartLightLiveVisual {
     isOn: boolean;
     brightnessPct: number;
@@ -328,7 +297,7 @@ export interface SmartLightLiveVisual {
     colorTempK: number | null;
 }
 
-export function extractSmartLightState(resource: Resource): SmartLightLiveVisual {
+export function extractSmartLightState(resource: Resource, allResources?: Resource[]): SmartLightLiveVisual {
     const st = (resource.state ?? {}) as Record<string, unknown>;
     const isOn = st.on === true || st.power === true || st.state === "on";
     const rawBri =
@@ -351,26 +320,29 @@ export function extractSmartLightState(resource: Resource): SmartLightLiveVisual
                 ? st.color_temp
                 : null;
 
-    let colorHex = "#ffcf8c"; // warm 2800K residential glow default
+    let colorHex: string;
     if (typeof st.hex === "string" && /^#[0-9a-fA-F]{6}$/.test(st.hex)) {
         colorHex = st.hex;
     } else if (
-        Array.isArray(st.rgb) &&
-        st.rgb.length >= 3 &&
-        typeof st.rgb[0] === "number" &&
-        typeof st.rgb[1] === "number" &&
-        typeof st.rgb[2] === "number"
+        Array.isArray(st.xy) &&
+        st.xy.length >= 2 &&
+        typeof st.xy[0] === "number" &&
+        typeof st.xy[1] === "number" &&
+        colorMode !== "ct"
     ) {
-        colorHex = rgbToHex(st.rgb[0], st.rgb[1], st.rgb[2]);
-    } else if (
-        (colorMode === "hs" || colorMode === "rgb" || colorMode === "xy" || colorTempK === null) &&
-        typeof st.hue === "number" &&
-        typeof st.saturation === "number" &&
-        st.saturation > 5
-    ) {
-        colorHex = hsToHex(st.hue, st.saturation);
-    } else if (colorTempK !== null) {
+        const fakeRes = {
+            ...resource,
+            state: { ...st, xy: { x: st.xy[0], y: st.xy[1] } },
+        };
+        const [r, g, b] = resolveLightRgb(fakeRes, allResources);
+        colorHex = rgbToHex(r, g, b);
+    } else if (colorMode === "ct" && colorTempK !== null) {
         colorHex = kelvinToHex(colorTempK);
+    } else {
+        // Reuse Sentinel's exact LightControls color resolver (handles Philips Hue CIE xy, LIFX hs/xy,
+        // Home Assistant rgb/hs, Kelvin ct, and light_group member lights identically to LightsPage!)
+        const [r, g, b] = resolveLightRgb(resource, allResources);
+        colorHex = rgbToHex(r, g, b);
     }
 
     return {

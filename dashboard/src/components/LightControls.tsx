@@ -263,6 +263,10 @@ export function resolveLightRgb(resource: Resource, allLights?: Resource[]): [nu
         if (colorMode === "ct" && k !== null) {
             return kelvinToRgb(k);
         }
+        const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
+        if (colorMode === "xy" && xy && typeof xy.x === "number" && typeof xy.y === "number") {
+            return cieXyToRgb(xy.x, xy.y);
+        }
         if (hue !== null && sat !== null && sat > 8) {
             return hsvToRgb(hue, sat);
         }
@@ -280,7 +284,6 @@ export function resolveLightRgb(resource: Resource, allLights?: Resource[]): [nu
                 Math.max(0, Math.min(255, Math.round(rgb[2]))),
             ];
         }
-        const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
         if (xy && typeof xy.x === "number" && typeof xy.y === "number") {
             return cieXyToRgb(xy.x, xy.y);
         }
