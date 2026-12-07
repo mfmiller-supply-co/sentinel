@@ -116,6 +116,16 @@ export const NAV_ITEMS: NavItem[] = [
         shortcutHint: "G U",
     },
     {
+        id: "house-twin",
+        path: "/house/twin",
+        label: "3D House",
+        shortLabel: "3D",
+        group: "operations",
+        icon: Box,
+        description:
+            "Interactive 3D Digital Twin with floor isolation, utility runs, and clickable equipment",
+    },
+    {
         id: "stats",
         path: "/stats",
         label: "Home Stats",

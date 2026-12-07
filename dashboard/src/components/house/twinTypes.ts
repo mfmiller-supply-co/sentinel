@@ -1,0 +1,408 @@
+import { apiFetch } from "../../api/http";
+
+export interface TwinReleaseArtifact {
+    relative_path: string;
+    sha256: string;
+    size_bytes: number;
+}
+
+export interface TwinReleaseManifest {
+    format: string;
+    schema_version: string;
+    release_id: string;
+    exported_at_utc: string;
+    coordinate_frame?: string;
+    room_count: number;
+    equipment_count: number;
+    connection_count: number;
+    artifacts: TwinReleaseArtifact[];
+}
+
+export interface TwinFloor {
+    id: string;
+    name: string;
+    description?: string | null;
+    layer?: string | null;
+    origin_z?: number;
+    bbox_min_z?: number;
+    bbox_max_z?: number;
+}
+
+export interface TwinRoom {
+    id: string;
+    parent_id?: string | null;
+    floor_id?: string | null;
+    name: string;
+    layer?: string | null;
+    bbox_min_x?: number;
+    bbox_max_x?: number;
+    bbox_min_y?: number;
+    bbox_max_y?: number;
+    bbox_min_z?: number;
+    bbox_max_z?: number;
+    bounds_min?: [number, number, number];
+    bounds_max?: [number, number, number];
+}
+
+export interface TwinRoomShell {
+    room_id: string;
+    floor_id?: string | null;
+    name: string;
+    glb_url: string;
+}
+
+export interface TwinEquipmentAsset {
+    id: string;
+    room_id?: string | null;
+    asset_category?: string | null;
+    name: string;
+    manufacturer?: string | null;
+    model_number?: string | null;
+    serial_number?: string | null;
+    install_date?: string | null;
+    warranty_expires?: string | null;
+    status?: string | null;
+    specs_json?: string | null;
+}
+
+export interface TwinEquipmentModel {
+    id?: string;
+    physical_asset_id?: string;
+    equipment_class?: string | null;
+    mount_type?: string | null;
+    glb_relative_path?: string | null;
+    glb_url?: string | null;
+    glb_sha256?: string | null;
+    center_x: number;
+    center_y: number;
+    center_z: number;
+    size_x: number;
+    size_y: number;
+    size_z: number;
+    yaw_deg?: number;
+    pitch_deg?: number;
+    roll_deg?: number;
+    is_clickable?: number | boolean;
+}
+
+export interface TwinEquipmentItem {
+    asset: TwinEquipmentAsset;
+    model: TwinEquipmentModel;
+    verification_tier?: string | null;
+    room_name?: string | null;
+    sentinel_device_id?: string | null;
+}
+
+export type TwinWireDomain = "electrical" | "plumbing" | "networking" | "environmental";
+
+export interface TwinConnection {
+    edge_id?: string;
+    from_asset_id?: string | null;
+    to_asset_id?: string | null;
+    source_asset_id?: string | null;
+    target_asset_id?: string | null;
+    source_label?: string | null;
+    target_label?: string | null;
+    domain: string;
+    edge_type?: string | null;
+    label?: string | null;
+    points_bldg_z_up: Array<[number, number, number]>;
+}
+
+export interface TwinSceneResponse {
+    release_id?: string;
+    floors: TwinFloor[];
+    rooms: TwinRoom[];
+    room_shells: TwinRoomShell[];
+    equipment: TwinEquipmentItem[];
+    connections: TwinConnection[];
+}
+
+export interface TwinServicePageLink {
+    asset_id?: string;
+    id?: string;
+    name?: string;
+    label?: string;
+    edge_type?: string;
+    domain?: string;
+}
+
+export interface TwinServicePage {
+    asset?: TwinEquipmentAsset;
+    specs?: Record<string, unknown>;
+    model_3d?: TwinEquipmentModel;
+    parts?: Array<Record<string, unknown>>;
+    maintenance?: Array<Record<string, unknown>>;
+    upstream?: TwinServicePageLink[];
+    downstream?: TwinServicePageLink[];
+    provenance?: Record<string, unknown>;
+    room?: TwinRoom;
+}
+
+export interface TwinServicePagesResponse {
+    service_pages: Record<string, TwinServicePage>;
+}
+
+export interface TwinCameraPreset {
+    id: string;
+    label: string;
+    floorId: "all" | "fl_lower" | "fl_main";
+    /** Target in Building Z-up meters (x=East, y=North, z=Up) */
+    targetZUp: [number, number, number];
+    yawDeg: number;
+    pitchDeg: number;
+    dist: number;
+}
+
+/** Curated inspection viewpoints in Building Z-up meters */
+export const CURATED_CAMERA_PRESETS: ReadonlyArray<TwinCameraPreset> = [
+    // Exterior / All
+    {
+        id: "front",
+        label: "Front",
+        floorId: "all",
+        targetZUp: [13.1, 2.0, 3.2],
+        yawDeg: -24,
+        pitchDeg: 20,
+        dist: 26,
+    },
+    {
+        id: "rear",
+        label: "Rear",
+        floorId: "all",
+        targetZUp: [13.1, 7.2, 3.0],
+        yawDeg: 152,
+        pitchDeg: 22,
+        dist: 26,
+    },
+    // Lower Level
+    {
+        id: "breaker_wall",
+        label: "Breaker Wall",
+        floorId: "fl_lower",
+        targetZUp: [0.35, 6.3, 1.35],
+        yawDeg: 64,
+        pitchDeg: 26,
+        dist: 4.3,
+    },
+    {
+        id: "service_room",
+        label: "Service Room",
+        floorId: "fl_lower",
+        targetZUp: [16.3, 0.8, 1.15],
+        yawDeg: -112,
+        pitchDeg: 50,
+        dist: 5.4,
+    },
+    {
+        id: "rack_12u",
+        label: "12U Rack",
+        floorId: "fl_lower",
+        targetZUp: [7.8, 0.72, 1.52],
+        yawDeg: 90,
+        pitchDeg: 8,
+        dist: 2.2,
+    },
+    {
+        id: "lower_tv",
+        label: "Lower TV",
+        floorId: "fl_lower",
+        targetZUp: [16.0, 6.95, 0.95],
+        yawDeg: -18,
+        pitchDeg: 16,
+        dist: 3.4,
+    },
+    {
+        id: "in_law",
+        label: "In-Law",
+        floorId: "fl_lower",
+        targetZUp: [20.5, 4.4, 1.2],
+        yawDeg: -56,
+        pitchDeg: 42,
+        dist: 6.4,
+    },
+    // 1st Floor
+    {
+        id: "kitchen",
+        label: "Kitchen",
+        floorId: "fl_main",
+        targetZUp: [16.7, 3.8, 4.15],
+        yawDeg: -54,
+        pitchDeg: 38,
+        dist: 6.8,
+    },
+    {
+        id: "living_tv",
+        label: "Living TV",
+        floorId: "fl_main",
+        targetZUp: [9.4, 3.65, 4.3],
+        yawDeg: 64,
+        pitchDeg: 30,
+        dist: 5.8,
+    },
+    {
+        id: "main_bath",
+        label: "Main Bath",
+        floorId: "fl_main",
+        targetZUp: [24.4, 5.8, 4.1],
+        yawDeg: -42,
+        pitchDeg: 46,
+        dist: 4.8,
+    },
+    {
+        id: "laundry",
+        label: "Laundry",
+        floorId: "fl_main",
+        targetZUp: [18.8, 4.85, 4.15],
+        yawDeg: 62,
+        pitchDeg: 46,
+        dist: 3.8,
+    },
+    {
+        id: "office",
+        label: "Office",
+        floorId: "fl_main",
+        targetZUp: [19.9, 2.2, 4.2],
+        yawDeg: -32,
+        pitchDeg: 44,
+        dist: 5.2,
+    },
+    {
+        id: "master",
+        label: "Master",
+        floorId: "fl_main",
+        targetZUp: [23.9, 2.6, 4.2],
+        yawDeg: -35,
+        pitchDeg: 42,
+        dist: 6.0,
+    },
+    {
+        id: "west_wing",
+        label: "West Wing",
+        floorId: "fl_main",
+        targetZUp: [5.0, 3.8, 4.2],
+        yawDeg: 30,
+        pitchDeg: 46,
+        dist: 8.2,
+    },
+];
+
+export interface TwinHouseRegistryLink {
+    primaryAssetId: string;
+    relatedAssetIds?: Array<{ id: string; label: string }>;
+}
+
+/** Verified 1:1 mapping from 3D Twin equipment IDs to Sentinel House Registry asset IDs */
+export const TWIN_TO_HOUSE_REGISTRY_MAP: Record<string, TwinHouseRegistryLink> = {
+    ast_gar_main_panel: { primaryAssetId: "elec-main" },
+    ast_gar_sub_panel: { primaryAssetId: "elec-well-septic" },
+    ast_gar_tank_alarm: { primaryAssetId: "wastewater-alarm" },
+    ast_gar_septic_ctrl: { primaryAssetId: "wastewater-treatment" },
+    ast_site_norweco_960: { primaryAssetId: "wastewater-treatment" },
+    ast_gar_fiber_ont: { primaryAssetId: "network-fiber-terminal" },
+    ast_ust_rack: {
+        primaryAssetId: "network-gateway",
+        relatedAssetIds: [
+            { id: "network-switch", label: "Core Switch" },
+            { id: "network-nas", label: "NAS" },
+            { id: "network-rack-ups", label: "Rack UPS" },
+            { id: "network-rack-pdu", label: "Rack PDU" },
+            { id: "network-patch-panel", label: "Patch Panel" },
+        ],
+    },
+    ast_srv_hvac: {
+        primaryAssetId: "hvac-air-handler",
+        relatedAssetIds: [
+            { id: "hvac-zone-controller", label: "Zone Controller" },
+            { id: "hvac-zone-dampers", label: "Zone Dampers" },
+            { id: "hvac-bypass", label: "Bypass Damper" },
+            { id: "hvac-ventilator", label: "Ventilator" },
+        ],
+    },
+    ast_srv_wh_1: { primaryAssetId: "water-heater-left" },
+    ast_srv_wh_2: { primaryAssetId: "water-heater-right" },
+    ast_srv_well_tank: { primaryAssetId: "water-pressure-tank" },
+    ast_site_well: { primaryAssetId: "water-well-pump" },
+    ast_srv_sediment_filter: { primaryAssetId: "water-cartridge-filter" },
+    ast_srv_softener: { primaryAssetId: "water-softener" },
+};
+
+/** Converts canonical Building Z-up meters (East, North, Up) to glTF / Three.js Y-up meters */
+export function buildingZUpToGltf(x: number, y: number, z: number): [number, number, number] {
+    return [x, z, -y];
+}
+
+/** Computes Three.js camera position & target from a curated Z-up camera preset */
+export function computePresetCameraPose(preset: TwinCameraPreset): {
+    target: [number, number, number];
+    position: [number, number, number];
+} {
+    const [tx, ty, tz] = buildingZUpToGltf(preset.targetZUp[0], preset.targetZUp[1], preset.targetZUp[2]);
+    const y = (preset.yawDeg * Math.PI) / 180;
+    const p = (preset.pitchDeg * Math.PI) / 180;
+    const px = tx + preset.dist * Math.cos(p) * Math.sin(y);
+    const py = ty + preset.dist * Math.sin(p);
+    const pz = tz + preset.dist * Math.cos(p) * Math.cos(y);
+    return {
+        target: [tx, ty, tz],
+        position: [px, py, pz],
+    };
+}
+
+/** Extracts room center in glTF Y-up coordinates (supports both bbox_* and bounds_* schemas) */
+export function getRoomCenterGltf(room: TwinRoom): [number, number, number] | null {
+    if (
+        typeof room.bbox_min_x === "number" &&
+        typeof room.bbox_max_x === "number" &&
+        typeof room.bbox_min_y === "number" &&
+        typeof room.bbox_max_y === "number" &&
+        typeof room.bbox_min_z === "number" &&
+        typeof room.bbox_max_z === "number"
+    ) {
+        const cx = (room.bbox_min_x + room.bbox_max_x) / 2;
+        const cy = (room.bbox_min_y + room.bbox_max_y) / 2;
+        const cz = (room.bbox_min_z + room.bbox_max_z) / 2;
+        return buildingZUpToGltf(cx, cy, cz);
+    }
+    if (room.bounds_min && room.bounds_max) {
+        const cx = (room.bounds_min[0] + room.bounds_max[0]) / 2;
+        const cy = (room.bounds_min[1] + room.bounds_max[1]) / 2;
+        const cz = (room.bounds_min[2] + room.bounds_max[2]) / 2;
+        return buildingZUpToGltf(cx, cy, cz);
+    }
+    return null;
+}
+
+export function resolveTwinAssetUrl(rawUrl: string, releaseId?: string): string {
+    if (rawUrl.startsWith("/api/v1/twin/assets/")) {
+        return rawUrl;
+    }
+    const clean = rawUrl.replace(/^\/+/, "").replace(/^assets\//, "");
+    const suffix = releaseId ? `?r=${encodeURIComponent(releaseId)}` : "";
+    return `/api/v1/twin/assets/${clean}${suffix}`;
+}
+
+export function normalizeWireDomain(raw: string): TwinWireDomain {
+    const lower = raw.toLowerCase();
+    if (lower.includes("elec") || lower.includes("power")) return "electrical";
+    if (lower.includes("plumb") || lower.includes("water") || lower.includes("hvac")) return "plumbing";
+    if (lower.includes("net") || lower.includes("fiber") || lower.includes("data")) return "networking";
+    return "environmental";
+}
+
+export const WIRE_DOMAIN_META: Record<
+    TwinWireDomain,
+    { label: string; shortLabel: string; colorHex: number; cssColor: string }
+> = {
+    electrical: { label: "Electrical", shortLabel: "Elec", colorHex: 0xf59e0b, cssColor: "#f59e0b" },
+    plumbing: { label: "Plumbing", shortLabel: "Plmb", colorHex: 0x38bdf8, cssColor: "#38bdf8" },
+    networking: { label: "Networking", shortLabel: "Net", colorHex: 0xa78bfa, cssColor: "#a78bfa" },
+    environmental: { label: "Site / Septic", shortLabel: "Site", colorHex: 0x34d399, cssColor: "#34d399" },
+};
+
+export const twinApi = {
+    health: () => apiFetch<{ ok: boolean; active_release_id: string | null }>("/api/v1/twin/health"),
+    manifest: () => apiFetch<TwinReleaseManifest>("/api/v1/twin/manifest"),
+    scene: () => apiFetch<TwinSceneResponse>("/api/v1/twin/scene"),
+    servicePages: () => apiFetch<TwinServicePagesResponse>("/api/v1/twin/service-pages"),
+};

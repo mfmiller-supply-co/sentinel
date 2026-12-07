@@ -77,6 +77,9 @@ export default defineConfig({
                     if (id.includes("maplibre-gl")) {
                         return "vendor-map";
                     }
+                    if (id.includes("/three/")) {
+                        return "vendor-three";
+                    }
                     if (
                         id.includes("/react-dom/") ||
                         id.includes("/react/") ||

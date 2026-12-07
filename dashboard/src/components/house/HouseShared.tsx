@@ -4,6 +4,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import {
     AlertTriangle,
     BookOpen,
+    Box,
     CheckCircle2,
     Cpu,
     Download,
@@ -153,6 +154,7 @@ export function HouseSubNav({ rightSlot }: { rightSlot?: ReactNode }) {
     const pathname = useRouterState({ select: (s) => s.location.pathname });
     const tabs = [
         { to: "/house", label: "Devices", icon: Home, exact: true },
+        { to: "/house/twin", label: "3D House", icon: Box, exact: false },
         { to: "/house/electrical", label: "Electrical", icon: Zap, exact: false },
         { to: "/house/relationships", label: "Topology", icon: GitBranch, exact: false },
         { to: "/house/manuals", label: "Manuals", icon: BookOpen, exact: false },

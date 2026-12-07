@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import {
     AlertTriangle,
     BookOpen,
+    Box,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
@@ -413,6 +414,12 @@ export function HouseOverviewPage() {
                         description="Major home equipment, maintenance todos, service manuals, history, and automations."
                         actions={
                             <>
+                                <Link to="/house/twin">
+                                    <Button size="sm" variant="primary">
+                                        <Box className="h-3.5 w-3.5" />
+                                        Open 3D House
+                                    </Button>
+                                </Link>
                                 <Link to="/house/manuals">
                                     <Button size="sm" variant="secondary">
                                         <BookOpen className="h-3.5 w-3.5" />

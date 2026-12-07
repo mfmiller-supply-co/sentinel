@@ -16,6 +16,7 @@ mod policy_routes;
 mod static_assets;
 mod stats_routes;
 mod system_routes;
+mod twin_routes;
 mod weather_routes;
 mod ws;
 
@@ -538,6 +539,7 @@ pub fn build_router_with_guest_info(
     let api_v1 = api_v1
         .merge(launcher_routes::launcher_router())
         .merge(house_routes::house_router())
+        .merge(twin_routes::twin_router())
         .merge(intelligence_routes::intelligence_router())
         .merge(ai_routes::ai_router())
         .merge(lighting_routes::lighting_router())
@@ -561,9 +563,13 @@ pub fn build_router_with_guest_info(
         .layer(RequestBodyLimitLayer::new(160 * 1024 * 1024))
         .with_state(state.clone());
 
+    let twin_uploads = twin_routes::twin_upload_router()
+        .layer(RequestBodyLimitLayer::new(64 * 1024 * 1024))
+        .with_state(state.clone());
+
     let mut router = Router::new()
         .route("/skill.md", get(get_agent_skill_md))
-        .nest("/api/v1", api_v1.merge(house_uploads));
+        .nest("/api/v1", api_v1.merge(house_uploads).merge(twin_uploads));
     if mcp_http_enabled {
         router = router.merge(
             sentinel_mcp::build_streamable_http_handler(state.app)

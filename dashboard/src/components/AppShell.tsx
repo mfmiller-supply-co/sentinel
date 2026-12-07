@@ -421,7 +421,11 @@ export function AppShell({
         item.path === "/" ? pathname === "/" : pathname === item.path || pathname.startsWith(`${item.path}/`);
 
     const isAssistantRoute = pathname === "/assistant" || pathname.startsWith("/assistant/");
-    const isRadarRoute = pathname === "/radar" || pathname.startsWith("/radar/");
+    const isRadarRoute =
+        pathname === "/radar" ||
+        pathname.startsWith("/radar/") ||
+        pathname === "/house/twin" ||
+        pathname.startsWith("/house/twin/");
     const mainRef = useRef<HTMLElement | null>(null);
     const mobilePrefs = useMobilePrefs();
     const { keyboardOpen } = useVisualViewportKeyboard();

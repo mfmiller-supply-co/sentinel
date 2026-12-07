@@ -1,0 +1,255 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
+import { TwinEngine, type CameraFlyCommand, type TwinLabelMeta } from "./twinEngine";
+import {
+    buildingZUpToGltf,
+    getRoomCenterGltf,
+    type TwinCameraPreset,
+    type TwinSceneResponse,
+    type TwinWireDomain,
+} from "./twinTypes";
+
+export type { CameraFlyCommand };
+
+export interface TwinViewport3DProps {
+    sceneData: TwinSceneResponse;
+    activeFloor: string;
+    viewMode: "3d" | "2d";
+    wallsCutaway: boolean;
+    wiresEnabled: boolean;
+    visibleWireDomains: Record<TwinWireDomain, boolean>;
+    showViewsPins: boolean;
+    activePresets: ReadonlyArray<TwinCameraPreset>;
+    selectedAssetId: string | null;
+    cameraCommand: CameraFlyCommand | null;
+    onSelectAsset: (assetId: string | null) => void;
+    onSelectPreset: (preset: TwinCameraPreset) => void;
+    onLoadProgress?: (loaded: number, total: number) => void;
+}
+
+export function TwinViewport3D({
+    sceneData,
+    activeFloor,
+    viewMode,
+    wallsCutaway,
+    wiresEnabled,
+    visibleWireDomains,
+    showViewsPins,
+    activePresets,
+    selectedAssetId,
+    cameraCommand,
+    onSelectAsset,
+    onSelectPreset,
+    onLoadProgress,
+}: TwinViewport3DProps) {
+    const mountRef = useRef<HTMLDivElement | null>(null);
+    const labelsLayerRef = useRef<HTMLDivElement | null>(null);
+    const engineRef = useRef<TwinEngine | null>(null);
+    const [webglError, setWebglError] = useState<string | null>(null);
+
+    const roomFloorById = useMemo(() => {
+        const m = new Map<string, string>();
+        for (const r of sceneData.rooms) {
+            m.set(r.id, r.parent_id ?? r.floor_id ?? "fl_main");
+        }
+        for (const sh of sceneData.room_shells) {
+            if (sh.floor_id && !m.has(sh.room_id)) {
+                m.set(sh.room_id, sh.floor_id);
+            }
+        }
+        return m;
+    }, [sceneData.rooms, sceneData.room_shells]);
+
+    const labelMeta = useMemo<TwinLabelMeta[]>(() => {
+        const entries: TwinLabelMeta[] = [];
+
+        for (const p of activePresets) {
+            const [x, y, z] = buildingZUpToGltf(p.targetZUp[0], p.targetZUp[1], p.targetZUp[2]);
+            entries.push({
+                id: `pin:${p.id}`,
+                kind: "pin",
+                floorId: p.floorId,
+                worldPos: new THREE.Vector3(x, y + 0.35, z),
+                priority: 90,
+            });
+        }
+
+        for (const r of sceneData.rooms) {
+            const floorId = r.parent_id ?? r.floor_id ?? "fl_main";
+            if (floorId === "fl_framing" || floorId === "fl_exterior" || floorId === "fl_site") continue;
+            const center = getRoomCenterGltf(r);
+            if (!center) continue;
+            entries.push({
+                id: `room:${r.id}`,
+                kind: "room",
+                floorId,
+                worldPos: new THREE.Vector3(center[0], center[1] + 0.2, center[2]),
+                priority: 60,
+            });
+        }
+
+        for (const eq of sceneData.equipment) {
+            const floorId = (eq.asset.room_id && roomFloorById.get(eq.asset.room_id)) || "fl_main";
+            const [x, y, z] = buildingZUpToGltf(eq.model.center_x, eq.model.center_y, eq.model.center_z);
+            entries.push({
+                id: `eq:${eq.asset.id}`,
+                kind: "equipment",
+                floorId,
+                worldPos: new THREE.Vector3(x, y + Math.max(0.35, eq.model.size_z * 0.55), z),
+                priority: 30,
+            });
+        }
+
+        return entries;
+    }, [activePresets, sceneData.rooms, sceneData.equipment, roomFloorById]);
+
+    // Mount Three.js engine when sceneData changes
+    useEffect(() => {
+        const container = mountRef.current;
+        if (!container) return;
+
+        let engine: TwinEngine;
+        try {
+            engine = new TwinEngine(
+                container,
+                sceneData,
+                roomFloorById,
+                labelsLayerRef.current,
+                {
+                    activeFloor: "all",
+                    viewMode: "3d",
+                    wallsCutaway: false,
+                    wiresEnabled: false,
+                    visibleWireDomains: {
+                        electrical: true,
+                        plumbing: true,
+                        networking: true,
+                        environmental: true,
+                    },
+                    showViewsPins: true,
+                    selectedAssetId: null,
+                    labelMeta: [],
+                },
+                { onSelectAsset: () => {} },
+            );
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "WebGL is unavailable in this browser.";
+            queueMicrotask(() => setWebglError(msg));
+            return;
+        }
+
+        engineRef.current = engine;
+        return () => {
+            engine.dispose();
+            engineRef.current = null;
+        };
+    }, [sceneData, roomFloorById]);
+
+    // Sync view state & callbacks into imperative Three.js engine
+    useEffect(() => {
+        engineRef.current?.setCallbacks({ onSelectAsset, onLoadProgress });
+    }, [onSelectAsset, onLoadProgress]);
+
+    useEffect(() => {
+        engineRef.current?.syncState({
+            activeFloor,
+            viewMode,
+            wallsCutaway,
+            wiresEnabled,
+            visibleWireDomains,
+            showViewsPins,
+            selectedAssetId,
+            labelMeta,
+        });
+    }, [
+        activeFloor,
+        viewMode,
+        wallsCutaway,
+        wiresEnabled,
+        visibleWireDomains,
+        showViewsPins,
+        selectedAssetId,
+        labelMeta,
+    ]);
+
+    useEffect(() => {
+        if (cameraCommand) {
+            engineRef.current?.flyTo(cameraCommand);
+        }
+    }, [cameraCommand]);
+
+    if (webglError) {
+        return (
+            <div className="flex h-full w-full items-center justify-center p-6 text-center">
+                <div className="sentinel-surface-card max-w-md space-y-2 rounded-2xl p-5">
+                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                        3D Viewport Unavailable
+                    </div>
+                    <p className="text-xs text-[var(--text-muted)]">{webglError}</p>
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div className="relative h-full w-full overflow-hidden select-none">
+            <div ref={mountRef} className="h-full w-full" />
+
+            {/* Screen-Space Projected Pins & Decluttered Labels */}
+            <div ref={labelsLayerRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+                {activePresets.map((preset) => (
+                    <button
+                        key={`pin:${preset.id}`}
+                        data-twin-label={`pin:${preset.id}`}
+                        type="button"
+                        onClick={() => onSelectPreset(preset)}
+                        style={{ display: "none" }}
+                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/55 bg-[var(--bg-surface-solid)]/88 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-[var(--text-primary)] shadow-md backdrop-blur-md transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                    >
+                        <span aria-hidden="true" className="text-[12px] leading-none text-[var(--accent)]">
+                            ◎
+                        </span>
+                        <span>{preset.label}</span>
+                    </button>
+                ))}
+
+                {sceneData.rooms.map((room) => {
+                    const floorId = room.parent_id ?? room.floor_id ?? "fl_main";
+                    if (floorId === "fl_framing" || floorId === "fl_exterior" || floorId === "fl_site") {
+                        return null;
+                    }
+                    return (
+                        <div
+                            key={`room:${room.id}`}
+                            data-twin-label={`room:${room.id}`}
+                            style={{ display: "none" }}
+                            className="absolute top-0 left-0 items-center rounded-md bg-[var(--bg-canvas)]/72 px-2 py-0.5 text-[10.5px] font-semibold tracking-wide whitespace-nowrap text-[var(--text-secondary)] backdrop-blur-xs"
+                        >
+                            {room.name}
+                        </div>
+                    );
+                })}
+
+                {sceneData.equipment.map((eq) => {
+                    const selected = selectedAssetId === eq.asset.id;
+                    return (
+                        <button
+                            key={`eq:${eq.asset.id}`}
+                            data-twin-label={`eq:${eq.asset.id}`}
+                            type="button"
+                            onClick={() => onSelectAsset(eq.asset.id)}
+                            style={{ display: "none" }}
+                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center rounded-md border px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap shadow-xs backdrop-blur-xs transition-colors ${
+                                selected
+                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/82 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                            }`}
+                        >
+                            {eq.asset.name}
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
