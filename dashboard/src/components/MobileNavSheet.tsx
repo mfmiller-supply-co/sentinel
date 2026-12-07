@@ -49,6 +49,8 @@ const DOCK_ICON_MAP: Record<string, LucideIcon> = {
 };
 
 const SHEET_PATHS = [
+    "/house/twin",
+    "/assistant",
     "/climate",
     "/weather",
     "/radar",
@@ -140,8 +142,8 @@ export function MobileNavSheet({
         if (mapped.length > 0) return mapped;
         return [
             { path: "/", label: "Home", exact: true, icon: Compass },
+            { path: "/house/twin", label: "3D House", exact: false, icon: Box },
             { path: "/security", label: "Cameras", exact: false, icon: Video },
-            { path: "/assistant", label: "AI", exact: false, icon: Sparkles },
             { path: "/lights", label: "Lights", exact: false, icon: Lightbulb },
         ].filter((t) => canAccessPath(t.path));
     }, [mobilePrefs.dockPaths, canAccessPath]);

@@ -6,10 +6,13 @@ export interface MobileExperiencePrefs {
     edgeSwipeBackEnabled: boolean;
     voiceReadbackEnabled: boolean;
     dockPaths: string[];
+    dockVersion?: number;
 }
 
 const STORAGE_KEY = "sentinel.mobile.prefs.v1";
+const CURRENT_DOCK_VERSION = 2;
 
+const LEGACY_DEFAULT_DOCK_PATHS: readonly string[] = ["/", "/security", "/assistant", "/lights"];
 export const DEFAULT_DOCK_PATHS: readonly string[] = ["/", "/house/twin", "/security", "/lights"];
 
 export const ALL_DOCK_CANDIDATES = [
@@ -73,9 +76,17 @@ const DEFAULT_PREFS: MobileExperiencePrefs = {
     edgeSwipeBackEnabled: true,
     voiceReadbackEnabled: false,
     dockPaths: [...DEFAULT_DOCK_PATHS],
+    dockVersion: CURRENT_DOCK_VERSION,
 };
 
-function sanitizeDockPaths(raw: unknown): string[] {
+function isExactLegacyDefaultDock(paths: string[]): boolean {
+    return (
+        paths.length === LEGACY_DEFAULT_DOCK_PATHS.length &&
+        LEGACY_DEFAULT_DOCK_PATHS.every((p, idx) => paths[idx] === p)
+    );
+}
+
+function sanitizeDockPaths(raw: unknown, dockVersion?: number): string[] {
     if (!Array.isArray(raw)) return [...DEFAULT_DOCK_PATHS];
     const deduped: string[] = [];
     for (const item of raw) {
@@ -83,6 +94,10 @@ function sanitizeDockPaths(raw: unknown): string[] {
             deduped.push(item);
         }
         if (deduped.length >= 4) break;
+    }
+    // Auto-promote 3D House into the bottom dock for users still on the unmodified legacy default dock
+    if ((dockVersion ?? 1) < CURRENT_DOCK_VERSION && isExactLegacyDefaultDock(deduped)) {
+        return [...DEFAULT_DOCK_PATHS];
     }
     for (const fallback of DEFAULT_DOCK_PATHS) {
         if (deduped.length >= 4) break;
@@ -102,7 +117,8 @@ function readStoredPrefs(): MobileExperiencePrefs {
             pullToRefreshEnabled: parsed.pullToRefreshEnabled !== false,
             edgeSwipeBackEnabled: parsed.edgeSwipeBackEnabled !== false,
             voiceReadbackEnabled: Boolean(parsed.voiceReadbackEnabled),
-            dockPaths: sanitizeDockPaths(parsed.dockPaths),
+            dockPaths: sanitizeDockPaths(parsed.dockPaths, parsed.dockVersion),
+            dockVersion: CURRENT_DOCK_VERSION,
         };
     } catch {
         return DEFAULT_PREFS;
@@ -127,7 +143,10 @@ export function updateMobilePrefs(patch: Partial<MobileExperiencePrefs>): Mobile
         ...currentPrefs,
         ...patch,
         dockPaths:
-            patch.dockPaths !== undefined ? sanitizeDockPaths(patch.dockPaths) : currentPrefs.dockPaths,
+            patch.dockPaths !== undefined
+                ? sanitizeDockPaths(patch.dockPaths, patch.dockVersion ?? CURRENT_DOCK_VERSION)
+                : currentPrefs.dockPaths,
+        dockVersion: CURRENT_DOCK_VERSION,
     };
     currentPrefs = next;
     if (typeof window !== "undefined") {
@@ -155,7 +174,9 @@ export function hydrateMobilePrefsFromServer(raw: unknown): void {
         ...(typeof rec.voiceReadbackEnabled === "boolean"
             ? { voiceReadbackEnabled: rec.voiceReadbackEnabled }
             : {}),
-        ...(Array.isArray(rec.dockPaths) ? { dockPaths: rec.dockPaths } : {}),
+        ...(Array.isArray(rec.dockPaths)
+            ? { dockPaths: rec.dockPaths, dockVersion: rec.dockVersion ?? 1 }
+            : {}),
     });
 }
 

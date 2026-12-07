@@ -75,6 +75,18 @@ const DOCK_ICON_MAP: Record<string, LucideIcon> = {
 
 const SHEET_LINKS = [
     {
+        path: "/house/twin",
+        label: "3D House",
+        description: "Interactive 3D home model, live cameras, lights & motion replay",
+        icon: Box,
+    },
+    {
+        path: "/assistant",
+        label: "Sentinel AI",
+        description: "Household AI chat, voice & task mode",
+        icon: Sparkles,
+    },
+    {
         path: "/climate",
         label: "Climate",
         description: "Thermostats, temperatures & room sensors",
@@ -229,8 +241,13 @@ export function MobileNavDrawers({
         enabled: open,
     });
 
-    const isPathActive = (path: string, exact = false) =>
-        exact ? pathname === path : pathname === path || pathname.startsWith(`${path}/`);
+    const isPathActive = (path: string, exact = false) => {
+        if (exact) return pathname === path;
+        if (path === "/house" && (pathname === "/house/twin" || pathname.startsWith("/house/twin/"))) {
+            return false;
+        }
+        return pathname === path || pathname.startsWith(`${path}/`);
+    };
 
     const handleToggleDockPath = (path: string) => {
         hapticTap("light");
