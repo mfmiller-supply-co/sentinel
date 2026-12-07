@@ -1,16 +1,19 @@
 import { Suspense, lazy, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
     Crosshair,
     ExternalLink,
     Eye,
     EyeOff,
+    Lightbulb,
     MapPin,
     Power,
     Trash2,
     Video,
     Volume2,
     VolumeX,
+    Wifi,
     X,
 } from "lucide-react";
 import { api, type Resource } from "../../api/client";
@@ -20,8 +23,12 @@ import type { LiveTransportMode } from "../LiveCameraPlayer";
 import { Badge, Button } from "../ui";
 import {
     cardinalDirection,
+    classifyNetworkRole,
     describeResourceLiveState,
+    extractSmartLightState,
     isCameraLikeResource,
+    isLightResource,
+    isWifiApResource,
     type TwinDevicePin,
 } from "./twinDevices";
 
@@ -34,6 +41,16 @@ const FOV_PRESETS: ReadonlyArray<{ label: string; hfovDeg: number; vfovDeg: numb
     { label: "105° Turret", hfovDeg: 105, vfovDeg: 58 },
     { label: "138° Doorbell", hfovDeg: 138, vfovDeg: 95 },
     { label: "160° Wide", hfovDeg: 160, vfovDeg: 90 },
+];
+
+const WIFI_BAND_PRESETS: ReadonlyArray<{
+    label: string;
+    band: "2.4" | "5" | "6";
+    rangeM: number;
+}> = [
+    { label: "6 GHz · 8m", band: "6", rangeM: 8 },
+    { label: "5 GHz · 12m", band: "5", rangeM: 12 },
+    { label: "2.4 GHz · 18m", band: "2.4", rangeM: 18 },
 ];
 
 export function TwinDeviceInspectorCard({
@@ -55,11 +72,25 @@ export function TwinDeviceInspectorCard({
     onRemovePin: () => void;
     onClose: () => void;
 }) {
+    const queryClient = useQueryClient();
     const isCamera = isCameraLikeResource(resource);
+    const isWifiAp = isWifiApResource(resource);
+    const isLight = isLightResource(resource);
+    const netRole = classifyNetworkRole(resource);
     const kind = String(resource.kind);
     const isToggleable = kind === "light" || kind === "light_group" || kind === "switch" || kind === "outlet";
     const stateObj = (resource.state ?? {}) as Record<string, unknown>;
-    const isOn = stateObj.on === true || stateObj.power === true || stateObj.state === "on";
+    const lightVisual = extractSmartLightState(resource);
+    const isOn = lightVisual.isOn;
+    const mountStyle: "ceiling" | "wall" = pin.mountStyle ?? (netRole === "wall_ap" ? "wall" : "ceiling");
+    const connectedClients =
+        typeof stateObj.connected_clients === "number"
+            ? stateObj.connected_clients
+            : typeof stateObj.num_sta === "number"
+              ? stateObj.num_sta
+              : null;
+    const deviceIp = typeof stateObj.ip === "string" ? stateObj.ip : null;
+    const poeWatts = typeof stateObj.poe_watts === "number" ? stateObj.poe_watts : null;
 
     const [muted, setMuted] = useState(true);
     const [transport, setTransport] = useState<LiveTransportMode>("connecting");
@@ -70,9 +101,11 @@ export function TwinDeviceInspectorCard({
         setToggling(true);
         try {
             await api.executeCommand({
-                command_name: isOn ? "turn_off" : "turn_on",
+                command_name: "switch.set_state",
                 resource_id: resource.id,
+                input: { on: !isOn },
             });
+            void queryClient.invalidateQueries({ queryKey: ["resources"] });
             toast.ok(`${resource.name} turned ${isOn ? "off" : "on"}`);
         } catch (err) {
             toast.err(err instanceof Error ? err.message : "Could not send command");
@@ -193,15 +226,200 @@ export function TwinDeviceInspectorCard({
                     </div>
                 )}
 
-                {/* Quick Control for Lights / Switches */}
-                {isToggleable && (
-                    <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
-                        <div>
-                            <div className="text-xs font-semibold text-[var(--text-primary)]">
-                                Live Power Control
+                {/* Wi-Fi AP / Wall AP Live Telemetry & 3D RF Coverage Controls */}
+                {isWifiAp && (
+                    <div className="space-y-3 rounded-xl border border-sky-400/35 bg-sky-500/8 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-sky-300">
+                                <Wifi className="h-3.5 w-3.5" />
+                                <span>3D Wi-Fi Coverage</span>
                             </div>
-                            <div className="text-[11px] text-[var(--text-muted)]">
-                                Currently {isOn ? "On" : "Off"}
+                            <button
+                                type="button"
+                                onClick={() => onUpdatePin({ showFov: !pin.showFov })}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                                {pin.showFov ? (
+                                    <Eye className="h-3 w-3 text-sky-400" />
+                                ) : (
+                                    <EyeOff className="h-3 w-3" />
+                                )}
+                                <span>{pin.showFov ? "Dome Visible" : "Dome Hidden"}</span>
+                            </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                            {connectedClients !== null && (
+                                <div className="rounded-lg bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+                                    <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                                        Clients
+                                    </div>
+                                    <div className="font-mono font-semibold text-[var(--text-primary)]">
+                                        {connectedClients}
+                                    </div>
+                                </div>
+                            )}
+                            {deviceIp && (
+                                <div className="rounded-lg bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+                                    <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                                        IP Address
+                                    </div>
+                                    <div className="truncate font-mono font-semibold text-[var(--text-primary)]">
+                                        {deviceIp}
+                                    </div>
+                                </div>
+                            )}
+                            {resource.model && (
+                                <div className="rounded-lg bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+                                    <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                                        Model
+                                    </div>
+                                    <div className="truncate font-medium text-[var(--text-primary)]">
+                                        {resource.model}
+                                    </div>
+                                </div>
+                            )}
+                            {poeWatts !== null && poeWatts > 0 && (
+                                <div className="rounded-lg bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+                                    <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                                        PoE Draw
+                                    </div>
+                                    <div className="font-mono font-semibold text-[var(--text-primary)]">
+                                        {poeWatts.toFixed(1)} W
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--bg-canvas)]/70 p-1">
+                            <button
+                                type="button"
+                                onClick={() => onUpdatePin({ mountStyle: "ceiling", showFov: true })}
+                                className={`h-7 cursor-pointer rounded-md text-[11px] font-semibold transition ${
+                                    mountStyle === "ceiling"
+                                        ? "bg-sky-500/25 text-sky-300"
+                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                Ceiling AP (360°)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onUpdatePin({ mountStyle: "wall", showFov: true })}
+                                className={`h-7 cursor-pointer rounded-md text-[11px] font-semibold transition ${
+                                    mountStyle === "wall"
+                                        ? "bg-sky-500/25 text-sky-300"
+                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                Wall AP (180°)
+                            </button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1">
+                            {WIFI_BAND_PRESETS.map((preset) => {
+                                const active = (pin.wifiBand ?? "5") === preset.band;
+                                return (
+                                    <button
+                                        key={preset.band}
+                                        type="button"
+                                        onClick={() =>
+                                            onUpdatePin({
+                                                wifiBand: preset.band,
+                                                rangeM: preset.rangeM,
+                                                showFov: true,
+                                            })
+                                        }
+                                        className={`cursor-pointer rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
+                                            active
+                                                ? "border-sky-400/70 bg-sky-500/20 text-sky-300"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <div className="space-y-2.5 text-xs">
+                            <label className="block space-y-1">
+                                <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                                    <span>Signal Radius</span>
+                                    <span className="font-mono">{pin.rangeM.toFixed(1)} m</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={3}
+                                    max={22}
+                                    step={0.5}
+                                    value={pin.rangeM}
+                                    onChange={(e) => onUpdatePin({ rangeM: Number(e.target.value) })}
+                                    className="w-full accent-sky-400"
+                                />
+                            </label>
+
+                            {mountStyle === "wall" && (
+                                <label className="block space-y-1">
+                                    <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+                                        <span>Wall Facing Direction</span>
+                                        <span className="font-mono">
+                                            {Math.round(pin.yawDeg)}° ({cardinalDirection(pin.yawDeg)})
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={0}
+                                        max={359}
+                                        step={1}
+                                        value={Math.round(pin.yawDeg)}
+                                        onChange={(e) => onUpdatePin({ yawDeg: Number(e.target.value) })}
+                                        className="w-full accent-sky-400"
+                                    />
+                                </label>
+                            )}
+                        </div>
+
+                        <Link
+                            to="/network"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:underline"
+                        >
+                            <Wifi className="h-3.5 w-3.5" />
+                            <span>Open in Network</span>
+                            <ExternalLink className="h-3 w-3" />
+                        </Link>
+                    </div>
+                )}
+
+                {/* Quick Control & Live Color Readout for Smart Lights / Switches */}
+                {isToggleable && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                            {isLight && (
+                                <span
+                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/15"
+                                    style={{
+                                        backgroundColor: isOn
+                                            ? `${lightVisual.colorHex}33`
+                                            : "var(--bg-canvas)",
+                                        boxShadow: isOn ? `0 0 14px ${lightVisual.colorHex}55` : undefined,
+                                    }}
+                                >
+                                    <Lightbulb
+                                        className="h-4 w-4"
+                                        style={{ color: isOn ? lightVisual.colorHex : "var(--text-muted)" }}
+                                    />
+                                </span>
+                            )}
+                            <div className="min-w-0">
+                                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                    Live 3D Illumination
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                    {isOn
+                                        ? `On · ${Math.round(lightVisual.brightnessPct)}%${lightVisual.colorTempK ? ` · ${Math.round(lightVisual.colorTempK)}K` : ""}`
+                                        : "Off"}
+                                </div>
                             </div>
                         </div>
                         <Button
@@ -211,7 +429,7 @@ export function TwinDeviceInspectorCard({
                             onClick={() => void handleQuickToggle()}
                         >
                             <Power className="h-3.5 w-3.5" />
-                            {isOn ? "Turn Off" : "Turn On"}
+                            {isOn ? "Off" : "On"}
                         </Button>
                     </div>
                 )}

@@ -13,9 +13,12 @@ import {
     Map as MapIcon,
     MapPin,
     Minimize2,
+    Moon,
     RotateCcw,
     Scissors,
+    Sun,
     Video,
+    Wifi,
 } from "lucide-react";
 import { sentinelQueries } from "../api/client";
 import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspectorCard";
@@ -26,16 +29,22 @@ import {
     type CameraFlyCommand,
     type TwinViewportDevicePin,
 } from "../components/house/TwinViewport3D";
+import { computeLiveAtmosphere } from "../components/house/twinAtmosphere";
 import {
+    classifyNetworkRole,
     computeDevicePinFocusPose,
     defaultFovForResource,
     describeResourceLiveState,
     deviceAccentHex,
+    extractSmartLightState,
     isCameraLikeResource,
+    isLightResource,
+    isWifiApResource,
     loadTwinDevicePins,
     saveTwinDevicePins,
     type TwinDevicePin,
 } from "../components/house/twinDevices";
+import { useLocalWeather } from "../hooks/useLocalWeather";
 import {
     CURATED_CAMERA_PRESETS,
     WIRE_DOMAIN_META,
@@ -68,6 +77,9 @@ export function HouseTwinPage() {
     const [showViewsBar, setShowViewsBar] = useState(true);
     const [showDevicesDrawer, setShowDevicesDrawer] = useState(false);
     const [showCameraFovs, setShowCameraFovs] = useState(true);
+    const [showWifiCoverage, setShowWifiCoverage] = useState(true);
+    const [liveSkyEnabled, setLiveSkyEnabled] = useState(true);
+    const [clockMinute, setClockMinute] = useState(() => Math.floor(Date.now() / 60_000));
     const [zenFullscreen, setZenFullscreen] = useState(false);
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
@@ -89,6 +101,11 @@ export function HouseTwinPage() {
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
     }, [zenFullscreen, placingResourceId]);
+
+    useEffect(() => {
+        const id = window.setInterval(() => setClockMinute(Math.floor(Date.now() / 60_000)), 60_000);
+        return () => window.clearInterval(id);
+    }, []);
 
     useEffect(() => {
         return () => {
@@ -124,6 +141,27 @@ export function HouseTwinPage() {
     });
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: localWeather, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
+
+    const atmosphere = useMemo(
+        () =>
+            computeLiveAtmosphere({
+                now: new Date(clockMinute * 60_000),
+                latitude: weatherLoc.latitude,
+                longitude: weatherLoc.longitude,
+                locationConfigured: weatherConfigured,
+                weatherCode: localWeather?.current?.weatherCode,
+                isDayHint: localWeather?.current?.isDay,
+            }),
+        [
+            clockMinute,
+            weatherLoc.latitude,
+            weatherLoc.longitude,
+            weatherConfigured,
+            localWeather?.current?.weatherCode,
+            localWeather?.current?.isDay,
+        ],
+    );
 
     const { data: serverPins = [] } = useQuery({
         queryKey: ["twin-device-pins"],
@@ -163,12 +201,21 @@ export function HouseTwinPage() {
         for (const pin of pins) {
             const res = resourcesById.get(pin.resourceId);
             if (!res) continue;
+            const netRole = classifyNetworkRole(res);
+            const light = isLightResource(res);
+            const lightState = light ? extractSmartLightState(res) : null;
             out.push({
                 pin,
                 label: res.name,
                 subtitle: describeResourceLiveState(res),
-                accentHex: deviceAccentHex(res),
+                accentHex: light && lightState?.isOn ? lightState.colorHex : deviceAccentHex(res),
                 isCamera: isCameraLikeResource(res),
+                isWifiAp: isWifiApResource(res),
+                isLight: light,
+                lightOn: lightState?.isOn,
+                lightColorHex: lightState?.colorHex,
+                lightBrightnessPct: lightState?.brightnessPct,
+                mountStyle: pin.mountStyle ?? (netRole === "wall_ap" ? "wall" : "ceiling"),
             });
         }
         return out;
@@ -321,6 +368,8 @@ export function HouseTwinPage() {
                       vfovDeg: defaults.vfovDeg,
                       rangeM: defaults.rangeM,
                       showFov: true,
+                      mountStyle: defaults.mountStyle,
+                      wifiBand: defaults.wifiBand,
                   };
             const nextPins = [...pins.filter((p) => p.resourceId !== res.id), nextPin];
             persistPins(nextPins, true);
@@ -431,6 +480,9 @@ export function HouseTwinPage() {
                 visibleWireDomains={visibleWireDomains}
                 showViewsPins={showViewsBar}
                 showCameraFovs={showCameraFovs}
+                showWifiCoverage={showWifiCoverage}
+                liveSkyEnabled={liveSkyEnabled}
+                atmosphere={atmosphere}
                 placementMode={Boolean(placingResourceId)}
                 activePresets={activePresets}
                 devicePins={viewportDevicePins}
@@ -583,21 +635,65 @@ export function HouseTwinPage() {
                             )}
                         </button>
 
-                        {/* Camera FOV Cones Toggle */}
-                        <button
-                            type="button"
-                            aria-pressed={showCameraFovs}
-                            onClick={() => setShowCameraFovs((v) => !v)}
-                            title="Toggle 3D camera field-of-view cones"
-                            className={`sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold whitespace-nowrap shadow-md transition ${
-                                showCameraFovs
-                                    ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
+                        {/* Compact Overlays Segmented Pill: Camera FOV + Wi-Fi RF + Live Sky */}
+                        <div
+                            role="group"
+                            aria-label="3D overlays and lighting"
+                            className="sentinel-glass-bar pointer-events-auto inline-flex shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md"
                         >
-                            <Video className="h-3.5 w-3.5" />
-                            <span>FOV</span>
-                        </button>
+                            <button
+                                type="button"
+                                aria-pressed={showCameraFovs}
+                                onClick={() => setShowCameraFovs((v) => !v)}
+                                title="Toggle 3D camera field-of-view cones"
+                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition ${
+                                    showCameraFovs
+                                        ? "bg-emerald-500/20 text-emerald-300"
+                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Video className="h-3 w-3" />
+                                <span>FOV</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                aria-pressed={showWifiCoverage}
+                                onClick={() => setShowWifiCoverage((v) => !v)}
+                                title="Toggle 3D Wi-Fi access point signal coverage domes"
+                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition ${
+                                    showWifiCoverage
+                                        ? "bg-sky-500/20 text-sky-300"
+                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Wifi className="h-3 w-3" />
+                                <span>Wi-Fi</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                aria-pressed={liveSkyEnabled}
+                                onClick={() => setLiveSkyEnabled((v) => !v)}
+                                title={
+                                    liveSkyEnabled
+                                        ? `Live sky (${atmosphere.label}) — click for neutral studio lighting`
+                                        : "Enable live time-of-day & weather lighting"
+                                }
+                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition ${
+                                    liveSkyEnabled
+                                        ? "bg-amber-500/20 text-amber-200"
+                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {atmosphere.isNight ? (
+                                    <Moon className="h-3 w-3" />
+                                ) : (
+                                    <Sun className="h-3 w-3" />
+                                )}
+                                <span>{liveSkyEnabled ? "Sky" : "Studio"}</span>
+                            </button>
+                        </div>
 
                         {/* Views Toggle Chip */}
                         <button

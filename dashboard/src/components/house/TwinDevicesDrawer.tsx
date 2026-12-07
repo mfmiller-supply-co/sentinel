@@ -1,26 +1,57 @@
 import { useMemo, useState } from "react";
-import { Box, Cpu, Crosshair, Lightbulb, Lock, MapPin, Search, Thermometer, Video, X } from "lucide-react";
+import {
+    Box,
+    Cpu,
+    Crosshair,
+    Lightbulb,
+    Lock,
+    MapPin,
+    Router,
+    Search,
+    Server,
+    Thermometer,
+    Video,
+    Wifi,
+    X,
+} from "lucide-react";
 import type { Resource } from "../../api/client";
 import { Badge } from "../ui";
 import {
+    classifyNetworkRole,
     describeResourceLiveState,
     deviceAccentHex,
+    extractSmartLightState,
     isCameraLikeResource,
+    isLightResource,
+    isWifiApResource,
     type TwinDevicePin,
 } from "./twinDevices";
 import type { TwinEquipmentItem } from "./twinTypes";
 
 type DevicesTab = "live" | "equipment";
 
-function ResourceKindIcon({ kind }: { kind: string }) {
+function ResourceKindIcon({ resource }: { resource: Resource }) {
+    const kind = String(resource.kind);
     if (kind === "camera" || kind === "doorbell" || kind === "floodlight") {
         return <Video className="h-3.5 w-3.5 shrink-0 text-emerald-400" />;
     }
-    if (kind === "light" || kind === "light_group" || kind === "switch" || kind === "outlet") {
-        return <Lightbulb className="h-3.5 w-3.5 shrink-0 text-amber-400" />;
+    if (isWifiApResource(resource)) {
+        return <Wifi className="h-3.5 w-3.5 shrink-0 text-sky-400" />;
+    }
+    const netRole = classifyNetworkRole(resource);
+    if (netRole === "gateway") return <Router className="h-3.5 w-3.5 shrink-0 text-indigo-400" />;
+    if (netRole === "switch") return <Server className="h-3.5 w-3.5 shrink-0 text-indigo-400" />;
+    if (isLightResource(resource)) {
+        const lt = extractSmartLightState(resource);
+        return (
+            <Lightbulb
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: lt.isOn ? lt.colorHex : "var(--text-muted)" }}
+            />
+        );
     }
     if (kind === "thermostat" || kind === "climate") {
-        return <Thermometer className="h-3.5 w-3.5 shrink-0 text-sky-400" />;
+        return <Thermometer className="h-3.5 w-3.5 shrink-0 text-cyan-400" />;
     }
     if (kind === "lock" || kind === "garage_door" || kind === "sensor") {
         return <Lock className="h-3.5 w-3.5 shrink-0 text-purple-400" />;
@@ -30,16 +61,17 @@ function ResourceKindIcon({ kind }: { kind: string }) {
 
 function groupOrderForResource(resource: Resource): { order: number; label: string } {
     if (isCameraLikeResource(resource)) return { order: 0, label: "Cameras & Doorbells" };
+    if (isWifiApResource(resource) || String(resource.kind) === "network_device") {
+        return { order: 1, label: "Wi-Fi APs & Network" };
+    }
+    if (isLightResource(resource)) return { order: 2, label: "Smart Lights" };
     const k = String(resource.kind);
-    if (k === "thermostat" || k === "climate") return { order: 1, label: "Climate" };
-    if (k === "light" || k === "light_group" || k === "switch" || k === "outlet") {
-        return { order: 2, label: "Lights & Switches" };
-    }
+    if (k === "thermostat" || k === "climate") return { order: 3, label: "Climate" };
     if (k === "lock" || k === "garage_door" || k === "sensor") {
-        return { order: 3, label: "Security & Sensors" };
+        return { order: 4, label: "Security & Sensors" };
     }
-    if (k === "appliance") return { order: 4, label: "Appliances" };
-    return { order: 5, label: "Other Smart Devices" };
+    if (k === "appliance") return { order: 5, label: "Appliances" };
+    return { order: 6, label: "Other Smart Devices" };
 }
 
 export function TwinDevicesDrawer({
@@ -224,7 +256,7 @@ export function TwinDevicesDrawer({
                                                     }}
                                                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                                                 >
-                                                    <ResourceKindIcon kind={String(res.kind)} />
+                                                    <ResourceKindIcon resource={res} />
                                                     <div className="min-w-0 flex-1">
                                                         <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
                                                             {res.name}

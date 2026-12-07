@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Video } from "lucide-react";
+import { Lightbulb, Video, Wifi } from "lucide-react";
 import * as THREE from "three";
+import type { TwinAtmosphereState } from "./twinAtmosphere";
 import {
     TwinEngine,
+    getCachedTwinPoster,
     type CameraFlyCommand,
     type TwinDevicePinRenderItem,
     type TwinLabelMeta,
@@ -31,6 +33,9 @@ export interface TwinViewport3DProps {
     visibleWireDomains: Record<TwinWireDomain, boolean>;
     showViewsPins: boolean;
     showCameraFovs: boolean;
+    showWifiCoverage: boolean;
+    liveSkyEnabled: boolean;
+    atmosphere: TwinAtmosphereState | null;
     placementMode: boolean;
     activePresets: ReadonlyArray<TwinCameraPreset>;
     devicePins: ReadonlyArray<TwinViewportDevicePin>;
@@ -53,6 +58,9 @@ export function TwinViewport3D({
     visibleWireDomains,
     showViewsPins,
     showCameraFovs,
+    showWifiCoverage,
+    liveSkyEnabled,
+    atmosphere,
     placementMode,
     activePresets,
     devicePins,
@@ -69,6 +77,9 @@ export function TwinViewport3D({
     const labelsLayerRef = useRef<HTMLDivElement | null>(null);
     const engineRef = useRef<TwinEngine | null>(null);
     const [webglError, setWebglError] = useState<string | null>(null);
+    const [cachedPoster, setCachedPoster] = useState<string | null>(() =>
+        getCachedTwinPoster(sceneData.release_id),
+    );
 
     const roomFloorById = useMemo(() => {
         const m = new Map<string, string>();
@@ -166,6 +177,9 @@ export function TwinViewport3D({
                     },
                     showViewsPins: true,
                     showCameraFovs: true,
+                    showWifiCoverage: true,
+                    liveSkyEnabled: true,
+                    atmosphere: null,
                     placementMode: false,
                     selectedAssetId: null,
                     selectedPinResourceId: null,
@@ -194,6 +208,7 @@ export function TwinViewport3D({
             onSelectPin,
             onPlaceAtPoint,
             onLoadProgress,
+            onFirstFrame: () => setCachedPoster(null),
         });
     }, [onSelectAsset, onSelectPin, onPlaceAtPoint, onLoadProgress]);
 
@@ -206,6 +221,9 @@ export function TwinViewport3D({
             visibleWireDomains,
             showViewsPins,
             showCameraFovs,
+            showWifiCoverage,
+            liveSkyEnabled,
+            atmosphere,
             placementMode,
             selectedAssetId,
             selectedPinResourceId,
@@ -220,6 +238,9 @@ export function TwinViewport3D({
         visibleWireDomains,
         showViewsPins,
         showCameraFovs,
+        showWifiCoverage,
+        liveSkyEnabled,
+        atmosphere,
         placementMode,
         selectedAssetId,
         selectedPinResourceId,
@@ -249,6 +270,14 @@ export function TwinViewport3D({
     return (
         <div className="relative h-full w-full overflow-hidden select-none">
             <div ref={mountRef} className="h-full w-full" />
+            {cachedPoster && (
+                <img
+                    src={cachedPoster}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-[5] h-full w-full object-cover"
+                />
+            )}
 
             {/* Screen-Space Projected Pins & Decluttered Labels */}
             <div ref={labelsLayerRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
@@ -297,7 +326,9 @@ export function TwinViewport3D({
                             className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shadow-md backdrop-blur-md transition-colors ${
                                 selected
                                     ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                    : "border-emerald-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                    : dp.isWifiAp
+                                      ? "border-sky-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                      : "border-emerald-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
                             }`}
                         >
                             {dp.isCamera ? (
@@ -305,6 +336,23 @@ export function TwinViewport3D({
                                     className={`h-3 w-3 shrink-0 ${
                                         selected ? "text-[var(--accent-fg)]" : "text-emerald-400"
                                     }`}
+                                />
+                            ) : dp.isWifiAp ? (
+                                <Wifi
+                                    className={`h-3 w-3 shrink-0 ${
+                                        selected ? "text-[var(--accent-fg)]" : "text-sky-400"
+                                    }`}
+                                />
+                            ) : dp.isLight ? (
+                                <Lightbulb
+                                    className="h-3 w-3 shrink-0"
+                                    style={{
+                                        color: selected
+                                            ? "currentColor"
+                                            : dp.lightOn
+                                              ? (dp.lightColorHex ?? "#f59e0b")
+                                              : "var(--text-muted)",
+                                    }}
                                 />
                             ) : (
                                 <span

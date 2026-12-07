@@ -1,8 +1,9 @@
-const CACHE_NAME = "sentinel-shell-v159";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v81";
+const CACHE_NAME = "sentinel-shell-v160";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v82";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 const MAP_TILE_CACHE = "sentinel-map-tiles-v1";
 const RADAR_TILE_CACHE = "sentinel-radar-tiles-v1";
+const TWIN_ASSET_CACHE = "sentinel-twin-assets-v1";
 const RADAR_TILE_FRESH_MS = 150_000;
 const MAP_TILE_MAX_ENTRIES = 450;
 const RADAR_TILE_MAX_ENTRIES = 320;
@@ -60,6 +61,33 @@ function isStaticBasemapTile(url) {
     );
 }
 
+function isTwinImmutableAsset(url) {
+    return (
+        url.origin === self.location.origin &&
+        url.pathname.startsWith("/api/v1/twin/assets/") &&
+        url.searchParams.has("r")
+    );
+}
+
+async function pruneStaleTwinReleases(cache, activeReleaseId) {
+    try {
+        const keys = await cache.keys();
+        const stale = keys.filter((req) => {
+            try {
+                const u = new URL(req.url);
+                return u.searchParams.get("r") !== activeReleaseId;
+            } catch {
+                return false;
+            }
+        });
+        if (stale.length > 0) {
+            await Promise.all(stale.map((k) => cache.delete(k)));
+        }
+    } catch {
+        // ignore cache eviction errors
+    }
+}
+
 async function pruneCache(cacheName, maxEntries) {
     try {
         const cache = await caches.open(cacheName);
@@ -92,7 +120,7 @@ async function putStampedResponse(cache, req, resp) {
 }
 
 function isSensitiveRequest(url) {
-    if (isPinnedManualFile(url) || isWeatherRadarTile(url)) {
+    if (isPinnedManualFile(url) || isWeatherRadarTile(url) || isTwinImmutableAsset(url)) {
         return false;
     }
     if (NEVER_CACHE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) {
@@ -163,7 +191,8 @@ self.addEventListener("activate", (event) => {
                                 k !== RUNTIME_ASSET_CACHE &&
                                 k !== OFFLINE_MANUALS_CACHE &&
                                 k !== MAP_TILE_CACHE &&
-                                k !== RADAR_TILE_CACHE,
+                                k !== RADAR_TILE_CACHE &&
+                                k !== TWIN_ASSET_CACHE,
                         )
                         .map((k) => caches.delete(k)),
                 ),
@@ -411,6 +440,26 @@ self.addEventListener("fetch", (event) => {
                     if (cached) return cached;
                     throw new Error("Radar tile network error");
                 }
+            }),
+        );
+        return;
+    }
+
+    // 0d. Immutable versioned 3D Digital Twin .glb assets (?r=<release_id>):
+    // Cache-first for instant 0ms repeat loads; auto-prunes older releases when a new bundle is pushed.
+    if (isTwinImmutableAsset(url)) {
+        const releaseId = url.searchParams.get("r");
+        event.respondWith(
+            caches.open(TWIN_ASSET_CACHE).then(async (cache) => {
+                const cached = await cache.match(req);
+                if (cached) return cached;
+                const resp = await fetch(req);
+                if (resp.ok) {
+                    void cache.put(req, resp.clone()).then(() => {
+                        if (releaseId) void pruneStaleTwinReleases(cache, releaseId);
+                    });
+                }
+                return resp;
             }),
         );
         return;
