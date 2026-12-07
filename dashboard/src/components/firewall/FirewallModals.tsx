@@ -122,12 +122,7 @@ export interface FirewallModalsProps {
     nginxModal: NginxModalProps;
 }
 
-export function FirewallModals({
-    policyModal,
-    enrollModal,
-    qrModal,
-    nginxModal,
-}: FirewallModalsProps) {
+export function FirewallModals({ policyModal, enrollModal, qrModal, nginxModal }: FirewallModalsProps) {
     const {
         open: policyModalOpen,
         onOpenChange: setPolicyModalOpen,

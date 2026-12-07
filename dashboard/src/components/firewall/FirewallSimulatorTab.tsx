@@ -1,12 +1,4 @@
-import {
-    AlertTriangle,
-    Bot,
-    CheckCircle2,
-    KeyRound,
-    Play,
-    ShieldAlert,
-    Smartphone,
-} from "lucide-react";
+import { AlertTriangle, Bot, CheckCircle2, KeyRound, Play, ShieldAlert, Smartphone } from "lucide-react";
 import type {
     AccessTokenSummary,
     LauncherApp,

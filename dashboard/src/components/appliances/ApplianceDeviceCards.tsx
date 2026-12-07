@@ -31,12 +31,7 @@ interface SmartPlugsSectionProps {
     onCommand: ApplianceCommandFn;
 }
 
-export function SmartPlugsSection({
-    outlets,
-    pendingCmdId,
-    cmdPending,
-    onCommand,
-}: SmartPlugsSectionProps) {
+export function SmartPlugsSection({ outlets, pendingCmdId, cmdPending, onCommand }: SmartPlugsSectionProps) {
     if (outlets.length === 0) return null;
 
     return (
@@ -307,9 +302,7 @@ export function AppliancesSection({
                                         <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-[var(--bg-subtle)]/80 p-1">
                                             {[25, 50, 75, 100].map((pct) => {
                                                 const active =
-                                                    isOn &&
-                                                    fanPct !== null &&
-                                                    Math.abs(fanPct - pct) <= 10;
+                                                    isOn && fanPct !== null && Math.abs(fanPct - pct) <= 10;
                                                 return (
                                                     <button
                                                         key={pct}
@@ -454,9 +447,7 @@ export function AppliancesSection({
                                             <Badge tone="warn">Check Filter</Badge>
                                         )}
                                         {asNum(st.pm25) !== null && (
-                                            <Badge tone="info">
-                                                PM2.5 {Math.round(asNum(st.pm25) ?? 0)}
-                                            </Badge>
+                                            <Badge tone="info">PM2.5 {Math.round(asNum(st.pm25) ?? 0)}</Badge>
                                         )}
                                         {asNum(st.filter_usage_pct) !== null && (
                                             <Badge tone="neutral">

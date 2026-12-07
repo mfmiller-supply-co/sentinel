@@ -175,7 +175,10 @@ pub(super) fn mqtt_decode_packet(buf: &[u8]) -> Option<(u8, Vec<u8>, usize)> {
     Some((header, buf[idx..total].to_vec(), total))
 }
 
-pub(super) fn mqtt_parse_publish(header: u8, body: &[u8]) -> Option<(String, Option<u16>, Vec<u8>)> {
+pub(super) fn mqtt_parse_publish(
+    header: u8,
+    body: &[u8],
+) -> Option<(String, Option<u16>, Vec<u8>)> {
     if body.len() < 2 {
         return None;
     }

@@ -22,9 +22,7 @@ import { api, type BriefingScheduleConfig } from "../api/client";
 import { toast } from "../store/toastStore";
 import { Badge, Button, IosSwitch } from "./ui";
 
-const DailyBriefModal = lazy(() =>
-    import("./DailyBriefModal").then((m) => ({ default: m.DailyBriefModal })),
-);
+const DailyBriefModal = lazy(() => import("./DailyBriefModal").then((m) => ({ default: m.DailyBriefModal })));
 
 const DAILY_BRIEF_SEEN_KEY = "sentinel.daily_brief.seen_day_v1";
 

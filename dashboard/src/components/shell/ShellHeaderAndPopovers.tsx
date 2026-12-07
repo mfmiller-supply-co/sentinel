@@ -367,9 +367,7 @@ export function ShellHeaderAndPopovers({
                             to="/reader"
                             aria-label="RSS Reader"
                             title={
-                                unreadFeedCount > 0
-                                    ? `RSS Reader (${unreadFeedCount} unread)`
-                                    : "RSS Reader"
+                                unreadFeedCount > 0 ? `RSS Reader (${unreadFeedCount} unread)` : "RSS Reader"
                             }
                             className={`relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
                                 pathname === "/reader"
@@ -631,11 +629,7 @@ export function ShellGestureOverlays({
                             }
                         />
                         <span>
-                            {ptr.refreshing
-                                ? "Refreshing…"
-                                : ptr.armed
-                                  ? "Release to sync"
-                                  : "Pull to sync"}
+                            {ptr.refreshing ? "Refreshing…" : ptr.armed ? "Release to sync" : "Pull to sync"}
                         </span>
                     </div>
                 </div>

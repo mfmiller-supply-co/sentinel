@@ -1,14 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import {
-    ExternalLink,
-    Link2,
-    Plus,
-    Unlink,
-    Workflow,
-    Zap,
-} from "lucide-react";
+import { ExternalLink, Link2, Plus, Unlink, Workflow, Zap } from "lucide-react";
 import {
     api,
     sentinelQueries,
@@ -73,8 +66,7 @@ export function HouseAssetAutomationsTab({
     });
 
     const toggleAutomationMutation = useMutation({
-        mutationFn: (rule: AutomationDefinition) =>
-            api.saveAutomation({ ...rule, enabled: !rule.enabled }),
+        mutationFn: (rule: AutomationDefinition) => api.saveAutomation({ ...rule, enabled: !rule.enabled }),
         onSuccess: async (saved) => {
             toast.ok(`${saved.name} ${saved.enabled ? "enabled" : "paused"}`);
             await queryClient.invalidateQueries({ queryKey: ["automations"] });
@@ -213,9 +205,7 @@ export function HouseAssetAutomationsTab({
                 </div>
 
                 {autoLoading ? (
-                    <p className="py-6 text-center text-xs text-[var(--text-muted)]">
-                        Loading automations…
-                    </p>
+                    <p className="py-6 text-center text-xs text-[var(--text-muted)]">Loading automations…</p>
                 ) : matchedAutomations.length === 0 ? (
                     <EmptyState
                         title="No automations linked yet"

@@ -187,9 +187,7 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
 
     if (isLoading) {
         return (
-            <div className="py-12 text-center text-sm text-[var(--text-muted)]">
-                Loading device record…
-            </div>
+            <div className="py-12 text-center text-sm text-[var(--text-muted)]">Loading device record…</div>
         );
     }
     if (error || !detail) {
@@ -248,7 +246,13 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                                         <Badge tone={eqMeta.tone}>{eqMeta.label}</Badge>
                                     )}
                                     {(asset.connectivity_status !== "not_connected" || linkedResource) && (
-                                        <Badge tone={linkedResource ? healthTone(linkedResource.health) : connMeta.tone}>
+                                        <Badge
+                                            tone={
+                                                linkedResource
+                                                    ? healthTone(linkedResource.health)
+                                                    : connMeta.tone
+                                            }
+                                        >
                                             <StatusDot
                                                 tone={
                                                     linkedResource
@@ -262,7 +266,9 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                                                           : "warn"
                                                 }
                                             />
-                                            {linkedResource ? `Live · ${linkedResource.name}` : connMeta.label}
+                                            {linkedResource
+                                                ? `Live · ${linkedResource.name}`
+                                                : connMeta.label}
                                         </Badge>
                                     )}
                                 </div>
@@ -343,11 +349,7 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                             </div>
                             <Badge
                                 tone={
-                                    taskSummary.overdue > 0
-                                        ? "err"
-                                        : taskSummary.dueSoon > 0
-                                          ? "warn"
-                                          : "ok"
+                                    taskSummary.overdue > 0 ? "err" : taskSummary.dueSoon > 0 ? "warn" : "ok"
                                 }
                             >
                                 {taskSummary.overdue > 0
@@ -368,7 +370,9 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                             }`}
                         >
                             <div className="min-w-0">
-                                <div className="text-[11px] text-[var(--text-muted)]">Manuals &amp; Photos</div>
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                    Manuals &amp; Photos
+                                </div>
                                 <div className="font-mono text-base font-bold text-[var(--text-primary)]">
                                     {detail.documents.length + detail.attachments.length}
                                 </div>
@@ -553,7 +557,8 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
 
                             {detail.specifications.length === 0 ? (
                                 <p className="text-xs text-[var(--text-muted)]">
-                                    No specs recorded yet — add filter sizes, amperage, capacity, or part numbers.
+                                    No specs recorded yet — add filter sizes, amperage, capacity, or part
+                                    numbers.
                                 </p>
                             ) : (
                                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -661,7 +666,9 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                                                 className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 px-3 py-2 text-xs"
                                             >
                                                 <span className="min-w-0 truncate text-[var(--text-primary)]">
-                                                    <strong className="font-mono">{c.positions.join("–")}</strong>{" "}
+                                                    <strong className="font-mono">
+                                                        {c.positions.join("–")}
+                                                    </strong>{" "}
                                                     {c.label_verbatim}
                                                 </span>
                                                 <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
@@ -1076,7 +1083,9 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                                                 {e.work_performed}
                                             </span>
                                             <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)]">
-                                                {formatShortDate(e.service_date) ?? e.service_date ?? "Undated"}
+                                                {formatShortDate(e.service_date) ??
+                                                    e.service_date ??
+                                                    "Undated"}
                                             </span>
                                         </div>
                                         {e.provider && (

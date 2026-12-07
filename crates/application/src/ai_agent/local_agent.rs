@@ -627,8 +627,7 @@ impl AppService {
             }
 
             let resolved_q = resolve_pronouns_in_clause(clause_text, chain_ctx);
-            let (res, trace) =
-                run_tool("get_light_status", json!({ "query": resolved_q })).await;
+            let (res, trace) = run_tool("get_light_status", json!({ "query": resolved_q })).await;
             traces.push(trace);
             if let Some(lights_arr) = res
                 .get("lights")
@@ -1782,10 +1781,22 @@ mod task_chain_tests {
     fn strips_page_context_and_avoids_substring_false_matches() {
         let wrapped = "[Page context: User is currently viewing \"Weather & Forecast\" (/weather) — Local weather forecast, Doppler radar, air quality, and outdoor sensors]\n\nis my light on?";
         assert_eq!(strip_page_context_prefix(wrapped), "is my light on?");
-        assert!(!contains_word("outdoor sensors forecast office monitor", "door"));
-        assert!(!contains_word("outdoor sensors forecast office monitor", "car"));
-        assert!(!contains_word("outdoor sensors forecast office monitor", "off"));
-        assert!(!contains_word("outdoor sensors forecast office monitor", "on"));
+        assert!(!contains_word(
+            "outdoor sensors forecast office monitor",
+            "door"
+        ));
+        assert!(!contains_word(
+            "outdoor sensors forecast office monitor",
+            "car"
+        ));
+        assert!(!contains_word(
+            "outdoor sensors forecast office monitor",
+            "off"
+        ));
+        assert!(!contains_word(
+            "outdoor sensors forecast office monitor",
+            "on"
+        ));
         assert!(contains_word("front door camera", "door"));
         assert!(contains_word("turn office light on", "on"));
         assert!(

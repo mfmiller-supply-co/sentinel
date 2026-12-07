@@ -1,9 +1,4 @@
-import {
-    DEFAULT_LIGHT_THEME,
-    DEFAULT_THEME,
-    makeTheme,
-    type ThemeDefinition,
-} from "./themeCore";
+import { DEFAULT_LIGHT_THEME, DEFAULT_THEME, makeTheme, type ThemeDefinition } from "./themeCore";
 
 export * from "./themeCore";
 

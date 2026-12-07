@@ -144,9 +144,7 @@ export function ShellSidebar({
                         aria-label="Collapse sidebar"
                         className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                        <PanelLeftClose
-                            className={`h-4 w-4 ${isRightSidebar ? "-scale-x-100" : ""}`}
-                        />
+                        <PanelLeftClose className={`h-4 w-4 ${isRightSidebar ? "-scale-x-100" : ""}`} />
                     </button>
                 )}
             </div>
@@ -154,9 +152,7 @@ export function ShellSidebar({
             {/* Top Utility Controls: Expand (when collapsed) & Search */}
             <div
                 className={
-                    effectiveRail
-                        ? "flex flex-col items-center gap-1.5 px-2.5 pt-2.5 pb-1"
-                        : "px-3.5 pt-3.5"
+                    effectiveRail ? "flex flex-col items-center gap-1.5 px-2.5 pt-2.5 pb-1" : "px-3.5 pt-3.5"
                 }
             >
                 {effectiveRail ? (
@@ -384,9 +380,7 @@ export function ShellSidebar({
                                                             : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
                                                     }`}
                                                 />
-                                                <span className="min-w-0 flex-1 truncate">
-                                                    {label}
-                                                </span>
+                                                <span className="min-w-0 flex-1 truncate">{label}</span>
                                                 {isWrappedGift && (
                                                     <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-[var(--accent)]">
                                                         New
@@ -394,9 +388,7 @@ export function ShellSidebar({
                                                 )}
                                                 {item.id === "reader" && unreadFeedCount > 0 && (
                                                     <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent)]">
-                                                        {unreadFeedCount > 99
-                                                            ? "99+"
-                                                            : unreadFeedCount}
+                                                        {unreadFeedCount > 99 ? "99+" : unreadFeedCount}
                                                     </span>
                                                 )}
                                             </Link>
@@ -438,9 +430,7 @@ export function ShellSidebar({
                                                             </div>
                                                             {grpItems.map((item) => {
                                                                 const Icon =
-                                                                    item.id === "system"
-                                                                        ? Users
-                                                                        : item.icon;
+                                                                    item.id === "system" ? Users : item.icon;
                                                                 const label =
                                                                     item.id === "system"
                                                                         ? "People & Settings"
@@ -452,8 +442,12 @@ export function ShellSidebar({
                                                                     <Link
                                                                         key={item.id}
                                                                         to={item.path}
-                                                                        activeOptions={{ exact: item.path === "/" }}
-                                                                        aria-current={active ? "page" : undefined}
+                                                                        activeOptions={{
+                                                                            exact: item.path === "/",
+                                                                        }}
+                                                                        aria-current={
+                                                                            active ? "page" : undefined
+                                                                        }
                                                                         className={`flex min-h-[34px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
                                                                             active
                                                                                 ? "sentinel-nav-pill-active font-semibold"
@@ -503,9 +497,7 @@ export function ShellSidebar({
             {/* Sidebar / Rail Footer */}
             <div
                 className={`border-t border-[var(--border-subtle)]/70 ${
-                    effectiveRail
-                        ? "flex flex-col items-center gap-1 px-2.5 py-2.5"
-                        : "space-y-2.5 px-3 py-3"
+                    effectiveRail ? "flex flex-col items-center gap-1 px-2.5 py-2.5" : "space-y-2.5 px-3 py-3"
                 }`}
             >
                 {effectiveRail ? (
@@ -555,9 +547,7 @@ export function ShellSidebar({
                     </>
                 ) : (
                     <>
-                        <div
-                            className={`grid gap-1.5 ${canAccessNetwork ? "grid-cols-2" : "grid-cols-1"}`}
-                        >
+                        <div className={`grid gap-1.5 ${canAccessNetwork ? "grid-cols-2" : "grid-cols-1"}`}>
                             {canAccessNetwork && (
                                 <button
                                     type="button"
@@ -640,8 +630,7 @@ export function ShellSidebar({
                                             {availableRoles
                                                 .filter((r) => r.id !== session.real_role_id)
                                                 .map((r) => {
-                                                    const active =
-                                                        session.impersonating_role_id === r.id;
+                                                    const active = session.impersonating_role_id === r.id;
                                                     return (
                                                         <button
                                                             key={r.id}

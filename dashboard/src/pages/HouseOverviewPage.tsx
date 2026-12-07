@@ -277,7 +277,10 @@ export function HouseOverviewPage() {
                 ) : overview ? (
                     <>
                         {/* Top Visual Stat Snapshot (2x2 mobile, 4-across desktop) */}
-                        <section aria-label="Home resources snapshot" className="grid grid-cols-2 gap-2.5 lg:grid-cols-4 lg:gap-3">
+                        <section
+                            aria-label="Home resources snapshot"
+                            className="grid grid-cols-2 gap-2.5 lg:grid-cols-4 lg:gap-3"
+                        >
                             <button
                                 type="button"
                                 onClick={() => {
@@ -380,7 +383,9 @@ export function HouseOverviewPage() {
                                 </div>
                                 <div className="mt-1.5 flex items-center justify-between gap-1 text-[11.5px] text-[var(--text-secondary)]">
                                     <span className="truncate">{overview.total_photos} photos</span>
-                                    <span className="shrink-0 font-medium text-[var(--accent)]">Library →</span>
+                                    <span className="shrink-0 font-medium text-[var(--accent)]">
+                                        Library →
+                                    </span>
                                 </div>
                             </Link>
 
@@ -406,7 +411,9 @@ export function HouseOverviewPage() {
                                 </div>
                                 <div className="mt-1.5 flex items-center justify-between gap-1 text-[11.5px] text-[var(--text-secondary)]">
                                     <span className="truncate">Home rules</span>
-                                    <span className="shrink-0 font-medium text-[var(--accent)]">Manage →</span>
+                                    <span className="shrink-0 font-medium text-[var(--accent)]">
+                                        Manage →
+                                    </span>
                                 </div>
                             </Link>
                         </section>
@@ -523,7 +530,9 @@ export function HouseOverviewPage() {
                                                                         <div className="font-mono text-[11px] text-[var(--text-muted)]">
                                                                             Pos {c.positions.join("–")} ·{" "}
                                                                             {c.pole_count}P
-                                                                            {c.amperes ? ` · ${c.amperes}A` : ""}
+                                                                            {c.amperes
+                                                                                ? ` · ${c.amperes}A`
+                                                                                : ""}
                                                                         </div>
                                                                     </div>
                                                                     <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
@@ -536,38 +545,42 @@ export function HouseOverviewPage() {
                                                 {searchResults.document_pages.length > 0 && (
                                                     <div className="space-y-1.5">
                                                         <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                                            Manual Pages ({searchResults.document_pages.length})
+                                                            Manual Pages (
+                                                            {searchResults.document_pages.length})
                                                         </div>
                                                         <div className="grid gap-2 sm:grid-cols-2">
-                                                            {searchResults.document_pages.slice(0, 4).map((hit) => (
-                                                                <button
-                                                                    key={`${hit.document_id}-p${hit.page_number}`}
-                                                                    type="button"
-                                                                    onClick={() => {
-                                                                        if (hit.attachment_id) {
-                                                                            setMediaTarget({
-                                                                                kind: "pdf",
-                                                                                attachmentId: hit.attachment_id,
-                                                                                title: hit.document_title,
-                                                                                page: hit.page_number,
-                                                                            });
-                                                                        }
-                                                                    }}
-                                                                    className="cursor-pointer rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-2.5 text-left transition hover:border-[var(--accent)]"
-                                                                >
-                                                                    <div className="flex items-center justify-between gap-2">
-                                                                        <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                                                            {hit.document_title}
-                                                                        </span>
-                                                                        <Badge tone="accent">
-                                                                            p.{hit.page_number}
-                                                                        </Badge>
-                                                                    </div>
-                                                                    <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
-                                                                        {hit.snippet}
-                                                                    </p>
-                                                                </button>
-                                                            ))}
+                                                            {searchResults.document_pages
+                                                                .slice(0, 4)
+                                                                .map((hit) => (
+                                                                    <button
+                                                                        key={`${hit.document_id}-p${hit.page_number}`}
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            if (hit.attachment_id) {
+                                                                                setMediaTarget({
+                                                                                    kind: "pdf",
+                                                                                    attachmentId:
+                                                                                        hit.attachment_id,
+                                                                                    title: hit.document_title,
+                                                                                    page: hit.page_number,
+                                                                                });
+                                                                            }
+                                                                        }}
+                                                                        className="cursor-pointer rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-2.5 text-left transition hover:border-[var(--accent)]"
+                                                                    >
+                                                                        <div className="flex items-center justify-between gap-2">
+                                                                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                                                {hit.document_title}
+                                                                            </span>
+                                                                            <Badge tone="accent">
+                                                                                p.{hit.page_number}
+                                                                            </Badge>
+                                                                        </div>
+                                                                        <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                                                                            {hit.snippet}
+                                                                        </p>
+                                                                    </button>
+                                                                ))}
                                                         </div>
                                                     </div>
                                                 )}
@@ -699,7 +712,9 @@ export function HouseOverviewPage() {
                                                 asset.connectivity_status === "connected" ||
                                                 Boolean(asset.linked_resource_id);
                                             const eqMeta = equipmentStatusMeta(asset.equipment_status);
-                                            const connMeta = connectivityStatusMeta(asset.connectivity_status);
+                                            const connMeta = connectivityStatusMeta(
+                                                asset.connectivity_status,
+                                            );
                                             const brandModel = [
                                                 asset.manufacturer,
                                                 asset.model ?? asset.candidate_model,
@@ -731,7 +746,9 @@ export function HouseOverviewPage() {
                                                                     {asset.name}
                                                                 </div>
                                                                 <div className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
-                                                                    {brandModel || sys?.name || asset.category}
+                                                                    {brandModel ||
+                                                                        sys?.name ||
+                                                                        asset.category}
                                                                 </div>
                                                                 {asset.location_text && (
                                                                     <div className="mt-1 inline-flex max-w-full items-center gap-1 text-[11px] text-[var(--text-muted)]">
@@ -807,7 +824,7 @@ export function HouseOverviewPage() {
                                                                         ? connMeta.label
                                                                         : asset.equipment_status ===
                                                                             "needs_verification"
-                                                                          ? sys?.name ?? "Device"
+                                                                          ? (sys?.name ?? "Device")
                                                                           : eqMeta.label}
                                                                 </Badge>
                                                             )}
@@ -859,8 +876,7 @@ export function HouseOverviewPage() {
                                     <div className="relative space-y-2.5 pl-4 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-px before:bg-[var(--border-subtle)]">
                                         {overview.recent_maintenance
                                             .filter(
-                                                (m) =>
-                                                    !filteredAssetIds || filteredAssetIds.has(m.asset_id),
+                                                (m) => !filteredAssetIds || filteredAssetIds.has(m.asset_id),
                                             )
                                             .map((m) => (
                                                 <div

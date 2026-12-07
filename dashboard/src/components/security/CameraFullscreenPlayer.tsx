@@ -1,11 +1,4 @@
-import {
-    useCallback,
-    useEffect,
-    useMemo,
-    useRef,
-    useState,
-    type TouchEvent as ReactTouchEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
     ArrowLeftRight,
@@ -35,11 +28,7 @@ import { toast } from "../../store/toastStore";
 import { useUiStore } from "../../store/uiStore";
 import { CameraBookmarkModal } from "../CameraBookmarkModal";
 import { CameraHardwareDrawer } from "../CameraQuickControls";
-import {
-    LiveCameraPlayer,
-    type LiveStreamTelemetry,
-    type LiveTransportMode,
-} from "../LiveCameraPlayer";
+import { LiveCameraPlayer, type LiveStreamTelemetry, type LiveTransportMode } from "../LiveCameraPlayer";
 import { SmoothCameraSnapshot, cameraSnapshotUrl, type CameraLens } from "../SmoothCameraSnapshot";
 import { CameraTimelineScrubber } from "./CameraTimelineScrubber";
 import { InPlayerIntercomBar } from "./InPlayerIntercomBar";

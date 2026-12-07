@@ -198,10 +198,7 @@ export function ShellCommandRailAndDocks({
                             )}
                         </div>
 
-                        <span
-                            className="my-0.5 h-px w-5 bg-[var(--border-subtle)]/80"
-                            aria-hidden="true"
-                        />
+                        <span className="my-0.5 h-px w-5 bg-[var(--border-subtle)]/80" aria-hidden="true" />
 
                         {/* Local Weather */}
                         <button
@@ -230,10 +227,7 @@ export function ShellCommandRailAndDocks({
                             </span>
                         </button>
 
-                        <span
-                            className="my-0.5 h-px w-5 bg-[var(--border-subtle)]/80"
-                            aria-hidden="true"
-                        />
+                        <span className="my-0.5 h-px w-5 bg-[var(--border-subtle)]/80" aria-hidden="true" />
 
                         {/* Sentinel AI (⌘J) */}
                         {canAccessAssistant && (

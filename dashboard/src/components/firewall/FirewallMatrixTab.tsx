@@ -120,7 +120,8 @@ export function FirewallMatrixTab({
                                     const cellRules = zoneMatrix.get(`${mobileSourceZone}::${dst.id}`) ?? [];
                                     const enabledRules = cellRules.filter((r) => r.enabled);
                                     const isSelected =
-                                        selectedPair?.src === mobileSourceZone && selectedPair?.dst === dst.id;
+                                        selectedPair?.src === mobileSourceZone &&
+                                        selectedPair?.dst === dst.id;
                                     const def = defaultZonePosture(mobileSourceZone, dst.id);
                                     const hasDeny = enabledRules.some(
                                         (r) => r.effect === "deny" && !r.conditions?.dry_run,
@@ -310,9 +311,7 @@ export function FirewallMatrixTab({
                                                     type="button"
                                                     onClick={() =>
                                                         onSelectPair(
-                                                            isSelected
-                                                                ? null
-                                                                : { src: src.id, dst: dst.id },
+                                                            isSelected ? null : { src: src.id, dst: dst.id },
                                                         )
                                                     }
                                                     className={`flex min-h-[56px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 py-2 text-center transition active:scale-[0.97] ${cellToneClass} ${
@@ -322,8 +321,12 @@ export function FirewallMatrixTab({
                                                     }`}
                                                 >
                                                     <div className="flex items-center gap-1">
-                                                        <span className={`h-1.5 w-1.5 rounded-full ${dotCls}`} />
-                                                        <span className="text-[11px] font-bold">{cellLabel}</span>
+                                                        <span
+                                                            className={`h-1.5 w-1.5 rounded-full ${dotCls}`}
+                                                        />
+                                                        <span className="text-[11px] font-bold">
+                                                            {cellLabel}
+                                                        </span>
                                                     </div>
                                                     <span className="font-mono text-[9.5px] opacity-80">
                                                         {cellRules.length > 0
@@ -351,9 +354,7 @@ export function FirewallMatrixTab({
                             size="sm"
                             variant="primary"
                             onClick={() =>
-                                onOpenNewPolicy(
-                                    defaultPresetForZonePair(selectedPair.src, selectedPair.dst),
-                                )
+                                onOpenNewPolicy(defaultPresetForZonePair(selectedPair.src, selectedPair.dst))
                             }
                         >
                             <Plus className="h-3.5 w-3.5" />

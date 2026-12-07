@@ -1,9 +1,4 @@
-import {
-    useRef,
-    useState,
-    type ButtonHTMLAttributes,
-    type ReactNode,
-} from "react";
+import { useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronLeft } from "lucide-react";
 import { useMobilePrefs } from "../pwa/mobilePreferences";
@@ -502,7 +497,9 @@ export function Section({
                             </p>
                         )}
                     </div>
-                    {actions && <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">{actions}</div>}
+                    {actions && (
+                        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">{actions}</div>
+                    )}
                 </div>
             )}
             <div className="min-w-0 p-4 sm:p-5">{children}</div>

@@ -1,9 +1,4 @@
-import type {
-    AutomationDefinition,
-    HouseAsset,
-    HouseMaintenanceTask,
-    Resource,
-} from "../../api/client";
+import type { AutomationDefinition, HouseAsset, HouseMaintenanceTask, Resource } from "../../api/client";
 
 /**
  * Turn raw snake_case or dotted spec keys (e.g. `bus_rating_amps`, `aux_heat_kw`)
@@ -12,7 +7,27 @@ import type {
 export function formatSpecKey(raw: string): string {
     const cleaned = raw.trim().replace(/[._-]+/g, " ");
     if (!cleaned) return raw;
-    const upperTokens = new Set(["ac", "dc", "kw", "kva", "btu", "gpm", "psi", "rpm", "hz", "ip", "mac", "poe", "hvac", "uv", "ph", "afci", "gfci", "led", "ups"]);
+    const upperTokens = new Set([
+        "ac",
+        "dc",
+        "kw",
+        "kva",
+        "btu",
+        "gpm",
+        "psi",
+        "rpm",
+        "hz",
+        "ip",
+        "mac",
+        "poe",
+        "hvac",
+        "uv",
+        "ph",
+        "afci",
+        "gfci",
+        "led",
+        "ups",
+    ]);
     return cleaned
         .split(/\s+/)
         .map((word) => {

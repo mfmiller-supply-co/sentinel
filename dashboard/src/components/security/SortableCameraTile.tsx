@@ -17,11 +17,7 @@ import { useSession } from "../../auth/useSession";
 import { formatLcdSummary, readDoorbellLcd, resourceSupportsMessages } from "../DoorbellMessageSheet";
 import { LiveCameraPlayer } from "../LiveCameraPlayer";
 import { SmoothCameraSnapshot, type CameraLens } from "../SmoothCameraSnapshot";
-import {
-    formatAgeShort,
-    resourceHasPackageCamera,
-    resourceSupportsTimeline,
-} from "./securityHelpers";
+import { formatAgeShort, resourceHasPackageCamera, resourceSupportsTimeline } from "./securityHelpers";
 
 export const CAMERA_DND_SENSORS = [
     PointerSensor.configure({

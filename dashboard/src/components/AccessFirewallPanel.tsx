@@ -1,17 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
-import {
-    Activity,
-    BellRing,
-    Bot,
-    Layers,
-    Plus,
-    QrCode,
-    Shield,
-    ShieldAlert,
-    Smartphone,
-} from "lucide-react";
+import { Activity, BellRing, Bot, Layers, Plus, QrCode, Shield, ShieldAlert, Smartphone } from "lucide-react";
 import {
     api,
     sentinelQueries,
@@ -955,7 +945,9 @@ export function AccessFirewallPanel() {
                     pDays,
                     onToggleDay: (day) =>
                         setPDays((prev) =>
-                            prev.includes(day) ? prev.filter((x) => x !== day) : [...prev, day].sort((a, b) => a - b),
+                            prev.includes(day)
+                                ? prev.filter((x) => x !== day)
+                                : [...prev, day].sort((a, b) => a - b),
                         ),
                     pCidrs,
                     onCidrsChange: setPCidrs,

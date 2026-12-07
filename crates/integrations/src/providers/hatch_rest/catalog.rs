@@ -157,10 +157,7 @@ pub(super) fn rest_mini_sound_label(id: i64) -> &'static str {
     }
 }
 
-pub(super) fn riot_sound_label_with_catalog(
-    id: i64,
-    catalog: &[HatchSoundCatalogItem],
-) -> String {
+pub(super) fn riot_sound_label_with_catalog(id: i64, catalog: &[HatchSoundCatalogItem]) -> String {
     if id == NO_SOUND_ID || id == 0 {
         return "Off".to_string();
     }

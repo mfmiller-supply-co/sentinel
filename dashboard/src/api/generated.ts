@@ -372,6 +372,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/household/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_household_members"];
+        put?: never;
+        post: operations["create_household_member"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/household/members/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_household_member"];
+        post?: never;
+        delete: operations["delete_household_member"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/integrations": {
         parameters: {
             query?: never;
@@ -557,6 +589,22 @@ export interface paths {
         };
         get: operations["get_resource"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resources/{id}/assignment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_resource_assignment"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1024,7 +1072,7 @@ export interface components {
             supported_events: string[];
         };
         /** @enum {string} */
-        CapabilityKind: "switchable" | "dimmable" | "color_control" | "color_temp_control" | "scene_activatable" | "climate_control" | "air_quality_sensing" | "appliance_control" | "streamable" | "recordable" | "motion_sensing" | "occupancy_sensing" | "temperature_sensing" | "humidity_sensing" | "light_sensing" | "contact_sensing" | "doorbell" | "two_way_audio" | "energy_monitoring" | "restartable" | "health_reporting" | "network_connectivity" | "battery_monitoring" | "storage_monitoring" | "floodlight" | "chime";
+        CapabilityKind: "switchable" | "dimmable" | "color_control" | "color_temp_control" | "scene_activatable" | "climate_control" | "air_quality_sensing" | "appliance_control" | "streamable" | "recordable" | "motion_sensing" | "occupancy_sensing" | "temperature_sensing" | "humidity_sensing" | "light_sensing" | "contact_sensing" | "leak_sensing" | "lock_control" | "cover_control" | "media_playback" | "vehicle_control" | "doorbell" | "two_way_audio" | "energy_monitoring" | "restartable" | "health_reporting" | "network_connectivity" | "battery_monitoring" | "storage_monitoring" | "floodlight" | "chime";
         CommandDescriptor: {
             /** Format: int64 */
             default_timeout_ms: number;
@@ -1240,6 +1288,20 @@ export interface components {
             setup_hash: string;
             setup_uri: string;
         };
+        HouseholdMemberSummary: {
+            assigned_resource_ids?: string[];
+            avatar_data_url?: string | null;
+            avatar_emoji?: string | null;
+            has_account: boolean;
+            id: string;
+            /** @description `"account"` | `"child"` | `"family"` | `"pet"` | `"guest"` */
+            member_kind: string;
+            name: string;
+            nicknames?: string[];
+            role_name?: string | null;
+            room_hint?: string | null;
+            username?: string | null;
+        };
         ImpersonateRoleRequest: {
             role_id?: string | null;
         };
@@ -1394,7 +1456,7 @@ export interface components {
          */
         ResourceId: string;
         /** @enum {string} */
-        ResourceKind: "physical_device" | "camera" | "doorbell" | "sensor" | "floodlight" | "chime" | "switch" | "thermostat" | "light" | "light_group" | "appliance" | "outlet" | "network_device" | "network_interface" | "virtual_machine" | "storage_volume" | "household_service" | "automation" | "logical_group" | "software_resource";
+        ResourceKind: "physical_device" | "camera" | "doorbell" | "sensor" | "floodlight" | "chime" | "switch" | "thermostat" | "light" | "light_group" | "appliance" | "outlet" | "lock" | "garage_door" | "media_player" | "vehicle" | "network_device" | "network_interface" | "virtual_machine" | "storage_volume" | "household_service" | "automation" | "logical_group" | "software_resource";
         RoleSummary: {
             allowed_sections: string[];
             color: string;
@@ -1440,6 +1502,13 @@ export interface components {
             /** Format: int64 */
             uptime_seconds: number;
             version: string;
+        };
+        SaveHouseholdMemberRequest: {
+            avatar_emoji?: string | null;
+            member_kind?: string;
+            name: string;
+            nicknames?: string[];
+            room_hint?: string | null;
         };
         SaveRoleRequest: {
             allowed_sections: string[];
@@ -1544,6 +1613,10 @@ export interface components {
          * @enum {string}
          */
         TrustState: "discovered" | "identified" | "enrolled" | "authorized" | "restricted" | "quarantined" | "revoked";
+        UpdateResourceAssignmentRequest: {
+            assigned_user_ids?: string[];
+            custom_aliases?: string[];
+        };
         UpdateUserPasswordRequest: {
             password: string;
         };
@@ -1608,6 +1681,18 @@ export interface components {
             request_id: string;
             /** @enum {string} */
             type: "request_runtime_introspection";
+        } | {
+            browser?: string | null;
+            current_route?: string;
+            device_id: string;
+            device_kind: string;
+            device_name: string;
+            is_pwa?: boolean;
+            kiosk_mode?: boolean;
+            platform?: string | null;
+            /** @enum {string} */
+            type: "device_presence";
+            visibility?: string;
         };
         /** @description Versioned bidirectional WebSocket protocol: Sentinel Runtime -> Client. */
         WsServerMessage: {
@@ -1695,6 +1780,15 @@ export interface components {
             timestamp: string;
             /** @enum {string} */
             type: "runtime_health";
+        } | {
+            action: string;
+            from_device_name?: string | null;
+            payload: unknown;
+            target_device_id: string;
+            /** Format: date-time */
+            timestamp: string;
+            /** @enum {string} */
+            type: "device_command";
         } | {
             code: string;
             confirmation_token?: string | null;
@@ -2205,6 +2299,94 @@ export interface operations {
             };
         };
     };
+    list_household_members: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HouseholdMemberSummary"][];
+                };
+            };
+        };
+    };
+    create_household_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveHouseholdMemberRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HouseholdMemberSummary"];
+                };
+            };
+        };
+    };
+    update_household_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveHouseholdMemberRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HouseholdMemberSummary"];
+                };
+            };
+        };
+    };
+    delete_household_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     list_integrations: {
         parameters: {
             query?: never;
@@ -2488,6 +2670,31 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Resource"];
+                };
+            };
+        };
+    };
+    update_resource_assignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateResourceAssignmentRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {

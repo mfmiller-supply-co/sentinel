@@ -1719,7 +1719,12 @@ impl IntegrationProvider for LifxProvider {
 
             let resolve_group_eps = |exts: &[String]| -> Vec<LifxBulbEndpoint> {
                 let mut resolved = Vec::new();
-                let cached = self.bulbs.lock().ok().map(|m| m.clone()).unwrap_or_default();
+                let cached = self
+                    .bulbs
+                    .lock()
+                    .ok()
+                    .map(|m| m.clone())
+                    .unwrap_or_default();
                 for mext in exts {
                     if let Some(ep) = cached.get(mext) {
                         resolved.push(ep.clone());

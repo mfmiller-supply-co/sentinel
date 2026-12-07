@@ -27,12 +27,8 @@ import { ShellGestureOverlays, ShellHeaderAndPopovers } from "./shell/ShellHeade
 import { ShellSidebar } from "./shell/ShellSidebar";
 import { PRIMARY_NAV_IDS, SECONDARY_NAV_IDS, useLiveClock } from "./shell/navConstants";
 
-const CommandPalette = lazy(() =>
-    import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
-);
-const DailyBriefModal = lazy(() =>
-    import("./DailyBriefModal").then((m) => ({ default: m.DailyBriefModal })),
-);
+const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const DailyBriefModal = lazy(() => import("./DailyBriefModal").then((m) => ({ default: m.DailyBriefModal })));
 const GuestWifiPassModal = lazy(() =>
     import("./GuestWifiCard").then((m) => ({ default: m.GuestWifiPassModal })),
 );
@@ -45,15 +41,11 @@ const OnboardingWizard = lazy(() =>
 const ProfileEditorModal = lazy(() =>
     import("./ProfileEditorModal").then((m) => ({ default: m.ProfileEditorModal })),
 );
-const PwaInstallSheet = lazy(() =>
-    import("./PwaManager").then((m) => ({ default: m.PwaInstallSheet })),
-);
+const PwaInstallSheet = lazy(() => import("./PwaManager").then((m) => ({ default: m.PwaInstallSheet })));
 const RoleInspectionBanner = lazy(() =>
     import("./RoleInspectionBanner").then((m) => ({ default: m.RoleInspectionBanner })),
 );
-const ShortcutsModal = lazy(() =>
-    import("./ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })),
-);
+const ShortcutsModal = lazy(() => import("./ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })));
 const WallDashboardOverlay = lazy(() =>
     import("./WallDashboardOverlay").then((m) => ({ default: m.WallDashboardOverlay })),
 );

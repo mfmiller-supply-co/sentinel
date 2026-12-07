@@ -1882,9 +1882,7 @@ export function WorkspacePage() {
                             if (editingWidget.sectionId === HERO_SECTION_ID) {
                                 saveHeroItems(
                                     heroItems.map((item) =>
-                                        item.widget.id === updated.id
-                                            ? { ...item, widget: updated }
-                                            : item,
+                                        item.widget.id === updated.id ? { ...item, widget: updated } : item,
                                     ),
                                 );
                             } else {

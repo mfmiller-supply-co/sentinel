@@ -173,8 +173,8 @@ export function FirewallDevicesTab({
                     <div className="divide-y divide-[var(--border-subtle)]/70 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/40">
                         {devices.length === 0 ? (
                             <div className="p-4 text-[13px] text-[var(--text-muted)]">
-                                No linked devices yet. Tap &ldquo;Pair Device&rdquo; above to enroll a phone or
-                                wall tablet.
+                                No linked devices yet. Tap &ldquo;Pair Device&rdquo; above to enroll a phone
+                                or wall tablet.
                             </div>
                         ) : (
                             devices.map((dev) => {
@@ -224,7 +224,9 @@ export function FirewallDevicesTab({
                                                         <span className="inline-flex items-center gap-1 text-[var(--status-warn)]">
                                                             <Clock className="h-3 w-3" />
                                                             Expires{" "}
-                                                            {new Date(dev.trust_expires_at).toLocaleDateString()}
+                                                            {new Date(
+                                                                dev.trust_expires_at,
+                                                            ).toLocaleDateString()}
                                                         </span>
                                                     )}
                                                 </div>

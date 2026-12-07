@@ -125,10 +125,7 @@ server {
 }`;
 }
 
-export function defaultPresetForZonePair(
-    src: SourceZoneId,
-    dst: DestZoneId,
-): Partial<CreatePolicyInput> {
+export function defaultPresetForZonePair(src: SourceZoneId, dst: DestZoneId): Partial<CreatePolicyInput> {
     const srcMeta = SOURCE_ZONES.find((z) => z.id === src);
     const dstMeta = DEST_ZONES.find((z) => z.id === dst);
     const subjectMap: Record<SourceZoneId, { type: PolicySubjectType; id: string }> = {

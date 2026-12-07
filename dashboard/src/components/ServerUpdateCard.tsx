@@ -152,7 +152,9 @@ export function ServerUpdateCard() {
                                 {status.latest_short_sha ?? "—"}
                             </div>
                             <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                                {status.latest_message ?? status.check_error ?? "Waiting for first rolling build"}
+                                {status.latest_message ??
+                                    status.check_error ??
+                                    "Waiting for first rolling build"}
                             </div>
                         </div>
                     </div>

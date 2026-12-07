@@ -227,11 +227,7 @@ export function WeatherParticleCanvas({
                 scene === "storm"
             ) {
                 const baseCount =
-                    scene === "storm" || scene === "heavy-rain"
-                        ? 86
-                        : scene === "drizzle"
-                          ? 44
-                          : 64;
+                    scene === "storm" || scene === "heavy-rain" ? 86 : scene === "drizzle" ? 44 : 64;
                 const count = Math.max(16, Math.round(baseCount * scale));
                 for (let i = 0; i < count; i += 1) {
                     drops.push(spawnDrop(true));
@@ -345,7 +341,12 @@ export function WeatherParticleCanvas({
             const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
             const targetW = Math.round(nextW * nextDpr);
             const targetH = Math.round(nextH * nextDpr);
-            if (canvas.width === targetW && canvas.height === targetH && nextW === width && nextH === height) {
+            if (
+                canvas.width === targetW &&
+                canvas.height === targetH &&
+                nextW === width &&
+                nextH === height
+            ) {
                 return;
             }
             width = nextW;
@@ -815,9 +816,7 @@ export function WeatherHeroAtmosphere({
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
             <div
                 className={`absolute rounded-full opacity-30 blur-3xl transition-colors duration-700 ${
-                    variant === "compact"
-                        ? "-top-12 -right-10 h-40 w-40"
-                        : "-top-24 -right-20 h-80 w-80"
+                    variant === "compact" ? "-top-12 -right-10 h-40 w-40" : "-top-24 -right-20 h-80 w-80"
                 }`}
                 style={{
                     background: `radial-gradient(circle, ${glowColor} 0%, transparent 72%)`,
@@ -825,9 +824,7 @@ export function WeatherHeroAtmosphere({
             />
             <div
                 className={`absolute rounded-full opacity-15 blur-3xl transition-colors duration-700 ${
-                    variant === "compact"
-                        ? "-bottom-12 -left-10 h-32 w-32"
-                        : "-bottom-24 -left-16 h-56 w-56"
+                    variant === "compact" ? "-bottom-12 -left-10 h-32 w-32" : "-bottom-24 -left-16 h-56 w-56"
                 }`}
                 style={{
                     background: `radial-gradient(circle, ${secondaryGlow} 0%, transparent 72%)`,

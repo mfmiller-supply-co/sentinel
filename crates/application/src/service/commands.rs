@@ -16,9 +16,7 @@ use sentinel_core::{
 use sentinel_homekit::recommended_category;
 use sentinel_storage::redact_json;
 
-use super::{
-    AppService, PendingConfirmation, generate_secret_string, map_storage, require_scope,
-};
+use super::{AppService, PendingConfirmation, generate_secret_string, map_storage, require_scope};
 
 impl AppService {
     #[must_use]
@@ -657,7 +655,10 @@ impl AppService {
                             }
                         }
                         if !members_meta.is_empty() {
-                            obj.insert("_sentinel_group_members".into(), Value::Array(members_meta));
+                            obj.insert(
+                                "_sentinel_group_members".into(),
+                                Value::Array(members_meta),
+                            );
                         }
                     }
                 }

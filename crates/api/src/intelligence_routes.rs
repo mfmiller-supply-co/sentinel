@@ -1688,133 +1688,137 @@ async fn get_notifications(
             .or_else(|| ev.payload.get("camera_name").and_then(Value::as_str))
             .unwrap_or("Device");
 
-        let mapped: Option<(&'static str, &'static str, String, String, String)> = match ev
-            .event_type
-            .as_str()
-        {
-            "doorbell.ring" => {
-                let is_live_now = (Utc::now() - ev.timestamp).num_seconds().abs() <= 60;
-                let route = if is_live_now {
-                    camera_clip_route(&ev, "live", false)
-                } else {
-                    camera_clip_route(&ev, "timeline", true)
-                };
-                let subtitle = if is_live_now {
-                    "Someone is at the door · Tap to watch live".into()
-                } else {
-                    "Doorbell ring · Tap to view clip".into()
-                };
-                Some(("security", "warn", format!("{res_name} rang"), subtitle, route))
-            }
-            "smart.detected" => {
-                let types = extract_smart_detect_types(&ev.payload);
-                let label = if types.is_empty() {
-                    "Smart detection".into()
-                } else {
-                    types
-                        .iter()
-                        .map(|t| format_smart_label(t))
-                        .collect::<Vec<_>>()
-                        .join(" & ")
-                };
-                Some((
-                    "security",
-                    "info",
-                    format!("{label} at {res_name}"),
-                    "UniFi Protect · Tap to view clip".into(),
-                    camera_clip_route(&ev, "timeline", true),
-                ))
-            }
-            "presence.member_home" => {
-                let member = ev
-                    .payload
-                    .get("member")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Someone");
-                Some((
-                    "home",
-                    "ok",
-                    format!("{member} arrived home"),
-                    "Detected via UniFi Wi-Fi presence".into(),
-                    "/network".into(),
-                ))
-            }
-            "presence.member_away" => {
-                let member = ev
-                    .payload
-                    .get("member")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Someone");
-                Some((
-                    "home",
-                    "info",
-                    format!("{member} left home"),
-                    "UniFi Wi-Fi presence updated".into(),
-                    "/network".into(),
-                ))
-            }
-            "briefing.daily" => Some((
-                "home",
-                "info",
-                "Daily Home Briefing ready".into(),
-                "Tap to replay your household summary".into(),
-                "/".into(),
-            )),
-            "automation.executed" => {
-                let name = ev
-                    .payload
-                    .get("automation_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Automation");
-                Some((
-                    "home",
-                    "ok",
-                    format!("Ran \"{name}\""),
-                    "Scheduled household automation completed".into(),
-                    "/automations".into(),
-                ))
-            }
-            "network.wan_probe" => {
-                let st = ev
-                    .payload
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("up");
-                if st == "down" || st == "degraded" {
+        let mapped: Option<(&'static str, &'static str, String, String, String)> =
+            match ev.event_type.as_str() {
+                "doorbell.ring" => {
+                    let is_live_now = (Utc::now() - ev.timestamp).num_seconds().abs() <= 60;
+                    let route = if is_live_now {
+                        camera_clip_route(&ev, "live", false)
+                    } else {
+                        camera_clip_route(&ev, "timeline", true)
+                    };
+                    let subtitle = if is_live_now {
+                        "Someone is at the door · Tap to watch live".into()
+                    } else {
+                        "Doorbell ring · Tap to view clip".into()
+                    };
                     Some((
-                        "system",
-                        if st == "down" { "err" } else { "warn" },
-                        format!("ISP connection {st}"),
-                        "WAN health probe detected packet loss or DNS failure".into(),
+                        "security",
+                        "warn",
+                        format!("{res_name} rang"),
+                        subtitle,
+                        route,
+                    ))
+                }
+                "smart.detected" => {
+                    let types = extract_smart_detect_types(&ev.payload);
+                    let label = if types.is_empty() {
+                        "Smart detection".into()
+                    } else {
+                        types
+                            .iter()
+                            .map(|t| format_smart_label(t))
+                            .collect::<Vec<_>>()
+                            .join(" & ")
+                    };
+                    Some((
+                        "security",
+                        "info",
+                        format!("{label} at {res_name}"),
+                        "UniFi Protect · Tap to view clip".into(),
+                        camera_clip_route(&ev, "timeline", true),
+                    ))
+                }
+                "presence.member_home" => {
+                    let member = ev
+                        .payload
+                        .get("member")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Someone");
+                    Some((
+                        "home",
+                        "ok",
+                        format!("{member} arrived home"),
+                        "Detected via UniFi Wi-Fi presence".into(),
                         "/network".into(),
                     ))
-                } else {
-                    None
                 }
-            }
-            "camera.offline" | "integration.degraded" => Some((
-                "system",
-                "err",
-                format!("{res_name} went offline"),
-                ev.event_type.replace('.', " "),
-                "/integrations".into(),
-            )),
-            "integration.reconnected" | "camera.online" => Some((
-                "system",
-                "ok",
-                format!("{res_name} back online"),
-                "Connection restored automatically".into(),
-                "/integrations".into(),
-            )),
-            "guest.pass_used" => Some((
-                "security",
-                "info",
-                "Guest Pass accessed".into(),
-                "A visitor opened your shared Sentinel guest portal".into(),
-                "/network".into(),
-            )),
-            _ => None,
-        };
+                "presence.member_away" => {
+                    let member = ev
+                        .payload
+                        .get("member")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Someone");
+                    Some((
+                        "home",
+                        "info",
+                        format!("{member} left home"),
+                        "UniFi Wi-Fi presence updated".into(),
+                        "/network".into(),
+                    ))
+                }
+                "briefing.daily" => Some((
+                    "home",
+                    "info",
+                    "Daily Home Briefing ready".into(),
+                    "Tap to replay your household summary".into(),
+                    "/".into(),
+                )),
+                "automation.executed" => {
+                    let name = ev
+                        .payload
+                        .get("automation_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Automation");
+                    Some((
+                        "home",
+                        "ok",
+                        format!("Ran \"{name}\""),
+                        "Scheduled household automation completed".into(),
+                        "/automations".into(),
+                    ))
+                }
+                "network.wan_probe" => {
+                    let st = ev
+                        .payload
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("up");
+                    if st == "down" || st == "degraded" {
+                        Some((
+                            "system",
+                            if st == "down" { "err" } else { "warn" },
+                            format!("ISP connection {st}"),
+                            "WAN health probe detected packet loss or DNS failure".into(),
+                            "/network".into(),
+                        ))
+                    } else {
+                        None
+                    }
+                }
+                "camera.offline" | "integration.degraded" => Some((
+                    "system",
+                    "err",
+                    format!("{res_name} went offline"),
+                    ev.event_type.replace('.', " "),
+                    "/integrations".into(),
+                )),
+                "integration.reconnected" | "camera.online" => Some((
+                    "system",
+                    "ok",
+                    format!("{res_name} back online"),
+                    "Connection restored automatically".into(),
+                    "/integrations".into(),
+                )),
+                "guest.pass_used" => Some((
+                    "security",
+                    "info",
+                    "Guest Pass accessed".into(),
+                    "A visitor opened your shared Sentinel guest portal".into(),
+                    "/network".into(),
+                )),
+                _ => None,
+            };
 
         if let Some((category, severity, title, subtitle, route)) = mapped {
             let unread = !read_state.read_ids.contains(&id)

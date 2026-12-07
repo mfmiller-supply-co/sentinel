@@ -523,6 +523,111 @@
         }
       }
     },
+    "/api/v1/household/members": {
+      "get": {
+        "tags": [],
+        "operationId": "list_household_members",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HouseholdMemberSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_household_member",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveHouseholdMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HouseholdMemberSummary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/household/members/{id}": {
+      "put": {
+        "tags": [],
+        "operationId": "update_household_member",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveHouseholdMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HouseholdMemberSummary"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [],
+        "operationId": "delete_household_member",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/integrations": {
       "get": {
         "tags": [],
@@ -836,6 +941,43 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Resource"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/resources/{id}/assignment": {
+      "put": {
+        "tags": [],
+        "operationId": "update_resource_assignment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateResourceAssignmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -2099,6 +2241,11 @@
           "humidity_sensing",
           "light_sensing",
           "contact_sensing",
+          "leak_sensing",
+          "lock_control",
+          "cover_control",
+          "media_playback",
+          "vehicle_control",
           "doorbell",
           "two_way_audio",
           "energy_monitoring",
@@ -2882,6 +3029,72 @@
           }
         }
       },
+      "HouseholdMemberSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "member_kind",
+          "has_account"
+        ],
+        "properties": {
+          "assigned_resource_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avatar_data_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatar_emoji": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_account": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "member_kind": {
+            "type": "string",
+            "description": "`\"account\"` | `\"child\"` | `\"family\"` | `\"pet\"` | `\"guest\"`"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nicknames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "role_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "room_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ImpersonateRoleRequest": {
         "type": "object",
         "properties": {
@@ -3422,6 +3635,10 @@
           "light_group",
           "appliance",
           "outlet",
+          "lock",
+          "garage_door",
+          "media_player",
+          "vehicle",
           "network_device",
           "network_interface",
           "virtual_machine",
@@ -3599,6 +3816,38 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "SaveHouseholdMemberRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "avatar_emoji": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nicknames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "room_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -3983,6 +4232,23 @@
           "revoked"
         ]
       },
+      "UpdateResourceAssignmentRequest": {
+        "type": "object",
+        "properties": {
+          "assigned_user_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "custom_aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "UpdateUserPasswordRequest": {
         "type": "object",
         "required": [
@@ -4238,6 +4504,56 @@
                 "enum": [
                   "request_runtime_introspection"
                 ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "device_id",
+              "device_name",
+              "device_kind",
+              "type"
+            ],
+            "properties": {
+              "browser": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "current_route": {
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "device_kind": {
+                "type": "string"
+              },
+              "device_name": {
+                "type": "string"
+              },
+              "is_pwa": {
+                "type": "boolean"
+              },
+              "kiosk_mode": {
+                "type": "boolean"
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "device_presence"
+                ]
+              },
+              "visibility": {
+                "type": "string"
               }
             }
           }
@@ -4576,6 +4892,41 @@
                 "type": "string",
                 "enum": [
                   "runtime_health"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "target_device_id",
+              "action",
+              "payload",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "from_device_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "payload": {},
+              "target_device_id": {
+                "type": "string"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "device_command"
                 ]
               }
             }

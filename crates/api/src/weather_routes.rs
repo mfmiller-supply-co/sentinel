@@ -1038,7 +1038,10 @@ fn parse_open_meteo_forecast(json: &Value) -> Result<ForecastBundle, String> {
             let prefix = &current_time_str[..16];
             times
                 .iter()
-                .position(|t| t.as_str().is_some_and(|s| s.len() >= 16 && &s[..16] >= prefix))
+                .position(|t| {
+                    t.as_str()
+                        .is_some_and(|s| s.len() >= 16 && &s[..16] >= prefix)
+                })
                 .unwrap_or(0)
         } else {
             0
@@ -1059,7 +1062,9 @@ fn parse_open_meteo_forecast(json: &Value) -> Result<ForecastBundle, String> {
 
     // Compute 3-hour regional barometric tendency from hourly pressure_msl
     let regional_pressure_trend = match (
-        current.pressure_hpa.or_else(|| hourly.first().and_then(|h| h.pressure_hpa)),
+        current
+            .pressure_hpa
+            .or_else(|| hourly.first().and_then(|h| h.pressure_hpa)),
         hourly.get(3).and_then(|h| h.pressure_hpa),
     ) {
         (Some(now_hpa), Some(later_hpa)) => {
@@ -1148,7 +1153,10 @@ fn parse_open_meteo_aqi(json: &Value) -> Option<WeatherAirQuality> {
             let prefix = &cur_time[..13];
             times
                 .iter()
-                .position(|t| t.as_str().is_some_and(|s| s.len() >= 13 && &s[..13] >= prefix))
+                .position(|t| {
+                    t.as_str()
+                        .is_some_and(|s| s.len() >= 13 && &s[..13] >= prefix)
+                })
                 .unwrap_or(0)
         } else {
             0
