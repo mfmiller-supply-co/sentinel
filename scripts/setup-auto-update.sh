@@ -3,7 +3,7 @@ set -euo pipefail
 
 # One-time setup for Sentinel hands-free rolling auto-updates on Linux (user systemd).
 #
-# Run once on your Sentinel host (e.g. vulcan):
+# Run once on your Sentinel host:
 #   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/setup-auto-update.sh | bash
 #
 # What it installs:
