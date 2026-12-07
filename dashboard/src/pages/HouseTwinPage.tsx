@@ -9,6 +9,7 @@ import {
     Cpu,
     Expand,
     Eye,
+    History,
     Layers,
     Loader2,
     Map as MapIcon,
@@ -30,6 +31,11 @@ import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspector
 import { TwinDevicesDrawer } from "../components/house/TwinDevicesDrawer";
 import { TwinInspectorDrawer } from "../components/house/TwinInspectorDrawer";
 import {
+    TwinPlaybackBar,
+    type TwinReplayRangeHours,
+    type TwinReplaySpeed,
+} from "../components/house/TwinPlaybackBar";
+import {
     TwinViewport3D,
     type CameraFlyCommand,
     type TwinViewportDevicePin,
@@ -46,6 +52,8 @@ import {
 import { computeLiveAtmosphere } from "../components/house/twinAtmosphere";
 import {
     extractLiveCameraDetections,
+    extractReplayDetectionTimeline,
+    getDetectionsAtReplayTime,
     solveGroundHomography,
     type TwinCameraCalibrationPair,
     type TwinDetectionKind,
@@ -105,6 +113,7 @@ interface TwinViewPrefs {
     showViewsBar: boolean;
     showCameraFovs: boolean;
     showWifiCoverage: boolean;
+    showPresence: boolean;
     liveSkyEnabled: boolean;
     showOffSeasonDecor: boolean;
 }
@@ -116,6 +125,7 @@ const DEFAULT_TWIN_VIEW_PREFS: TwinViewPrefs = {
     showViewsBar: true,
     showCameraFovs: true,
     showWifiCoverage: true,
+    showPresence: true,
     liveSkyEnabled: true,
     showOffSeasonDecor: false,
 };
@@ -168,6 +178,10 @@ function sanitizeViewPrefs(raw: unknown): TwinViewPrefs {
             typeof container.showWifiCoverage === "boolean"
                 ? container.showWifiCoverage
                 : DEFAULT_TWIN_VIEW_PREFS.showWifiCoverage,
+        showPresence:
+            typeof container.showPresence === "boolean"
+                ? container.showPresence
+                : DEFAULT_TWIN_VIEW_PREFS.showPresence,
         liveSkyEnabled:
             typeof container.liveSkyEnabled === "boolean"
                 ? container.liveSkyEnabled
@@ -205,9 +219,19 @@ export function HouseTwinPage() {
     const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
     const [showCameraFovs, setShowCameraFovs] = useState(initialPrefs.showCameraFovs);
     const [showWifiCoverage, setShowWifiCoverage] = useState(initialPrefs.showWifiCoverage);
+    const [showPresence, setShowPresence] = useState(initialPrefs.showPresence);
+    const [dismissedDetectionIds, setDismissedDetectionIds] = useState<string[]>([]);
     const [liveSkyEnabled, setLiveSkyEnabled] = useState(initialPrefs.liveSkyEnabled);
     const [clockMinute, setClockMinute] = useState(() => Math.floor(Date.now() / 60_000));
     const [zenFullscreen, setZenFullscreen] = useState(false);
+    // 3D Motion & Detection Replay State
+    const [replayMode, setReplayMode] = useState(false);
+    const [replayRangeHours, setReplayRangeHours] = useState<TwinReplayRangeHours>(6);
+    const [replayAnchorMs, setReplayAnchorMs] = useState(() => Date.now());
+    const [replayCursorMs, setReplayCursorMs] = useState(() => Date.now() - 60_000);
+    const [replayPlaying, setReplayPlaying] = useState(false);
+    const [replaySpeed, setReplaySpeed] = useState<TwinReplaySpeed>(5);
+    const [replaySyncSky, setReplaySyncSky] = useState(true);
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
     const [placingResourceId, setPlacingResourceId] = useState<string | null>(null);
@@ -270,6 +294,13 @@ export function HouseTwinPage() {
     }, []);
 
     useEffect(() => {
+        document.documentElement.dataset.twinFullscreen = zenFullscreen ? "true" : "false";
+        return () => {
+            document.documentElement.dataset.twinFullscreen = "false";
+        };
+    }, [zenFullscreen]);
+
+    useEffect(() => {
         if (!zenFullscreen && !placingResourceId) return;
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
@@ -303,7 +334,7 @@ export function HouseTwinPage() {
         };
     }, []);
 
-    // Persist 3D overlay/layer toggles (FOV, Wi-Fi, Sky, Walls, Wires, Views) across refreshes & devices
+    // Persist 3D overlay/layer toggles (FOV, Wi-Fi, Presence, Sky, Walls, Wires, Views) across refreshes & devices
     useEffect(() => {
         const next: TwinViewPrefs = {
             wallsCutaway,
@@ -312,6 +343,7 @@ export function HouseTwinPage() {
             showViewsBar,
             showCameraFovs,
             showWifiCoverage,
+            showPresence,
             liveSkyEnabled,
             showOffSeasonDecor,
         };
@@ -337,6 +369,7 @@ export function HouseTwinPage() {
         showViewsBar,
         showCameraFovs,
         showWifiCoverage,
+        showPresence,
         liveSkyEnabled,
         showOffSeasonDecor,
     ]);
@@ -368,6 +401,12 @@ export function HouseTwinPage() {
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: events = [] } = useQuery(sentinelQueries.events());
+    const { data: replayEvents = [] } = useQuery({
+        queryKey: ["twin-replay-events"],
+        queryFn: () => api.listEvents({ limit: 400 }),
+        enabled: replayMode,
+        staleTime: 15_000,
+    });
     const { data: houseAssets = [] } = useQuery({
         queryKey: ["house-assets"],
         queryFn: () => api.houseListAssets(),
@@ -412,6 +451,7 @@ export function HouseTwinPage() {
                 setShowViewsBar(p.showViewsBar);
                 setShowCameraFovs(p.showCameraFovs);
                 setShowWifiCoverage(p.showWifiCoverage);
+                setShowPresence(p.showPresence);
                 setLiveSkyEnabled(p.liveSkyEnabled);
                 setShowOffSeasonDecor(p.showOffSeasonDecor);
             })
@@ -453,17 +493,27 @@ export function HouseTwinPage() {
 
     const weatherCode = localWeather?.current?.weatherCode;
     const isDayHint = localWeather?.current?.isDay;
+    const skyClockMs = replayMode && replaySyncSky ? replayCursorMs : clockMinute * 60_000;
     const atmosphere = useMemo(
         () =>
             computeLiveAtmosphere({
-                now: new Date(clockMinute * 60_000),
+                now: new Date(skyClockMs),
                 latitude: weatherLoc.latitude,
                 longitude: weatherLoc.longitude,
                 locationConfigured: weatherConfigured,
                 weatherCode,
-                isDayHint,
+                isDayHint: replayMode && replaySyncSky ? null : isDayHint,
             }),
-        [clockMinute, weatherLoc.latitude, weatherLoc.longitude, weatherConfigured, weatherCode, isDayHint],
+        [
+            skyClockMs,
+            weatherLoc.latitude,
+            weatherLoc.longitude,
+            weatherConfigured,
+            weatherCode,
+            isDayHint,
+            replayMode,
+            replaySyncSky,
+        ],
     );
 
     const { data: serverPins = [] } = useQuery({
@@ -599,16 +649,142 @@ export function HouseTwinPage() {
         [events, resourcesById, resolvedCameraPins, effectivePresenceNowMs, simulatedDetections],
     );
 
+    const dismissedSet = useMemo(() => new Set(dismissedDetectionIds), [dismissedDetectionIds]);
+    const visibleLiveDetections = useMemo(
+        () => (showPresence ? liveDetections.filter((d) => !dismissedSet.has(d.id)) : []),
+        [showPresence, liveDetections, dismissedSet],
+    );
+
+    const replayWindowEndMs = replayAnchorMs;
+    const replayWindowStartMs = replayAnchorMs - replayRangeHours * 3_600_000;
+
+    const combinedReplayEvents = useMemo(() => {
+        if (!replayMode) return events;
+        const byId = new Map(events.map((ev) => [ev.id, ev]));
+        for (const ev of replayEvents) {
+            if (!byId.has(ev.id)) byId.set(ev.id, ev);
+        }
+        return Array.from(byId.values());
+    }, [replayMode, events, replayEvents]);
+
+    const replayTimeline = useMemo(
+        () =>
+            replayMode
+                ? extractReplayDetectionTimeline({
+                      events: combinedReplayEvents,
+                      resourcesById,
+                      resolvedCameraPins,
+                      windowStartMs: replayWindowStartMs,
+                      windowEndMs: replayWindowEndMs,
+                      simulated: simulatedDetections,
+                  })
+                : [],
+        [
+            replayMode,
+            combinedReplayEvents,
+            resourcesById,
+            resolvedCameraPins,
+            replayWindowStartMs,
+            replayWindowEndMs,
+            simulatedDetections,
+        ],
+    );
+
+    const replayActiveDetections = useMemo(
+        () => (replayMode && showPresence ? getDetectionsAtReplayTime(replayTimeline, replayCursorMs) : []),
+        [replayMode, showPresence, replayTimeline, replayCursorMs],
+    );
+
+    const activeViewportDetections = replayMode ? replayActiveDetections : visibleLiveDetections;
+
+    // Smooth RAF playback clock while replaying motion timeline
+    useEffect(() => {
+        if (!replayMode || !replayPlaying) return;
+        let rafId = 0;
+        let lastFrame = performance.now();
+        const step = (now: number) => {
+            const dt = Math.min(200, Math.max(0, now - lastFrame));
+            lastFrame = now;
+            setReplayCursorMs((prev) => {
+                const next = prev + dt * replaySpeed;
+                if (next >= replayWindowEndMs) {
+                    setReplayPlaying(false);
+                    return replayWindowEndMs;
+                }
+                return next;
+            });
+            rafId = window.requestAnimationFrame(step);
+        };
+        rafId = window.requestAnimationFrame(step);
+        return () => window.cancelAnimationFrame(rafId);
+    }, [replayMode, replayPlaying, replaySpeed, replayWindowEndMs]);
+
+    const handleEnterReplay = useCallback(() => {
+        const now = Math.max(Date.now(), latestEventMs);
+        setReplayAnchorMs(now);
+        const startMs = now - replayRangeHours * 3_600_000;
+        const initialTimeline = extractReplayDetectionTimeline({
+            events,
+            resourcesById,
+            resolvedCameraPins,
+            windowStartMs: startMs,
+            windowEndMs: now,
+            simulated: simulatedDetections,
+        });
+        const latestDet = initialTimeline[initialTimeline.length - 1];
+        setReplayCursorMs(latestDet ? latestDet.timestampMs : now - 120_000);
+        setReplayPlaying(false);
+        setShowPresence(true);
+        setReplayMode(true);
+        setMobileControlsOpen(false);
+        setShowDevicesDrawer(false);
+    }, [latestEventMs, replayRangeHours, events, resourcesById, resolvedCameraPins, simulatedDetections]);
+
+    const handleExitReplay = useCallback(() => {
+        setReplayPlaying(false);
+        setReplayMode(false);
+    }, []);
+
+    const handleReplayRangeChange = useCallback(
+        (hours: TwinReplayRangeHours) => {
+            const now = Math.max(Date.now(), latestEventMs);
+            setReplayRangeHours(hours);
+            setReplayAnchorMs(now);
+            const nextStart = now - hours * 3_600_000;
+            setReplayCursorMs((prev) => Math.max(nextStart, Math.min(now, prev)));
+        },
+        [latestEventMs],
+    );
+
+    const handleJumpPrevEvent = useCallback(() => {
+        if (replayTimeline.length === 0) return;
+        const prev = [...replayTimeline].reverse().find((ev) => ev.timestampMs < replayCursorMs - 1500);
+        const target = prev ?? replayTimeline[0]!;
+        setReplayCursorMs(target.timestampMs);
+    }, [replayTimeline, replayCursorMs]);
+
+    const handleJumpNextEvent = useCallback(() => {
+        if (replayTimeline.length === 0) return;
+        const next = replayTimeline.find((ev) => ev.timestampMs > replayCursorMs + 1500);
+        const target = next ?? replayTimeline[replayTimeline.length - 1]!;
+        setReplayCursorMs(target.timestampMs);
+    }, [replayTimeline, replayCursorMs]);
+
+    const handleDismissDetection = useCallback((detectionId: string) => {
+        setDismissedDetectionIds((prev) => (prev.includes(detectionId) ? prev : [...prev, detectionId]));
+    }, []);
+
     // Tick every 2s ONLY while active detections exist (so detections expire smoothly & GPU stays 0% idle otherwise)
     useEffect(() => {
-        if (liveDetections.length === 0 && simulatedDetections.length === 0) return;
+        if (replayMode || (liveDetections.length === 0 && simulatedDetections.length === 0)) return;
         const id = window.setInterval(() => setPresenceNowMs(Date.now()), 2000);
         return () => window.clearInterval(id);
-    }, [liveDetections.length, simulatedDetections.length]);
+    }, [replayMode, liveDetections.length, simulatedDetections.length]);
 
     const handleSimulateDetection = useCallback((resourceId: string, kind: TwinDetectionKind) => {
         const now = Date.now();
         setPresenceNowMs(now);
+        setShowPresence(true);
         const uv: [number, number] =
             kind === "vehicle" ? [0.56, 0.72] : kind === "package" ? [0.48, 0.84] : [0.46, 0.74];
         setSimulatedDetections((prev) => [
@@ -1117,7 +1293,7 @@ export function HouseTwinPage() {
         <div
             className={
                 zenFullscreen
-                    ? "fixed inset-0 z-[125] isolate flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--bg-canvas)]"
+                    ? "fixed inset-0 z-[200] isolate flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--bg-canvas)]"
                     : "relative isolate flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
             }
         >
@@ -1139,7 +1315,7 @@ export function HouseTwinPage() {
                 activePresets={activePresets}
                 devicePins={viewportDevicePins}
                 ambientLights={viewportAmbientLights}
-                liveDetections={liveDetections}
+                liveDetections={activeViewportDetections}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 hiddenAssetIds={hiddenAssetIds}
@@ -1154,33 +1330,24 @@ export function HouseTwinPage() {
                 onViewSettled={handleViewSettled}
             />
 
-            {/* COMPACT TOUCH & TABLET TOP HUD (< xl):
-                - Phone (< md): ALL 6 floors visible at once + Layers button, plus Apple-Maps-style right quick rail (2D/3D, Reset, Fullscreen)
-                - iPad (md..xl): Single clean row with House, Floors, 3D/2D, Devices, Reset, Layers */}
+            {/* UNIFIED MINIMAL SPATIAL TOP HUD (Phone, Tablet & Desktop):
+                - Left: Single floating glass Floor Pill (All · Site · Frame · Lower · 1st · Ext)
+                - Right (md+): Just 4 clean controls — [Live | Replay], [Devices], [Layers], [Fullscreen]
+                - Phone (< md): Floor Pill + Layers at top; Apple-Maps right quick rail; bottom Devices + Views */}
             <div
-                className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-1.5 sm:inset-x-3.5 xl:hidden ${
-                    zenFullscreen ? "top-[max(0.6rem,env(safe-area-inset-top))]" : "top-2.5 md:top-3 md:pr-14"
+                className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center justify-between gap-2 md:inset-x-4 ${
+                    zenFullscreen ? "twin-hud-top-safe" : "twin-hud-top-regular md:pr-14"
                 }`}
             >
-                <Link
-                    to="/house"
-                    title="Back to House Registry"
-                    aria-label="Back to House Registry"
-                    className="sentinel-glass-bar pointer-events-auto hidden h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-[var(--text-secondary)] shadow-md transition active:scale-95 md:flex"
-                >
-                    <ArrowLeft className="h-4 w-4" />
-                    <span className="text-xs font-semibold">House</span>
-                </Link>
-
                 <div
                     role="group"
                     aria-label="Floor isolation"
-                    className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-10 min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto rounded-xl p-1 shadow-md md:h-11 md:flex-initial md:justify-start"
+                    className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-10 min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto rounded-xl p-1 shadow-md md:h-10 md:flex-initial md:justify-start"
                 >
                     <button
                         type="button"
                         onClick={() => handleSelectFloor("all")}
-                        className={`inline-flex h-8 flex-1 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition md:h-9 md:flex-initial md:px-3 md:text-xs ${
+                        className={`inline-flex h-8 flex-1 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition md:flex-initial md:px-2.5 md:text-xs ${
                             activeFloor === "all"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1193,113 +1360,160 @@ export function HouseTwinPage() {
                         const active = activeFloor === f.id;
                         const shortName =
                             f.id === "fl_main" ? "1st" : f.id === "fl_exterior" ? "Ext" : f.name;
-                        const tabletName = f.id === "fl_exterior" ? "Ext" : f.name;
+                        const fullName = f.id === "fl_exterior" ? "Ext" : f.name;
                         return (
                             <button
                                 key={f.id}
                                 type="button"
                                 onClick={() => handleSelectFloor(f.id)}
-                                className={`inline-flex h-8 flex-1 shrink-0 cursor-pointer items-center justify-center rounded-lg px-1.5 text-[11.5px] font-semibold whitespace-nowrap transition md:h-9 md:flex-initial md:px-2.5 md:text-xs ${
+                                className={`inline-flex h-8 flex-1 shrink-0 cursor-pointer items-center justify-center rounded-lg px-1.5 text-[11.5px] font-semibold whitespace-nowrap transition md:flex-initial md:px-2.5 md:text-xs ${
                                     active
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 }`}
                             >
                                 <span className="md:hidden">{shortName}</span>
-                                <span className="hidden md:inline">{tabletName}</span>
+                                <span className="hidden md:inline">{fullName}</span>
                             </button>
                         );
                     })}
                 </div>
 
-                {/* Push tablet right-hand controls cleanly to the right edge */}
-                <div className="hidden flex-1 md:block" />
+                {/* Right Controls Cluster */}
+                <div className="flex shrink-0 items-center gap-1.5">
+                    {/* Live / Replay Mode Pill (md+) */}
+                    <div
+                        role="group"
+                        aria-label="Live or motion replay mode"
+                        className="sentinel-glass-bar pointer-events-auto hidden h-10 shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md md:inline-flex"
+                    >
+                        <button
+                            type="button"
+                            onClick={handleExitReplay}
+                            aria-pressed={!replayMode}
+                            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
+                                !replayMode
+                                    ? "bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-xs"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <span
+                                aria-hidden="true"
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                    visibleLiveDetections.length > 0
+                                        ? "animate-pulse bg-orange-400"
+                                        : "bg-emerald-400"
+                                }`}
+                            />
+                            <span>Live</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleEnterReplay}
+                            aria-pressed={replayMode}
+                            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
+                                replayMode
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <History className="h-3.5 w-3.5" />
+                            <span>Replay</span>
+                        </button>
+                    </div>
 
-                <button
-                    type="button"
-                    onClick={() => handleSwitchViewMode(viewMode === "3d" ? "2d" : "3d")}
-                    aria-label={viewMode === "3d" ? "Switch to 2D Plan" : "Switch to 3D View"}
-                    className={`sentinel-glass-bar pointer-events-auto hidden h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold shadow-md transition active:scale-95 md:flex ${
-                        viewMode === "2d"
-                            ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-primary)]"
-                    }`}
-                >
-                    {viewMode === "2d" ? <MapIcon className="h-4 w-4" /> : <Box className="h-4 w-4" />}
-                    <span>{viewMode === "2d" ? "2D" : "3D"}</span>
-                </button>
+                    {/* Devices Button (md+) */}
+                    <button
+                        type="button"
+                        aria-pressed={showDevicesDrawer}
+                        onClick={() => {
+                            setShowDevicesDrawer((v) => {
+                                const next = !v;
+                                if (next) setMobileControlsOpen(false);
+                                return next;
+                            });
+                        }}
+                        className={`sentinel-glass-bar pointer-events-auto hidden h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-xs font-semibold shadow-md transition active:scale-95 md:inline-flex ${
+                            showDevicesDrawer
+                                ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <Cpu className="h-3.5 w-3.5" />
+                        <span>Devices</span>
+                        {pins.length > 0 && (
+                            <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10px] font-bold text-emerald-400">
+                                {pins.length}
+                            </span>
+                        )}
+                    </button>
 
-                {/* Tablet Quick Devices Button (md..xl) */}
-                <button
-                    type="button"
-                    aria-pressed={showDevicesDrawer}
-                    onClick={() => {
-                        setShowDevicesDrawer((v) => {
-                            const next = !v;
-                            if (next) setMobileControlsOpen(false);
-                            return next;
-                        });
-                    }}
-                    className={`sentinel-glass-bar pointer-events-auto hidden h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold shadow-md transition active:scale-95 md:inline-flex ${
-                        showDevicesDrawer
-                            ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-primary)]"
-                    }`}
-                >
-                    <Cpu className="h-4 w-4" />
-                    <span>Devices</span>
-                    {pins.length > 0 && (
-                        <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10.5px] font-bold text-emerald-400">
-                            {pins.length}
-                        </span>
-                    )}
-                </button>
+                    {/* Unified Layers / Map Controls Popover Trigger (ALL viewports) */}
+                    <button
+                        type="button"
+                        aria-pressed={mobileControlsOpen}
+                        onClick={() => {
+                            setMobileControlsOpen((v) => {
+                                const next = !v;
+                                if (next) {
+                                    setShowDevicesDrawer(false);
+                                    setSelectedAssetId(null);
+                                    setSelectedPinResourceId(null);
+                                }
+                                return next;
+                            });
+                        }}
+                        aria-label="Map layers and controls"
+                        className={`sentinel-glass-bar pointer-events-auto relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl shadow-md transition active:scale-95 md:w-auto md:px-3 ${
+                            mobileControlsOpen || wallsCutaway || wiresEnabled || viewMode === "2d"
+                                ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <SlidersHorizontal className="h-4 w-4 md:h-3.5 md:w-3.5" />
+                        <span className="hidden text-xs font-semibold md:inline">Layers</span>
+                    </button>
 
-                {/* Tablet Reset View Button (md..xl) */}
-                <button
-                    type="button"
-                    onClick={handleResetView}
-                    aria-label="Reset camera view"
-                    title="Reset camera view"
-                    className="sentinel-glass-bar pointer-events-auto hidden h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] shadow-md transition hover:text-[var(--text-primary)] active:scale-95 md:flex"
-                >
-                    <RotateCcw className="h-4 w-4" />
-                </button>
-
-                <button
-                    type="button"
-                    aria-pressed={mobileControlsOpen}
-                    onClick={() => {
-                        setMobileControlsOpen((v) => {
-                            const next = !v;
-                            if (next) {
-                                setShowDevicesDrawer(false);
-                                setSelectedAssetId(null);
-                                setSelectedPinResourceId(null);
-                            }
-                            return next;
-                        });
-                    }}
-                    aria-label="Map layers and controls"
-                    className={`sentinel-glass-bar pointer-events-auto relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl shadow-md transition active:scale-95 md:h-11 md:w-auto md:px-3.5 ${
-                        mobileControlsOpen || wallsCutaway || wiresEnabled
-                            ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "text-[var(--text-primary)]"
-                    }`}
-                >
-                    <SlidersHorizontal className="h-4 w-4" />
-                    <span className="hidden text-xs font-semibold md:inline">Layers</span>
-                </button>
+                    {/* Fullscreen Toggle (md+) */}
+                    <button
+                        type="button"
+                        aria-pressed={zenFullscreen}
+                        onClick={() => setZenFullscreen((v) => !v)}
+                        title={zenFullscreen ? "Exit fullscreen (Esc)" : "Expand fullscreen"}
+                        aria-label={zenFullscreen ? "Exit fullscreen" : "Expand fullscreen"}
+                        className={`sentinel-glass-bar pointer-events-auto hidden h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl shadow-md transition active:scale-95 md:flex ${
+                            zenFullscreen
+                                ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        {zenFullscreen ? <Minimize2 className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
+                    </button>
+                </div>
             </div>
 
-            {/* PHONE APPLE-MAPS-STYLE RIGHT QUICK RAIL (< md): 3D/2D, Reset, Fullscreen */}
+            {/* PHONE APPLE-MAPS-STYLE RIGHT QUICK RAIL (< md): Replay, 3D/2D, Reset, Fullscreen */}
             {!mobileControlsOpen && !showDevicesDrawer && !selectedItem && !selectedPin && (
                 <div
                     className={`pointer-events-none absolute right-2.5 z-20 flex flex-col gap-1.5 md:hidden ${
-                        zenFullscreen ? "top-[calc(max(0.6rem,env(safe-area-inset-top))+3.25rem)]" : "top-14"
+                        zenFullscreen ? "top-[calc(env(safe-area-inset-top,0px)+3.75rem)]" : "top-14"
                     }`}
                 >
                     <div className="sentinel-glass-bar pointer-events-auto flex flex-col overflow-hidden rounded-2xl shadow-lg">
+                        <button
+                            type="button"
+                            aria-pressed={replayMode}
+                            onClick={() => (replayMode ? handleExitReplay() : handleEnterReplay())}
+                            aria-label={replayMode ? "Return to live view" : "Motion replay"}
+                            className={`flex h-10 w-10 cursor-pointer items-center justify-center transition active:scale-95 ${
+                                replayMode
+                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "text-[var(--text-secondary)]"
+                            }`}
+                        >
+                            <History className="h-4 w-4" />
+                        </button>
+                        <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
                         <button
                             type="button"
                             onClick={() => handleSwitchViewMode(viewMode === "3d" ? "2d" : "3d")}
@@ -1348,294 +1562,12 @@ export function HouseTwinPage() {
                 </div>
             )}
 
-            {/* DESKTOP TOP HUD (>= xl): Back + Floor Isolation (Left) & Render/Wire Controls (Right) */}
-            <div
-                className={`pointer-events-none absolute inset-x-3 z-20 hidden flex-row items-start justify-between gap-1.5 xl:flex ${
-                    zenFullscreen ? "top-[max(0.75rem,env(safe-area-inset-top))]" : "top-3 pr-16"
-                }`}
-            >
-                {/* Left Cluster: Back to House + Floor Isolation Bar */}
-                <div className="flex min-w-0 items-center gap-1.5">
-                    <Link
-                        to="/house"
-                        title="Back to House Registry"
-                        className="sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-[var(--text-secondary)] shadow-md transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                    >
-                        <ArrowLeft className="h-3.5 w-3.5" />
-                        <span className="hidden 2xl:inline">House</span>
-                    </Link>
-
-                    <div
-                        role="group"
-                        aria-label="Floor isolation"
-                        className="sentinel-glass-bar no-scrollbar pointer-events-auto flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-xl p-1 shadow-md"
-                    >
-                        <button
-                            type="button"
-                            onClick={() => handleSelectFloor("all")}
-                            className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition ${
-                                activeFloor === "all"
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Layers className="h-3 w-3" />
-                            <span>All</span>
-                        </button>
-                        {orderedFloors.map((f) => {
-                            const active = activeFloor === f.id;
-                            const label = f.id === "fl_exterior" ? "Ext" : f.name;
-                            return (
-                                <button
-                                    key={f.id}
-                                    type="button"
-                                    onClick={() => handleSelectFloor(f.id)}
-                                    className={`inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition ${
-                                        active
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {label}
-                                </button>
-                            );
-                        })}
-                    </div>
-                </div>
-
-                {/* Right Cluster: 3D/2D + Walls Cutaway + Wires + Views + Reset */}
-                <div className="flex shrink-0 flex-col items-end gap-1.5">
-                    <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto">
-                        {/* 3D / 2D Plan Switcher */}
-                        <div
-                            role="group"
-                            aria-label="Camera projection"
-                            className="sentinel-glass-bar pointer-events-auto inline-flex shrink-0 items-center rounded-xl p-1 shadow-md"
-                        >
-                            <button
-                                type="button"
-                                onClick={() => handleSwitchViewMode("3d")}
-                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition ${
-                                    viewMode === "3d"
-                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <Box className="h-3 w-3" />
-                                <span>3D</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => handleSwitchViewMode("2d")}
-                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition ${
-                                    viewMode === "2d"
-                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <MapIcon className="h-3 w-3" />
-                                <span>
-                                    2D<span className="hidden 2xl:inline"> Plan</span>
-                                </span>
-                            </button>
-                        </div>
-
-                        {/* Walls Cutaway Toggle */}
-                        <button
-                            type="button"
-                            aria-pressed={wallsCutaway}
-                            onClick={() => setWallsCutaway((v) => !v)}
-                            className={`sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold whitespace-nowrap shadow-md transition ${
-                                wallsCutaway
-                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Scissors className="h-3.5 w-3.5" />
-                            <span>Walls</span>
-                        </button>
-
-                        {/* Wires Toggle (OFF by default) */}
-                        <button
-                            type="button"
-                            aria-pressed={wiresEnabled}
-                            onClick={() => setWiresEnabled((v) => !v)}
-                            className={`sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold whitespace-nowrap shadow-md transition ${
-                                wiresEnabled
-                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Cable className="h-3.5 w-3.5" />
-                            <span>Wires</span>
-                        </button>
-
-                        {/* Devices List Toggle */}
-                        <button
-                            type="button"
-                            aria-pressed={showDevicesDrawer}
-                            onClick={() => setShowDevicesDrawer((v) => !v)}
-                            className={`sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold whitespace-nowrap shadow-md transition ${
-                                showDevicesDrawer
-                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Cpu className="h-3.5 w-3.5" />
-                            <span>Devices</span>
-                            {pins.length > 0 && (
-                                <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 font-mono text-[10px] font-bold text-emerald-400">
-                                    {pins.length}
-                                </span>
-                            )}
-                        </button>
-
-                        {/* Compact Overlays Segmented Pill: Camera FOV + Wi-Fi RF + Live Sky */}
-                        <div
-                            role="group"
-                            aria-label="3D overlays and lighting"
-                            className="sentinel-glass-bar pointer-events-auto inline-flex shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md"
-                        >
-                            <button
-                                type="button"
-                                aria-pressed={showCameraFovs}
-                                onClick={() => setShowCameraFovs((v) => !v)}
-                                title="Toggle 3D camera field-of-view cones"
-                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition ${
-                                    showCameraFovs
-                                        ? "bg-emerald-500/20 text-emerald-300"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <Video className="h-3 w-3" />
-                                <span>FOV</span>
-                            </button>
-
-                            <button
-                                type="button"
-                                aria-pressed={showWifiCoverage}
-                                onClick={() => setShowWifiCoverage((v) => !v)}
-                                title="Toggle 3D Wi-Fi access point signal coverage domes"
-                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition ${
-                                    showWifiCoverage
-                                        ? "bg-sky-500/20 text-sky-300"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <Wifi className="h-3 w-3" />
-                                <span>Wi-Fi</span>
-                            </button>
-
-                            <button
-                                type="button"
-                                aria-pressed={liveSkyEnabled}
-                                onClick={() => setLiveSkyEnabled((v) => !v)}
-                                title={
-                                    liveSkyEnabled
-                                        ? `Live sky (${atmosphere.label}) — click for neutral studio lighting`
-                                        : "Enable live time-of-day & weather lighting"
-                                }
-                                className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition ${
-                                    liveSkyEnabled
-                                        ? "bg-amber-500/20 text-amber-200"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                {atmosphere.isNight ? (
-                                    <Moon className="h-3 w-3" />
-                                ) : (
-                                    <Sun className="h-3 w-3" />
-                                )}
-                                <span>{liveSkyEnabled ? "Sky" : "Studio"}</span>
-                            </button>
-                        </div>
-
-                        {/* Views Toggle Chip */}
-                        <button
-                            type="button"
-                            aria-pressed={showViewsBar}
-                            onClick={() => setShowViewsBar((v) => !v)}
-                            className={`sentinel-glass-bar pointer-events-auto inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold whitespace-nowrap shadow-md transition ${
-                                showViewsBar
-                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>Views</span>
-                        </button>
-
-                        {/* Reset Camera */}
-                        <button
-                            type="button"
-                            onClick={handleResetView}
-                            title="Reset camera view"
-                            aria-label="Reset camera view"
-                            className="sentinel-glass-bar pointer-events-auto flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] shadow-md transition hover:text-[var(--text-primary)]"
-                        >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                        </button>
-
-                        {/* Fullscreen Expand / Exit Toggle */}
-                        <button
-                            type="button"
-                            aria-pressed={zenFullscreen}
-                            onClick={() => setZenFullscreen((v) => !v)}
-                            title={zenFullscreen ? "Exit fullscreen (Esc)" : "Expand fullscreen"}
-                            aria-label={zenFullscreen ? "Exit fullscreen" : "Expand fullscreen"}
-                            className={`sentinel-glass-bar pointer-events-auto flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl shadow-md transition ${
-                                zenFullscreen
-                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            {zenFullscreen ? (
-                                <Minimize2 className="h-3.5 w-3.5" />
-                            ) : (
-                                <Expand className="h-3.5 w-3.5" />
-                            )}
-                        </button>
-                    </div>
-
-                    {/* Per-Domain Wire Toggles (revealed only when Wires is ON) */}
-                    {wiresEnabled && (
-                        <div className="sentinel-glass-bar pointer-events-auto inline-flex flex-wrap items-center gap-1 rounded-xl p-1 shadow-md">
-                            {(
-                                ["electrical", "plumbing", "networking", "environmental"] as TwinWireDomain[]
-                            ).map((domain) => {
-                                const meta = WIRE_DOMAIN_META[domain];
-                                const on = visibleWireDomains[domain];
-                                return (
-                                    <button
-                                        key={domain}
-                                        type="button"
-                                        aria-pressed={on}
-                                        onClick={() => toggleWireDomain(domain)}
-                                        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition ${
-                                            on
-                                                ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                                                : "text-[var(--text-muted)] opacity-55 hover:opacity-85"
-                                        }`}
-                                    >
-                                        <span
-                                            className="h-2 w-2 rounded-full"
-                                            style={{ backgroundColor: meta.cssColor }}
-                                        />
-                                        <span>{meta.shortLabel}</span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
-            </div>
-
             {/* Smooth View-Transition & 3D Mesh Streaming Loading Pill */}
             {(Boolean(viewLoadingLabel) || (!streamingDone && loadProgress)) && (
                 <div
                     role="status"
                     aria-live="polite"
-                    className="pointer-events-none absolute top-14 left-1/2 z-30 -translate-x-1/2 md:top-16"
+                    className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+4.25rem)] left-1/2 z-30 -translate-x-1/2"
                 >
                     <div className="sentinel-glass-bar flex items-center gap-2.5 rounded-full border border-[var(--accent)]/35 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
                         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
@@ -1664,7 +1596,7 @@ export function HouseTwinPage() {
 
             {/* 4-Point Visual Ground Calibration Active Banner (No AprilTags) */}
             {calibrationSession && (
-                <div className="pointer-events-none absolute inset-x-3 top-14 z-30 flex justify-center md:inset-x-auto md:top-16 md:left-1/2 md:-translate-x-1/2">
+                <div className="pointer-events-none absolute inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4.25rem)] z-30 flex justify-center md:inset-x-auto md:left-1/2 md:-translate-x-1/2">
                     <div className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-orange-400/70 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
                         <Target className="h-3.5 w-3.5 shrink-0 animate-pulse text-orange-400" />
                         <span className="truncate">
@@ -1682,33 +1614,52 @@ export function HouseTwinPage() {
                 </div>
             )}
 
-            {/* Live Camera Detection Presence Alert Pill */}
-            {liveDetections.length > 0 && !placingResource && !calibrationSession && (
-                <div className="pointer-events-none absolute top-14 left-1/2 z-20 -translate-x-1/2 md:top-16">
-                    <button
-                        type="button"
-                        onClick={() => {
-                            const first = liveDetections[0];
-                            if (first) handleSelectPin(first.resourceId);
-                        }}
-                        style={{ borderColor: `${liveDetections[0]!.accentHex}88` }}
-                        className="sentinel-glass-bar pointer-events-auto flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold text-[var(--text-primary)] shadow-lg transition hover:brightness-110 active:scale-95"
+            {/* Active Detection Presence Alert Pill (with quick 1-tap dismiss) */}
+            {activeViewportDetections.length > 0 && !placingResource && !calibrationSession && (
+                <div className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+4.25rem)] left-1/2 z-20 -translate-x-1/2">
+                    <div
+                        style={{ borderColor: `${activeViewportDetections[0]!.accentHex}88` }}
+                        className="sentinel-glass-bar pointer-events-auto flex items-center gap-1 rounded-full border py-1 pr-1.5 pl-3 text-xs font-semibold text-[var(--text-primary)] shadow-lg"
                     >
-                        <Radar
-                            className="h-3.5 w-3.5 shrink-0 animate-pulse"
-                            style={{ color: liveDetections[0]!.accentHex }}
-                        />
-                        <span className="whitespace-nowrap">
-                            {liveDetections[0]!.label} · {liveDetections[0]!.cameraName}
-                            {liveDetections.length > 1 ? ` (+${liveDetections.length - 1})` : ""}
-                        </span>
-                    </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const first = activeViewportDetections[0];
+                                if (first) handleSelectPin(first.resourceId);
+                            }}
+                            className="flex cursor-pointer items-center gap-2 transition hover:brightness-110 active:scale-95"
+                        >
+                            <Radar
+                                className="h-3.5 w-3.5 shrink-0 animate-pulse"
+                                style={{ color: activeViewportDetections[0]!.accentHex }}
+                            />
+                            <span className="whitespace-nowrap">
+                                {replayMode ? "Replay · " : ""}
+                                {activeViewportDetections[0]!.label} ·{" "}
+                                {activeViewportDetections[0]!.cameraName}
+                                {activeViewportDetections.length > 1
+                                    ? ` (+${activeViewportDetections.length - 1})`
+                                    : ""}
+                            </span>
+                        </button>
+                        {!replayMode && (
+                            <button
+                                type="button"
+                                onClick={() => handleDismissDetection(activeViewportDetections[0]!.id)}
+                                aria-label="Dismiss detection marker"
+                                title="Hide this detection"
+                                className="ml-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                                <X className="h-3 w-3" />
+                            </button>
+                        )}
+                    </div>
                 </div>
             )}
 
             {/* Click-to-Place Active Banner */}
             {placingResource && (
-                <div className="pointer-events-none absolute inset-x-3 top-14 z-30 flex justify-center md:inset-x-auto md:top-16 md:left-1/2 md:-translate-x-1/2">
+                <div className="pointer-events-none absolute inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4.25rem)] z-30 flex justify-center md:inset-x-auto md:left-1/2 md:-translate-x-1/2">
                     <div className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-emerald-400/60 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
                         <MapPin className="h-3.5 w-3.5 shrink-0 animate-bounce text-emerald-400" />
                         <span className="truncate">
@@ -1726,11 +1677,11 @@ export function HouseTwinPage() {
                 </div>
             )}
 
-            {/* MOBILE & TABLET LAYERS / CONTROLS SHEET (< xl: bottom sheet on phone, floating popover on iPad) */}
+            {/* UNIFIED LAYERS / MAP CONTROLS POPOVER (bottom sheet on phone, crisp top-right popover on iPad & Desktop) */}
             {mobileControlsOpen && (
                 <aside
                     aria-label="Map Controls"
-                    className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[54dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[64px] md:bottom-auto md:max-h-[calc(100%-5.5rem)] md:w-[348px] xl:hidden ${
+                    className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[58dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[calc(max(1.85rem,env(safe-area-inset-top,0px)+0.75rem)+3.15rem)] md:bottom-auto md:max-h-[calc(100%-6.5rem)] md:w-[348px] ${
                         zenFullscreen
                             ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4"
                             : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] md:right-16"
@@ -1740,11 +1691,11 @@ export function HouseTwinPage() {
                         <span className="h-1 w-9 rounded-full bg-[var(--text-muted)]/35" />
                     </div>
                     <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)]/80 px-4 py-2.5">
-                        <div>
+                        <div className="min-w-0">
                             <div className="text-sm font-semibold text-[var(--text-primary)]">
                                 Map Controls
                             </div>
-                            <div className="text-[11px] text-[var(--text-muted)]">
+                            <div className="truncate text-[11px] text-[var(--text-muted)]">
                                 {liveSkyEnabled ? atmosphere.label : "Studio Lighting"}
                             </div>
                         </div>
@@ -1752,17 +1703,41 @@ export function HouseTwinPage() {
                             type="button"
                             onClick={() => setMobileControlsOpen(false)}
                             aria-label="Close controls"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                             <X className="h-4 w-4" />
                         </button>
                     </div>
 
                     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
-                        {/* 2x3 Touch Tiles */}
+                        {/* 2x4 Layer & Projection Tiles */}
                         <div className="grid grid-cols-2 gap-2">
                             <button
                                 type="button"
+                                aria-pressed={viewMode === "2d"}
+                                onClick={() => handleSwitchViewMode(viewMode === "3d" ? "2d" : "3d")}
+                                className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
+                                    viewMode === "2d"
+                                        ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
+                                }`}
+                            >
+                                {viewMode === "2d" ? (
+                                    <MapIcon className="h-4 w-4 shrink-0" />
+                                ) : (
+                                    <Box className="h-4 w-4 shrink-0" />
+                                )}
+                                <div className="min-w-0">
+                                    <div className="text-xs font-semibold">Projection</div>
+                                    <div className="text-[10.5px] opacity-80">
+                                        {viewMode === "2d" ? "2D Floor Plan" : "3D Orbit"}
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                aria-pressed={wallsCutaway}
                                 onClick={() => setWallsCutaway((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     wallsCutaway
@@ -1781,6 +1756,7 @@ export function HouseTwinPage() {
 
                             <button
                                 type="button"
+                                aria-pressed={liveSkyEnabled}
                                 onClick={() => setLiveSkyEnabled((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     liveSkyEnabled
@@ -1803,6 +1779,26 @@ export function HouseTwinPage() {
 
                             <button
                                 type="button"
+                                aria-pressed={showPresence}
+                                onClick={() => setShowPresence((v) => !v)}
+                                className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
+                                    showPresence
+                                        ? "border-orange-400/60 bg-orange-500/15 text-orange-300"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
+                                }`}
+                            >
+                                <Radar className="h-4 w-4 shrink-0" />
+                                <div className="min-w-0">
+                                    <div className="text-xs font-semibold">Motion</div>
+                                    <div className="text-[10.5px] opacity-80">
+                                        {showPresence ? "Presence On" : "Hidden"}
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                aria-pressed={showCameraFovs}
                                 onClick={() => setShowCameraFovs((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     showCameraFovs
@@ -1821,6 +1817,7 @@ export function HouseTwinPage() {
 
                             <button
                                 type="button"
+                                aria-pressed={showWifiCoverage}
                                 onClick={() => setShowWifiCoverage((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     showWifiCoverage
@@ -1839,6 +1836,7 @@ export function HouseTwinPage() {
 
                             <button
                                 type="button"
+                                aria-pressed={showViewsBar}
                                 onClick={() => setShowViewsBar((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     showViewsBar
@@ -1857,6 +1855,7 @@ export function HouseTwinPage() {
 
                             <button
                                 type="button"
+                                aria-pressed={wiresEnabled}
                                 onClick={() => setWiresEnabled((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     wiresEnabled
@@ -1919,27 +1918,17 @@ export function HouseTwinPage() {
                                     handleResetView();
                                     setMobileControlsOpen(false);
                                 }}
-                                className="h-10 w-full"
+                                className="h-9 w-full"
                             >
                                 <RotateCcw className="h-3.5 w-3.5" />
                                 Reset View
                             </Button>
-                            <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => {
-                                    setZenFullscreen((v) => !v);
-                                    setMobileControlsOpen(false);
-                                }}
-                                className="h-10 w-full"
-                            >
-                                {zenFullscreen ? (
-                                    <Minimize2 className="h-3.5 w-3.5" />
-                                ) : (
-                                    <Expand className="h-3.5 w-3.5" />
-                                )}
-                                {zenFullscreen ? "Exit Fullscreen" : "Fullscreen"}
-                            </Button>
+                            <Link to="/house" className="block w-full">
+                                <Button size="sm" variant="secondary" className="h-9 w-full">
+                                    <ArrowLeft className="h-3.5 w-3.5" />
+                                    House Registry
+                                </Button>
+                            </Link>
                         </div>
                     </div>
                 </aside>
@@ -1980,8 +1969,42 @@ export function HouseTwinPage() {
                 />
             )}
 
+            {/* 3D Motion Replay Bottom Scrubber Bar (replaces Views bar cleanly during Replay) */}
+            {replayMode && !selectedItem && !selectedPin && !showDevicesDrawer && !mobileControlsOpen && (
+                <TwinPlaybackBar
+                    windowStartMs={replayWindowStartMs}
+                    windowEndMs={replayWindowEndMs}
+                    cursorMs={replayCursorMs}
+                    rangeHours={replayRangeHours}
+                    isPlaying={replayPlaying}
+                    speed={replaySpeed}
+                    syncSky={replaySyncSky}
+                    timeline={replayTimeline}
+                    activeCount={replayActiveDetections.length}
+                    fullscreen={zenFullscreen}
+                    onCursorChange={(ms) => {
+                        setReplayPlaying(false);
+                        setReplayCursorMs(ms);
+                    }}
+                    onTogglePlay={() => {
+                        setReplayPlaying((playing) => {
+                            if (!playing && replayCursorMs >= replayWindowEndMs - 1000) {
+                                setReplayCursorMs(replayWindowStartMs);
+                            }
+                            return !playing;
+                        });
+                    }}
+                    onSpeedChange={setReplaySpeed}
+                    onRangeChange={handleReplayRangeChange}
+                    onToggleSyncSky={() => setReplaySyncSky((v) => !v)}
+                    onJumpPrev={handleJumpPrevEvent}
+                    onJumpNext={handleJumpNextEvent}
+                    onExitReplay={handleExitReplay}
+                />
+            )}
+
             {/* MOBILE BOTTOM THUMB BAR (< md): Spacious Devices + Curated Views (Reset moved to right quick rail) */}
-            {!selectedItem && !selectedPin && !showDevicesDrawer && !mobileControlsOpen && (
+            {!replayMode && !selectedItem && !selectedPin && !showDevicesDrawer && !mobileControlsOpen && (
                 <div
                     className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-2 md:hidden ${
                         zenFullscreen
@@ -2033,7 +2056,7 @@ export function HouseTwinPage() {
             )}
 
             {/* DESKTOP Floating Bottom Curated Inspection Views Bar (>= md) */}
-            {showViewsBar && activePresets.length > 0 && !selectedItem && !selectedPin && (
+            {!replayMode && showViewsBar && activePresets.length > 0 && !selectedItem && !selectedPin && (
                 <div className="pointer-events-none absolute inset-x-6 bottom-5 z-20 hidden justify-center md:flex">
                     <div
                         role="group"
@@ -2067,7 +2090,9 @@ export function HouseTwinPage() {
                     resource={selectedPinResource}
                     pin={selectedPin}
                     linkedModelName={selectedPinLinkedEq?.asset.name ?? null}
-                    activeDetections={liveDetections.filter((d) => d.resourceId === selectedPinResource.id)}
+                    activeDetections={activeViewportDetections.filter(
+                        (d) => d.resourceId === selectedPinResource.id,
+                    )}
                     fullscreen={zenFullscreen}
                     onUpdatePin={handleUpdateSelectedPin}
                     onSimulateDetection={(kind) => handleSimulateDetection(selectedPinResource.id, kind)}

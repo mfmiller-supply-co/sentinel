@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { useNavigate } from "@tanstack/react-router";
 import {
     BarChart3,
+    Box,
     CloudSun,
     Compass,
     Home,
@@ -31,6 +32,7 @@ const MobileNavDrawers = lazy(() =>
 
 const DOCK_ICON_MAP: Record<string, LucideIcon> = {
     "/": Compass,
+    "/house/twin": Box,
     "/security": Video,
     "/assistant": Sparkles,
     "/lights": Lightbulb,
@@ -180,8 +182,16 @@ export function MobileNavSheet({
         };
     }, [clearLongPressTimer, resetTransientDrag]);
 
-    const isPathActive = (path: string, exact = false) =>
-        exact ? normalizedPath === path : normalizedPath === path || normalizedPath.startsWith(`${path}/`);
+    const isPathActive = (path: string, exact = false) => {
+        if (exact) return normalizedPath === path;
+        if (
+            path === "/house" &&
+            (normalizedPath === "/house/twin" || normalizedPath.startsWith("/house/twin/"))
+        ) {
+            return false;
+        }
+        return normalizedPath === path || normalizedPath.startsWith(`${path}/`);
+    };
 
     const isMoreActive =
         visibleSheetPaths.some((path) => isPathActive(path)) ||

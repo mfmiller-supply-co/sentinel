@@ -119,11 +119,13 @@ export const NAV_ITEMS: NavItem[] = [
         id: "house-twin",
         path: "/house/twin",
         label: "3D House",
-        shortLabel: "3D",
-        group: "operations",
+        shortLabel: "3D House",
+        group: "workspace",
         icon: Box,
         description:
-            "Interactive 3D Digital Twin with floor isolation, utility runs, and clickable equipment",
+            "Interactive 3D Digital Twin with live cameras, smart lights, Wi-Fi coverage & motion replay",
+        shortcutHint: "G 3",
+        mobilePrimary: true,
     },
     {
         id: "stats",

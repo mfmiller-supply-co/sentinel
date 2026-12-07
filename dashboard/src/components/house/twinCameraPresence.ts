@@ -393,3 +393,161 @@ export function extractLiveCameraDetections(opts: {
 
     return out.sort((a, b) => b.timestampMs - a.timestampMs);
 }
+
+/**
+ * Extracts a chronological timeline of historical camera detection events for 3D Motion Replay
+ * across the chosen lookback window (e.g., 1h, 6h, 24h).
+ */
+export function extractReplayDetectionTimeline(opts: {
+    events: ReadonlyArray<DomainEvent>;
+    resourcesById: ReadonlyMap<string, Resource>;
+    resolvedCameraPins: ReadonlyMap<string, TwinDevicePin>;
+    windowStartMs: number;
+    windowEndMs: number;
+    simulated?: ReadonlyArray<{
+        id: string;
+        resourceId: string;
+        kind: TwinDetectionKind;
+        imageUv?: [number, number];
+        timestampMs: number;
+    }>;
+}): TwinLiveCameraDetection[] {
+    const { events, resourcesById, resolvedCameraPins, windowStartMs, windowEndMs, simulated = [] } = opts;
+    const out: TwinLiveCameraDetection[] = [];
+
+    for (const sim of simulated) {
+        if (sim.timestampMs < windowStartMs || sim.timestampMs > windowEndMs) continue;
+        const pin = resolvedCameraPins.get(sim.resourceId);
+        const res = resourcesById.get(sim.resourceId);
+        if (!pin || !res) continue;
+        const uv = sim.imageUv ?? [0.5, 0.72];
+        const proj = projectDetectionToGroundZUp(pin, uv[0], uv[1]);
+        const style = DETECTION_STYLE[sim.kind];
+        out.push({
+            id: `replay:${sim.id}`,
+            resourceId: sim.resourceId,
+            cameraName: res.name,
+            kind: sim.kind,
+            label: style.label,
+            accentHex: style.accentHex,
+            timestampMs: sim.timestampMs,
+            confidence: 98,
+            imageUv: uv,
+            worldZUp: proj.worldZUp,
+            floorId: pin.floorId,
+            calibrated: proj.calibrated,
+        });
+    }
+
+    for (const ev of events) {
+        if (!ev.resource_id) continue;
+        const pin = resolvedCameraPins.get(ev.resource_id);
+        const res = resourcesById.get(ev.resource_id);
+        if (!pin || !res) continue;
+        if (
+            ev.event_type !== "smart.detected" &&
+            ev.event_type !== "doorbell.ring" &&
+            ev.event_type !== "motion.detected"
+        ) {
+            continue;
+        }
+        const tsMs = Date.parse(ev.timestamp);
+        if (!Number.isFinite(tsMs) || tsMs < windowStartMs || tsMs > windowEndMs) continue;
+
+        const payload = (ev.payload ?? {}) as Record<string, unknown>;
+        if (ev.event_type === "motion.detected" && payload.motion === false) continue;
+
+        const rawBoxes = Array.isArray(payload.detected_boxes)
+            ? (payload.detected_boxes as RawDetectedBox[])
+            : [];
+
+        if (rawBoxes.length > 0) {
+            rawBoxes.slice(0, 4).forEach((box, idx) => {
+                const kind = normalizeDetectionKind(
+                    typeof box.object_type === "string"
+                        ? box.object_type
+                        : String(payload.smart_type ?? "person"),
+                );
+                const u = typeof box.u === "number" ? Math.max(0, Math.min(1, box.u)) : 0.5;
+                const v = typeof box.v_bottom === "number" ? Math.max(0, Math.min(1, box.v_bottom)) : 0.72;
+                const proj = projectDetectionToGroundZUp(pin, u, v);
+                const style = DETECTION_STYLE[kind];
+                out.push({
+                    id: `replay:${ev.id}:${idx}`,
+                    resourceId: ev.resource_id!,
+                    cameraName: res.name,
+                    kind,
+                    label: style.label,
+                    accentHex: style.accentHex,
+                    timestampMs: tsMs,
+                    confidence: typeof box.confidence === "number" ? box.confidence : undefined,
+                    imageUv: [u, v],
+                    worldZUp: proj.worldZUp,
+                    floorId: pin.floorId,
+                    calibrated: proj.calibrated,
+                });
+            });
+            continue;
+        }
+
+        const kind: TwinDetectionKind =
+            ev.event_type === "doorbell.ring"
+                ? "doorbell"
+                : ev.event_type === "smart.detected"
+                  ? normalizeDetectionKind(
+                        String(
+                            payload.smart_type ??
+                                (Array.isArray(payload.smart_detect_types)
+                                    ? payload.smart_detect_types[0]
+                                    : "") ??
+                                "person",
+                        ),
+                    )
+                  : "motion";
+
+        const defaultUv: [number, number] =
+            kind === "package" ? [0.5, 0.86] : kind === "doorbell" ? [0.5, 0.78] : [0.5, 0.72];
+        const proj = projectDetectionToGroundZUp(pin, defaultUv[0], defaultUv[1]);
+        const style = DETECTION_STYLE[kind];
+        out.push({
+            id: `replay:${ev.id}`,
+            resourceId: ev.resource_id,
+            cameraName: res.name,
+            kind,
+            label: style.label,
+            accentHex: style.accentHex,
+            timestampMs: tsMs,
+            imageUv: defaultUv,
+            worldZUp: proj.worldZUp,
+            floorId: pin.floorId,
+            calibrated: proj.calibrated,
+        });
+    }
+
+    return out.sort((a, b) => a.timestampMs - b.timestampMs);
+}
+
+/**
+ * Returns the camera detections active around `cursorMs` during 3D Motion Replay.
+ * Keeps detections visible for `holdMs` (default 25s) after their timestamp so scrubbing & high-speed
+ * playback cleanly display every passing person, vehicle, animal, or package.
+ */
+export function getDetectionsAtReplayTime(
+    timeline: ReadonlyArray<TwinLiveCameraDetection>,
+    cursorMs: number,
+    holdMs = 25_000,
+): TwinLiveCameraDetection[] {
+    const out: TwinLiveCameraDetection[] = [];
+    const seenCamKind = new Set<string>();
+    // Walk newest-first within [cursorMs - holdMs, cursorMs + 4_000]
+    for (let i = timeline.length - 1; i >= 0; i -= 1) {
+        const item = timeline[i]!;
+        if (item.timestampMs > cursorMs + 4_000) continue;
+        if (item.timestampMs < cursorMs - holdMs) break;
+        const key = `${item.resourceId}:${item.kind}`;
+        if (seenCamKind.has(key)) continue;
+        seenCamKind.add(key);
+        out.push(item);
+    }
+    return out;
+}

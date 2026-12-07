@@ -5,6 +5,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
 import type { TwinLiveCameraDetection } from "./twinCameraPresence";
 import { gltfToBuildingZUp, type TwinDevicePin } from "./twinDevices";
+import { TwinSkyRig } from "./twinSky";
 import {
     WIRE_DOMAIN_META,
     buildingZUpToGltf,
@@ -372,6 +373,8 @@ export class TwinEngine {
     private readonly wireGroups = new Map<TwinWireDomain, THREE.Group>();
     private readonly devicePinsGroup = new THREE.Group();
     private readonly presenceGroup = new THREE.Group();
+    private readonly skyRig: TwinSkyRig;
+    private skyDriftTimer: number | null = null;
     private presenceRipples: Array<{
         ring: THREE.Mesh;
         mat: THREE.MeshBasicMaterial;
@@ -514,7 +517,7 @@ export class TwinEngine {
         this.rimLight = rim;
 
         const aspect = (container.clientWidth || 800) / Math.max(1, container.clientHeight || 600);
-        const perspCam = new THREE.PerspectiveCamera(45, aspect, 0.1, 400);
+        const perspCam = new THREE.PerspectiveCamera(45, aspect, 0.1, 900);
         const restored =
             cachedFrameSnapshot && cachedFrameSnapshot.releaseId === this.releaseId
                 ? cachedFrameSnapshot
@@ -594,7 +597,7 @@ export class TwinEngine {
         controls.panSpeed = isMobile ? 0.85 : 0.95;
         controls.screenSpacePanning = false;
         controls.minPolarAngle = 0.08;
-        controls.maxPolarAngle = Math.PI * 0.465;
+        controls.maxPolarAngle = Math.PI * 0.57;
         controls.minDistance = 1.1;
         controls.maxDistance = 68;
         controls.minZoom = 0.55;
@@ -624,6 +627,8 @@ export class TwinEngine {
         this.scene.add(this.devicePinsGroup);
         this.presenceGroup.name = "twin:camera_presence";
         this.scene.add(this.presenceGroup);
+        this.skyRig = new TwinSkyRig();
+        this.scene.add(this.skyRig.group);
 
         this.buildWires(sceneData);
         this.loadSceneGlbs(sceneData, roomFloorById);
@@ -712,6 +717,24 @@ export class TwinEngine {
         );
     }
 
+    private setSkyDriftActive(active: boolean): void {
+        if (!active) {
+            if (this.skyDriftTimer !== null) {
+                window.clearInterval(this.skyDriftTimer);
+                this.skyDriftTimer = null;
+            }
+            return;
+        }
+        if (this.skyDriftTimer !== null) return;
+        // Gentle low-frequency ambient drift (~6fps when visible) for clouds & star twinkle without spinning idle GPU
+        this.skyDriftTimer = window.setInterval(() => {
+            if (this.disposed || document.visibilityState !== "visible") return;
+            if (!this.rafRunning) {
+                this.scheduleRender(false);
+            }
+        }, 160);
+    }
+
     private applyAtmosphere(): void {
         if (this.isLiveAtmosphereActive() && this.viewState.atmosphere) {
             const atm = this.viewState.atmosphere;
@@ -732,8 +755,15 @@ export class TwinEngine {
 
             this.rimLight.color.set(atm.rimHex);
             this.rimLight.intensity = atm.rimIntensity;
+
+            this.skyRig.setVisible(true);
+            this.skyRig.applyAtmosphere(atm);
+            this.setSkyDriftActive(true);
             return;
         }
+
+        this.skyRig.setVisible(false);
+        this.setSkyDriftActive(false);
 
         // Neutral Studio Lighting for interior floor inspection & 2D Plan
         const bgColor = readCanvasThemeColor();
@@ -1249,6 +1279,7 @@ export class TwinEngine {
 
         this.disposed = true;
         this.rafRunning = false;
+        this.setSkyDriftActive(false);
         window.cancelAnimationFrame(this.rafId);
         this.resizeObs.disconnect();
         this.themeObserver.disconnect();
@@ -1259,6 +1290,7 @@ export class TwinEngine {
         this.renderer.domElement.removeEventListener("wheel", this.handleWakeInteraction);
         this.renderer.domElement.removeEventListener("touchstart", this.handleWakeInteraction);
         this.controls.dispose();
+        this.skyRig.dispose();
         disposeObject3D(this.scene);
         this.envTarget.dispose();
         this.renderer.dispose();
@@ -1819,6 +1851,7 @@ export class TwinEngine {
                 this.renderer.shadowMap.needsUpdate = true;
                 this.shadowDirty = false;
             }
+            this.skyRig.updateFrame(activeCam, now);
             this.renderer.render(this.scene, activeCam);
             this.projectLabels(activeCam);
             this.needsRender = false;

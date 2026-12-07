@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 export const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
     {
         title: "Home",
-        ids: ["launcher", "security", "lights", "climate", "weather", "radar", "reader"],
+        ids: ["launcher", "house-twin", "security", "lights", "climate", "weather", "radar", "reader"],
     },
     {
         title: "House",
@@ -14,6 +14,7 @@ export const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
 // Used by compact rail, horizontal topbar, and desktop dock skins so Assistant is always front-and-center.
 export const PRIMARY_NAV_IDS = [
     "launcher",
+    "house-twin",
     "assistant",
     "security",
     "lights",

@@ -2,6 +2,16 @@ export type TwinSkyPhase = "night" | "dawn" | "day" | "golden" | "dusk";
 
 export type TwinWeatherKind = "clear" | "partly_cloudy" | "overcast" | "fog" | "rain" | "snow" | "storm";
 
+export interface TwinLunarState {
+    altDeg: number;
+    azDeg: number;
+    /** 0 = New Moon, 0.25 = First Quarter, 0.5 = Full Moon, 0.75 = Last Quarter */
+    phase: number;
+    /** 0..1 fraction of lunar disc illuminated */
+    illumination: number;
+    phaseName: string;
+}
+
 export interface TwinAtmosphereState {
     phase: TwinSkyPhase;
     weather: TwinWeatherKind;
@@ -21,6 +31,16 @@ export interface TwinAtmosphereState {
     envIntensity: number;
     exposure: number;
     isNight: boolean;
+    /** Accurate lunar ephemeris (altitude, azimuth, phase 0..1, illumination, label) */
+    moon: TwinLunarState;
+    /** Observer latitude in degrees (used to orient the celestial starfield accurately) */
+    latitudeDeg: number;
+    /** Local Sidereal Time in degrees (0..360, rotates the star sphere accurately) */
+    lstDeg: number;
+    /** 0..1 cloud deck density derived from live weather */
+    cloudCover: number;
+    /** 0..1 visibility of stars/Milky Way (fades in smoothly through twilight, dimmed by clouds) */
+    starVisibility: number;
 }
 
 export function classifyWmoWeather(code: number | undefined | null): TwinWeatherKind {
@@ -122,6 +142,123 @@ export function computeSolarPosition(
     return { altDeg, azDeg };
 }
 
+function normalizeDeg(deg: number): number {
+    return ((deg % 360) + 360) % 360;
+}
+
+function resolveObserverCoords(
+    latitude?: number | null,
+    longitude?: number | null,
+    locationConfigured = true,
+): { lat: number; lon: number; validCoords: boolean } {
+    const validCoords =
+        locationConfigured &&
+        typeof latitude === "number" &&
+        typeof longitude === "number" &&
+        Number.isFinite(latitude) &&
+        Number.isFinite(longitude) &&
+        latitude >= -89 &&
+        latitude <= 89 &&
+        !(Math.abs(latitude) < 0.001 && Math.abs(longitude) < 0.001);
+    if (validCoords) {
+        return { lat: latitude, lon: longitude, validCoords: true };
+    }
+    // Fallback to mid-northern latitude & timezone longitude estimate when user hasn't configured location
+    const tzOffsetLon = typeof Date !== "undefined" ? -(new Date().getTimezoneOffset() / 60) * 15 : -75;
+    return { lat: 40.0, lon: tzOffsetLon, validCoords: false };
+}
+
+export function lunarPhaseName(phase: number): string {
+    const p = ((phase % 1) + 1) % 1;
+    if (p < 0.03 || p >= 0.97) return "New Moon";
+    if (p < 0.22) return "Waxing Crescent";
+    if (p < 0.28) return "First Quarter";
+    if (p < 0.47) return "Waxing Gibbous";
+    if (p < 0.53) return "Full Moon";
+    if (p < 0.72) return "Waning Gibbous";
+    if (p < 0.78) return "Last Quarter";
+    return "Waning Crescent";
+}
+
+/**
+ * Computes geocentric lunar altitude, azimuth (clockwise from North), lunar phase (0..1),
+ * illumination fraction (0..1), and Local Sidereal Time (deg) using Meeus/USNO equations.
+ */
+export function computeLunarState(
+    now: Date,
+    latitude?: number | null,
+    longitude?: number | null,
+    locationConfigured = true,
+): { moon: TwinLunarState; latitudeDeg: number; lstDeg: number } {
+    const { lat, lon } = resolveObserverCoords(latitude, longitude, locationConfigured);
+    const deg2rad = Math.PI / 180;
+    // Days since J2000.0 (2000 Jan 1 12:00:00 UTC)
+    const d = (now.getTime() - 946_728_000_000) / 86_400_000;
+
+    // Solar ecliptic longitude (deg)
+    const sunG = normalizeDeg(357.529 + 0.98560028 * d) * deg2rad;
+    const sunQ = 280.459 + 0.98564736 * d;
+    const sunLonDeg = normalizeDeg(sunQ + 1.915 * Math.sin(sunG) + 0.02 * Math.sin(2 * sunG));
+
+    // Lunar ecliptic coordinates (deg/rad)
+    const L = normalizeDeg(218.316 + 13.176396 * d);
+    const M = normalizeDeg(134.963 + 13.064993 * d) * deg2rad;
+    const F = normalizeDeg(93.272 + 13.22935 * d) * deg2rad;
+
+    const moonLonDeg = normalizeDeg(L + 6.289 * Math.sin(M));
+    const moonLatRad = 5.128 * Math.sin(F) * deg2rad;
+    const moonLonRad = moonLonDeg * deg2rad;
+    const eps = 23.4397 * deg2rad;
+
+    const raRad = Math.atan2(
+        Math.sin(moonLonRad) * Math.cos(eps) - Math.tan(moonLatRad) * Math.sin(eps),
+        Math.cos(moonLonRad),
+    );
+    const decRad = Math.asin(
+        Math.max(
+            -1,
+            Math.min(
+                1,
+                Math.sin(moonLatRad) * Math.cos(eps) +
+                    Math.cos(moonLatRad) * Math.sin(eps) * Math.sin(moonLonRad),
+            ),
+        ),
+    );
+    const raDeg = normalizeDeg(raRad / deg2rad);
+
+    // Greenwich Mean Sidereal Time & Local Sidereal Time (deg)
+    const gmstDeg = normalizeDeg(280.16 + 360.9856235 * d);
+    const lstDeg = normalizeDeg(gmstDeg + lon);
+
+    const haRad = normalizeDeg(lstDeg - raDeg) * deg2rad;
+    const latRad = lat * deg2rad;
+
+    const sinAlt =
+        Math.sin(latRad) * Math.sin(decRad) + Math.cos(latRad) * Math.cos(decRad) * Math.cos(haRad);
+    const altDeg = Math.asin(Math.max(-1, Math.min(1, sinAlt))) / deg2rad;
+    const azRad = Math.atan2(
+        -Math.sin(haRad),
+        Math.tan(decRad) * Math.cos(latRad) - Math.sin(latRad) * Math.cos(haRad),
+    );
+    const azDeg = normalizeDeg(azRad / deg2rad);
+
+    const elongDeg = normalizeDeg(moonLonDeg - sunLonDeg);
+    const phase = elongDeg / 360;
+    const illumination = (1 - Math.cos(elongDeg * deg2rad)) / 2;
+
+    return {
+        moon: {
+            altDeg,
+            azDeg,
+            phase,
+            illumination,
+            phaseName: lunarPhaseName(phase),
+        },
+        latitudeDeg: lat,
+        lstDeg,
+    };
+}
+
 /**
  * Computes real-time sky, sun/moon directional lighting, hemisphere bounce, and fog
  * for the 3D House "All" / Exterior views based on time of day & live local weather.
@@ -141,7 +278,24 @@ export function computeLiveAtmosphere(params: {
         params.longitude,
         params.locationConfigured ?? true,
     );
+    const { moon, latitudeDeg, lstDeg } = computeLunarState(
+        now,
+        params.latitude,
+        params.longitude,
+        params.locationConfigured ?? true,
+    );
     const weather = classifyWmoWeather(params.weatherCode);
+
+    const weatherCloudCover: Record<TwinWeatherKind, number> = {
+        clear: 0.14,
+        partly_cloudy: 0.48,
+        overcast: 0.88,
+        fog: 0.72,
+        rain: 0.92,
+        snow: 0.86,
+        storm: 0.98,
+    };
+    const cloudCover = weatherCloudCover[weather];
 
     // Determine sky phase from solar altitude (with subtle morning/evening distinction via azimuth)
     let phase: TwinSkyPhase;
@@ -160,13 +314,29 @@ export function computeLiveAtmosphere(params: {
         phase = "night";
     }
 
+    // Smooth star visibility: 0 above +2° solar alt, 1 below -11° solar alt, attenuated by clouds
+    const twilightDarkness = Math.max(0, Math.min(1, (2 - altDeg) / 13));
+    const starVisibility = Math.max(0, twilightDarkness * (1 - cloudCover * 0.82));
+
     // House center in glTF Y-up meters is around (13.1, 3.0, -4.5)
     // glTF axes: +X = East, -Z = North, +Y = Up
     const dist = 54;
     let sunPosition: [number, number, number];
     if (phase === "night") {
-        // Gentle moonlit angle from SSW so shadows stay legible at night
-        sunPosition = [13.1 - 24, 30, -4.5 + 32];
+        // When the real Moon is above the horizon, cast moonlight from the actual lunar azimuth/elevation!
+        if (moon.altDeg > 4 && moon.illumination > 0.08) {
+            const moonAltRad = Math.max(10, moon.altDeg) * (Math.PI / 180);
+            const moonAzRad = moon.azDeg * (Math.PI / 180);
+            const horiz = dist * Math.cos(moonAltRad);
+            sunPosition = [
+                13.1 + horiz * Math.sin(moonAzRad),
+                Math.max(9, dist * Math.sin(moonAltRad)),
+                -4.5 - horiz * Math.cos(moonAzRad),
+            ];
+        } else {
+            // Subtle starlight fill angle when Moon is below horizon or New Moon
+            sunPosition = [13.1 - 24, 30, -4.5 + 32];
+        }
     } else {
         const clampedAlt = Math.max(8, altDeg) * (Math.PI / 180);
         const azRad = azDeg * (Math.PI / 180);
@@ -200,29 +370,31 @@ export function computeLiveAtmosphere(params: {
 
     const sunScale = weatherSunScale[weather];
     const fogDensity = weatherFog[weather];
+    const celestial = { moon, latitudeDeg, lstDeg, cloudCover, starVisibility };
 
     if (phase === "night") {
         const skyByWeather: Record<TwinWeatherKind, string> = {
-            clear: "#0b1324",
-            partly_cloudy: "#111a2c",
-            overcast: "#161d29",
-            fog: "#1b2430",
-            rain: "#101722",
-            snow: "#1c2638",
-            storm: "#0a0f18",
+            clear: "#081020",
+            partly_cloudy: "#0e1729",
+            overcast: "#141b27",
+            fog: "#19222e",
+            rain: "#0e1520",
+            snow: "#1a2436",
+            storm: "#080d16",
         };
+        const moonBoost = moon.altDeg > 0 ? 0.55 + 0.65 * moon.illumination : 0.45;
         return {
             phase,
             weather,
-            label: `Night · ${weatherLabel(weather)}`,
+            label: `Night · ${weatherLabel(weather)} · ${moon.phaseName}`,
             sunAltDeg: altDeg,
             sunAzDeg: azDeg,
             sunPosition,
-            sunHex: "#93b8ff",
-            sunIntensity: 0.38 * Math.max(0.55, sunScale),
+            sunHex: "#a2c3ff",
+            sunIntensity: 0.42 * moonBoost * Math.max(0.5, sunScale),
             hemiSkyHex: "#314975",
             hemiGroundHex: "#141821",
-            hemiIntensity: 0.42,
+            hemiIntensity: 0.4 + 0.08 * moon.illumination,
             rimHex: "#607db8",
             rimIntensity: 0.22,
             skyHex: skyByWeather[weather],
@@ -230,6 +402,7 @@ export function computeLiveAtmosphere(params: {
             envIntensity: 0.16,
             exposure: 0.92,
             isNight: true,
+            ...celestial,
         };
     }
 
@@ -254,6 +427,7 @@ export function computeLiveAtmosphere(params: {
             envIntensity: 0.32,
             exposure: 0.98,
             isNight: false,
+            ...celestial,
         };
     }
 
@@ -278,13 +452,14 @@ export function computeLiveAtmosphere(params: {
             envIntensity: 0.46,
             exposure: 1.04,
             isNight: false,
+            ...celestial,
         };
     }
 
     // Daytime ("day")
     const daySkyByWeather: Record<TwinWeatherKind, string> = {
-        clear: "#5b82b5",
-        partly_cloudy: "#617ea3",
+        clear: "#4e7db8",
+        partly_cloudy: "#5b7da6",
         overcast: "#5a6675",
         fog: "#7a8796",
         rain: "#445061",
@@ -320,5 +495,6 @@ export function computeLiveAtmosphere(params: {
         envIntensity: weather === "storm" || weather === "rain" ? 0.36 : 0.56,
         exposure: weather === "storm" ? 0.96 : 1.06,
         isNight: false,
+        ...celestial,
     };
 }

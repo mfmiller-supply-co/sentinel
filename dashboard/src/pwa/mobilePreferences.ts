@@ -10,10 +10,16 @@ export interface MobileExperiencePrefs {
 
 const STORAGE_KEY = "sentinel.mobile.prefs.v1";
 
-export const DEFAULT_DOCK_PATHS: readonly string[] = ["/", "/security", "/assistant", "/lights"];
+export const DEFAULT_DOCK_PATHS: readonly string[] = ["/", "/house/twin", "/security", "/lights"];
 
 export const ALL_DOCK_CANDIDATES = [
     { path: "/", label: "Home", exact: true, description: "Household dashboard & quick controls" },
+    {
+        path: "/house/twin",
+        label: "3D House",
+        exact: false,
+        description: "Interactive 3D home model, live cameras, lights & motion replay",
+    },
     { path: "/security", label: "Cameras", exact: false, description: "Live cameras, timelines & doorbell" },
     { path: "/assistant", label: "AI", exact: false, description: "Sentinel AI chat, voice & task mode" },
     { path: "/lights", label: "Lights", exact: false, description: "Rooms, dimmers, color & scenes" },

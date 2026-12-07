@@ -5,6 +5,7 @@ import {
     ArrowRight,
     Baby,
     BarChart3,
+    Box,
     Check,
     ChevronDown,
     ChevronRight,
@@ -56,6 +57,7 @@ import { UserAvatar } from "./UserAvatar";
 
 const DOCK_ICON_MAP: Record<string, LucideIcon> = {
     "/": Compass,
+    "/house/twin": Box,
     "/security": Video,
     "/assistant": Sparkles,
     "/lights": Lightbulb,

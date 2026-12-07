@@ -417,8 +417,16 @@ export function AppShell({
               ? "warn"
               : "err";
 
-    const isItemActive = (item: NavItem) =>
-        item.path === "/" ? pathname === "/" : pathname === item.path || pathname.startsWith(`${item.path}/`);
+    const isItemActive = (item: NavItem) => {
+        if (item.path === "/") return pathname === "/";
+        if (item.path === "/house") {
+            return (
+                pathname === "/house" ||
+                (pathname.startsWith("/house/") && !pathname.startsWith("/house/twin"))
+            );
+        }
+        return pathname === item.path || pathname.startsWith(`${item.path}/`);
+    };
 
     const isAssistantRoute = pathname === "/assistant" || pathname.startsWith("/assistant/");
     const isRadarRoute =

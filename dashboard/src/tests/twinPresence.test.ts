@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { DomainEvent, Resource } from "../api/client";
+import { computeLiveAtmosphere, computeLunarState, lunarPhaseName } from "../components/house/twinAtmosphere";
 import {
     applyGroundHomography,
     extractLiveCameraDetections,
+    extractReplayDetectionTimeline,
+    getDetectionsAtReplayTime,
     projectDetectionToGroundZUp,
     solveGroundHomography,
 } from "../components/house/twinCameraPresence";
@@ -79,5 +82,123 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
         expect(detections[0]?.kind).toBe("person");
         expect(detections[0]?.confidence).toBe(92);
         expect(detections[0]?.cameraName).toBe("SE Security Cam");
+    });
+
+    it("extracts chronological replay detection timelines and slices active detections at a cursor", () => {
+        const camPin: TwinDevicePin = {
+            resourceId: "cam-se",
+            positionZUp: [24, 0.5, 3.2],
+            floorId: "fl_exterior",
+            yawDeg: 180,
+            pitchDeg: -20,
+            hfovDeg: 105,
+            vfovDeg: 58,
+            rangeM: 12,
+            showFov: true,
+        };
+        const resMap = new Map<string, Resource>([
+            ["cam-se", { id: "cam-se", name: "SE Security Cam", kind: "camera" } as unknown as Resource],
+        ]);
+        const t1 = Date.parse("2026-12-07T18:00:00Z");
+        const t2 = Date.parse("2026-12-07T19:30:00Z");
+        const events: DomainEvent[] = [
+            {
+                id: "ev-veh",
+                event_type: "smart.detected",
+                source: "unifi_protect",
+                resource_id: "cam-se",
+                timestamp: new Date(t2).toISOString(),
+                persist: true,
+                schema_version: 1,
+                severity: "info",
+                payload: { smart_type: "vehicle" },
+            },
+            {
+                id: "ev-per",
+                event_type: "smart.detected",
+                source: "unifi_protect",
+                resource_id: "cam-se",
+                timestamp: new Date(t1).toISOString(),
+                persist: true,
+                schema_version: 1,
+                severity: "info",
+                payload: { smart_type: "person" },
+            },
+        ];
+
+        const timeline = extractReplayDetectionTimeline({
+            events,
+            resourcesById: resMap,
+            resolvedCameraPins: new Map([["cam-se", camPin]]),
+            windowStartMs: t1 - 60_000,
+            windowEndMs: t2 + 60_000,
+        });
+        expect(timeline).toHaveLength(2);
+        expect(timeline[0]?.kind).toBe("person");
+        expect(timeline[1]?.kind).toBe("vehicle");
+
+        // At t1 + 10s, only the person event is active
+        const atT1 = getDetectionsAtReplayTime(timeline, t1 + 10_000);
+        expect(atT1).toHaveLength(1);
+        expect(atT1[0]?.kind).toBe("person");
+
+        // Between events (t1 + 20min), nothing is active
+        const between = getDetectionsAtReplayTime(timeline, t1 + 20 * 60_000);
+        expect(between).toHaveLength(0);
+
+        // At t2 + 5s, the vehicle event is active
+        const atT2 = getDetectionsAtReplayTime(timeline, t2 + 5_000);
+        expect(atT2).toHaveLength(1);
+        expect(atT2[0]?.kind).toBe("vehicle");
+    });
+
+    it("computes accurate lunar phases, star visibility, and cloud cover for the 3D celestial sky", () => {
+        // Known Full Moon: Jan 13, 2025 22:27 UTC
+        const full = computeLunarState(new Date("2025-01-13T22:27:00Z"), 40.0, -75.0, true);
+        expect(full.moon.illumination).toBeGreaterThan(0.97);
+        expect(full.moon.phaseName).toBe("Full Moon");
+
+        // Known New Moon: Jan 29, 2025 12:36 UTC
+        const newMoon = computeLunarState(new Date("2025-01-29T12:36:00Z"), 40.0, -75.0, true);
+        expect(newMoon.moon.illumination).toBeLessThan(0.03);
+        expect(newMoon.moon.phaseName).toBe("New Moon");
+
+        // Known First Quarter: Feb 5, 2025 08:02 UTC
+        const q1 = computeLunarState(new Date("2025-02-05T08:02:00Z"), 40.0, -75.0, true);
+        expect(q1.moon.illumination).toBeGreaterThan(0.42);
+        expect(q1.moon.illumination).toBeLessThan(0.58);
+        expect(lunarPhaseName(0.25)).toBe("First Quarter");
+
+        // Clear midnight at 40°N, 75°W (05:00 UTC) should reveal stars; sunny noon (17:00 UTC) should hide them
+        const clearNight = computeLiveAtmosphere({
+            now: new Date("2025-01-14T05:00:00Z"),
+            latitude: 40.0,
+            longitude: -75.0,
+            locationConfigured: true,
+            weatherCode: 0,
+        });
+        expect(clearNight.isNight).toBe(true);
+        expect(clearNight.starVisibility).toBeGreaterThan(0.75);
+        expect(clearNight.cloudCover).toBeLessThan(0.25);
+
+        const clearNoon = computeLiveAtmosphere({
+            now: new Date("2025-06-21T17:00:00Z"),
+            latitude: 40.0,
+            longitude: -75.0,
+            locationConfigured: true,
+            weatherCode: 0,
+        });
+        expect(clearNoon.isNight).toBe(false);
+        expect(clearNoon.starVisibility).toBe(0);
+
+        const stormyNight = computeLiveAtmosphere({
+            now: new Date("2025-01-14T05:00:00Z"),
+            latitude: 40.0,
+            longitude: -75.0,
+            locationConfigured: true,
+            weatherCode: 95,
+        });
+        expect(stormyNight.cloudCover).toBeGreaterThan(0.9);
+        expect(stormyNight.starVisibility).toBeLessThan(clearNight.starVisibility * 0.4);
     });
 });

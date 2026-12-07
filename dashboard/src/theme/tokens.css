@@ -509,34 +509,52 @@ select:focus-visible {
         z-index: 60;
         transform: translateZ(0);
     }
-}
 
-@media (display-mode: standalone) {
-    .ios-pwa-top-plate {
-        display: block;
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        width: 100%;
+    @media (display-mode: standalone) {
+        .ios-pwa-top-plate {
+            height: max(14px, env(safe-area-inset-top, 14px));
+        }
+    }
+
+    [data-pwa-standalone="true"] .ios-pwa-top-plate {
         height: max(14px, env(safe-area-inset-top, 14px));
-        background-color: var(--bg-canvas);
-        z-index: 60;
-        transform: translateZ(0);
     }
 }
 
-[data-pwa-standalone="true"] .ios-pwa-top-plate {
-    display: block;
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    width: 100%;
-    height: max(14px, env(safe-area-inset-top, 14px));
-    background-color: var(--bg-canvas);
-    z-index: 60;
-    transform: translateZ(0);
+[data-twin-fullscreen="true"] .ios-pwa-top-plate,
+[data-twin-fullscreen="true"] [data-skin-slot="header"],
+[data-twin-fullscreen="true"] [data-skin-slot="topbar"],
+[data-twin-fullscreen="true"] [data-skin-slot="lcd"],
+[data-twin-fullscreen="true"] [data-skin-slot="sidebar"],
+[data-twin-fullscreen="true"] [data-skin-slot="dock"] {
+    display: none !important;
+}
+
+/* Safe top clearance for 3D House floating HUD on tablet & fullscreen standalone PWAs */
+.twin-hud-top-safe {
+    top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+}
+
+.twin-hud-top-regular {
+    top: 0.625rem;
+}
+
+@media (min-width: 768px) {
+    .twin-hud-top-regular {
+        top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+    }
+
+    [data-pwa-standalone="true"] .twin-hud-top-safe,
+    [data-pwa-standalone="true"] .twin-hud-top-regular {
+        top: max(1.85rem, calc(env(safe-area-inset-top, 0px) + 0.75rem));
+    }
+
+    @media (display-mode: standalone) {
+        .twin-hud-top-safe,
+        .twin-hud-top-regular {
+            top: max(1.85rem, calc(env(safe-area-inset-top, 0px) + 0.75rem));
+        }
+    }
 }
 
 .safe-pb {
