@@ -1,0 +1,336 @@
+use std::collections::BTreeMap;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use serde_json::{Value, json};
+
+use sentinel_application::{
+    CreatedToken, HouseholdMemberSummary, NasBackupConfigView, NasBackupRunResult,
+    NasBackupTestResult, SaveHouseholdMemberRequest, SaveNasBackupRequest, SecurityPosture,
+    SystemDiagnostics, UpdateResourceAssignmentRequest,
+};
+use sentinel_core::{AccessTokenSummary, Resource, ResourceId, TokenId};
+
+use crate::{
+    ApiError, ApiState, BackupResponse, CreateTokenRequest, SetPreferenceRequest,
+    SetTrustStateRequest, authenticate,
+};
+
+#[utoipa::path(get, path = "/api/v1/tokens", responses((status = 200, body = Vec<AccessTokenSummary>)))]
+pub(crate) async fn list_tokens(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<AccessTokenSummary>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let items = state
+        .app
+        .list_access_tokens(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(items))
+}
+
+#[utoipa::path(post, path = "/api/v1/tokens", request_body = CreateTokenRequest, responses((status = 201, body = CreatedToken)))]
+pub(crate) async fn create_token(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<CreateTokenRequest>,
+) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let created = state
+        .app
+        .create_access_token(
+            &actor,
+            req.name,
+            req.agent_type,
+            req.scopes,
+            req.expires_in_days,
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[utoipa::path(delete, path = "/api/v1/tokens/{id}", params(("id" = TokenId, Path)), responses((status = 204)))]
+pub(crate) async fn revoke_token(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<TokenId>,
+) -> Result<StatusCode, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    state
+        .app
+        .revoke_access_token(&actor, id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/resources/{id}/trust", params(("id" = ResourceId, Path)), request_body = SetTrustStateRequest, responses((status = 200, body = Resource)))]
+pub(crate) async fn update_resource_trust_state(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<ResourceId>,
+    Json(req): Json<SetTrustStateRequest>,
+) -> Result<Json<Resource>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .set_resource_trust_state(&actor, id, req.trust_state)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(put, path = "/api/v1/resources/{id}/assignment", params(("id" = ResourceId, Path)), request_body = UpdateResourceAssignmentRequest, responses((status = 200, body = Resource)))]
+pub(crate) async fn update_resource_assignment(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<ResourceId>,
+    Json(req): Json<UpdateResourceAssignmentRequest>,
+) -> Result<Json<Resource>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .update_resource_assignment(&actor, id, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(get, path = "/api/v1/household/members", responses((status = 200, body = [HouseholdMemberSummary])))]
+pub(crate) async fn list_household_members(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<HouseholdMemberSummary>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let members = state
+        .app
+        .list_household_members(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(members))
+}
+
+#[utoipa::path(post, path = "/api/v1/household/members", request_body = SaveHouseholdMemberRequest, responses((status = 200, body = HouseholdMemberSummary)))]
+pub(crate) async fn create_household_member(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<SaveHouseholdMemberRequest>,
+) -> Result<Json<HouseholdMemberSummary>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let created = state
+        .app
+        .create_household_member(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(created))
+}
+
+#[utoipa::path(put, path = "/api/v1/household/members/{id}", params(("id" = String, Path)), request_body = SaveHouseholdMemberRequest, responses((status = 200, body = HouseholdMemberSummary)))]
+pub(crate) async fn update_household_member(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(req): Json<SaveHouseholdMemberRequest>,
+) -> Result<Json<HouseholdMemberSummary>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .update_household_member(&actor, &id, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(delete, path = "/api/v1/household/members/{id}", params(("id" = String, Path)), responses((status = 200, body = Value)))]
+pub(crate) async fn delete_household_member(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let deleted = state
+        .app
+        .delete_household_member(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+#[utoipa::path(get, path = "/api/v1/security/posture", responses((status = 200, body = SecurityPosture)))]
+pub(crate) async fn get_security_posture(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<SecurityPosture>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let posture = state
+        .app
+        .security_posture(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(posture))
+}
+
+#[utoipa::path(get, path = "/api/v1/system/diagnostics", responses((status = 200, body = SystemDiagnostics)))]
+pub(crate) async fn get_system_diagnostics(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<SystemDiagnostics>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let diag = state
+        .app
+        .system_diagnostics(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(diag))
+}
+
+#[utoipa::path(post, path = "/api/v1/system/backup", responses((status = 200, body = BackupResponse)))]
+pub(crate) async fn post_system_backup(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<BackupResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let (path, size_bytes) = state
+        .app
+        .create_backup(&actor, state.backup_dir.clone())
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(BackupResponse {
+        path: path.to_string_lossy().to_string(),
+        size_bytes,
+    }))
+}
+
+pub(crate) async fn get_nas_backup(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<NasBackupConfigView>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let view = state
+        .app
+        .get_nas_backup_config(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(view))
+}
+
+pub(crate) async fn put_nas_backup(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<SaveNasBackupRequest>,
+) -> Result<Json<NasBackupConfigView>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let view = state
+        .app
+        .save_nas_backup_config(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(view))
+}
+
+pub(crate) async fn delete_nas_backup(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    state
+        .app
+        .delete_nas_backup_config(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+pub(crate) async fn post_nas_backup_test(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<SaveNasBackupRequest>>,
+) -> Result<Json<NasBackupTestResult>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let res = state
+        .app
+        .test_nas_backup_connection(&actor, body.map(|Json(req)| req))
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
+}
+
+pub(crate) async fn post_nas_backup_run(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<NasBackupRunResult>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let res = state
+        .app
+        .run_nas_backup_now(&actor, None)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
+}
+
+#[utoipa::path(get, path = "/api/v1/preferences", responses((status = 200, body = BTreeMap<String, Value>)))]
+pub(crate) async fn list_preferences(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<BTreeMap<String, Value>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let prefs = state
+        .app
+        .list_preferences(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(prefs))
+}
+
+pub(crate) async fn get_preference_by_key(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(key): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let val = state
+        .app
+        .get_preference_or_default(&actor, &key)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(val))
+}
+
+#[utoipa::path(put, path = "/api/v1/preferences/{key}", params(("key" = String, Path)), request_body = SetPreferenceRequest, responses((status = 200)))]
+pub(crate) async fn put_preference(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(key): Path<String>,
+    Json(req): Json<SetPreferenceRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    state
+        .app
+        .set_preference(&actor, key.clone(), req.value.clone())
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({"key": key, "value": req.value})))
+}

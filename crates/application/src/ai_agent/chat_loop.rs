@@ -1,0 +1,1312 @@
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use sentinel_core::{ActorContext, DomainError, DomainResult};
+use sentinel_storage::{AiChatMessageRecord, AiMemoryRecord};
+
+use crate::AppService;
+use crate::ai_memory::AgentStreamEvent;
+
+use super::types::{AgentChatTurnResponse, EffectiveModelRuntime, ExecuteAgentActionRequest};
+use super::{ai_http_client, emit_stream, human_tool_label};
+
+impl AppService {
+    // ── Agentic Home Chat Loop (Sync + Live SSE Streaming) ───────────────────
+
+    pub async fn run_agent_chat_turn(
+        &self,
+        actor: &ActorContext,
+        session_id: &str,
+        user_text: &str,
+        profile_id: Option<&str>,
+        pinned_modules: &[String],
+        task_mode: bool,
+    ) -> DomainResult<AgentChatTurnResponse> {
+        self.run_agent_chat_turn_internal(
+            actor,
+            session_id,
+            user_text,
+            profile_id,
+            pinned_modules,
+            task_mode,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_agent_chat_turn_streaming(
+        &self,
+        actor: &ActorContext,
+        session_id: &str,
+        user_text: &str,
+        profile_id: Option<&str>,
+        pinned_modules: &[String],
+        task_mode: bool,
+        stream_tx: mpsc::UnboundedSender<AgentStreamEvent>,
+    ) {
+        match self
+            .run_agent_chat_turn_internal(
+                actor,
+                session_id,
+                user_text,
+                profile_id,
+                pinned_modules,
+                task_mode,
+                Some(stream_tx.clone()),
+            )
+            .await
+        {
+            Ok(response) => {
+                let _ = stream_tx.send(AgentStreamEvent::Done { response });
+            }
+            Err(e) => {
+                let _ = stream_tx.send(AgentStreamEvent::Error {
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_agent_chat_turn_internal(
+        &self,
+        actor: &ActorContext,
+        session_id: &str,
+        user_text: &str,
+        profile_id: Option<&str>,
+        pinned_modules: &[String],
+        task_mode: bool,
+        stream_tx: Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    ) -> DomainResult<AgentChatTurnResponse> {
+        let trimmed = user_text.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::Validation("message cannot be empty".into()));
+        }
+
+        let mut session = self
+            .store()
+            .get_ai_chat_session(session_id.to_string())
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+            .ok_or_else(|| DomainError::NotFound("chat session not found".into()))?;
+        if session.actor_id != actor.actor_id {
+            return Err(DomainError::Forbidden(
+                "chat session belongs to another user".into(),
+            ));
+        }
+
+        if session.title == "New Chat" || session.title.trim().is_empty() {
+            let short_title: String = trimmed.chars().take(54).collect();
+            let _ = self
+                .store()
+                .update_ai_chat_session_title(session.id.clone(), short_title.clone())
+                .await;
+            session.title = short_title;
+        }
+
+        let history = self
+            .store()
+            .list_ai_chat_messages(session.id.clone(), 28)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let user_msg = self
+            .store()
+            .append_ai_chat_message(
+                session.id.clone(),
+                "user".into(),
+                trimmed.to_string(),
+                vec![],
+            )
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        // Refresh learned behavioral habits lazily (15m throttle) and load all persistent memories
+        emit_stream(
+            &stream_tx,
+            AgentStreamEvent::Status {
+                message: "Loading household memory & state…".into(),
+            },
+        );
+        self.maybe_refresh_behavioral_habits(actor).await;
+        let memories = self
+            .store()
+            .list_ai_memories(Some(actor.actor_id), 45)
+            .await
+            .unwrap_or_default();
+
+        // Resolve active Memory Modules (always-on, topic-matched, time-scheduled, pinned & @mentions)
+        let resolved_modules = self
+            .resolve_active_memory_modules(actor, trimmed, pinned_modules)
+            .await;
+
+        if !resolved_modules.loaded.is_empty() {
+            emit_stream(
+                &stream_tx,
+                AgentStreamEvent::ModulesLoaded {
+                    modules: resolved_modules.loaded.clone(),
+                    total_tokens: resolved_modules.total_tokens,
+                },
+            );
+        }
+
+        let rt = self.resolve_runtime(profile_id).await;
+
+        let (reply_text, mut tool_traces) = if rt.provider == "local" {
+            self.run_local_zero_key_agent(
+                actor,
+                &rt,
+                trimmed,
+                task_mode,
+                &resolved_modules,
+                &stream_tx,
+            )
+            .await
+        } else {
+            match self
+                .run_llm_agent_loop(
+                    actor,
+                    &rt,
+                    &memories,
+                    &resolved_modules.prompt_block,
+                    &history,
+                    trimmed,
+                    task_mode,
+                    &stream_tx,
+                )
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    tracing::warn!(
+                        provider = %rt.provider,
+                        error = %err,
+                        "LLM agent call failed; falling back to Sentinel Local Agent"
+                    );
+                    let (fallback_text, mut traces) = self
+                        .run_local_zero_key_agent(
+                            actor,
+                            &rt,
+                            trimmed,
+                            task_mode,
+                            &resolved_modules,
+                            &stream_tx,
+                        )
+                        .await;
+                    traces.insert(
+                        0,
+                        json!({
+                            "tool": "provider_fallback",
+                            "status": "warn",
+                            "summary": format!("Provider ({}) error: {err}. Used Sentinel Local Agent.", rt.provider),
+                        }),
+                    );
+                    (fallback_text, traces)
+                }
+            }
+        };
+
+        // Attach a deterministic Task Workflow Summary card whenever Task Mode is active
+        // or multiple tool steps ran in sequence!
+        let has_task_summary = tool_traces
+            .iter()
+            .any(|t| t.get("tool").and_then(Value::as_str) == Some("task_loop_summary"));
+        if !has_task_summary {
+            let real_steps: Vec<Value> = tool_traces
+                .iter()
+                .filter(|t| {
+                    let tn = t.get("tool").and_then(Value::as_str).unwrap_or("");
+                    !matches!(
+                        tn,
+                        "memory_modules"
+                            | "provider_fallback"
+                            | "guardrail_audit"
+                            | "task_loop_summary"
+                    )
+                })
+                .enumerate()
+                .map(|(idx, t)| {
+                    let tn = t.get("tool").and_then(Value::as_str).unwrap_or("tool");
+                    json!({
+                        "step": idx + 1,
+                        "tool": tn,
+                        "label": human_tool_label(tn),
+                        "status": t.get("status").and_then(Value::as_str).unwrap_or("ok"),
+                        "duration_ms": t.get("duration_ms").and_then(Value::as_u64).unwrap_or(0),
+                        "summary": t.get("summary").and_then(Value::as_str).unwrap_or(""),
+                    })
+                })
+                .collect();
+            if task_mode || real_steps.len() > 1 {
+                tool_traces.push(json!({
+                    "tool": "task_loop_summary",
+                    "status": "ok",
+                    "summary": format!("Deterministic workflow · {} step{}", real_steps.len(), if real_steps.len() == 1 { "" } else { "s" }),
+                    "result": {
+                        "mode": if rt.provider == "local" { "local_workflow" } else { "llm_tool_router" },
+                        "task_mode": task_mode,
+                        "step_count": real_steps.len(),
+                        "steps": real_steps,
+                    }
+                }));
+            }
+        }
+
+        // Deterministic post-turn anti-hallucination grounding audit
+        let audit = crate::ai_guardrails::audit_reply_against_traces(&reply_text, &tool_traces);
+        let reply_text = audit.final_reply;
+        tool_traces.push(json!({
+            "tool": "guardrail_audit",
+            "status": if audit.verdict == "unverified_claim_caught" { "warn" } else { "ok" },
+            "summary": format!("Grounding: {}", audit.verdict),
+            "result": {
+                "verdict": audit.verdict,
+                "verified_tool_count": audit.verified_tool_count,
+                "mutating_succeeded": audit.mutating_succeeded,
+                "pending_approvals": audit.pending_approvals,
+                "tool_errors": audit.tool_errors,
+                "warnings": audit.warnings,
+            }
+        }));
+
+        if !resolved_modules.loaded.is_empty() {
+            tool_traces.insert(
+                0,
+                json!({
+                    "tool": "memory_modules",
+                    "status": "ok",
+                    "summary": format!(
+                        "Loaded {} memory module{} (~{} tokens)",
+                        resolved_modules.loaded.len(),
+                        if resolved_modules.loaded.len() == 1 { "" } else { "s" },
+                        resolved_modules.total_tokens
+                    ),
+                    "result": {
+                        "modules": resolved_modules.loaded,
+                        "total_tokens": resolved_modules.total_tokens,
+                    }
+                }),
+            );
+        }
+
+        // Stream reply smoothly in small chunks so the UI renders responsive live typing
+        if stream_tx.is_some() && !reply_text.is_empty() {
+            let words: Vec<&str> = reply_text.split_inclusive(char::is_whitespace).collect();
+            let chunk_size = if words.len() > 80 { 4 } else { 2 };
+            for chunk in words.chunks(chunk_size) {
+                emit_stream(
+                    &stream_tx,
+                    AgentStreamEvent::Delta {
+                        text: chunk.concat(),
+                    },
+                );
+                tokio::time::sleep(Duration::from_millis(12)).await;
+            }
+        }
+
+        let assistant_msg = self
+            .store()
+            .append_ai_chat_message(
+                session.id.clone(),
+                "assistant".into(),
+                reply_text,
+                tool_traces,
+            )
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        session.updated_at = assistant_msg.created_at;
+
+        Ok(AgentChatTurnResponse {
+            session,
+            user_message: user_msg,
+            assistant_message: assistant_msg,
+        })
+    }
+
+    pub async fn execute_approved_agent_action(
+        &self,
+        actor: &ActorContext,
+        req: ExecuteAgentActionRequest,
+    ) -> DomainResult<Value> {
+        if let Err(msg) =
+            crate::ai_guardrails::validate_tool_arguments(&req.tool_name, &req.arguments)
+        {
+            return Ok(json!({ "error": msg, "guardrail_blocked": true }));
+        }
+        let out = self
+            .execute_agent_tool(
+                actor,
+                "approved_action",
+                &req.tool_name,
+                &req.arguments,
+                true,
+                true,
+                None,
+                &None,
+            )
+            .await;
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_llm_agent_loop(
+        &self,
+        actor: &ActorContext,
+        rt: &EffectiveModelRuntime,
+        memories: &[AiMemoryRecord],
+        modules_prompt_block: &str,
+        history: &[AiChatMessageRecord],
+        user_text: &str,
+        task_mode: bool,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    ) -> Result<(String, Vec<Value>), String> {
+        let client = ai_http_client();
+        let mut system_prompt =
+            build_agent_system_prompt(&rt.system_prompt_extra, memories, modules_prompt_block);
+        // Deterministic Tool-Router Discipline: LLM purely selects tools; Rust owns execution & grounding!
+        let grounding = self.build_deterministic_task_grounding_snapshot().await;
+        system_prompt.push_str("\n\n=== DETERMINISTIC WORKFLOW ENGINE ===\n");
+        system_prompt.push_str(
+            "Your role is PURELY to decide which Sentinel tools to call and in what order using ONLY exact names from the grounding table below or tool outputs. Never guess, invent device names, or claim an action happened unless the tool returned ok=true. If a request is multi-step (e.g. add a child then assign a sensor then check its temperature), execute every step sequentially in order and stop immediately if a step errors or returns pending_approval.\n",
+        );
+        if task_mode {
+            system_prompt.push_str(
+                "TASK MODE IS ACTIVE: Plan the exact ordered tool sequence, run each step deterministically, verify state after mutations when helpful, and end with a concise checklist of verified outcomes.\n",
+            );
+        }
+        system_prompt.push_str(&grounding);
+
+        let tool_defs = build_agent_tool_definitions();
+        let max_rounds = if task_mode {
+            rt.max_tool_rounds.clamp(8, 12)
+        } else {
+            rt.max_tool_rounds.clamp(1, 10)
+        };
+
+        let mut traces: Vec<Value> = Vec::new();
+        let mut guard = crate::ai_guardrails::TurnExecutionGuard::with_limit(
+            user_text,
+            if task_mode {
+                10
+            } else {
+                crate::ai_guardrails::MAX_MUTATIONS_PER_TURN
+            },
+        );
+
+        match rt.provider.as_str() {
+            "openai" | "ollama" => {
+                let mut messages: Vec<Value> = vec![json!({
+                    "role": "system",
+                    "content": system_prompt,
+                })];
+                for m in history
+                    .iter()
+                    .rev()
+                    .take(16)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                {
+                    if m.role == "user" || m.role == "assistant" {
+                        messages.push(json!({ "role": m.role, "content": m.content }));
+                    }
+                }
+                messages.push(json!({ "role": "user", "content": user_text }));
+
+                let openai_tools: Vec<Value> = tool_defs
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "type": "function",
+                            "function": {
+                                "name": t["name"],
+                                "description": t["description"],
+                                "parameters": t["parameters"],
+                            }
+                        })
+                    })
+                    .collect();
+
+                for round in 0..max_rounds {
+                    emit_stream(
+                        stream_tx,
+                        AgentStreamEvent::Status {
+                            message: if round == 0 {
+                                format!("Thinking with {}…", rt.chat_model)
+                            } else {
+                                "Synthesizing results…".into()
+                            },
+                        },
+                    );
+                    let (endpoint, body) = if rt.provider == "ollama" {
+                        (
+                            format!("{}/api/chat", rt.base_url),
+                            json!({
+                                "model": rt.chat_model,
+                                "stream": false,
+                                "options": { "temperature": rt.temperature },
+                                "messages": messages,
+                                "tools": openai_tools,
+                            }),
+                        )
+                    } else {
+                        (
+                            format!("{}/chat/completions", rt.base_url),
+                            json!({
+                                "model": rt.chat_model,
+                                "temperature": rt.temperature,
+                                "messages": messages,
+                                "tools": openai_tools,
+                                "tool_choice": "auto",
+                            }),
+                        )
+                    };
+
+                    let mut req = client.post(&endpoint).json(&body);
+                    if rt.provider == "openai"
+                        && let Some(ref key) = rt.api_key
+                    {
+                        req = req.bearer_auth(key);
+                    }
+                    let resp = req.send().await.map_err(|e| e.to_string())?;
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let err_body = resp.text().await.unwrap_or_default();
+                        return Err(format!(
+                            "HTTP {status}: {}",
+                            err_body.chars().take(240).collect::<String>()
+                        ));
+                    }
+                    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                    let msg = if rt.provider == "ollama" {
+                        val.get("message").cloned().unwrap_or(Value::Null)
+                    } else {
+                        val.pointer("/choices/0/message")
+                            .cloned()
+                            .unwrap_or(Value::Null)
+                    };
+
+                    let tool_calls = msg
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+
+                    if tool_calls.is_empty() {
+                        let content = msg
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if content.is_empty() {
+                            return Err("empty assistant response".into());
+                        }
+                        return Ok((content, traces));
+                    }
+
+                    messages.push(msg.clone());
+                    for (idx, tc) in tool_calls.iter().enumerate() {
+                        let call_id = tc
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("call_{idx}"));
+                        let fn_name = tc
+                            .pointer("/function/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let args_val = match tc.pointer("/function/arguments") {
+                            Some(Value::String(s)) => {
+                                serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
+                            }
+                            Some(v) => v.clone(),
+                            None => json!({}),
+                        };
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolStart {
+                                tool: fn_name.to_string(),
+                                label: human_tool_label(fn_name).to_string(),
+                            },
+                        );
+                        let t0 = Instant::now();
+                        let result = if let Some(blocked) = guard.pre_check(fn_name, &args_val) {
+                            blocked
+                        } else {
+                            self.execute_agent_tool(
+                                actor,
+                                &rt.provider,
+                                fn_name,
+                                &args_val,
+                                rt.allow_safe_auto_actions,
+                                false,
+                                Some(&guard.original_user_text),
+                                stream_tx,
+                            )
+                            .await
+                        };
+                        let dur = t0.elapsed().as_millis() as u64;
+                        let trace = build_trace_entry(fn_name, &args_val, &result, dur);
+                        let status = trace
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok")
+                            .to_string();
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolDone {
+                                tool: fn_name.to_string(),
+                                status,
+                                duration_ms: dur,
+                                trace: trace.clone(),
+                            },
+                        );
+                        traces.push(trace);
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "name": fn_name,
+                            "content": serde_json::to_string(&result).unwrap_or_else(|_| "{}".into()),
+                        }));
+                    }
+                }
+                Err("agent exceeded maximum tool rounds".into())
+            }
+            "anthropic" => {
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Anthropic API key".to_string())?;
+                let mut messages: Vec<Value> = Vec::new();
+                for m in history
+                    .iter()
+                    .rev()
+                    .take(16)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                {
+                    if m.role == "user" || m.role == "assistant" {
+                        messages.push(json!({ "role": m.role, "content": m.content }));
+                    }
+                }
+                messages.push(json!({ "role": "user", "content": user_text }));
+
+                let claude_tools: Vec<Value> = tool_defs
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t["name"],
+                            "description": t["description"],
+                            "input_schema": t["parameters"],
+                        })
+                    })
+                    .collect();
+
+                for round in 0..max_rounds {
+                    emit_stream(
+                        stream_tx,
+                        AgentStreamEvent::Status {
+                            message: if round == 0 {
+                                format!("Thinking with {}…", rt.chat_model)
+                            } else {
+                                "Synthesizing results…".into()
+                            },
+                        },
+                    );
+                    let body = json!({
+                        "model": rt.chat_model,
+                        "max_tokens": 1400,
+                        "temperature": rt.temperature,
+                        "system": system_prompt,
+                        "tools": claude_tools,
+                        "messages": messages,
+                    });
+                    let resp = client
+                        .post(format!("{}/v1/messages", rt.base_url))
+                        .header("x-api-key", key)
+                        .header("anthropic-version", "2023-06-01")
+                        .json(&body)
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let err_body = resp.text().await.unwrap_or_default();
+                        return Err(format!(
+                            "Anthropic HTTP {status}: {}",
+                            err_body.chars().take(240).collect::<String>()
+                        ));
+                    }
+                    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                    let blocks = val
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+
+                    let tool_uses: Vec<&Value> = blocks
+                        .iter()
+                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+                        .collect();
+
+                    if tool_uses.is_empty() {
+                        let text: String = blocks
+                            .iter()
+                            .filter_map(|b| {
+                                if b.get("type").and_then(Value::as_str) == Some("text") {
+                                    b.get("text").and_then(Value::as_str)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .trim()
+                            .to_string();
+                        if text.is_empty() {
+                            return Err("empty Anthropic response".into());
+                        }
+                        return Ok((text, traces));
+                    }
+
+                    messages.push(json!({ "role": "assistant", "content": blocks }));
+                    let mut tool_results: Vec<Value> = Vec::new();
+                    for tu in tool_uses {
+                        let id = tu.get("id").and_then(Value::as_str).unwrap_or("tool");
+                        let name = tu.get("name").and_then(Value::as_str).unwrap_or("");
+                        let input = tu.get("input").cloned().unwrap_or_else(|| json!({}));
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolStart {
+                                tool: name.to_string(),
+                                label: human_tool_label(name).to_string(),
+                            },
+                        );
+                        let t0 = Instant::now();
+                        let result = if let Some(blocked) = guard.pre_check(name, &input) {
+                            blocked
+                        } else {
+                            self.execute_agent_tool(
+                                actor,
+                                &rt.provider,
+                                name,
+                                &input,
+                                rt.allow_safe_auto_actions,
+                                false,
+                                Some(&guard.original_user_text),
+                                stream_tx,
+                            )
+                            .await
+                        };
+                        let dur = t0.elapsed().as_millis() as u64;
+                        let trace = build_trace_entry(name, &input, &result, dur);
+                        let status = trace
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok")
+                            .to_string();
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolDone {
+                                tool: name.to_string(),
+                                status,
+                                duration_ms: dur,
+                                trace: trace.clone(),
+                            },
+                        );
+                        traces.push(trace);
+                        tool_results.push(json!({
+                            "type": "tool_result",
+                            "tool_use_id": id,
+                            "content": serde_json::to_string(&result).unwrap_or_else(|_| "{}".into()),
+                        }));
+                    }
+                    messages.push(json!({ "role": "user", "content": tool_results }));
+                }
+                Err("agent exceeded maximum tool rounds".into())
+            }
+            "gemini" => {
+                let key = rt
+                    .api_key
+                    .as_deref()
+                    .ok_or_else(|| "missing Gemini API key".to_string())?;
+                let mut contents: Vec<Value> = Vec::new();
+                for m in history
+                    .iter()
+                    .rev()
+                    .take(16)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                {
+                    if m.role == "user" || m.role == "assistant" {
+                        let role = if m.role == "assistant" {
+                            "model"
+                        } else {
+                            "user"
+                        };
+                        contents.push(json!({
+                            "role": role,
+                            "parts": [{ "text": m.content }]
+                        }));
+                    }
+                }
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{ "text": user_text }]
+                }));
+
+                let gemini_decls: Vec<Value> = tool_defs
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t["name"],
+                            "description": t["description"],
+                            "parameters": t["parameters"],
+                        })
+                    })
+                    .collect();
+
+                for round in 0..max_rounds {
+                    emit_stream(
+                        stream_tx,
+                        AgentStreamEvent::Status {
+                            message: if round == 0 {
+                                format!("Thinking with {}…", rt.chat_model)
+                            } else {
+                                "Synthesizing results…".into()
+                            },
+                        },
+                    );
+                    let body = json!({
+                        "system_instruction": { "parts": [{ "text": system_prompt }] },
+                        "generationConfig": { "temperature": rt.temperature },
+                        "contents": contents,
+                        "tools": [{ "function_declarations": gemini_decls }],
+                    });
+                    let resp = client
+                        .post(format!(
+                            "{}/models/{}:generateContent?key={key}",
+                            rt.base_url, rt.chat_model
+                        ))
+                        .json(&body)
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let err_body = resp.text().await.unwrap_or_default();
+                        return Err(format!(
+                            "Gemini HTTP {status}: {}",
+                            err_body.chars().take(240).collect::<String>()
+                        ));
+                    }
+                    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                    let parts = val
+                        .pointer("/candidates/0/content/parts")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+
+                    let fn_calls: Vec<&Value> = parts
+                        .iter()
+                        .filter(|p| p.get("functionCall").is_some())
+                        .collect();
+
+                    if fn_calls.is_empty() {
+                        let text: String = parts
+                            .iter()
+                            .filter_map(|p| p.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .trim()
+                            .to_string();
+                        if text.is_empty() {
+                            return Err("empty Gemini response".into());
+                        }
+                        return Ok((text, traces));
+                    }
+
+                    contents.push(json!({ "role": "model", "parts": parts }));
+                    let mut resp_parts: Vec<Value> = Vec::new();
+                    for fc_wrap in fn_calls {
+                        let fc = &fc_wrap["functionCall"];
+                        let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
+                        let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolStart {
+                                tool: name.to_string(),
+                                label: human_tool_label(name).to_string(),
+                            },
+                        );
+                        let t0 = Instant::now();
+                        let result = if let Some(blocked) = guard.pre_check(name, &args) {
+                            blocked
+                        } else {
+                            self.execute_agent_tool(
+                                actor,
+                                &rt.provider,
+                                name,
+                                &args,
+                                rt.allow_safe_auto_actions,
+                                false,
+                                Some(&guard.original_user_text),
+                                stream_tx,
+                            )
+                            .await
+                        };
+                        let dur = t0.elapsed().as_millis() as u64;
+                        let trace = build_trace_entry(name, &args, &result, dur);
+                        let status = trace
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok")
+                            .to_string();
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::ToolDone {
+                                tool: name.to_string(),
+                                status,
+                                duration_ms: dur,
+                                trace: trace.clone(),
+                            },
+                        );
+                        traces.push(trace);
+                        resp_parts.push(json!({
+                            "functionResponse": {
+                                "name": name,
+                                "response": { "result": result },
+                            }
+                        }));
+                    }
+                    contents.push(json!({ "role": "user", "parts": resp_parts }));
+                }
+                Err("agent exceeded maximum tool rounds".into())
+            }
+            _ => Err("unsupported provider".into()),
+        }
+    }
+
+    /// Builds a compact deterministic grounding snapshot of exact Sentinel Household Members
+    /// and Devices so LLMs act purely as tool selectors and NEVER guess device or person names.
+    async fn build_deterministic_task_grounding_snapshot(&self) -> String {
+        let members = self.list_household_members_internal().await;
+        let resources = self.store().list_resources().await.unwrap_or_default();
+        let res_names: std::collections::HashMap<String, String> = resources
+            .iter()
+            .map(|r| (r.id.to_string(), r.name.clone()))
+            .collect();
+
+        let mut out = String::from("\nExact Household Members:\n");
+        if members.is_empty() {
+            out.push_str("- (none)\n");
+        } else {
+            for m in &members {
+                let assigned: Vec<String> = m
+                    .assigned_resource_ids
+                    .iter()
+                    .filter_map(|id| res_names.get(id).cloned())
+                    .collect();
+                let nicks = if m.nicknames.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [aka: {}]", m.nicknames.join(", "))
+                };
+                let devs = if assigned.is_empty() {
+                    String::new()
+                } else {
+                    format!(" -> owns: {}", assigned.join(", "))
+                };
+                out.push_str(&format!("- {} ({}){nicks}{devs}\n", m.name, m.member_kind));
+            }
+        }
+
+        out.push_str("\nExact Devices & Sensors:\n");
+        for r in resources.iter().take(65) {
+            let k = serde_json::to_value(r.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "device".into());
+            let extra = if let Some(tf) = r.state.get("current_temp_f").and_then(Value::as_f64) {
+                format!(" ({tf:.1}°F)")
+            } else if r.state.get("appliance_type").and_then(Value::as_str) == Some("sound_machine")
+            {
+                " (Hatch sound machine)".to_string()
+            } else if let Some(on) = r.state.get("on").and_then(Value::as_bool) {
+                format!(" ({})", if on { "on" } else { "off" })
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("- {} [{k}]{extra}\n", r.name));
+        }
+        out
+    }
+}
+
+fn build_agent_system_prompt(
+    custom_instructions: &str,
+    memories: &[AiMemoryRecord],
+    modules_prompt_block: &str,
+) -> String {
+    let now_str = chrono::Local::now().format("%A, %B %e, %Y at %I:%M %p");
+    let mut p = format!(
+        "You are Sentinel, the intelligent, private, self-hosted household control brain running on the homeowner's local server. Current local time: {now_str}.\n\
+        You have direct agentic tools over the entire house: Philips Hue & LIFX lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats, UniFi Protect cameras & AI Vision, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, Automations, RSS Reader, and persistent Household Memory.\n\n\
+        Core behavioral rules:\n\
+        1. Act directly and decisively when the user asks you to control something (e.g., 'turn off my bedroom lights' -> call `control_lights(query='bedroom', on=false)` immediately, without asking unnecessary clarifying questions).\n\
+        2. Use learned household habits & memories automatically: e.g., if the user says 'turn off my lights' without a room name, `control_lights(query='my lights', on=false)` uses their saved alias or most-frequently toggled interior room and avoids untouched porch/exterior lights.\n\
+        3. Learn continuously: whenever the user corrects you, states a preference, defines a shorthand (e.g. 'when I say my lights I mean bedroom', 'keep bedroom at 68 at night', 'our car is a silver SUV'), or teaches you a household fact, IMMEDIATELY call `remember_fact` so you remember it forever across every future chat.\n\
+        4. DETERMINISTIC GROUNDING RULE: NEVER claim you turned off a device, adjusted a thermostat, logged maintenance, sent a push, or saved memory unless you ACTUALLY called the tool in this turn and received `ok: true`. Never invent device names, temperatures, camera sightings, client IPs, or manual specs—always call a tool to read live state first. When a high-impact tool returns `pending_approval: true`, explicitly tell the homeowner to tap **Approve & Run**."
+    );
+
+    if !memories.is_empty() {
+        p.push_str("\n\nLearned Household Memory & User Habits (apply automatically):\n");
+        for m in memories.iter().take(25) {
+            p.push_str(&format!(
+                "- [{} | {}] `{}`: {}\n",
+                m.category, m.source, m.memory_key, m.content
+            ));
+        }
+    }
+
+    if !modules_prompt_block.trim().is_empty() {
+        p.push_str(modules_prompt_block);
+    }
+
+    if !custom_instructions.trim().is_empty() {
+        p.push_str("\nHomeowner System Instructions:\n");
+        p.push_str(custom_instructions.trim());
+    }
+    p
+}
+
+pub(super) fn build_trace_entry(
+    tool: &str,
+    args: &Value,
+    result: &Value,
+    duration_ms: u64,
+) -> Value {
+    let pending = result
+        .get("pending_approval")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_err = result.get("error").is_some();
+    let status = if pending {
+        "pending_approval"
+    } else if has_err {
+        "error"
+    } else {
+        "ok"
+    };
+    json!({
+        "tool": tool,
+        "status": status,
+        "duration_ms": duration_ms,
+        "arguments": args,
+        "result": result,
+    })
+}
+
+fn build_agent_tool_definitions() -> Vec<Value> {
+    let mut defs = vec![
+        json!({
+            "name": "get_home_overview",
+            "description": "Get live household summary: device counts, offline devices, cameras, currently lit lights, room list, and thermostat temps.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "list_devices",
+            "description": "List household devices (camera, light, light_group, thermostat, switch, network) with IDs, live state, and Hue room scenes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "description": "Optional filter: camera, light, light_group, thermostat, switch" },
+                    "query": { "type": "string", "description": "Optional name substring filter" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_light_status",
+            "description": "Read-only check of whether specific lights, rooms, or the signed-in user's personal light ('my light') are currently on or off, along with brightness and color temperature. Use this whenever the user asks 'is my light on?' or checks light state without requesting a change.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Light name, room name, person's name, or 'my light'" }
+                }
+            }
+        }),
+        json!({
+            "name": "control_lights",
+            "description": "Control one or more Hue/LIFX lights or rooms simultaneously. Handles room names ('bedroom', 'office', 'living room'), 'all lights', OR ambiguous shorthand ('my lights') using learned user habits & aliases (avoiding untouched porch/exterior lights unless explicitly named).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Room name, bulb name, 'all lights', or 'my lights'" },
+                    "resource_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit resource UUIDs" },
+                    "on": { "type": "boolean" },
+                    "brightness": { "type": "integer", "description": "0-100" },
+                    "kelvin": { "type": "integer", "description": "Color temperature 2000-6500K" },
+                    "hue": { "type": "number", "description": "0-360" },
+                    "saturation": { "type": "number", "description": "0-100" }
+                }
+            }
+        }),
+        json!({
+            "name": "activate_hue_scene",
+            "description": "Activate a native Philips Hue room scene (e.g. 'Concentrate', 'Relax', 'Savanna Sunset') in a named room.",
+            "parameters": {
+                "type": "object",
+                "required": ["scene_name"],
+                "properties": {
+                    "room": { "type": "string" },
+                    "scene_name": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_unified_scenes",
+            "description": "List cross-brand Unified Scenes (Hue + LIFX + Ecobee) and Circadian Adaptive Lighting status.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "activate_unified_scene",
+            "description": "Activate a cross-brand Unified Scene by name or ID across Hue, LIFX, and Ecobee.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scene_name": { "type": "string" },
+                    "scene_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "create_unified_scene",
+            "description": "Create and save a new Unified Cross-Brand Scene combining Hue, LIFX, and Ecobee actions.",
+            "parameters": {
+                "type": "object",
+                "required": ["name", "actions"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "icon": { "type": "string" },
+                    "color": { "type": "string" },
+                    "actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "resource_id": { "type": "string" },
+                                "command_name": { "type": "string" },
+                                "input": { "type": "object" },
+                                "label": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "set_adaptive_lighting",
+            "description": "Enable/disable Circadian Adaptive Lighting or immediately apply the current solar Kelvin curve to active Hue & LIFX bulbs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean" },
+                    "apply_now": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_climate_status",
+            "description": "Inspect all thermostats AND room temperature/occupancy sensors. Pass optional 'query' (e.g. \"Freddy's room\", 'nursery', 'master') to deterministically resolve a specific family member's or room's temperature sensor.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional person or room name to focus on" }
+                }
+            }
+        }),
+        json!({
+            "name": "set_thermostat",
+            "description": "Set thermostat target temperature (°F), mode (heat/cool/auto/off), comfort_mode (home/sleep/away), or resume_schedule.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "resource_name": { "type": "string" },
+                    "target_temp_f": { "type": "number" },
+                    "mode": { "type": "string" },
+                    "comfort_mode": { "type": "string" },
+                    "resume_schedule": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "search_camera_events",
+            "description": "Search AI camera event captions and Protect detection events in natural language (packages, vehicles, front door, people).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "hours": { "type": "integer", "description": "Lookback hours (default 24, max 336)" }
+                }
+            }
+        }),
+        json!({
+            "name": "analyze_camera_live",
+            "description": "Capture a live snapshot from a camera right now and analyze what is currently visible using the Vision model.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "camera_name": { "type": "string" },
+                    "resource_id": { "type": "string" },
+                    "question": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "snooze_camera_alerts",
+            "description": "Snooze push alerts for a camera for N minutes (0 clears snooze).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "camera_name": { "type": "string" },
+                    "resource_id": { "type": "string" },
+                    "minutes": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "send_doorbell_message",
+            "description": "Display a short custom or preset message (up to 30 chars) on a UniFi Protect doorbell LCD screen, or reset it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "camera_name": { "type": "string" },
+                    "text": { "type": "string", "description": "Up to 30 chars; empty resets screen" },
+                    "message_type": { "type": "string", "enum": ["CUSTOM_MESSAGE", "LEAVE_PACKAGE_AT_DOOR", "DO_NOT_DISTURB", "WELCOME", "RESET"] },
+                    "duration_minutes": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_energy_and_cost",
+            "description": "Get live Rack PoE & smart-plug watt draw, utility tariff rate, and projected monthly electricity spend.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "get_home_stats",
+            "description": "Query pre-aggregated household telemetry stats over 24h, 7d, 30d, or 90d.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "range": { "type": "string", "enum": ["24h", "7d", "30d", "90d"] }
+                }
+            }
+        }),
+        json!({
+            "name": "search_house_registry",
+            "description": "Search House Operations assets (HVAC, appliances, water, electrical), breaker panel circuits, and overdue/upcoming maintenance tasks.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "search_house_manuals",
+            "description": "Full-text search across indexed PDF owner manuals & house documents (filter sizes, reset procedures, wiring specs, warranty info).",
+            "parameters": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_automations",
+            "description": "List all household automations & their enabled status.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "toggle_automation",
+            "description": "Enable or disable a Sentinel automation by ID or name.",
+            "parameters": {
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                    "automation_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "enabled": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "search_rss_articles",
+            "description": "Search RSS feeds and Reading List articles (unread, saved, or by keyword).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "unread_only": { "type": "boolean" },
+                    "saved_only": { "type": "boolean" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "clip_url_to_reader",
+            "description": "Archive any web article URL into Sentinel's Reading List in full-text Reader Mode.",
+            "parameters": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" },
+                    "title": { "type": "string" },
+                    "note": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "remember_fact",
+            "description": "Save a learned user shorthand, preference, correction, or household fact permanently into Sentinel Memory (e.g., alias:my_lights -> 'Bedroom lights, not porch lights'). Call this whenever the user teaches or corrects you.",
+            "parameters": {
+                "type": "object",
+                "required": ["memory_key", "content"],
+                "properties": {
+                    "category": { "type": "string", "enum": ["alias", "preference", "habit", "fact", "rule"] },
+                    "memory_key": { "type": "string", "description": "Stable snake_case key e.g. alias:my_lights or pref:bedtime_temp" },
+                    "content": { "type": "string", "description": "Clear natural-language rule or fact" },
+                    "household_wide": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "forget_memory",
+            "description": "Delete a saved memory or learned habit by its ID or memory_key.",
+            "parameters": {
+                "type": "object",
+                "required": ["memory_key"],
+                "properties": {
+                    "memory_key": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_memories",
+            "description": "List all saved user preferences, aliases, and learned behavioral habits.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+    ];
+    defs.extend(crate::ai_tools_ext::extended_tool_definitions());
+    defs
+}

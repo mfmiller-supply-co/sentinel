@@ -1,0 +1,668 @@
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+use super::types::{
+    HatchColorCatalogItem, HatchRoutineDetail, HatchRoutineStep, HatchSoundCatalogItem,
+};
+use super::{MAX_IOT_VAL, NO_COLOR_ID, NO_SOUND_ID};
+
+// ── Sound Track Tables (exact Hatch IDs & URLs) ──────────────────────────────
+
+pub(super) struct RiotSoundDef {
+    pub(super) key: &'static str,
+    pub(super) label: &'static str,
+    pub(super) id: i64,
+    pub(super) url: &'static str,
+}
+
+pub(super) const RIOT_SOUNDS: &[RiotSoundDef] = &[
+    RiotSoundDef {
+        key: "white_noise",
+        label: "White Noise",
+        id: 10137,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/2XkUiUT4vu1E69WMT3bxPo/099169855661de3b439135ad2fbd8098/003_pinknoise16.wav",
+    },
+    RiotSoundDef {
+        key: "brown_noise",
+        label: "Brown Noise",
+        id: 10200,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/Bqk8q7mjFcSa8B1Ovgllp/e9701ae7df057a31b89a4cd2830ef0dc/Brown_Noise_2_20210412.wav",
+    },
+    RiotSoundDef {
+        key: "ocean",
+        label: "Ocean",
+        id: 10138,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/3R5xnLn3hFpC6LGyDemp2U/15bab94907d16d34aaf5ce3cf5f27624/Crashing_Ocean_Waves_20210412.wav",
+    },
+    RiotSoundDef {
+        key: "rain",
+        label: "Rain",
+        id: 10139,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/2K1xgB9CuO4tWuIxAOQ9p3/0d70a8f8b39d9f35c775f4e83923228f/Steady_Rain_20210412.wav",
+    },
+    RiotSoundDef {
+        key: "thunderstorm",
+        label: "Thunderstorm",
+        id: 10146,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/6orVWuV5mD15gNXHrBMgk4/ec9c0dab057698072870efc72d8d41fa/Thunderstorm_20210412.wav",
+    },
+    RiotSoundDef {
+        key: "water",
+        label: "Water",
+        id: 10142,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/6SZPz15cBTaKWiXEtH2hwh/93f26a88f355bf4ca57f2a24fd6af510/002_waterstreamsmallclose16.wav",
+    },
+    RiotSoundDef {
+        key: "wind",
+        label: "Wind",
+        id: 10141,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/6PG39YsVGqAE8CXdUZ2LJV/e869572e1a7423c086dfcaedda33a868/006_wind16.wav",
+    },
+    RiotSoundDef {
+        key: "heartbeat",
+        label: "Heartbeat",
+        id: 10144,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/2DydcI6HZ5KsqtnLWlSoNr/f2e93d60ffa12cf5fb303ed010e5df1d/001_heartbeat.wav",
+    },
+    RiotSoundDef {
+        key: "dryer",
+        label: "Dryer",
+        id: 10143,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/4BsUei9xw0Qd1qrLOiPUCg/dc159c335c3fefa5c684b75e155eeed3/004_dryerclothes16.wav",
+    },
+    RiotSoundDef {
+        key: "fan",
+        label: "Fan",
+        id: 10145,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/ndDbe0uTgVEiTBukiSIVP/14aede254b6bbfcff108c18b76d75f6a/FanNoise_20191122.wav",
+    },
+    RiotSoundDef {
+        key: "crickets",
+        label: "Crickets",
+        id: 10148,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/5X1S7xtEHyZab67wRbsEda/92f8bc6c927a384bd2262ebc6999465a/010_crickets16.wav",
+    },
+    RiotSoundDef {
+        key: "birds",
+        label: "Birds",
+        id: 10140,
+        url: "https://assets.ctfassets.net/hlsdh3zwyrtx/4e92a25d05a28/009_birds16.wav",
+    },
+];
+
+pub(super) fn rest_plus_sound_id(key: &str) -> Option<i64> {
+    match key {
+        "none" | "off" => Some(0),
+        "water" | "stream" => Some(2),
+        "white_noise" | "pink_noise" | "brown_noise" => Some(3),
+        "dryer" => Some(4),
+        "ocean" => Some(5),
+        "wind" | "fan" => Some(6),
+        "rain" | "thunderstorm" => Some(7),
+        "birds" | "bird" => Some(9),
+        "crickets" => Some(10),
+        "brahms" | "lullaby" => Some(11),
+        "twinkle" => Some(13),
+        "rock_a_bye" => Some(14),
+        _ => None,
+    }
+}
+
+pub(super) fn rest_plus_sound_label(id: i64) -> &'static str {
+    match id {
+        0 => "Off",
+        2 => "Stream",
+        3 => "Pink Noise",
+        4 => "Dryer",
+        5 => "Ocean",
+        6 => "Wind",
+        7 => "Rain",
+        9 => "Birds",
+        10 => "Crickets",
+        11 => "Brahms",
+        13 => "Twinkle",
+        14 => "Rock-a-Bye",
+        _ => "Playing",
+    }
+}
+
+pub(super) fn rest_mini_sound_id(key: &str) -> Option<i64> {
+    match key {
+        "none" | "off" => Some(0),
+        "heartbeat" => Some(10124),
+        "water" => Some(10125),
+        "white_noise" | "brown_noise" => Some(10126),
+        "dryer" => Some(10127),
+        "ocean" => Some(10128),
+        "wind" | "fan" => Some(10129),
+        "rain" | "thunderstorm" => Some(10130),
+        "birds" => Some(10131),
+        _ => None,
+    }
+}
+
+pub(super) fn rest_mini_sound_label(id: i64) -> &'static str {
+    match id {
+        0 => "Off",
+        10124 => "Heartbeat",
+        10125 => "Water",
+        10126 => "White Noise",
+        10127 => "Dryer",
+        10128 => "Ocean",
+        10129 => "Wind",
+        10130 => "Rain",
+        10131 => "Birds",
+        _ => "Playing",
+    }
+}
+
+pub(super) fn riot_sound_label_with_catalog(
+    id: i64,
+    catalog: &[HatchSoundCatalogItem],
+) -> String {
+    if id == NO_SOUND_ID || id == 0 {
+        return "Off".to_string();
+    }
+    if let Some(item) = catalog.iter().find(|s| s.id == id) {
+        return item.label.clone();
+    }
+    if let Some(s) = RIOT_SOUNDS.iter().find(|s| s.id == id) {
+        return s.label.to_string();
+    }
+    match id {
+        10198 => "Vacuum".to_string(),
+        10082 => "Forest Lake".to_string(),
+        10056 => "Calm Sea".to_string(),
+        10195 => "Campfire Lake".to_string(),
+        10192 => "Brahms".to_string(),
+        10193 => "Twinkle".to_string(),
+        10194 => "Rock-a-Bye".to_string(),
+        _ => format!("Track #{id}"),
+    }
+}
+
+fn normalize_hatch_pct(raw: i64) -> u8 {
+    if raw <= 0 {
+        0
+    } else if raw > 100 {
+        iot_to_pct(raw)
+    } else {
+        raw.clamp(0, 100) as u8
+    }
+}
+
+pub(super) fn normalize_hatch_rgb(r: i64, g: i64, b: i64) -> [u8; 3] {
+    if r > 255 || g > 255 || b > 255 {
+        [iot_to_u8(r), iot_to_u8(g), iot_to_u8(b)]
+    } else {
+        [
+            r.clamp(0, 255) as u8,
+            g.clamp(0, 255) as u8,
+            b.clamp(0, 255) as u8,
+        ]
+    }
+}
+
+pub(super) fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+fn friendly_rgb_color_name([r, g, b]: [u8; 3]) -> String {
+    if r >= 235 && g >= 210 && b >= 160 {
+        return "Warm White".to_string();
+    }
+    if r >= 220 && g <= 95 && b <= 95 {
+        return "Soft Red".to_string();
+    }
+    if r >= 220 && (100..=190).contains(&g) && b <= 90 {
+        return "Warm Amber".to_string();
+    }
+    if r >= 220 && g >= 190 && b <= 120 {
+        return "Soft Yellow".to_string();
+    }
+    if g >= 180 && r <= 120 && b <= 120 {
+        return "Green".to_string();
+    }
+    if b >= 180 && r <= 130 {
+        return "Blue".to_string();
+    }
+    if r >= 140 && b >= 160 && g <= 150 {
+        return "Lavender".to_string();
+    }
+    if r >= 200 && b >= 130 && g <= 160 {
+        return "Pink".to_string();
+    }
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+fn format_hatch_time(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Accept ISO ("2026-12-05T19:30:00"), space-separated ("2025-07-20 18:45:00"), "19:30:00", or "19:30"
+    let time_part = trimmed.rsplit(['T', ' ']).next().unwrap_or(trimmed);
+    let time_part = time_part.split(['Z', '+', '.']).next().unwrap_or(time_part);
+    let mut parts = time_part.split(':');
+    let hour24: u32 = parts.next()?.parse().ok()?;
+    let minute: u32 = parts.next()?.parse().ok()?;
+    if hour24 > 23 || minute > 59 {
+        return None;
+    }
+    let suffix = if hour24 >= 12 { "PM" } else { "AM" };
+    let hour12 = match hour24 % 12 {
+        0 => 12,
+        h => h,
+    };
+    Some(format!("{hour12}:{minute:02} {suffix}"))
+}
+
+fn format_hatch_days(mask: i64) -> String {
+    let m = mask.clamp(0, 127);
+    if m == 0 {
+        return "Once".to_string();
+    }
+    if m == 127 {
+        return "Every day".to_string();
+    }
+    if m == (2 | 4 | 8 | 16 | 32) {
+        return "Weekdays".to_string();
+    }
+    if m == (1 | 64) {
+        return "Weekends".to_string();
+    }
+    const DAYS: &[(i64, &str)] = &[
+        (2, "Mon"),
+        (4, "Tue"),
+        (8, "Wed"),
+        (16, "Thu"),
+        (32, "Fri"),
+        (64, "Sat"),
+        (1, "Sun"),
+    ];
+    let labels: Vec<&str> = DAYS
+        .iter()
+        .filter(|(bit, _)| (m & bit) != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    if labels.is_empty() {
+        "Once".to_string()
+    } else {
+        labels.join(", ")
+    }
+}
+
+fn extract_step_from_json(
+    idx: usize,
+    node: &Value,
+    sound_catalog: &[HatchSoundCatalogItem],
+    color_catalog: &HashMap<i64, HatchColorCatalogItem>,
+) -> Option<HatchRoutineStep> {
+    let step_name = node
+        .get("name")
+        .or_else(|| node.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let sound_obj = node.get("sound").or_else(|| node.get("audio"));
+    let sound_id = sound_obj
+        .and_then(|s| s.get("id").or_else(|| s.get("soundId")))
+        .or_else(|| node.get("soundId"))
+        .and_then(Value::as_i64)
+        .filter(|id| *id != NO_SOUND_ID && *id != 0);
+
+    let sound_muted = sound_obj
+        .and_then(|s| s.get("mute").or_else(|| s.get("ignore")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let sound_name = if sound_muted {
+        None
+    } else {
+        sound_obj
+            .and_then(|s| s.get("title").or_else(|| s.get("name")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                sound_id.map(|id| {
+                    let resolved = riot_sound_label_with_catalog(id, sound_catalog);
+                    if resolved.starts_with("Track #")
+                        && let Some(sn) = step_name.as_deref()
+                        && !sn.eq_ignore_ascii_case("custom")
+                    {
+                        sn.to_string()
+                    } else {
+                        resolved
+                    }
+                })
+            })
+    };
+
+    let volume = if sound_muted {
+        None
+    } else {
+        sound_obj
+            .and_then(|s| s.get("v").or_else(|| s.get("volume")))
+            .or_else(|| node.get("volume"))
+            .and_then(Value::as_i64)
+            .map(normalize_hatch_pct)
+    };
+
+    let color_obj = node.get("color").or_else(|| node.get("light"));
+    let color_ignored = color_obj
+        .and_then(|c| c.get("ignore"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let color_id = color_obj
+        .and_then(|c| c.get("id").or_else(|| c.get("colorId")))
+        .or_else(|| node.get("colorId"))
+        .and_then(Value::as_i64);
+    let color_off = color_ignored || matches!(color_id, Some(NO_COLOR_ID | 0));
+
+    let (rgb, color_name, brightness) = if color_off {
+        (None, None, None)
+    } else {
+        let cat = color_id.and_then(|id| color_catalog.get(&id));
+        let rgb = color_obj
+            .and_then(|c| {
+                let w_val = c
+                    .get("w")
+                    .or_else(|| c.get("white"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if let (Some(r), Some(g), Some(b)) = (
+                    c.get("r").or_else(|| c.get("red")).and_then(Value::as_i64),
+                    c.get("g")
+                        .or_else(|| c.get("green"))
+                        .and_then(Value::as_i64),
+                    c.get("b").or_else(|| c.get("blue")).and_then(Value::as_i64),
+                ) {
+                    if r == 0 && g == 0 && b == 0 {
+                        if w_val > 0 {
+                            Some([255, 228, 180])
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(normalize_hatch_rgb(r, g, b))
+                    }
+                } else {
+                    c.get("hex").and_then(Value::as_str).and_then(parse_hex_rgb)
+                }
+            })
+            .or_else(|| cat.and_then(|c| c.rgb));
+        let raw_cname = color_obj
+            .and_then(|c| c.get("title").or_else(|| c.get("name")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| cat.map(|c| c.name.clone()));
+        let cname = match raw_cname {
+            Some(ref s) if s.eq_ignore_ascii_case("custom rgb value") => {
+                rgb.map(friendly_rgb_color_name)
+            }
+            Some(s) => Some(s),
+            None => rgb.map(friendly_rgb_color_name),
+        };
+        let bri = color_obj
+            .and_then(|c| {
+                c.get("i")
+                    .or_else(|| c.get("intensity"))
+                    .or_else(|| c.get("brightness"))
+            })
+            .or_else(|| node.get("brightness"))
+            .and_then(Value::as_i64)
+            .map(normalize_hatch_pct);
+        (rgb, cname, bri)
+    };
+
+    let duration_secs = node
+        .get("duration")
+        .or_else(|| sound_obj.and_then(|s| s.get("duration")))
+        .or_else(|| color_obj.and_then(|c| c.get("duration")))
+        .and_then(Value::as_u64);
+    let duration_minutes = duration_secs
+        .filter(|s| *s > 0)
+        .map(|s| if s >= 60 { ((s + 30) / 60) as u32 } else { 1 });
+
+    if step_name.is_none()
+        && sound_name.is_none()
+        && rgb.is_none()
+        && color_name.is_none()
+        && brightness.is_none()
+    {
+        return None;
+    }
+
+    Some(HatchRoutineStep {
+        index: idx + 1,
+        name: step_name,
+        sound_id,
+        sound_name,
+        volume,
+        color_name,
+        rgb,
+        brightness,
+        duration_minutes,
+    })
+}
+
+pub(super) fn parse_hatch_routine_item(
+    item: &Value,
+    default_type: &str,
+    sound_catalog: &[HatchSoundCatalogItem],
+    color_catalog: &HashMap<i64, HatchColorCatalogItem>,
+) -> Option<HatchRoutineDetail> {
+    let id = item.get("id").and_then(Value::as_i64)?;
+    let raw_name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Routine")
+        .to_string();
+    let routine_type = item
+        .get("type")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_type.to_string());
+    let active = item.get("active").and_then(Value::as_bool).unwrap_or(true);
+    let enabled = item
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(active);
+    let display_order = item.get("displayOrder").and_then(Value::as_i64);
+
+    let sched_obj = item.get("schedule");
+    let start_time_raw = item
+        .get("startTime")
+        .or_else(|| sched_obj.and_then(|s| s.get("startTime")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let end_time_raw = item
+        .get("endTime")
+        .or_else(|| sched_obj.and_then(|s| s.get("endTime")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let start_time = start_time_raw.as_deref().and_then(format_hatch_time);
+    let end_time = end_time_raw.as_deref().and_then(format_hatch_time);
+    let days_of_week = item
+        .get("daysOfWeek")
+        .or_else(|| sched_obj.and_then(|s| s.get("daysOfWeek")))
+        .and_then(Value::as_i64);
+
+    let mut steps = Vec::new();
+    if let Some(arr) = item.get("steps").and_then(Value::as_array) {
+        for (idx, step_val) in arr.iter().enumerate() {
+            if let Some(parsed) =
+                extract_step_from_json(idx, step_val, sound_catalog, color_catalog)
+            {
+                steps.push(parsed);
+            }
+        }
+    }
+    if steps.is_empty()
+        && let Some(top_step) = extract_step_from_json(0, item, sound_catalog, color_catalog)
+    {
+        steps.push(top_step);
+    }
+
+    let primary_sound_id = steps.iter().find_map(|s| s.sound_id);
+    let primary_sound_name = steps.iter().find_map(|s| s.sound_name.clone());
+    let primary_volume = steps.iter().find_map(|s| s.volume);
+    let primary_color_name = steps.iter().find_map(|s| s.color_name.clone());
+    let primary_rgb = steps.iter().find_map(|s| s.rgb);
+    let primary_brightness = steps.iter().find_map(|s| s.brightness);
+    let total_dur: u32 = steps.iter().filter_map(|s| s.duration_minutes).sum();
+    let duration_minutes = if total_dur > 0 { Some(total_dur) } else { None };
+
+    let has_schedule = start_time.is_some()
+        || days_of_week.is_some_and(|d| d > 0)
+        || matches!(
+            routine_type.as_str(),
+            "alarm" | "schedule" | "cue" | "sleep" | "wake"
+        );
+    let days_label = if has_schedule {
+        days_of_week.map(format_hatch_days)
+    } else {
+        None
+    };
+
+    // If Hatch gave it a generic name like "Custom", synthesize a readable detail label!
+    let display_name = if raw_name.eq_ignore_ascii_case("custom") {
+        let mut hints = Vec::new();
+        if let Some(snd) = primary_sound_name.as_deref() {
+            if let Some(v) = primary_volume {
+                hints.push(format!("{snd} {v}%"));
+            } else {
+                hints.push(snd.to_string());
+            }
+        } else if let Some(cn) = primary_color_name.as_deref() {
+            hints.push(cn.to_string());
+        } else if let Some(b) = primary_brightness {
+            hints.push(format!("Nightlight {b}%"));
+        }
+        if let Some(st) = start_time.as_deref() {
+            hints.push(st.to_string());
+        }
+        if hints.is_empty() {
+            raw_name.clone()
+        } else {
+            format!("Custom · {}", hints.join(" · "))
+        }
+    } else {
+        raw_name.clone()
+    };
+
+    Some(HatchRoutineDetail {
+        id,
+        name: raw_name,
+        display_name,
+        routine_type,
+        active,
+        enabled,
+        display_order,
+        has_schedule,
+        start_time,
+        end_time,
+        start_time_raw,
+        end_time_raw,
+        days_of_week,
+        days_label,
+        sound_id: primary_sound_id,
+        sound_name: primary_sound_name,
+        volume: primary_volume,
+        color_name: primary_color_name,
+        rgb: primary_rgb,
+        brightness: primary_brightness,
+        duration_minutes,
+        steps,
+    })
+}
+
+pub(super) fn normalize_sound_key(raw: &str) -> String {
+    let l = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    match l.as_str() {
+        "white" | "whitenoise" | "noise" | "pink" | "pink_noise" => "white_noise".into(),
+        "brown" | "brownnoise" => "brown_noise".into(),
+        "waves" | "sea" | "ocean_waves" => "ocean".into(),
+        "thunder" | "storm" => "thunderstorm".into(),
+        "stream" | "creek" => "water".into(),
+        "heart" => "heartbeat".into(),
+        "bird" => "birds".into(),
+        "off" | "stop" | "mute" | "silent" => "none".into(),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn pct_to_iot(pct: u8) -> i64 {
+    let clamped = f64::from(pct.min(100));
+    ((clamped / 100.0) * MAX_IOT_VAL).round() as i64
+}
+
+pub(super) fn iot_to_pct(val: i64) -> u8 {
+    let clamped = (val as f64).clamp(0.0, MAX_IOT_VAL);
+    ((clamped / MAX_IOT_VAL) * 100.0).round() as u8
+}
+
+pub(super) fn u8_to_iot(val: u8) -> i64 {
+    ((f64::from(val) / 255.0) * MAX_IOT_VAL).round() as i64
+}
+
+pub(super) fn iot_to_u8(val: i64) -> u8 {
+    let clamped = (val as f64).clamp(0.0, MAX_IOT_VAL);
+    ((clamped / MAX_IOT_VAL) * 255.0).round() as u8
+}
+
+pub(super) fn hsv_to_rgb(hue_deg: f64, sat_pct: f64) -> (u8, u8, u8) {
+    let h = hue_deg.rem_euclid(360.0) / 60.0;
+    let s = (sat_pct / 100.0).clamp(0.0, 1.0);
+    let c = s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let (r1, g1, b1) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = 1.0 - c;
+    (
+        ((r1 + m) * 255.0).round() as u8,
+        ((g1 + m) * 255.0).round() as u8,
+        ((b1 + m) * 255.0).round() as u8,
+    )
+}
+
+pub(super) fn product_display_model(product: &str) -> &'static str {
+    match product {
+        "riot" => "Hatch Rest (2nd Gen)",
+        "riotPlus" => "Hatch Rest+ (2nd Gen)",
+        "restPlus" => "Hatch Rest+",
+        "restMini" => "Hatch Rest Mini",
+        "restBaby" => "Hatch Rest Baby",
+        "restore" | "restoreIot" => "Hatch Restore",
+        "restoreV4" => "Hatch Restore 2",
+        "restoreV5" => "Hatch Restore 3",
+        _ => "Hatch Rest",
+    }
+}

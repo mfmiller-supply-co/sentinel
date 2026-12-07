@@ -29,7 +29,6 @@ import { PwaUpdateOverlay } from "./components/PwaManager";
 import { RestrictedAccessScreen } from "./components/RoleInspectionBanner";
 import { BootLoadingScreen, ErrorSurface, NotFoundScreen, RouteSkeleton } from "./components/StateScreens";
 import { AuthPage } from "./pages/AuthPage";
-import { WorkspacePage } from "./pages/WorkspacePage";
 import { saveOfflineAssets, saveOfflineCircuits, saveOfflineDocuments } from "./pwa/offlineVault";
 import {
     attachQueryVaultPersistence,
@@ -75,6 +74,9 @@ function lazyRoute<T extends ComponentType<any>>(loader: () => Promise<{ default
 }
 
 // Route-level code splitting with automatic stale-chunk recovery across deploys
+const WorkspacePage = lazyRoute(() =>
+    import("./pages/WorkspacePage").then((m) => ({ default: m.WorkspacePage })),
+);
 const LauncherAppsPage = lazyRoute(() =>
     import("./pages/LauncherAppsPage").then((m) => ({ default: m.LauncherAppsPage })),
 );
