@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -20,8 +20,23 @@ import {
 } from "lucide-react";
 import { api, type BriefingScheduleConfig } from "../api/client";
 import { toast } from "../store/toastStore";
-import { DailyBriefModal, hasSeenTodayBrief } from "./DailyBriefModal";
 import { Badge, Button, IosSwitch } from "./ui";
+
+const DailyBriefModal = lazy(() =>
+    import("./DailyBriefModal").then((m) => ({ default: m.DailyBriefModal })),
+);
+
+const DAILY_BRIEF_SEEN_KEY = "sentinel.daily_brief.seen_day_v1";
+
+function hasSeenTodayBrief(): boolean {
+    try {
+        const d = new Date();
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        return localStorage.getItem(DAILY_BRIEF_SEEN_KEY) === key;
+    } catch {
+        return false;
+    }
+}
 
 const BRIEFING_COLLAPSED_KEY = "sentinel.briefing_card_expanded_v1";
 
@@ -473,13 +488,17 @@ export function DailyBriefingCard() {
                     </div>
                 </div>
             )}
-            <DailyBriefModal
-                open={briefModalOpen}
-                onClose={() => {
-                    setBriefModalOpen(false);
-                    setSeenToday(true);
-                }}
-            />
+            {briefModalOpen && (
+                <Suspense fallback={null}>
+                    <DailyBriefModal
+                        open={briefModalOpen}
+                        onClose={() => {
+                            setBriefModalOpen(false);
+                            setSeenToday(true);
+                        }}
+                    />
+                </Suspense>
+            )}
         </section>
     );
 }

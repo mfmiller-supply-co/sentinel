@@ -14,16 +14,20 @@ import {
     Users,
     type LucideIcon,
 } from "lucide-react";
-import type { Dispatch, SetStateAction } from "react";
+import { Suspense, lazy, useState, type Dispatch, type SetStateAction } from "react";
 import type { AuthSessionInfo } from "../../api/client";
 import type { WsStatusSnapshot } from "../../api/wsClient";
 import type { WeatherForecastData } from "../../hooks/useLocalWeather";
 import type { NavItem } from "../../navigation/registry";
 import type { SkinHeaderStyle } from "../../skins/skins";
 import type { WeatherLocationPref } from "../../store/uiStore";
-import { DesktopAiChatWindow, DesktopAiFooterBar } from "../DesktopAiChatDock";
+import { DesktopAiFooterBar } from "../DesktopAiFooterBar";
 import { UserAvatar } from "../UserAvatar";
-import { StatusDot } from "../ui";
+import { StatusDot } from "../shellPrimitives";
+
+const DesktopAiChatWindow = lazy(() =>
+    import("../DesktopAiChatDock").then((m) => ({ default: m.DesktopAiChatWindow })),
+);
 
 export interface ShellCommandRailAndDocksProps {
     session: AuthSessionInfo;
@@ -118,6 +122,13 @@ export function ShellCommandRailAndDocks({
     isItemActive,
     setProfileOpen,
 }: ShellCommandRailAndDocksProps) {
+    // Load the heavy AI chat window (rich cards, QR, streaming UI) only after the user first opens it,
+    // then keep it mounted so active chat streams continue cleanly if minimized.
+    const [aiWindowLoaded, setAiWindowLoaded] = useState(aiDockOpen);
+    if (aiDockOpen && !aiWindowLoaded) {
+        setAiWindowLoaded(true);
+    }
+
     return (
         <>
             {/* Seamless 16px Concave Inner Corner connecting Sidebar to Fixed Desktop Footer
@@ -160,9 +171,11 @@ export function ShellCommandRailAndDocks({
                 />
             )}
 
-            {/* Floating Persistent Desktop AI Chat Window */}
-            {showDesktopAiFooter && (
-                <DesktopAiChatWindow pathname={pathname} sidebarOffsetClass={aiWindowOffsetClass} />
+            {/* Floating Persistent Desktop AI Chat Window (lazy-loaded on first open) */}
+            {showDesktopAiFooter && aiWindowLoaded && (
+                <Suspense fallback={null}>
+                    <DesktopAiChatWindow pathname={pathname} sidebarOffsetClass={aiWindowOffsetClass} />
+                </Suspense>
             )}
 
             {/* Floating Right-Gutter Liquid-Glass Command Rail (zero top vertical space lost!) */}

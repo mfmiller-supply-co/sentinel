@@ -1,24 +1,26 @@
 import { createContext, use, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type CustomThemeRecord } from "../api/client";
+import { shellApi } from "../api/shellApi";
+import type { CustomThemeRecord } from "../api/typesDomain";
 import {
-    BUILTIN_SKINS,
+    CORE_SKINS,
     DEFAULT_SKIN,
     DEFAULT_SKIN_ID,
     applySkinToDocument,
     normalizeSkinDefinition,
     type SentinelSkinDefinition,
-} from "../skins/skins";
+} from "../skins/skinCore";
 import {
-    BUILTIN_THEMES,
+    CORE_THEMES,
     DEFAULT_APPEARANCE,
+    DEFAULT_LIGHT_THEME,
     DEFAULT_THEME,
     applyThemeToDocument,
     type AppearanceConfig,
     type BackgroundPattern,
     type ThemeDefinition,
     type ThemePaletteCore,
-} from "./themes";
+} from "./themeCore";
 
 const APPEARANCE_STORAGE_KEY = "sentinel.appearance.v1";
 
@@ -42,7 +44,7 @@ function loadLocalAppearance(userId?: string | null): AppearanceConfig {
 }
 
 function customRecordToTheme(rec: CustomThemeRecord): ThemeDefinition {
-    const base = BUILTIN_THEMES.find((t) => t.mode === rec.base_mode) ?? DEFAULT_THEME;
+    const base = rec.base_mode === "light" ? DEFAULT_LIGHT_THEME : DEFAULT_THEME;
     const p = rec.palette ?? {};
     const palette: ThemePaletteCore = {
         bgCanvas: p.bgCanvas ?? p.bg0 ?? base.palette.bgCanvas,
@@ -116,11 +118,34 @@ function ThemeProviderInner({
         loadLocalAppearance(userId),
     );
     const [workspaceOverrideThemeId, setWorkspaceOverrideThemeId] = useState<string | null>(null);
+    const [builtinThemes, setBuiltinThemes] = useState<ThemeDefinition[]>(CORE_THEMES);
+    const [builtinSkins, setBuiltinSkins] = useState<SentinelSkinDefinition[]>(CORE_SKINS);
+    const [catalogsLoaded, setCatalogsLoaded] = useState(false);
     const [systemDark, setSystemDark] = useState<boolean>(() =>
         typeof window !== "undefined" && typeof window.matchMedia === "function"
             ? window.matchMedia("(prefers-color-scheme: dark)").matches
             : true,
     );
+
+    // Load the full 36-theme & 6-skin built-in catalogs asynchronously right after mount
+    // so they never bloat the cold-load entry chunk (public/theme-init.js already paints
+    // the active theme synchronously before React mounts).
+    useEffect(() => {
+        let cancelled = false;
+        void Promise.all([import("./themes"), import("../skins/skins")])
+            .then(([themeMod, skinMod]) => {
+                if (cancelled) return;
+                setBuiltinThemes(themeMod.BUILTIN_THEMES);
+                setBuiltinSkins(skinMod.BUILTIN_SKINS);
+                setCatalogsLoaded(true);
+            })
+            .catch(() => {
+                if (!cancelled) setCatalogsLoaded(true);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     const appearanceQueryKey = useMemo(
         () => ["preference", "appearance", userId ?? "anon"] as const,
@@ -129,21 +154,21 @@ function ThemeProviderInner({
 
     const { data: remoteAppearance } = useQuery({
         queryKey: appearanceQueryKey,
-        queryFn: () => api.getPreference("appearance") as Promise<Partial<AppearanceConfig>>,
+        queryFn: () => shellApi.getPreference("appearance") as Promise<Partial<AppearanceConfig>>,
         enabled: authenticated,
         staleTime: 60_000,
     });
 
     const { data: customThemeRecords = [] } = useQuery({
         queryKey: ["custom-themes"],
-        queryFn: api.listCustomThemes,
+        queryFn: shellApi.listCustomThemes,
         enabled: authenticated,
         staleTime: 60_000,
     });
 
     const { data: customSkinRaw = [] } = useQuery({
         queryKey: ["custom-skins"],
-        queryFn: api.listCustomSkins,
+        queryFn: shellApi.listCustomSkins,
         enabled: authenticated,
         staleTime: 60_000,
     });
@@ -159,23 +184,25 @@ function ThemeProviderInner({
 
     const allThemes = useMemo<ThemeDefinition[]>(() => {
         const custom = customThemeRecords.map(customRecordToTheme);
-        return [...BUILTIN_THEMES, ...custom];
-    }, [customThemeRecords]);
+        return [...builtinThemes, ...custom];
+    }, [builtinThemes, customThemeRecords]);
 
     const allSkins = useMemo<SentinelSkinDefinition[]>(() => {
         const custom = customSkinRaw
             .map((item) => normalizeSkinDefinition(item))
             .filter((s): s is SentinelSkinDefinition => s !== null);
         const byId = new Map<string, SentinelSkinDefinition>();
-        for (const s of BUILTIN_SKINS) byId.set(s.id, s);
+        for (const s of builtinSkins) byId.set(s.id, s);
         for (const s of custom) byId.set(s.id, { ...s, builtin: false });
         return Array.from(byId.values());
-    }, [customSkinRaw]);
+    }, [builtinSkins, customSkinRaw]);
 
-    const activeSkin = useMemo<SentinelSkinDefinition>(() => {
+    const matchedSkin = useMemo<SentinelSkinDefinition | null>(() => {
         const wanted = appearance.skin_id ?? DEFAULT_SKIN_ID;
-        return allSkins.find((s) => s.id === wanted) ?? DEFAULT_SKIN;
+        return allSkins.find((s) => s.id === wanted) ?? null;
     }, [allSkins, appearance.skin_id]);
+
+    const activeSkin = matchedSkin ?? DEFAULT_SKIN;
 
     useEffect(() => {
         if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -204,12 +231,19 @@ function ThemeProviderInner({
         systemDark,
     ]);
 
-    const activeTheme = useMemo(
-        () => allThemes.find((t) => t.id === effectiveThemeId) ?? DEFAULT_THEME,
+    const matchedTheme = useMemo(
+        () => allThemes.find((t) => t.id === effectiveThemeId) ?? null,
         [allThemes, effectiveThemeId],
     );
 
+    const activeTheme = matchedTheme ?? DEFAULT_THEME;
+
     useEffect(() => {
+        // Avoid overwriting CSS variables painted synchronously by public/theme-init.js
+        // while a non-default built-in theme or skin is still loading asynchronously.
+        if (!catalogsLoaded && (!matchedTheme || !matchedSkin)) {
+            return;
+        }
         const useSkinPalette = appearance.use_skin_palette !== false && Boolean(activeSkin.palette);
         const effectiveTheme: ThemeDefinition = useSkinPalette
             ? {
@@ -255,10 +289,10 @@ function ThemeProviderInner({
         } catch {
             // ignore
         }
-    }, [activeSkin, activeTheme, appearance, userId]);
+    }, [activeSkin, activeTheme, appearance, catalogsLoaded, matchedSkin, matchedTheme, userId]);
 
     const persistMutation = useMutation({
-        mutationFn: (next: AppearanceConfig) => api.putPreference("appearance", next),
+        mutationFn: (next: AppearanceConfig) => shellApi.putPreference("appearance", next),
         onSuccess: (_data, next) => {
             queryClient.setQueryData(appearanceQueryKey, next);
         },
@@ -331,7 +365,7 @@ function ThemeProviderInner({
 
     const saveCustomTheme = useCallback(
         async (rec: CustomThemeRecord) => {
-            const saved = await api.upsertCustomTheme(rec);
+            const saved = await shellApi.upsertCustomTheme(rec);
             await queryClient.invalidateQueries({ queryKey: ["custom-themes"] });
             return saved;
         },
@@ -340,7 +374,7 @@ function ThemeProviderInner({
 
     const deleteCustomTheme = useCallback(
         async (id: string) => {
-            await api.deleteCustomTheme(id);
+            await shellApi.deleteCustomTheme(id);
             await queryClient.invalidateQueries({ queryKey: ["custom-themes"] });
         },
         [queryClient],
@@ -348,7 +382,7 @@ function ThemeProviderInner({
 
     const saveCustomSkin = useCallback(
         async (skin: SentinelSkinDefinition) => {
-            const savedRaw = await api.saveCustomSkin(skin);
+            const savedRaw = await shellApi.saveCustomSkin(skin);
             const saved = normalizeSkinDefinition(savedRaw) ?? skin;
             await queryClient.invalidateQueries({ queryKey: ["custom-skins"] });
             return saved;
@@ -358,7 +392,7 @@ function ThemeProviderInner({
 
     const deleteCustomSkin = useCallback(
         async (id: string) => {
-            await api.deleteCustomSkin(id);
+            await shellApi.deleteCustomSkin(id);
             await queryClient.invalidateQueries({ queryKey: ["custom-skins"] });
             if (appearance.skin_id === id) {
                 updateAppearance({ skin_id: DEFAULT_SKIN_ID });
@@ -429,9 +463,9 @@ export function useTheme(): ThemeContextValue {
     if (!ctx) {
         return {
             appearance: DEFAULT_APPEARANCE,
-            allThemes: BUILTIN_THEMES,
+            allThemes: CORE_THEMES,
             activeTheme: DEFAULT_THEME,
-            allSkins: BUILTIN_SKINS,
+            allSkins: CORE_SKINS,
             activeSkin: DEFAULT_SKIN,
             workspaceOverrideThemeId: null,
             setWorkspaceOverrideThemeId: () => undefined,

@@ -12,7 +12,7 @@ import {
     Users,
     type LucideIcon,
 } from "lucide-react";
-import type { Dispatch, SetStateAction } from "react";
+import { Suspense, lazy, type Dispatch, type SetStateAction } from "react";
 import type { AuthSessionInfo } from "../../api/client";
 import type { WsStatusSnapshot } from "../../api/wsClient";
 import type { EdgeSwipeBackState } from "../../hooks/useEdgeSwipeBack";
@@ -25,8 +25,11 @@ import type { WeatherLocationPref } from "../../store/uiStore";
 import type { AppearanceConfig, ThemeDefinition } from "../../theme/themes";
 import { SentinelLogo } from "../SentinelLogo";
 import { UserAvatar } from "../UserAvatar";
-import { WeatherPillPopover } from "../WeatherPillPopover";
-import { KbdChord } from "../ui";
+import { KbdChord } from "../shellPrimitives";
+
+const WeatherPillPopover = lazy(() =>
+    import("../WeatherPillPopover").then((m) => ({ default: m.WeatherPillPopover })),
+);
 
 export interface ShellHeaderAndPopoversProps {
     session: AuthSessionInfo;
@@ -433,12 +436,14 @@ export function ShellHeaderAndPopovers({
                 </div>
             </header>
 
-            {/* Weather Popover */}
+            {/* Weather Popover (lazy-loaded so MapLibre GL stays out of the initial entry bundle) */}
             {weatherOpen && (
-                <WeatherPillPopover
-                    onClose={() => setWeatherOpen(false)}
-                    rightRailDesktop={!showTopNavBar && headerStyle !== "minimal"}
-                />
+                <Suspense fallback={null}>
+                    <WeatherPillPopover
+                        onClose={() => setWeatherOpen(false)}
+                        rightRailDesktop={!showTopNavBar && headerStyle !== "minimal"}
+                    />
+                </Suspense>
             )}
 
             {/* Shared Theme Switcher Popover (anchored beside right-gutter rail on desktop, top-right on mobile/topbar) */}

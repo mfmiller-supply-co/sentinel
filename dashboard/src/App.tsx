@@ -21,15 +21,14 @@ import {
     createRouter,
     useRouterState,
 } from "@tanstack/react-router";
-import { api, setCsrfToken, type AuthSessionInfo } from "./api/client";
+import { setCsrfToken } from "./api/http";
+import { shellApi } from "./api/shellApi";
+import type { AuthSessionInfo } from "./api/typesCore";
 import { SentinelWsClient } from "./api/wsClient";
 import { SessionProvider, routeRequirement, useSession } from "./auth/useSession";
 import { AppShell } from "./components/AppShell";
-import { PwaUpdateOverlay } from "./components/PwaManager";
-import { RestrictedAccessScreen } from "./components/RoleInspectionBanner";
+import { PwaUpdateOverlay } from "./components/PwaShellStatus";
 import { BootLoadingScreen, ErrorSurface, NotFoundScreen, RouteSkeleton } from "./components/StateScreens";
-import { AuthPage } from "./pages/AuthPage";
-import { saveOfflineAssets, saveOfflineCircuits, saveOfflineDocuments } from "./pwa/offlineVault";
 import {
     attachQueryVaultPersistence,
     clearQueryCacheVault,
@@ -37,6 +36,10 @@ import {
 } from "./pwa/queryCacheVault";
 import { usePwa } from "./pwa/usePwa";
 import { ThemeProvider } from "./theme/useTheme";
+
+const RestrictedAccessScreen = lazy(() =>
+    import("./components/RoleInspectionBanner").then((m) => ({ default: m.RestrictedAccessScreen })),
+);
 
 const CHUNK_RELOAD_KEY = "sentinel.chunk-reload.v1";
 
@@ -74,6 +77,7 @@ function lazyRoute<T extends ComponentType<any>>(loader: () => Promise<{ default
 }
 
 // Route-level code splitting with automatic stale-chunk recovery across deploys
+const AuthPage = lazyRoute(() => import("./pages/AuthPage").then((m) => ({ default: m.AuthPage })));
 const WorkspacePage = lazyRoute(() =>
     import("./pages/WorkspacePage").then((m) => ({ default: m.WorkspacePage })),
 );
@@ -254,7 +258,9 @@ function AuthenticatedShell({ onLogout }: { onLogout: () => void }) {
                         <Outlet />
                     </Suspense>
                 ) : (
-                    <RestrictedAccessScreen areaLabel={req.label} requiredScope={req.scope} />
+                    <Suspense fallback={<RouteSkeleton />}>
+                        <RestrictedAccessScreen areaLabel={req.label} requiredScope={req.scope} />
+                    </Suspense>
                 )}
             </RouteErrorBoundary>
         </AppShell>
@@ -573,7 +579,7 @@ function SentinelBootstrap() {
         refetch,
     } = useQuery({
         queryKey: ["auth-status"],
-        queryFn: api.authStatus,
+        queryFn: shellApi.authStatus,
         retry: false,
     });
 
@@ -629,17 +635,22 @@ function SentinelBootstrap() {
     useEffect(() => {
         if (!activeSession || !pwa.isOnline) return;
         const timer = window.setTimeout(() => {
-            void Promise.allSettled([
-                api.houseListCircuits(null).then((rows) => saveOfflineCircuits(rows)),
-                api.houseListAssets(null).then((rows) => saveOfflineAssets(rows)),
-                api.houseListDocuments().then((rows) => saveOfflineDocuments(rows)),
-            ]);
+            void Promise.all([import("./api/endpointsDomain"), import("./pwa/offlineVault")]).then(
+                ([{ endpointsDomain }, vault]) =>
+                    Promise.allSettled([
+                        endpointsDomain
+                            .houseListCircuits(null)
+                            .then((rows) => vault.saveOfflineCircuits(rows)),
+                        endpointsDomain.houseListAssets(null).then((rows) => vault.saveOfflineAssets(rows)),
+                        endpointsDomain.houseListDocuments().then((rows) => vault.saveOfflineDocuments(rows)),
+                    ]),
+            );
         }, 2500);
         return () => window.clearTimeout(timer);
     }, [activeSession, pwa.isOnline]);
 
     const handleLogout = useCallback(() => {
-        void api.authLogout().finally(() => {
+        void shellApi.authLogout().finally(() => {
             setCsrfToken("");
             setManualSession(null);
             queryClient.clear();
@@ -708,11 +719,13 @@ function SentinelBootstrap() {
                     }}
                 />
             ) : !activeSession ? (
-                <AuthPage
-                    setupRequired={Boolean(authStatus?.setup_required)}
-                    hasPasskeys={Boolean(authStatus?.has_passkeys)}
-                    onAuthenticated={(sess) => setManualSession(sess)}
-                />
+                <Suspense fallback={<BootLoadingScreen />}>
+                    <AuthPage
+                        setupRequired={Boolean(authStatus?.setup_required)}
+                        hasPasskeys={Boolean(authStatus?.has_passkeys)}
+                        onAuthenticated={(sess) => setManualSession(sess)}
+                    />
+                </Suspense>
             ) : (
                 <SessionProvider session={activeSession} onSessionChange={setManualSession}>
                     <RouterProvider router={router} />

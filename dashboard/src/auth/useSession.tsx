@@ -1,14 +1,14 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-    api,
-    setCsrfToken,
-    type AuthSessionInfo,
-    type PermissionScope,
-    type RoleBadgeColor,
-    type RoleSectionKey,
-    type UpdateUserProfileRequest,
-} from "../api/client";
+import { setCsrfToken } from "../api/http";
+import { shellApi } from "../api/shellApi";
+import type {
+    AuthSessionInfo,
+    PermissionScope,
+    RoleBadgeColor,
+    RoleSectionKey,
+    UpdateUserProfileRequest,
+} from "../api/typesCore";
 import { toast } from "../store/toastStore";
 
 export const ROLE_SCOPE_CATALOG: ReadonlyArray<{
@@ -267,7 +267,7 @@ export function SessionProvider({
         async (roleId: string | null) => {
             setIsSwitchingRole(true);
             try {
-                const updated = await api.impersonateRole(roleId);
+                const updated = await shellApi.impersonateRole(roleId);
                 applySessionUpdate(updated);
                 await queryClient.invalidateQueries({
                     predicate: (q) => q.queryKey[0] !== "auth-status",
@@ -288,7 +288,7 @@ export function SessionProvider({
 
     const updateMyProfile = useCallback(
         async (payload: UpdateUserProfileRequest) => {
-            const updated = await api.updateMyProfile(payload);
+            const updated = await shellApi.updateMyProfile(payload);
             applySessionUpdate(updated);
             await queryClient.invalidateQueries({ queryKey: ["users"] });
             toast.ok("Profile updated");

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { DragDropProvider, DragOverlay, KeyboardSensor, PointerSensor } from "@dnd-kit/react";
 import { isSortableOperation, useSortable } from "@dnd-kit/react/sortable";
 import { move } from "@dnd-kit/helpers";
@@ -45,12 +45,10 @@ import {
     type WorkspaceSection,
 } from "../api/client";
 import { UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
-import { AppEditorModal, createEmptyLauncherApp } from "../components/AppEditorModal";
 import { DailyBriefingCard } from "../components/DailyBriefingCard";
 import { DecemberWrappedBanner } from "../components/DecemberWrappedBanner";
 import { MobileQuickControlStrip } from "../components/MobileQuickControlStrip";
 import { RouteSkeleton } from "../components/StateScreens";
-import { WidgetSettingsModal } from "../components/WidgetSettingsModal";
 import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
 import { Badge, Button, ModalDialog } from "../components/ui";
 import { toast } from "../store/toastStore";
@@ -58,6 +56,42 @@ import { useUiStore } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
 import { FlipCalendarWidget, HeroWeatherCard, WorkspaceBrandWidget } from "../widgets/HeroWidgets";
 import { WIDGET_CATALOG, getWidgetMeta, renderWidgetBody } from "../widgets/registry";
+
+const AppEditorModal = lazy(() =>
+    import("../components/AppEditorModal").then((m) => ({ default: m.AppEditorModal })),
+);
+const WidgetSettingsModal = lazy(() =>
+    import("../components/WidgetSettingsModal").then((m) => ({ default: m.WidgetSettingsModal })),
+);
+
+function createEmptyLauncherApp(): LauncherApp {
+    const now = new Date().toISOString();
+    return {
+        id: `app-${Date.now().toString(36)}`,
+        name: "",
+        description: "",
+        url: "",
+        local_url: null,
+        external_url: null,
+        icon: { kind: "favicon", site_url: "", cached_hash: null },
+        categories: [],
+        tags: [],
+        group_name: "General",
+        favorite: false,
+        open_mode: "new_tab",
+        shortcut: null,
+        resource_id: null,
+        health_check: null,
+        health_status: { state: "unknown" },
+        launch_count: 0,
+        last_launched_at: null,
+        archived: false,
+        display_order: 0,
+        display_prefs: {},
+        created_at: now,
+        updated_at: now,
+    };
+}
 
 const HERO_SECTION_ID = "__hero__";
 
@@ -1840,48 +1874,54 @@ export function WorkspacePage() {
             </ModalDialog>
 
             {editingWidget && (
-                <WidgetSettingsModal
-                    widget={editingWidget.widget}
-                    onClose={() => setEditingWidget(null)}
-                    onSave={(updated) => {
-                        if (editingWidget.sectionId === HERO_SECTION_ID) {
-                            saveHeroItems(
-                                heroItems.map((item) =>
-                                    item.widget.id === updated.id ? { ...item, widget: updated } : item,
-                                ),
-                            );
-                        } else {
-                            commitWorkspace({
-                                ...activeWorkspace,
-                                sections: activeWorkspace.sections.map((s) =>
-                                    s.id === editingWidget.sectionId
-                                        ? {
-                                              ...s,
-                                              widgets: s.widgets.map((w) =>
-                                                  w.id === updated.id ? updated : w,
-                                              ),
-                                          }
-                                        : s,
-                                ),
-                            });
-                        }
-                        setEditingWidget(null);
-                        toast.ok(`Updated "${updated.title || getWidgetMeta(updated.widget_type).name}"`);
-                    }}
-                />
+                <Suspense fallback={null}>
+                    <WidgetSettingsModal
+                        widget={editingWidget.widget}
+                        onClose={() => setEditingWidget(null)}
+                        onSave={(updated) => {
+                            if (editingWidget.sectionId === HERO_SECTION_ID) {
+                                saveHeroItems(
+                                    heroItems.map((item) =>
+                                        item.widget.id === updated.id
+                                            ? { ...item, widget: updated }
+                                            : item,
+                                    ),
+                                );
+                            } else {
+                                commitWorkspace({
+                                    ...activeWorkspace,
+                                    sections: activeWorkspace.sections.map((s) =>
+                                        s.id === editingWidget.sectionId
+                                            ? {
+                                                  ...s,
+                                                  widgets: s.widgets.map((w) =>
+                                                      w.id === updated.id ? updated : w,
+                                                  ),
+                                              }
+                                            : s,
+                                    ),
+                                });
+                            }
+                            setEditingWidget(null);
+                            toast.ok(`Updated "${updated.title || getWidgetMeta(updated.widget_type).name}"`);
+                        }}
+                    />
+                </Suspense>
             )}
 
             {quickAddApp && (
-                <AppEditorModal
-                    app={quickAddApp}
-                    onClose={() => {
-                        setQuickAddError(null);
-                        setQuickAddApp(null);
-                    }}
-                    onSave={(next) => addAppMutation.mutate(next)}
-                    saving={addAppMutation.isPending}
-                    errorMessage={quickAddError}
-                />
+                <Suspense fallback={null}>
+                    <AppEditorModal
+                        app={quickAddApp}
+                        onClose={() => {
+                            setQuickAddError(null);
+                            setQuickAddApp(null);
+                        }}
+                        onSave={(next) => addAppMutation.mutate(next)}
+                        saving={addAppMutation.isPending}
+                        errorMessage={quickAddError}
+                    />
+                </Suspense>
             )}
         </div>
     );

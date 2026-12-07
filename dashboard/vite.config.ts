@@ -49,19 +49,44 @@ export default defineConfig({
                     if (id.includes("@dnd-kit")) {
                         return "vendor-dnd";
                     }
+                    if (
+                        id.includes("@tanstack/react-table") ||
+                        id.includes("@tanstack/table-core") ||
+                        id.includes("@tanstack/react-virtual") ||
+                        id.includes("@tanstack/virtual-core") ||
+                        id.includes("@tanstack/react-form") ||
+                        id.includes("@tanstack/form-core")
+                    ) {
+                        return "vendor-tanstack-data";
+                    }
                     if (id.includes("@tanstack")) {
                         return "vendor-tanstack";
-                    }
-                    if (id.includes("lucide-react")) {
-                        return "vendor-icons";
                     }
                     if (id.includes("qrcode")) {
                         return "vendor-qrcode";
                     }
+                    if (id.includes("jsqr")) {
+                        return "vendor-jsqr";
+                    }
+                    if (id.includes("/zod/")) {
+                        return "vendor-zod";
+                    }
+                    if (id.includes("@base-ui")) {
+                        return "vendor-dialog";
+                    }
                     if (id.includes("maplibre-gl")) {
                         return "vendor-map";
                     }
-                    return "vendor-core";
+                    if (
+                        id.includes("/react-dom/") ||
+                        id.includes("/react/") ||
+                        id.includes("/scheduler/") ||
+                        id.includes("/zustand/") ||
+                        id.includes("/use-sync-external-store/")
+                    ) {
+                        return "vendor-core";
+                    }
+                    return undefined;
                 },
             },
         },

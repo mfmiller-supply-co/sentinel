@@ -2,7 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { useHotkey } from "@tanstack/react-hotkeys";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { api, sentinelQueries, type AuthSessionInfo, type DeviceCommandWsMessage } from "../api/client";
+import { shellApi } from "../api/shellApi";
+import type { AuthSessionInfo, DeviceCommandWsMessage } from "../api/typesCore";
 import type { SentinelWsClient, WsStatusSnapshot } from "../api/wsClient";
 import { useSession } from "../auth/useSession";
 import { useEdgeSwipeBack } from "../hooks/useEdgeSwipeBack";
@@ -19,8 +20,7 @@ import { toast } from "../store/toastStore";
 import { useUiStore } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
 import { MobileNavSheet } from "./MobileNavSheet";
-import { PwaBanners, PwaInstallSheet } from "./PwaManager";
-import { RoleInspectionBanner } from "./RoleInspectionBanner";
+import { PwaBanners } from "./PwaShellStatus";
 import { ToastViewport } from "./ToastViewport";
 import { ShellCommandRailAndDocks } from "./shell/ShellCommandRailAndDocks";
 import { ShellGestureOverlays, ShellHeaderAndPopovers } from "./shell/ShellHeaderAndPopovers";
@@ -44,6 +44,12 @@ const OnboardingWizard = lazy(() =>
 );
 const ProfileEditorModal = lazy(() =>
     import("./ProfileEditorModal").then((m) => ({ default: m.ProfileEditorModal })),
+);
+const PwaInstallSheet = lazy(() =>
+    import("./PwaManager").then((m) => ({ default: m.PwaInstallSheet })),
+);
+const RoleInspectionBanner = lazy(() =>
+    import("./RoleInspectionBanner").then((m) => ({ default: m.RoleInspectionBanner })),
 );
 const ShortcutsModal = lazy(() =>
     import("./ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })),
@@ -100,7 +106,8 @@ export function AppShell({
         return () => window.removeEventListener("sentinel:wrapped-opened", onOpened);
     }, []);
     const { data: feedsList = [] } = useQuery({
-        ...sentinelQueries.feeds(),
+        queryKey: ["feeds"] as const,
+        queryFn: shellApi.listFeeds,
         staleTime: 60_000,
     });
     const unreadFeedCount = useMemo(
@@ -115,19 +122,19 @@ export function AppShell({
 
     const { data: householdProfile } = useQuery({
         queryKey: ["preference", "household_profile"],
-        queryFn: () => api.getPreference("household_profile"),
+        queryFn: () => shellApi.getPreference("household_profile"),
         staleTime: 10 * 60_000,
         retry: false,
     });
     const { data: onboardingPref, isFetched: onboardingPrefLoaded } = useQuery({
         queryKey: ["preference", "onboarding_completed"],
-        queryFn: () => api.getPreference("onboarding_completed"),
+        queryFn: () => shellApi.getPreference("onboarding_completed"),
         staleTime: 10 * 60_000,
         retry: false,
     });
     const { data: existingIntegrations, isFetched: integrationsLoaded } = useQuery({
         queryKey: ["integrations"],
-        queryFn: api.listIntegrations,
+        queryFn: shellApi.listIntegrations,
         staleTime: 60_000,
         enabled: session.scopes.includes("admin"),
     });
@@ -152,7 +159,7 @@ export function AppShell({
 
     const { data: availableRoles = [] } = useQuery({
         queryKey: ["roles"],
-        queryFn: api.listRoles,
+        queryFn: shellApi.listRoles,
         enabled: canImpersonate && inspectMenuOpen,
         staleTime: 30_000,
     });
@@ -219,14 +226,14 @@ export function AppShell({
 
     const { data: shortcutsPref } = useQuery({
         queryKey: ["preference", "shortcuts", session.user_id],
-        queryFn: () => api.getPreference("shortcuts") as Promise<{ overrides?: ShortcutOverrides }>,
+        queryFn: () => shellApi.getPreference("shortcuts") as Promise<{ overrides?: ShortcutOverrides }>,
         staleTime: 60_000,
     });
     const overrides: ShortcutOverrides = shortcutsPref?.overrides ?? {};
 
     const saveShortcutsMut = useMutation({
         mutationFn: (next: ShortcutOverrides) =>
-            api.putPreference("shortcuts", { schema_version: 1, overrides: next }),
+            shellApi.putPreference("shortcuts", { schema_version: 1, overrides: next }),
         onSuccess: (_data, next) => {
             queryClient.setQueryData(["preference", "shortcuts", session.user_id], {
                 schema_version: 1,
@@ -235,7 +242,11 @@ export function AppShell({
         },
     });
 
-    const { data: workspaces = [] } = useQuery(sentinelQueries.workspaces());
+    const { data: workspaces = [] } = useQuery({
+        queryKey: ["workspaces"] as const,
+        queryFn: shellApi.listWorkspaces,
+        staleTime: 30_000,
+    });
 
     const items = useMemo(
         () => getVisibleNavItems().filter((item) => canAccessPath(item.path)),
@@ -409,13 +420,13 @@ export function AppShell({
     // Hydrate user's saved mobile preferences (custom dock tabs, haptics, gestures) from server
     const { data: mobilePrefsServer } = useQuery({
         queryKey: ["preference", "mobile_experience", session.user_id],
-        queryFn: () => api.getPreference("mobile_experience"),
+        queryFn: () => shellApi.getPreference("mobile_experience"),
         staleTime: 10 * 60_000,
         retry: false,
     });
     const { data: notifFeed } = useQuery({
         queryKey: ["notifications"],
-        queryFn: () => api.listNotifications(50),
+        queryFn: () => shellApi.listNotifications(50),
         staleTime: 25_000,
         refetchInterval: 30_000,
         retry: false,
@@ -589,7 +600,13 @@ export function AppShell({
                     setProfileOpen={setProfileOpen}
                 />
 
-                <RoleInspectionBanner hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"} />
+                {isImpersonating && canImpersonate && (
+                    <Suspense fallback={null}>
+                        <RoleInspectionBanner
+                            hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"}
+                        />
+                    </Suspense>
+                )}
                 <PwaBanners hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"} />
 
                 <main
@@ -703,7 +720,11 @@ export function AppShell({
             />
 
             <ToastViewport />
-            <PwaInstallSheet open={installSheetOpen} onOpenChange={setInstallSheetOpen} />
+            {installSheetOpen && (
+                <Suspense fallback={null}>
+                    <PwaInstallSheet open={installSheetOpen} onOpenChange={setInstallSheetOpen} />
+                </Suspense>
+            )}
             {paletteOpen && (
                 <Suspense fallback={null}>
                     <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />

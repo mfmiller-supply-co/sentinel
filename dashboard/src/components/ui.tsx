@@ -1,20 +1,18 @@
 import {
-    useCallback,
     useRef,
     useState,
     type ButtonHTMLAttributes,
-    type CSSProperties,
     type ReactNode,
 } from "react";
-import { Dialog } from "@base-ui/react/dialog";
 import { Link } from "@tanstack/react-router";
-import { ChevronLeft, X } from "lucide-react";
-import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+import { ChevronLeft } from "lucide-react";
 import { useMobilePrefs } from "../pwa/mobilePreferences";
-import { hapticTap, isLikelyIosTouchDevice, type HapticStyle } from "../pwa/nativeCapabilities";
+import { hapticTap, isLikelyIosTouchDevice } from "../pwa/nativeCapabilities";
+
+export { ModalDialog } from "./ModalDialog";
+export { HapticTapButton, Kbd, KbdChord, StatusDot } from "./shellPrimitives";
 
 type Tone = "neutral" | "ok" | "warn" | "err" | "info" | "accent";
-type ModalSize = "sm" | "md" | "lg" | "xl";
 
 const TONE_STYLES: Record<Tone, string> = {
     neutral: "bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-subtle)]",
@@ -23,13 +21,6 @@ const TONE_STYLES: Record<Tone, string> = {
     err: "bg-[var(--status-err-bg)] text-[var(--status-err)] border-transparent",
     info: "bg-[var(--status-info-bg)] text-[var(--status-info)] border-transparent",
     accent: "bg-[var(--accent-soft)] text-[var(--accent)] border-transparent",
-};
-
-const MODAL_SIZE_STYLES: Record<ModalSize, string> = {
-    sm: "sm:w-[min(460px,92vw)]",
-    md: "sm:w-[min(600px,92vw)]",
-    lg: "sm:w-[min(740px,94vw)]",
-    xl: "sm:w-[min(900px,95vw)]",
 };
 
 export function Badge({
@@ -48,18 +39,6 @@ export function Badge({
             {children}
         </span>
     );
-}
-
-export function StatusDot({ tone = "ok" }: { tone?: "ok" | "warn" | "err" | "muted" }) {
-    const color =
-        tone === "ok"
-            ? "bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]"
-            : tone === "warn"
-              ? "bg-[var(--status-warn)]"
-              : tone === "err"
-                ? "bg-[var(--status-err)]"
-                : "bg-[var(--text-muted)]";
-    return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${color}`} aria-hidden="true" />;
 }
 
 /**
@@ -245,110 +224,6 @@ export function IosSwitch({
                 }}
                 className="sentinel-switch-thumb"
             />
-        </button>
-    );
-}
-
-/**
- * Direct-tap tactile button that guarantees real iPhone Taptic Engine feedback on iOS 17.4–26.5+:
- * - On iOS touch devices (with haptics enabled), renders as a `<label>` containing an invisible
- *   native `<input type="checkbox" switch>` so physical user taps natively fire WebKit's UISwitch haptic
- *   (working even on iOS 26.2+ where programmatic `label.click()` is restricted).
- * - On Android / desktop, renders a standard `<button>` with `navigator.vibrate()`.
- */
-export function HapticTapButton({
-    onClick,
-    disabled = false,
-    className = "",
-    style,
-    ariaLabel,
-    ariaCurrent,
-    ariaExpanded,
-    ariaHaspopup,
-    title,
-    hapticStyle = "light",
-    children,
-}: {
-    onClick: () => void;
-    disabled?: boolean;
-    className?: string;
-    style?: CSSProperties;
-    ariaLabel?: string;
-    ariaCurrent?: "page" | undefined;
-    ariaExpanded?: boolean;
-    ariaHaspopup?: "dialog" | "menu" | "listbox" | "tree" | "grid" | boolean;
-    title?: string;
-    hapticStyle?: HapticStyle;
-    children: ReactNode;
-}) {
-    const mobilePrefs = useMobilePrefs();
-    const useNativeIosSwitch = mobilePrefs.hapticsEnabled && isLikelyIosTouchDevice() && !disabled;
-
-    if (useNativeIosSwitch) {
-        return (
-            <label
-                role="button"
-                tabIndex={0}
-                aria-label={ariaLabel}
-                aria-current={ariaCurrent}
-                aria-expanded={ariaExpanded}
-                aria-haspopup={ariaHaspopup}
-                title={title}
-                style={style}
-                onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onClick();
-                    }
-                }}
-                className={`relative select-none ${className}`}
-            >
-                <input
-                    type="checkbox"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    ref={(el) => {
-                        if (el) el.setAttribute("switch", "");
-                    }}
-                    onChange={() => {
-                        onClick();
-                    }}
-                    style={{
-                        position: "absolute",
-                        inset: 0,
-                        width: "100%",
-                        height: "100%",
-                        margin: 0,
-                        padding: 0,
-                        opacity: 0.001,
-                        appearance: "auto",
-                        cursor: "pointer",
-                        WebkitTapHighlightColor: "transparent",
-                        zIndex: 1,
-                    }}
-                />
-                {children}
-            </label>
-        );
-    }
-
-    return (
-        <button
-            type="button"
-            disabled={disabled}
-            aria-label={ariaLabel}
-            aria-current={ariaCurrent}
-            aria-expanded={ariaExpanded}
-            aria-haspopup={ariaHaspopup}
-            title={title}
-            style={style}
-            onClick={() => {
-                hapticTap(hapticStyle);
-                onClick();
-            }}
-            className={className}
-        >
-            {children}
         </button>
     );
 }
@@ -707,106 +582,6 @@ export function EmptyState({
     );
 }
 
-/**
- * Three-zone flagship modal / mobile bottom-sheet dialog:
- * - Pinned header with close control
- * - Independently scrollable body (zero nested scrollbars)
- * - Optional pinned footer so Save / Cancel buttons are ALWAYS visible and never cut off
- */
-export function ModalDialog({
-    open,
-    onOpenChange,
-    title,
-    description,
-    size = "md",
-    mobileFullscreen = false,
-    footer,
-    children,
-}: {
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-    title: string;
-    description?: string;
-    size?: ModalSize;
-    mobileFullscreen?: boolean;
-    footer?: ReactNode;
-    children: ReactNode;
-}) {
-    const closeModal = useCallback(() => onOpenChange(false), [onOpenChange]);
-    const swipe = useSwipeToDismiss({
-        onDismiss: closeModal,
-        enabled: open,
-    });
-
-    return (
-        <Dialog.Root open={open} onOpenChange={onOpenChange}>
-            <Dialog.Portal>
-                <Dialog.Backdrop
-                    ref={swipe.overlayRef}
-                    className="sentinel-backdrop-in fixed inset-0 z-[85] bg-black/55 sm:backdrop-blur-[4px]"
-                />
-                <Dialog.Popup
-                    ref={swipe.sheetRef}
-                    className={`sentinel-responsive-sheet-in sentinel-glass-sheet fixed right-0 bottom-0 left-0 z-[90] flex w-full max-w-[100vw] flex-col overflow-hidden rounded-t-[24px] sm:top-1/2 sm:right-auto sm:bottom-auto sm:left-1/2 sm:h-auto sm:max-h-[88dvh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/55 ${
-                        mobileFullscreen
-                            ? "h-[min(94dvh,calc(100dvh-env(safe-area-inset-top,0px)-8px))]"
-                            : "max-h-[min(90dvh,calc(100dvh-env(safe-area-inset-top,0px)-16px))]"
-                    } ${MODAL_SIZE_STYLES[size]}`}
-                >
-                    {/* Swipe Handle + Pinned Header */}
-                    <div
-                        ref={swipe.handleRef}
-                        style={{ touchAction: "none" }}
-                        className="shrink-0 select-none"
-                    >
-                        <div className="flex justify-center pt-2.5 pb-0.5 sm:hidden" aria-hidden="true">
-                            <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
-                        </div>
-
-                        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)]/70 px-5 py-3.5 sm:px-6 sm:py-4">
-                            <div className="min-w-0">
-                                <Dialog.Title className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)] sm:text-[16px]">
-                                    {title}
-                                </Dialog.Title>
-                                {description && (
-                                    <Dialog.Description className="mt-1 text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
-                                        {description}
-                                    </Dialog.Description>
-                                )}
-                            </div>
-                            <button
-                                type="button"
-                                onClick={swipe.dismissAnimated}
-                                aria-label="Close"
-                                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:w-8"
-                            >
-                                <X className="h-5 w-5 sm:h-4 sm:w-4" />
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* Scrollable Body */}
-                    <div
-                        ref={swipe.bodyRef}
-                        className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain ${
-                            mobileFullscreen ? "px-4 py-3.5 sm:px-6 sm:py-5" : "px-5 py-4 sm:px-6 sm:py-5"
-                        } ${footer ? "" : "pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] sm:pb-5"}`}
-                    >
-                        {children}
-                    </div>
-
-                    {/* Pinned Footer (always visible, never scrolled out of view) */}
-                    {footer && (
-                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/45 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-3.5">
-                            {footer}
-                        </div>
-                    )}
-                </Dialog.Popup>
-            </Dialog.Portal>
-        </Dialog.Root>
-    );
-}
-
 export function healthTone(health: string): Tone {
     if (health === "healthy" || health === "running" || health === "fresh") return "ok";
     if (health === "degraded" || health === "reconnecting" || health === "stale" || health === "restarting") {
@@ -829,57 +604,6 @@ export function formatAppleHomeMode(mode: string): { label: string; tone: Tone }
         default:
             return { label: "Infrastructure", tone: "neutral" };
     }
-}
-
-export function Kbd({
-    children,
-    size = "sm",
-    active = false,
-    className = "",
-}: {
-    children: ReactNode;
-    size?: "xs" | "sm" | "md";
-    active?: boolean;
-    className?: string;
-}) {
-    const sizes: Record<"xs" | "sm" | "md", string> = {
-        xs: "min-w-[18px] h-[18px] px-1 text-[10px]",
-        sm: "min-w-[20px] h-[20px] px-1.5 text-[11px]",
-        md: "min-w-[24px] h-[24px] px-1.5 text-[12px]",
-    };
-    return (
-        <kbd
-            className={`inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-[5px] border font-sans font-medium leading-none tracking-normal ${
-                active
-                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                    : "border-[var(--border-strong)]/75 bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[inset_0_-1px_0_var(--border-strong)]"
-            } ${sizes[size]} ${className}`}
-        >
-            {children}
-        </kbd>
-    );
-}
-
-export function KbdChord({
-    keys,
-    size = "sm",
-    active = false,
-    className = "",
-}: {
-    keys: string[];
-    size?: "xs" | "sm" | "md";
-    active?: boolean;
-    className?: string;
-}) {
-    return (
-        <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap ${className}`}>
-            {keys.map((key, idx) => (
-                <Kbd key={`${key}-${idx}`} size={size} active={active}>
-                    {key}
-                </Kbd>
-            ))}
-        </span>
-    );
 }
 
 export function formatBytes(bytes: number): string {

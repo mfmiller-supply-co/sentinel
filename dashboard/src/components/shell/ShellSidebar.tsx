@@ -21,7 +21,7 @@ import { formatShortcutParts, resolveShortcutKey, type ShortcutOverrides } from 
 import type { NavItem } from "../../navigation/registry";
 import { SentinelLogo } from "../SentinelLogo";
 import { UserAvatar } from "../UserAvatar";
-import { KbdChord } from "../ui";
+import { KbdChord } from "../shellPrimitives";
 import { NAV_SECTIONS, SECONDARY_NAV_GROUPS } from "./navConstants";
 
 export interface ShellSidebarProps {
