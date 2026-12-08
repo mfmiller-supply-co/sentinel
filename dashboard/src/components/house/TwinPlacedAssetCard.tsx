@@ -1,6 +1,13 @@
-import { Calendar, Crosshair, Maximize2, Move, RotateCw, Sparkles, Trash2, X } from "lucide-react";
-import { Badge, Button } from "../ui";
+import { useMemo } from "react";
+import { Crosshair, Maximize2, Move, RotateCw, Sparkles, Trash2, X } from "lucide-react";
+import { Badge, IosSwitch } from "../ui";
 import { TwinAmbientConfigControls } from "./TwinAmbientEditor";
+import { TwinAssetPreview3D } from "./TwinAssetPreview3D";
+import {
+    SearchablePicker,
+    SeasonalityToggleCard,
+    type SearchablePickerOption,
+} from "./TwinInspectorControls";
 import {
     DEFAULT_AMBIENT_CONFIG,
     EMPTY_AMBIENT_LIGHTING_STATE,
@@ -11,12 +18,7 @@ import {
     type TwinAmbientLightingState,
 } from "./twinAmbient";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
-import {
-    SEASONAL_PRESET_META,
-    isSeasonalRuleActive,
-    type TwinSeasonalPreset,
-    type TwinSeasonalRule,
-} from "./twinDevices";
+import type { TwinSeason, TwinSeasonalRule } from "./twinDevices";
 import {
     LIBRARY_CATEGORY_META,
     type TwinLibraryCatalogItem,
@@ -27,6 +29,7 @@ import type { TwinGizmoMode } from "./twinXray";
 export function TwinPlacedAssetCard({
     placed,
     catalog,
+    activeSeason = "summer",
     seasonalRule = null,
     ambientState = EMPTY_AMBIENT_LIGHTING_STATE,
     atmosphere = null,
@@ -43,6 +46,7 @@ export function TwinPlacedAssetCard({
 }: {
     placed: TwinPlacedLibraryAsset;
     catalog: ReadonlyArray<TwinLibraryCatalogItem>;
+    activeSeason?: TwinSeason;
     seasonalRule?: TwinSeasonalRule | null;
     ambientState?: TwinAmbientLightingState;
     atmosphere?: TwinAtmosphereState | null;
@@ -59,6 +63,33 @@ export function TwinPlacedAssetCard({
 }) {
     const currentCatalogItem = catalog.find((c) => c.id === placed.libraryAssetId) ?? null;
     const categoryMeta = currentCatalogItem ? LIBRARY_CATEGORY_META[currentCatalogItem.category] : null;
+
+    const catalogOptions = useMemo<SearchablePickerOption[]>(
+        () =>
+            catalog.map((item) => ({
+                value: item.id,
+                label: item.name,
+                subtitle: item.summary,
+                group: item.category,
+                badge: LIBRARY_CATEGORY_META[item.category].shortLabel,
+                dotColor: item.accentHex,
+                keywords: item.tags.join(" "),
+            })),
+        [catalog],
+    );
+
+    const filterChips = useMemo(() => {
+        const seen = new Set<string>();
+        const chips: Array<{ id: string; label: string }> = [];
+        for (const item of catalog) {
+            if (!seen.has(item.category)) {
+                seen.add(item.category);
+                chips.push({ id: item.category, label: LIBRARY_CATEGORY_META[item.category].shortLabel });
+            }
+        }
+        return chips;
+    }, [catalog]);
+
     const effectiveAmbient = resolveEffectiveAmbientConfig(placed.id, ambientState);
     const ambientModeValue = effectiveAmbient?.group
         ? `group:${effectiveAmbient.group.id}`
@@ -69,11 +100,32 @@ export function TwinPlacedAssetCard({
         ? evaluateAmbientLightOn(effectiveAmbient.config, atmosphere)
         : false;
 
+    const ambientOptions = useMemo<SearchablePickerOption[]>(() => {
+        const opts: SearchablePickerOption[] = [
+            {
+                value: "standalone",
+                label: "Custom timer (this prop only)",
+                subtitle: "Configure dusk/schedule glow independently",
+                dotColor: "#facc15",
+            },
+        ];
+        for (const g of ambientState.groups) {
+            opts.push({
+                value: `group:${g.id}`,
+                label: g.name,
+                subtitle: describeAmbientSchedule(g.config),
+                badge: "Group",
+                dotColor: g.config.colorHex || "#facc15",
+            });
+        }
+        return opts;
+    }, [ambientState.groups]);
+
     const handleAmbientModeChange = (val: string) => {
         if (!onUpdateAmbientState) return;
         const nextGroupById = { ...ambientState.assetGroupById };
         const nextConfigById = { ...ambientState.assetConfigById };
-        if (val === "none") {
+        if (!val || val === "none") {
             delete nextGroupById[placed.id];
             delete nextConfigById[placed.id];
         } else if (val === "standalone") {
@@ -110,69 +162,96 @@ export function TwinPlacedAssetCard({
     return (
         <aside
             aria-label={`Edit placed asset ${placed.name}`}
-            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[62dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[344px] ${
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[72dvh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[356px] ${
                 fullscreen
                     ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4"
                     : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] md:right-16"
             }`}
         >
-            <div className="flex shrink-0 justify-center pt-2 pb-0.5 md:hidden" aria-hidden="true">
+            <div className="flex shrink-0 justify-center pt-1.5 pb-0.5 md:hidden" aria-hidden="true">
                 <span className="h-1 w-9 rounded-full bg-[var(--text-muted)]/35" />
             </div>
 
-            {/* Header */}
-            <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge tone="accent">{categoryMeta?.shortLabel ?? "Library Prop"}</Badge>
+            {/* Interactive 3D Studio Turntable Preview Stage */}
+            <div className="relative shrink-0">
+                <TwinAssetPreview3D
+                    glbUrl={currentCatalogItem?.glbUrl ?? null}
+                    builtinId={currentCatalogItem?.source === "builtin" ? currentCatalogItem.id : null}
+                    activeSeason={activeSeason}
+                    seasonalFoliage={currentCatalogItem?.seasonalFoliage ?? null}
+                    accentHex={currentCatalogItem?.accentHex ?? "#38bdf8"}
+                    caption={
+                        currentCatalogItem?.seasonalFoliage
+                            ? `${activeSeason} foliage`
+                            : (currentCatalogItem?.name ?? null)
+                    }
+                    heightPx={136}
+                />
+                <div className="pointer-events-none absolute inset-x-2.5 top-2 flex items-start justify-between gap-2">
+                    <div className="pointer-events-auto flex flex-wrap items-center gap-1">
+                        <Badge tone="accent" className="backdrop-blur-md">
+                            {categoryMeta?.shortLabel ?? "Library Prop"}
+                        </Badge>
                         {currentCatalogItem && currentCatalogItem.source !== "builtin" && (
-                            <Badge tone="ok">
-                                {currentCatalogItem.source === "ios_scan"
-                                    ? "iOS Scan"
-                                    : currentCatalogItem.source === "nas_sync"
-                                      ? "NAS GLB"
-                                      : "Uploaded GLB"}
+                            <Badge tone="ok" className="backdrop-blur-md">
+                                {currentCatalogItem.source === "stwin"
+                                    ? "Studio Tree"
+                                    : currentCatalogItem.source === "ios_scan"
+                                      ? "iOS Scan"
+                                      : currentCatalogItem.source === "nas_sync"
+                                        ? "NAS GLB"
+                                        : "Uploaded GLB"}
                             </Badge>
                         )}
                     </div>
-                    <input
-                        type="text"
-                        aria-label="Placed asset label"
-                        value={placed.name}
-                        onChange={(e) => onUpdate({ name: e.target.value })}
-                        className="mt-1.5 w-full rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-[15px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-canvas)] focus:outline-none"
-                    />
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                    <Button size="sm" variant="secondary" onClick={onFocus} title="Focus camera">
-                        <Crosshair className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    </Button>
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        aria-label="Close placed asset editor"
-                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                        <X className="h-4 w-4" />
-                    </button>
+                    <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+                        <button
+                            type="button"
+                            onClick={onFocus}
+                            title="Focus camera"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 text-[var(--accent)] backdrop-blur-md transition hover:border-[var(--accent)]"
+                        >
+                            <Crosshair className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="Close placed asset editor"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 text-[var(--text-muted)] backdrop-blur-md transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
                 </div>
             </div>
 
+            {/* Editable Title Bar */}
+            <div className="shrink-0 border-b border-[var(--border-subtle)]/80 px-4 py-2.5">
+                <input
+                    type="text"
+                    aria-label="Placed asset label"
+                    value={placed.name}
+                    onChange={(e) => onUpdate({ name: e.target.value })}
+                    className="w-full rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-[15px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-canvas)] focus:outline-none"
+                />
+            </div>
+
             {/* Scrollable Body */}
-            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain p-4 text-xs">
-                {/* Swap 3D Model */}
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3.5 text-xs">
+                {/* Searchable 3D Model Picker */}
                 <div className="space-y-1.5">
-                    <label
-                        htmlFor="placed-swap-model"
-                        className="block text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
-                    >
+                    <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         3D Model
-                    </label>
-                    <select
-                        id="placed-swap-model"
+                    </span>
+                    <SearchablePicker
+                        ariaLabel="Swap placed 3D model"
                         value={placed.libraryAssetId}
-                        onChange={(e) => {
-                            const nextId = e.target.value;
+                        options={catalogOptions}
+                        placeholder="Select 3D model…"
+                        searchPlaceholder={`Search ${catalog.length} models & trees…`}
+                        filterChips={filterChips}
+                        onChange={(nextId) => {
+                            if (!nextId) return;
                             const nextItem = catalog.find((c) => c.id === nextId);
                             onUpdate({
                                 libraryAssetId: nextId,
@@ -182,18 +261,11 @@ export function TwinPlacedAssetCard({
                                         : placed.name,
                             });
                         }}
-                        className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                    >
-                        {catalog.map((item) => (
-                            <option key={item.id} value={item.id}>
-                                {item.name} ({LIBRARY_CATEGORY_META[item.category].shortLabel})
-                            </option>
-                        ))}
-                    </select>
+                    />
                 </div>
 
                 {/* Transform Controls: Interactive 3D Gizmo + Fine Sliders */}
-                <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/40 p-3">
+                <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/35 p-3">
                     <div className="flex items-center justify-between gap-2">
                         <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                             3D Gizmo &amp; Transform
@@ -211,14 +283,14 @@ export function TwinPlacedAssetCard({
                         <div
                             role="group"
                             aria-label="3D Transform Gizmo Mode"
-                            className="grid grid-cols-4 gap-1 rounded-lg border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5"
+                            className="grid grid-cols-4 gap-1 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5"
                         >
                             {(
                                 [
-                                    { id: "translate", label: "Move", keyHint: "T", Icon: Move },
-                                    { id: "rotate", label: "Rotate", keyHint: "R", Icon: RotateCw },
-                                    { id: "scale", label: "Scale", keyHint: "S", Icon: Maximize2 },
-                                    { id: null, label: "Off", keyHint: "", Icon: null },
+                                    { id: "translate", label: "Move", Icon: Move },
+                                    { id: "rotate", label: "Rotate", Icon: RotateCw },
+                                    { id: "scale", label: "Scale", Icon: Maximize2 },
+                                    { id: null, label: "Off", Icon: null },
                                 ] as const
                             ).map((opt) => {
                                 const active = gizmoMode === opt.id;
@@ -228,7 +300,7 @@ export function TwinPlacedAssetCard({
                                         type="button"
                                         aria-pressed={active}
                                         onClick={() => onSetGizmoMode(opt.id)}
-                                        className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition ${
+                                        className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-semibold transition ${
                                             active
                                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -298,85 +370,53 @@ export function TwinPlacedAssetCard({
                     </label>
                 </div>
 
-                {/* Seasonal Visibility Schedule */}
+                {/* Tactile Seasonal Toggle + 5-Pill Picker */}
                 {onSetSeasonalRule && (
-                    <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/8 p-3">
-                        <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-300">
-                                <Calendar className="h-3.5 w-3.5" />
-                                Seasonal Schedule
-                            </span>
-                            {seasonalRule && (
-                                <Badge tone={isSeasonalRuleActive(seasonalRule) ? "ok" : "neutral"}>
-                                    {isSeasonalRuleActive(seasonalRule) ? "Active today" : "Off-season"}
-                                </Badge>
-                            )}
-                        </div>
-                        <select
-                            aria-label="Seasonal visibility schedule"
-                            value={seasonalRule?.preset ?? "always"}
-                            onChange={(e) => {
-                                const val = e.target.value as TwinSeasonalPreset;
-                                if (val === "always") onSetSeasonalRule(null);
-                                else if (val === "custom") {
-                                    onSetSeasonalRule({
-                                        preset: "custom",
-                                        startMonth: seasonalRule?.startMonth ?? 10,
-                                        startDay: seasonalRule?.startDay ?? 1,
-                                        endMonth: seasonalRule?.endMonth ?? 10,
-                                        endDay: seasonalRule?.endDay ?? 31,
-                                    });
-                                } else {
-                                    onSetSeasonalRule({ preset: val });
-                                }
-                            }}
-                            className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                        >
-                            <option value="always">Always visible (year-round)</option>
-                            {(
-                                ["fall_halloween", "winter_holiday", "spring", "summer", "custom"] as const
-                            ).map((preset) => (
-                                <option key={preset} value={preset}>
-                                    {SEASONAL_PRESET_META[preset].label} (
-                                    {SEASONAL_PRESET_META[preset].rangeLabel})
-                                </option>
-                            ))}
-                        </select>
-                    </div>
+                    <SeasonalityToggleCard seasonalRule={seasonalRule} onChange={onSetSeasonalRule} />
                 )}
 
-                {/* Ambient Lighting Timer */}
+                {/* Tactile Ambient Glow Toggle */}
                 {onUpdateAmbientState && (
-                    <div className="space-y-2 rounded-xl border border-yellow-500/30 bg-yellow-500/6 p-3">
+                    <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/35 p-3">
                         <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-yellow-300">
-                                <Sparkles className="h-3.5 w-3.5" />
-                                Ambient Glow
-                            </span>
-                            {effectiveAmbient && (
-                                <Badge tone={ambientIsLit ? "ok" : "neutral"}>
-                                    {ambientIsLit
-                                        ? "Lit now"
-                                        : describeAmbientSchedule(effectiveAmbient.config)}
-                                </Badge>
-                            )}
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                    <Sparkles className="h-3.5 w-3.5 text-yellow-400" />
+                                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                        Ambient Glow
+                                    </span>
+                                    {effectiveAmbient && (
+                                        <Badge tone={ambientIsLit ? "ok" : "neutral"}>
+                                            {ambientIsLit ? "Lit" : "Scheduled"}
+                                        </Badge>
+                                    )}
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                                    {effectiveAmbient
+                                        ? effectiveAmbient.group
+                                            ? `Group · ${effectiveAmbient.group.name}`
+                                            : describeAmbientSchedule(effectiveAmbient.config)
+                                        : "Schedule a dusk timer or color glow"}
+                                </p>
+                            </div>
+                            <IosSwitch
+                                checked={Boolean(effectiveAmbient)}
+                                ariaLabel="Enable ambient glow for placed prop"
+                                onChange={(on) => handleAmbientModeChange(on ? "standalone" : "none")}
+                            />
                         </div>
-                        <select
-                            aria-label="Ambient lighting assignment for placed prop"
-                            value={ambientModeValue}
-                            onChange={(e) => handleAmbientModeChange(e.target.value)}
-                            className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                        >
-                            <option value="none">No ambient glow</option>
-                            <option value="standalone">Custom timer (this prop)</option>
-                            {ambientState.groups.map((g) => (
-                                <option key={g.id} value={`group:${g.id}`}>
-                                    Group: {g.name} ({describeAmbientSchedule(g.config)})
-                                </option>
-                            ))}
-                        </select>
                         {effectiveAmbient && (
-                            <div className="border-t border-[var(--border-subtle)]/60 pt-2">
+                            <div className="space-y-2.5 border-t border-[var(--border-subtle)]/60 pt-2.5">
+                                {ambientState.groups.length > 0 && (
+                                    <SearchablePicker
+                                        ariaLabel="Ambient lighting group for placed prop"
+                                        value={ambientModeValue}
+                                        options={ambientOptions}
+                                        placeholder="Choose timer or group…"
+                                        searchPlaceholder="Search ambient groups…"
+                                        onChange={(val) => handleAmbientModeChange(val || "standalone")}
+                                    />
+                                )}
                                 <TwinAmbientConfigControls
                                     config={effectiveAmbient.config}
                                     onChange={handleAmbientConfigEdit}

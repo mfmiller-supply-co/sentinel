@@ -3468,6 +3468,8 @@ export function HouseTwinPage() {
                 <TwinInspectorDrawer
                     item={selectedItem}
                     servicePage={selectedServicePage}
+                    releaseId={scene?.release_id ?? manifest?.release_id}
+                    activeSeason={activeSeason}
                     resources={resources}
                     linkedResourceId={pinByAssetId.get(selectedItem.asset.id)?.resourceId ?? null}
                     houseAssets={houseAssets}
@@ -3611,6 +3613,7 @@ export function HouseTwinPage() {
                 <TwinPlacedAssetCard
                     placed={selectedPlacedAsset}
                     catalog={libraryCatalog}
+                    activeSeason={activeSeason}
                     seasonalRule={effectiveSeasonalRules[selectedPlacedAsset.id] ?? null}
                     ambientState={ambientState}
                     atmosphere={atmosphere}
