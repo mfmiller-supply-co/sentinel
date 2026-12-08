@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { HouseCircuit } from "../api/client";
-import type { TwinRoom } from "../components/house/twinTypes";
+import type { TwinRoom, TwinWallRecord, TwinWireRecord } from "../components/house/twinTypes";
 import {
     INCH_TO_M,
     STUD_SPACING_M,
     buildAutoWallWireRun,
+    convertStwinWallsToPlanes,
+    convertStwinWireRecordsToConnections,
     extractRoomWalls,
+    isInsideWallOpening,
     necRomexColorForAmps,
     pickWallFromClick,
     snapToWallGrid,
@@ -101,5 +104,63 @@ describe("3D Wall Wiring Studio — Grid Snapping & Wire Routing", () => {
         expect(run?.amperes).toBe(20);
         expect(necRomexColorForAmps(run?.amperes)).toBe("#facc15");
         expect(run?.waypointsUv.length).toBeGreaterThanOrEqual(5);
+    });
+
+    it("consumes structured .stwin walls.json (front/back faces, exact stud_offsets_m, openings) and wiring.json", () => {
+        const stwinWalls: TwinWallRecord[] = [
+            {
+                wall_id: "wall_main_living_kitchen",
+                floor_id: "fl_main",
+                room_ids: ["rm_great_room", "rm_hallway"],
+                p0: [10, 5],
+                p1: [16, 5],
+                z_bottom: 3.0,
+                height_m: 2.5,
+                thickness_m: 0.12,
+                normal: [0, -1],
+                stud_spacing_m: 0.4064,
+                stud_offsets_m: [0.35, 0.76, 1.17, 1.58, 1.99],
+                openings: [{ kind: "window", s0_m: 2.2, s1_m: 3.8, sill_z: 0.9, head_z: 2.1 }],
+            },
+        ];
+        const planes = convertStwinWallsToPlanes(stwinWalls, [
+            SAMPLE_ROOM,
+            { id: "rm_hallway", floor_id: "fl_main", name: "Hallway" },
+        ]);
+        expect(planes).toHaveLength(2);
+        const front = planes.find((p) => p.wallSide === "front")!;
+        const back = planes.find((p) => p.wallSide === "back")!;
+        expect(front.wallId).toBe("wall_main_living_kitchen");
+        expect(back.id).toBe("wall_main_living_kitchen:back");
+        expect(front.originZUp[1]).toBeCloseTo(4.94, 2);
+        expect(back.originZUp[1]).toBeCloseTo(5.06, 2);
+
+        // Snapping locks directly onto exact exported stud_offsets_m
+        const snapped = snapToWallGrid(1.12, 0.4, front, "stud_16in", true);
+        expect(snapped.uM).toBeCloseTo(1.17, 2);
+
+        // Opening clearance check catches window interior and passes outside
+        expect(isInsideWallOpening(3.0, 1.4, front)?.kind).toBe("window");
+        expect(isInsideWallOpening(1.17, 0.38, front)).toBeNull();
+
+        const wires: TwinWireRecord[] = [
+            {
+                wire_id: "wire_cir_3",
+                panel_asset_id: "eq_main_panel",
+                breaker_slot: 3,
+                cable_type: "12/2 NM-B",
+                amperage: 20,
+                verification_status: "verified",
+                points_bldg_z_up: [
+                    [10.5, 4.94, 3.38],
+                    [10.5, 4.94, 5.4],
+                    [12.0, 4.94, 5.4],
+                ],
+            },
+        ];
+        const conns = convertStwinWireRecordsToConnections(wires);
+        expect(conns).toHaveLength(1);
+        expect(conns[0]!.amperes).toBe(20);
+        expect(conns[0]!.verification_tier).toBe("verified");
     });
 });

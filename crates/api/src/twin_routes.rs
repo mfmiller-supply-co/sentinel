@@ -36,6 +36,9 @@ pub fn twin_router() -> Router<ApiState> {
         .route("/twin/manifest", get(get_twin_manifest))
         .route("/twin/scene", get(get_twin_scene))
         .route("/twin/service-pages", get(get_twin_service_pages))
+        .route("/twin/walls", get(get_twin_walls))
+        .route("/twin/wiring", get(get_twin_wiring))
+        .route("/twin/catalog", get(get_twin_catalog))
         .route("/twin/assets/{*path}", get(get_twin_asset))
         .route("/twin/motion-events", get(get_twin_motion_events))
         .route("/twin/flights", get(get_twin_flights))
@@ -405,6 +408,73 @@ async fn get_twin_scene(
     Ok(Json(scene))
 }
 
+async fn load_optional_active_json(
+    state: &ApiState,
+    rel_path: &str,
+    corr: &str,
+) -> Result<Option<(String, Value)>, ApiError> {
+    let root = twin_root_dir(state);
+    let Some(release_id) = read_active_release_id(&root).await else {
+        return Ok(None);
+    };
+    let disk_path = root.join("releases").join(&release_id).join(rel_path);
+    let bytes = match tokio::fs::read(&disk_path).await {
+        Ok(b) => b,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(ApiError::internal(
+                format!("Failed reading twin JSON '{rel_path}': {err}"),
+                corr.to_string(),
+            ));
+        }
+    };
+    let val: Value = serde_json::from_slice(&bytes).map_err(|e| {
+        ApiError::internal(
+            format!("Corrupt twin JSON '{rel_path}': {e}"),
+            corr.to_string(),
+        )
+    })?;
+    Ok(Some((release_id, val)))
+}
+
+fn rewrite_catalog_asset_urls(catalog: &mut Value, release_id: &str) {
+    let Some(root) = catalog.as_object_mut() else {
+        return;
+    };
+    root.insert("release_id".into(), Value::String(release_id.to_string()));
+    root.insert("present".into(), Value::Bool(true));
+
+    let key = if root.contains_key("items") {
+        "items"
+    } else {
+        "prefabs"
+    };
+    let Some(entries) = root.get_mut(key).and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in entries {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        if let Some(rel_raw) = obj
+            .get("glb_relative_path")
+            .or_else(|| obj.get("glb_path"))
+            .and_then(Value::as_str)
+        {
+            let rel = rel_raw
+                .trim_start_matches("/api/v1/twin/assets/")
+                .trim_start_matches("/assets/")
+                .trim_start_matches('/');
+            if validate_relative_path(rel).is_ok() {
+                obj.insert(
+                    "glb_url".into(),
+                    Value::String(format!("/api/v1/twin/assets/{rel}?r={release_id}")),
+                );
+            }
+        }
+    }
+}
+
 async fn get_twin_service_pages(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -421,6 +491,81 @@ async fn get_twin_service_pages(
     }
     let (_release_id, pages) = load_active_json(&state, "graph/service_pages.json", &corr).await?;
     Ok(Json(pages))
+}
+
+async fn get_twin_walls(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Observe) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Observe scope required".into(),
+            corr,
+        ));
+    }
+    match load_optional_active_json(&state, "graph/walls.json", &corr).await? {
+        Some((release_id, mut val)) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("release_id".into(), Value::String(release_id));
+                obj.insert("present".into(), Value::Bool(true));
+            }
+            Ok(Json(val))
+        }
+        None => Ok(Json(json!({ "present": false, "walls": [] }))),
+    }
+}
+
+async fn get_twin_wiring(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Observe) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Observe scope required".into(),
+            corr,
+        ));
+    }
+    match load_optional_active_json(&state, "graph/wiring.json", &corr).await? {
+        Some((release_id, mut val)) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("release_id".into(), Value::String(release_id));
+                obj.insert("present".into(), Value::Bool(true));
+            }
+            Ok(Json(val))
+        }
+        None => Ok(Json(json!({ "present": false, "wires": [] }))),
+    }
+}
+
+async fn get_twin_catalog(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Observe) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Observe scope required".into(),
+            corr,
+        ));
+    }
+    match load_optional_active_json(&state, "graph/catalog.json", &corr).await? {
+        Some((release_id, mut val)) => {
+            rewrite_catalog_asset_urls(&mut val, &release_id);
+            Ok(Json(val))
+        }
+        None => Ok(Json(json!({ "present": false, "items": [] }))),
+    }
 }
 
 async fn get_twin_asset(

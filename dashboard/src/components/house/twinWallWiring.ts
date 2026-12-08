@@ -1,5 +1,12 @@
 import { api, type HouseCircuit } from "../../api/client";
-import type { TwinRoom, TwinSceneResponse } from "./twinTypes";
+import type {
+    TwinRoom,
+    TwinSceneResponse,
+    TwinWallOpening,
+    TwinWallRecord,
+    TwinWireRecord,
+    TwinConnection,
+} from "./twinTypes";
 
 export type WallFixtureKind =
     | "outlet_15a"
@@ -7,9 +14,13 @@ export type WallFixtureKind =
     | "gfci"
     | "switch_1g"
     | "switch_2g"
+    | "switch_3g"
     | "dimmer"
     | "usb_outlet"
+    | "cat6a_jack"
     | "outlet_240v";
+
+export type WallSide = "front" | "back";
 
 export type WallGridMode = "stud_16in" | "fine_4in";
 
@@ -96,6 +107,15 @@ export const WALL_FIXTURE_META: Record<WallFixtureKind, WallFixtureKindMeta> = {
         accentHex: "#fb923c",
         isSwitch: true,
     },
+    switch_3g: {
+        kind: "switch_3g",
+        label: "3-Gang Light Switch",
+        shortLabel: "3G Switch",
+        defaultHeightM: 48 * INCH_TO_M,
+        defaultAmps: 15,
+        accentHex: "#f97316",
+        isSwitch: true,
+    },
     dimmer: {
         kind: "dimmer",
         label: "Smart Dimmer Switch",
@@ -104,6 +124,15 @@ export const WALL_FIXTURE_META: Record<WallFixtureKind, WallFixtureKindMeta> = {
         defaultAmps: 15,
         accentHex: "#34d399",
         isSwitch: true,
+    },
+    cat6a_jack: {
+        kind: "cat6a_jack",
+        label: "Cat6A Ethernet Wall Jack",
+        shortLabel: "Cat6A Jack",
+        defaultHeightM: 15 * INCH_TO_M,
+        defaultAmps: 15,
+        accentHex: "#06b6d4",
+        isSwitch: false,
     },
     outlet_240v: {
         kind: "outlet_240v",
@@ -117,32 +146,48 @@ export const WALL_FIXTURE_META: Record<WallFixtureKind, WallFixtureKindMeta> = {
 };
 
 export interface WallPlaneSpec {
+    /** Unique face key in the UI (equals `wallId` for front face or `${wallId}:back` for back face) */
     id: string;
+    /** Stable canonical wall ID (`wall_id` from `graph/walls.json`, or derived `${roomId}:${side}`) */
+    wallId: string;
+    wallSide: WallSide;
     roomId: string;
     roomName: string;
     floorId: string;
     side: "north" | "south" | "east" | "west";
     label: string;
-    /** Bottom-left corner of the interior wall face in Building Z-up meters */
+    /** Bottom-left corner (`s = 0, z = z_bottom`) of this wall face in Building Z-up meters */
     originZUp: [number, number, number];
-    /** Unit vector along the wall from left -> right in Building Z-up */
+    /** Unit vector along the wall from `p0 -> p1` in Building Z-up */
     uAxisZUp: [number, number, number];
-    /** Unit inward normal pointing from the wall into the room in Building Z-up */
+    /** Unit outward normal pointing from this wall face into the room in Building Z-up */
     normalZUp: [number, number, number];
     widthM: number;
     heightM: number;
+    thicknessM?: number;
+    studSpacingM: number;
+    /** Exact stud centerline offsets along `s` (meters) from `graph/walls.json`, when available */
+    studOffsetsM?: number[];
+    /** Window/door/pass-through cutouts from `graph/walls.json` (in meters from `p0` and `z_bottom`) */
+    openings?: TwinWallOpening[];
+    source: "stwin" | "derived";
 }
 
 export interface TwinWallFixture {
     id: string;
+    /** Stable `wall_id` (or wall plane `id` for legacy derived rooms) */
     wallId: string;
+    /** Which face of the wall the fixture sits on (`"front"` = `+normal`, `"back"` = `-normal`) */
+    wallSide?: WallSide;
     roomId: string;
     floorId: string;
     kind: WallFixtureKind;
+    /** Optional `.stwin` `graph/catalog.json` prefab ID */
+    catalogId?: string | null;
     label: string;
-    /** Horizontal distance from wall left edge (meters) */
+    /** Horizontal distance from wall `p0` along `uAxis` (meters; canonical `wall_s_m`) */
     uM: number;
-    /** Vertical height above finished floor (meters) */
+    /** Vertical height above wall `z_bottom` / finished floor (meters; canonical `wall_z_m`) */
     vM: number;
     /** Linked House Registry breaker circuit ID (if assigned) */
     circuitId?: string | null;
@@ -156,10 +201,13 @@ export interface TwinWallFixture {
 export interface TwinCustomWireRun {
     id: string;
     wallId: string;
+    wallSide?: WallSide;
     roomId: string;
     floorId: string;
     label: string;
     circuitId?: string | null;
+    /** Optional `wire_id` or `edge_id` from `.stwin` `graph/wiring.json` that this overlay run supersedes */
+    overridesWireId?: string | null;
     amperes: number;
     verificationTier: "verified" | "estimated";
     /** Waypoints expressed as wall-local (uM, vM) so they always stay cleanly locked to the wall plane! */
@@ -249,6 +297,8 @@ export function extractRoomWalls(room: TwinRoom): WallPlaneSpec[] {
     return [
         {
             id: `${room.id}:north`,
+            wallId: `${room.id}:north`,
+            wallSide: "front",
             roomId: room.id,
             roomName: room.name,
             floorId,
@@ -259,9 +309,13 @@ export function extractRoomWalls(room: TwinRoom): WallPlaneSpec[] {
             normalZUp: [0, -1, 0],
             widthM: wX,
             heightM: spanZ,
+            studSpacingM: STUD_SPACING_M,
+            source: "derived",
         },
         {
             id: `${room.id}:south`,
+            wallId: `${room.id}:south`,
+            wallSide: "front",
             roomId: room.id,
             roomName: room.name,
             floorId,
@@ -272,9 +326,13 @@ export function extractRoomWalls(room: TwinRoom): WallPlaneSpec[] {
             normalZUp: [0, 1, 0],
             widthM: wX,
             heightM: spanZ,
+            studSpacingM: STUD_SPACING_M,
+            source: "derived",
         },
         {
             id: `${room.id}:east`,
+            wallId: `${room.id}:east`,
+            wallSide: "front",
             roomId: room.id,
             roomName: room.name,
             floorId,
@@ -285,9 +343,13 @@ export function extractRoomWalls(room: TwinRoom): WallPlaneSpec[] {
             normalZUp: [-1, 0, 0],
             widthM: wY,
             heightM: spanZ,
+            studSpacingM: STUD_SPACING_M,
+            source: "derived",
         },
         {
             id: `${room.id}:west`,
+            wallId: `${room.id}:west`,
+            wallSide: "front",
             roomId: room.id,
             roomName: room.name,
             floorId,
@@ -298,16 +360,195 @@ export function extractRoomWalls(room: TwinRoom): WallPlaneSpec[] {
             normalZUp: [1, 0, 0],
             widthM: wY,
             heightM: spanZ,
+            studSpacingM: STUD_SPACING_M,
+            source: "derived",
         },
     ];
 }
 
-export function extractAllInteriorWalls(scene: TwinSceneResponse): WallPlaneSpec[] {
+function cardinalFromInwardNormal(nx: number, ny: number): "north" | "south" | "east" | "west" {
+    // Inward normal pointing South (-Y) sits on the North wall, etc.
+    if (Math.abs(ny) >= Math.abs(nx)) {
+        return ny < 0 ? "north" : "south";
+    }
+    return nx < 0 ? "east" : "west";
+}
+
+/**
+ * Converts structured `.stwin` `graph/walls.json` records into selectable `WallPlaneSpec` faces.
+ * Keeps `uM` (`wall_s_m`) consistently measured from `p0 -> p1` and `vM` (`wall_z_m`) above `z_bottom`
+ * on both `"front"` (`+normal`) and `"back"` (`-normal`) faces so overlay records remain invariant.
+ */
+export function convertStwinWallsToPlanes(
+    records: ReadonlyArray<TwinWallRecord>,
+    rooms: ReadonlyArray<TwinRoom>,
+): WallPlaneSpec[] {
+    const roomById = new Map<string, TwinRoom>();
+    for (const r of rooms) {
+        roomById.set(r.id, r);
+    }
+
+    const planes: WallPlaneSpec[] = [];
+    for (const rec of records) {
+        const dx = rec.p1[0] - rec.p0[0];
+        const dy = rec.p1[1] - rec.p0[1];
+        const widthM = Math.hypot(dx, dy);
+        if (widthM < 0.2 || rec.height_m < 0.5) continue;
+
+        const uAxis: [number, number, number] = [dx / widthM, dy / widthM, 0];
+        const nLen = Math.hypot(rec.normal[0], rec.normal[1]) || 1;
+        const nx = rec.normal[0] / nLen;
+        const ny = rec.normal[1] / nLen;
+        const halfThick =
+            typeof rec.thickness_m === "number" && rec.thickness_m > 0 ? rec.thickness_m * 0.5 : 0;
+        const studSpacingM =
+            typeof rec.stud_spacing_m === "number" && rec.stud_spacing_m > 0.05
+                ? rec.stud_spacing_m
+                : STUD_SPACING_M;
+        const studOffsetsM =
+            Array.isArray(rec.stud_offsets_m) && rec.stud_offsets_m.length > 0
+                ? rec.stud_offsets_m.filter((s) => Number.isFinite(s) && s >= 0 && s <= widthM)
+                : undefined;
+        const openings = Array.isArray(rec.openings) && rec.openings.length > 0 ? rec.openings : undefined;
+
+        const frontRoomId = rec.room_ids[0] ?? rec.floor_id;
+        const frontRoomName = roomById.get(frontRoomId)?.name ?? frontRoomId;
+        const frontSide = cardinalFromInwardNormal(nx, ny);
+        const frontLabel =
+            rec.label?.trim() ||
+            `${frontRoomName} · ${frontSide[0]!.toUpperCase()}${frontSide.slice(1)} Wall`;
+
+        planes.push({
+            id: rec.wall_id,
+            wallId: rec.wall_id,
+            wallSide: "front",
+            roomId: frontRoomId,
+            roomName: frontRoomName,
+            floorId: rec.floor_id,
+            side: frontSide,
+            label: frontLabel,
+            originZUp: [rec.p0[0] + nx * halfThick, rec.p0[1] + ny * halfThick, rec.z_bottom],
+            uAxisZUp: uAxis,
+            normalZUp: [nx, ny, 0],
+            widthM,
+            heightM: rec.height_m,
+            thicknessM: rec.thickness_m,
+            studSpacingM,
+            studOffsetsM,
+            openings,
+            source: "stwin",
+        });
+
+        // Shared interior partition wall: expose the back face (`-normal`) for the adjacent room too!
+        if (rec.room_ids.length >= 2 && rec.room_ids[1]) {
+            const backRoomId = rec.room_ids[1];
+            const backRoomName = roomById.get(backRoomId)?.name ?? backRoomId;
+            const backSide = cardinalFromInwardNormal(-nx, -ny);
+            planes.push({
+                id: `${rec.wall_id}:back`,
+                wallId: rec.wall_id,
+                wallSide: "back",
+                roomId: backRoomId,
+                roomName: backRoomName,
+                floorId: rec.floor_id,
+                side: backSide,
+                label: `${backRoomName} · ${backSide[0]!.toUpperCase()}${backSide.slice(1)} Wall`,
+                originZUp: [rec.p0[0] - nx * halfThick, rec.p0[1] - ny * halfThick, rec.z_bottom],
+                uAxisZUp: uAxis,
+                normalZUp: [-nx, -ny, 0],
+                widthM,
+                heightM: rec.height_m,
+                thicknessM: rec.thickness_m,
+                studSpacingM,
+                studOffsetsM,
+                openings,
+                source: "stwin",
+            });
+        }
+    }
+    return planes;
+}
+
+export function extractAllInteriorWalls(
+    scene: TwinSceneResponse,
+    stwinWalls?: ReadonlyArray<TwinWallRecord> | null,
+): WallPlaneSpec[] {
+    if (stwinWalls && stwinWalls.length > 0) {
+        const fromStwin = convertStwinWallsToPlanes(stwinWalls, scene.rooms);
+        if (fromStwin.length > 0) return fromStwin;
+    }
     const walls: WallPlaneSpec[] = [];
     for (const r of scene.rooms) {
         walls.push(...extractRoomWalls(r));
     }
     return walls;
+}
+
+/** Resolves a wall plane by `(wallId, wallSide)` across both `.stwin` and legacy derived wall lists */
+export function findWallPlaneForOverlay(
+    wallId: string,
+    wallSide: WallSide | undefined,
+    wallsById: ReadonlyMap<string, WallPlaneSpec>,
+): WallPlaneSpec | null {
+    if (wallSide === "back") {
+        const back = wallsById.get(`${wallId}:back`);
+        if (back) return back;
+    }
+    const direct = wallsById.get(wallId);
+    if (direct) return direct;
+    for (const w of wallsById.values()) {
+        if (w.wallId === wallId && (!wallSide || w.wallSide === wallSide)) return w;
+    }
+    return null;
+}
+
+/** Converts `.stwin` `graph/wiring.json` records into `TwinConnection` entries for dynamic 3D wire rendering */
+export function convertStwinWireRecordsToConnections(wires: ReadonlyArray<TwinWireRecord>): TwinConnection[] {
+    const out: TwinConnection[] = [];
+    for (const w of wires) {
+        if (!Array.isArray(w.points_bldg_z_up) || w.points_bldg_z_up.length < 2) continue;
+        const amps = w.amperage ?? w.amperes ?? null;
+        out.push({
+            edge_id: w.wire_id || w.edge_id || undefined,
+            source_asset_id: w.panel_asset_id ?? null,
+            domain: w.domain || "electrical",
+            label: w.label || (w.breaker_slot != null ? `Breaker #${w.breaker_slot}` : w.wire_id),
+            verification_tier: w.verification_status ?? "estimated",
+            amperes: amps,
+            gauge_awg: w.gauge_awg ?? null,
+            circuit_id: w.circuit_id ?? null,
+            cable_type: w.cable_type ?? null,
+            points_bldg_z_up: w.points_bldg_z_up,
+        });
+    }
+    return out;
+}
+
+/** Returns true if wall-local `(uM, vM)` falls inside a door/window opening (with optional clearance padding) */
+export function isInsideWallOpening(
+    uM: number,
+    vM: number,
+    wall: WallPlaneSpec,
+    padM = 0.06,
+): TwinWallOpening | null {
+    if (!wall.openings?.length) return null;
+    for (const op of wall.openings) {
+        const sMin = Math.min(op.s0_m, op.s1_m) - padM;
+        const sMax = Math.max(op.s0_m, op.s1_m) + padM;
+        // Support both absolute building Z (`sill_z >= originZUp[2]`) and wall-local Z above `z_bottom`
+        const sillLocal =
+            op.sill_z >= wall.originZUp[2] - 0.05 && op.head_z > wall.heightM + 0.1
+                ? op.sill_z - wall.originZUp[2]
+                : op.sill_z;
+        const headLocal =
+            op.sill_z >= wall.originZUp[2] - 0.05 && op.head_z > wall.heightM + 0.1
+                ? op.head_z - wall.originZUp[2]
+                : op.head_z;
+        if (uM >= sMin && uM <= sMax && vM >= sillLocal - padM && vM <= headLocal + padM) {
+            return op;
+        }
+    }
+    return null;
 }
 
 /** Projects wall-local (uM, vM) + optional outset along normal into canonical Building Z-up meters */
@@ -347,11 +588,27 @@ export function snapToWallGrid(
     magnetizeHeights = true,
 ): { uM: number; vM: number } {
     const marginU = Math.min(0.18, wall.widthM * 0.2);
-    const stepU = gridMode === "stud_16in" ? STUD_SPACING_M : FINE_GRID_M;
+    const studStep = wall.studSpacingM > 0.05 ? wall.studSpacingM : STUD_SPACING_M;
+    const stepU = gridMode === "stud_16in" ? studStep : FINE_GRID_M;
     const stepV = FINE_GRID_M;
 
     const clampedU = Math.max(marginU, Math.min(wall.widthM - marginU, uM));
-    const snappedU = Math.max(marginU, Math.min(wall.widthM - marginU, Math.round(clampedU / stepU) * stepU));
+    let snappedU: number;
+    if (gridMode === "stud_16in" && wall.studOffsetsM && wall.studOffsetsM.length > 0) {
+        // Snap directly to the nearest as-built stud centerline from `graph/walls.json`!
+        let bestS = wall.studOffsetsM[0]!;
+        let bestDist = Math.abs(clampedU - bestS);
+        for (const s of wall.studOffsetsM) {
+            const d = Math.abs(clampedU - s);
+            if (d < bestDist) {
+                bestDist = d;
+                bestS = s;
+            }
+        }
+        snappedU = Math.max(marginU, Math.min(wall.widthM - marginU, bestS));
+    } else {
+        snappedU = Math.max(marginU, Math.min(wall.widthM - marginU, Math.round(clampedU / stepU) * stepU));
+    }
 
     const minV = 0.2;
     const maxV = Math.max(minV + 0.2, wall.heightM - 0.18);
@@ -424,7 +681,13 @@ export function buildAutoWallWireRun(
     chaseLevel: WallChaseLevel,
     circuit: HouseCircuit | null,
 ): TwinCustomWireRun | null {
-    const onWall = fixtures.filter((f) => f.wallId === wall.id).sort((a, b) => a.uM - b.uM);
+    const onWall = fixtures
+        .filter(
+            (f) =>
+                (f.wallId === wall.wallId || f.wallId === wall.id) &&
+                (f.wallSide ?? "front") === wall.wallSide,
+        )
+        .sort((a, b) => a.uM - b.uM);
     if (onWall.length === 0) return null;
 
     const chaseV =
@@ -462,7 +725,8 @@ export function buildAutoWallWireRun(
 
     return {
         id: `wire_${wall.id}_${Date.now().toString(36)}`,
-        wallId: wall.id,
+        wallId: wall.wallId,
+        wallSide: wall.wallSide,
         roomId: wall.roomId,
         floorId: wall.floorId,
         label: circuit
@@ -488,41 +752,55 @@ function sanitizeWallWiringState(raw: unknown): TwinWallWiringState {
     const wireRunsRaw = Array.isArray(container.wireRuns) ? container.wireRuns : [];
 
     const fixtures: TwinWallFixture[] = fixturesRaw
-        .filter((f): f is TwinWallFixture =>
-            Boolean(f && typeof f === "object" && typeof (f as TwinWallFixture).id === "string"),
+        .filter((f): f is Record<string, unknown> =>
+            Boolean(f && typeof f === "object" && typeof (f as Record<string, unknown>).id === "string"),
         )
-        .map((f) => ({
-            id: String(f.id),
-            wallId: String(f.wallId),
-            roomId: String(f.roomId),
-            floorId: String(f.floorId || "fl_main"),
-            kind: f.kind in WALL_FIXTURE_META ? f.kind : "outlet_15a",
-            label: String(f.label || WALL_FIXTURE_META.outlet_15a.shortLabel),
-            uM: Number.isFinite(Number(f.uM)) ? Number(f.uM) : 0.6,
-            vM: Number.isFinite(Number(f.vM)) ? Number(f.vM) : 15 * INCH_TO_M,
-            circuitId: f.circuitId ?? null,
-            amperes: typeof f.amperes === "number" ? f.amperes : null,
-            linkedResourceId: f.linkedResourceId ?? null,
-            createdAt: typeof f.createdAt === "string" ? f.createdAt : new Date().toISOString(),
-        }));
+        .map((f) => {
+            const rawU = f.uM ?? f.wall_s_m;
+            const rawV = f.vM ?? f.wall_z_m;
+            const rawWallId = f.wallId ?? f.wall_id;
+            const rawSide = f.wallSide ?? f.wall_side;
+            const rawKind = String(f.kind ?? "outlet_15a");
+            return {
+                id: String(f.id),
+                wallId: String(rawWallId ?? ""),
+                wallSide: rawSide === "back" ? "back" : "front",
+                roomId: String(f.roomId ?? ""),
+                floorId: String(f.floorId ?? "fl_main"),
+                kind: (rawKind in WALL_FIXTURE_META ? rawKind : "outlet_15a") as WallFixtureKind,
+                catalogId: typeof f.catalogId === "string" ? f.catalogId : null,
+                label: String(f.label || WALL_FIXTURE_META.outlet_15a.shortLabel),
+                uM: Number.isFinite(Number(rawU)) ? Number(rawU) : 0.6,
+                vM: Number.isFinite(Number(rawV)) ? Number(rawV) : 15 * INCH_TO_M,
+                circuitId: typeof f.circuitId === "string" ? f.circuitId : null,
+                amperes: typeof f.amperes === "number" ? f.amperes : null,
+                linkedResourceId: typeof f.linkedResourceId === "string" ? f.linkedResourceId : null,
+                createdAt: typeof f.createdAt === "string" ? f.createdAt : new Date().toISOString(),
+            };
+        });
 
     const wireRuns: TwinCustomWireRun[] = wireRunsRaw
-        .filter((w): w is TwinCustomWireRun =>
-            Boolean(w && typeof w === "object" && Array.isArray((w as TwinCustomWireRun).waypointsUv)),
+        .filter((w): w is Record<string, unknown> =>
+            Boolean(w && typeof w === "object" && Array.isArray((w as Record<string, unknown>).waypointsUv)),
         )
-        .map((w) => ({
-            id: String(w.id),
-            wallId: String(w.wallId),
-            roomId: String(w.roomId),
-            floorId: String(w.floorId || "fl_main"),
-            label: String(w.label || "Wall Circuit Run"),
-            circuitId: w.circuitId ?? null,
-            amperes: Number.isFinite(Number(w.amperes)) ? Number(w.amperes) : 20,
-            verificationTier: w.verificationTier === "verified" ? "verified" : "estimated",
-            waypointsUv: w.waypointsUv
-                .filter((pt) => Array.isArray(pt) && pt.length === 2)
-                .map((pt) => [Number(pt[0]), Number(pt[1])] as [number, number]),
-        }));
+        .map((w) => {
+            const rawSide = w.wallSide ?? w.wall_side;
+            return {
+                id: String(w.id),
+                wallId: String(w.wallId ?? w.wall_id ?? ""),
+                wallSide: rawSide === "back" ? "back" : "front",
+                roomId: String(w.roomId ?? ""),
+                floorId: String(w.floorId ?? "fl_main"),
+                label: String(w.label || "Wall Circuit Run"),
+                circuitId: typeof w.circuitId === "string" ? w.circuitId : null,
+                overridesWireId: typeof w.overridesWireId === "string" ? w.overridesWireId : null,
+                amperes: Number.isFinite(Number(w.amperes)) ? Number(w.amperes) : 20,
+                verificationTier: w.verificationTier === "verified" ? "verified" : "estimated",
+                waypointsUv: (w.waypointsUv as unknown[])
+                    .filter((pt): pt is [unknown, unknown] => Array.isArray(pt) && pt.length === 2)
+                    .map((pt) => [Number(pt[0]), Number(pt[1])] as [number, number]),
+            };
+        });
 
     return { version: 1, fixtures, wireRuns };
 }

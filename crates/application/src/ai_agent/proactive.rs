@@ -1052,7 +1052,7 @@ pub(crate) fn evaluate_proactive_insights(
     }
 
     // 4. Late-night lights left ON (between 11 PM and 5 AM local) with 1-click turn-off action
-    if local_hour >= 23 || local_hour < 5 {
+    if !(5..23).contains(&local_hour) {
         let lit_lights: Vec<&Resource> = resources
             .iter()
             .filter(|r| {

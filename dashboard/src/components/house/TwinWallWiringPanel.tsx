@@ -35,7 +35,9 @@ const FIXTURE_PALETTE: ReadonlyArray<WallFixtureKind> = [
     "usb_outlet",
     "switch_1g",
     "switch_2g",
+    "switch_3g",
     "dimmer",
+    "cat6a_jack",
     "outlet_240v",
 ];
 
@@ -96,8 +98,20 @@ export function TwinWallWiringPanel({
 
     const activeRoomId = selectedWall?.roomId ?? roomsList[0]?.roomId ?? "";
     const wallsInRoom = walls.filter((w) => w.roomId === activeRoomId);
-    const fixturesOnWall = selectedWall ? fixtures.filter((f) => f.wallId === selectedWall.id) : [];
-    const wireRunsOnWall = selectedWall ? wireRuns.filter((r) => r.wallId === selectedWall.id) : [];
+    const fixturesOnWall = selectedWall
+        ? fixtures.filter(
+              (f) =>
+                  (f.wallId === selectedWall.wallId || f.wallId === selectedWall.id) &&
+                  (f.wallSide ?? "front") === selectedWall.wallSide,
+          )
+        : [];
+    const wireRunsOnWall = selectedWall
+        ? wireRuns.filter(
+              (r) =>
+                  (r.wallId === selectedWall.wallId || r.wallId === selectedWall.id) &&
+                  (r.wallSide ?? "front") === selectedWall.wallSide,
+          )
+        : [];
     const selectedFixture = selectedFixtureId
         ? (fixtures.find((f) => f.id === selectedFixtureId) ?? null)
         : null;

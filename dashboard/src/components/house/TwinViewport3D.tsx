@@ -34,9 +34,11 @@ import {
     buildingZUpToGltf,
     getRoomCenterGltf,
     type TwinCameraPreset,
+    type TwinCatalogPrefab,
     type TwinFlight,
     type TwinSceneResponse,
     type TwinWireDomain,
+    type TwinWireRecord,
 } from "./twinTypes";
 
 export type { CameraFlyCommand };
@@ -90,6 +92,8 @@ export interface TwinViewport3DProps {
     customWireRuns?: ReadonlyArray<TwinCustomWireRun>;
     selectedWallFixtureId?: string | null;
     allInteriorWalls?: ReadonlyArray<WallPlaneSpec>;
+    catalogPrefabs?: ReadonlyArray<TwinCatalogPrefab>;
+    stwinWires?: ReadonlyArray<TwinWireRecord>;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
@@ -166,6 +170,8 @@ export function TwinViewport3D({
     customWireRuns = [],
     selectedWallFixtureId = null,
     allInteriorWalls = [],
+    catalogPrefabs = [],
+    stwinWires = [],
     selectedAssetId,
     selectedPinResourceId,
     selectedFlightHex = null,
@@ -483,6 +489,8 @@ export function TwinViewport3D({
             customWireRuns,
             selectedWallFixtureId,
             allInteriorWalls,
+            catalogPrefabs,
+            stwinWires,
             labelMeta,
         });
     }, [
@@ -526,6 +534,8 @@ export function TwinViewport3D({
         customWireRuns,
         selectedWallFixtureId,
         allInteriorWalls,
+        catalogPrefabs,
+        stwinWires,
         labelMeta,
     ]);
 

@@ -116,6 +116,82 @@ export interface TwinConnection {
     points_bldg_z_up: Array<[number, number, number]>;
 }
 
+export interface TwinWallOpening {
+    kind: "door" | "window" | "pass_through" | string;
+    s0_m: number;
+    s1_m: number;
+    sill_z: number;
+    head_z: number;
+    label?: string | null;
+}
+
+export interface TwinWallRecord {
+    wall_id: string;
+    floor_id: string;
+    room_ids: string[];
+    label?: string | null;
+    /** Start point [x, y] in Canonical Building Z-up meters */
+    p0: [number, number];
+    /** End point [x, y] in Canonical Building Z-up meters */
+    p1: [number, number];
+    z_bottom: number;
+    height_m: number;
+    thickness_m?: number;
+    /** Unit normal [nx, ny] (or [nx, ny, nz]) pointing out of the "front" face in Building Z-up */
+    normal: [number, number] | [number, number, number];
+    stud_spacing_m?: number;
+    stud_offsets_m?: number[];
+    openings?: TwinWallOpening[];
+}
+
+export interface TwinWallsResponse {
+    present?: boolean;
+    release_id?: string;
+    walls: TwinWallRecord[];
+}
+
+export interface TwinWireRecord {
+    wire_id: string;
+    edge_id?: string | null;
+    panel_asset_id?: string | null;
+    breaker_slot?: string | number | null;
+    circuit_id?: string | null;
+    label?: string | null;
+    domain?: string | null;
+    cable_type?: string | null;
+    gauge_awg?: number | null;
+    amperage?: number | null;
+    amperes?: number | null;
+    verification_status?: "verified" | "measured" | "estimated" | "inferred" | string | null;
+    wall_id?: string | null;
+    points_bldg_z_up: Array<[number, number, number]>;
+}
+
+export interface TwinWiringResponse {
+    present?: boolean;
+    release_id?: string;
+    wires: TwinWireRecord[];
+}
+
+export interface TwinCatalogPrefab {
+    catalog_id: string;
+    kind?: string | null;
+    label?: string | null;
+    category?: string | null;
+    glb_relative_path?: string | null;
+    glb_url?: string | null;
+    default_height_m?: number | null;
+    default_amps?: number | null;
+    forward_axis?: string | null;
+}
+
+export interface TwinCatalogResponse {
+    present?: boolean;
+    release_id?: string;
+    items?: TwinCatalogPrefab[];
+    prefabs?: TwinCatalogPrefab[];
+}
+
 export interface TwinSceneResponse {
     release_id?: string;
     floors: TwinFloor[];
@@ -500,6 +576,9 @@ export const twinApi = {
     manifest: () => apiFetch<TwinReleaseManifest>("/api/v1/twin/manifest"),
     scene: () => apiFetch<TwinSceneResponse>("/api/v1/twin/scene"),
     servicePages: () => apiFetch<TwinServicePagesResponse>("/api/v1/twin/service-pages"),
+    walls: () => apiFetch<TwinWallsResponse>("/api/v1/twin/walls"),
+    wiring: () => apiFetch<TwinWiringResponse>("/api/v1/twin/wiring"),
+    catalog: () => apiFetch<TwinCatalogResponse>("/api/v1/twin/catalog"),
     motionEvents: (hours = 24, limit = 800) =>
         apiFetch<DomainEvent[]>(
             `/api/v1/twin/motion-events?hours=${encodeURIComponent(String(hours))}&limit=${encodeURIComponent(String(limit))}`,

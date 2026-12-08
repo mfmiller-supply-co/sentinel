@@ -110,6 +110,7 @@ import {
     WALL_FIXTURE_META,
     buildAutoWallWireRun,
     extractAllInteriorWalls,
+    isInsideWallOpening,
     loadTwinWallWiringState,
     saveTwinWallWiringState,
     wallUvToWorldZUp,
@@ -491,6 +492,36 @@ export function HouseTwinPage() {
         staleTime: 60_000,
     });
 
+    const { data: stwinWallsRes } = useQuery({
+        queryKey: ["twin-walls", manifest?.release_id],
+        queryFn: twinApi.walls,
+        enabled: Boolean(manifest),
+        staleTime: 60_000,
+        retry: false,
+    });
+
+    const { data: stwinWiringRes } = useQuery({
+        queryKey: ["twin-wiring", manifest?.release_id],
+        queryFn: twinApi.wiring,
+        enabled: Boolean(manifest),
+        staleTime: 60_000,
+        retry: false,
+    });
+
+    const { data: stwinCatalogRes } = useQuery({
+        queryKey: ["twin-catalog", manifest?.release_id],
+        queryFn: twinApi.catalog,
+        enabled: Boolean(manifest),
+        staleTime: 60_000,
+        retry: false,
+    });
+
+    const stwinCatalogPrefabs = useMemo(
+        () => stwinCatalogRes?.items ?? stwinCatalogRes?.prefabs ?? [],
+        [stwinCatalogRes],
+    );
+    const stwinWires = useMemo(() => stwinWiringRes?.wires ?? [], [stwinWiringRes]);
+
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: events = [] } = useQuery(sentinelQueries.events());
     const { data: replayEvents = [] } = useQuery({
@@ -746,18 +777,49 @@ export function HouseTwinPage() {
         [queryClient],
     );
 
+    const effectiveSeasonalRules = useMemo<Record<string, TwinSeasonalRule>>(() => {
+        const merged: Record<string, TwinSeasonalRule> = {};
+        if (scene) {
+            for (const eq of scene.equipment) {
+                if (eq.asset.asset_category !== "seasonal" && !eq.asset.specs_json) continue;
+                let seasonTag: string | null = null;
+                let isSeasonalFlag = eq.asset.asset_category === "seasonal";
+                if (eq.asset.specs_json) {
+                    try {
+                        const specs = JSON.parse(eq.asset.specs_json) as Record<string, unknown>;
+                        if (specs.seasonal === true) isSeasonalFlag = true;
+                        if (typeof specs.season === "string") seasonTag = specs.season;
+                    } catch {
+                        // ignore non-JSON specs
+                    }
+                }
+                if (!isSeasonalFlag) continue;
+                const preset: TwinSeasonalRule["preset"] =
+                    seasonTag === "autumn" || seasonTag === "fall" || seasonTag === "fall_halloween"
+                        ? "fall_halloween"
+                        : seasonTag === "spring"
+                          ? "spring"
+                          : seasonTag === "summer"
+                            ? "summer"
+                            : "winter_holiday";
+                merged[eq.asset.id] = { preset };
+            }
+        }
+        return { ...merged, ...seasonalRules };
+    }, [scene, seasonalRules]);
+
     const hiddenAssetIds = useMemo<ReadonlySet<string>>(() => {
         if (showOffSeasonDecor) return new Set<string>();
         const now = new Date(clockMinute * 60_000);
         const hidden = new Set<string>();
-        for (const [assetId, rule] of Object.entries(seasonalRules)) {
+        for (const [assetId, rule] of Object.entries(effectiveSeasonalRules)) {
             if (assetId === selectedAssetId || assetId === selectedPlacedAssetId) continue; // Keep visible while actively inspecting/editing
             if (!isSeasonalRuleActive(rule, now)) {
                 hidden.add(assetId);
             }
         }
         return hidden;
-    }, [seasonalRules, showOffSeasonDecor, clockMinute, selectedAssetId, selectedPlacedAssetId]);
+    }, [effectiveSeasonalRules, showOffSeasonDecor, clockMinute, selectedAssetId, selectedPlacedAssetId]);
     const { data: localWeather, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
 
     const { data: flightsRes } = useQuery({
@@ -1870,7 +1932,10 @@ export function HouseTwinPage() {
     );
 
     // ── Wall Wiring Studio (Grid-Locked Outlets, Switches & Draggable Wire Waypoints) ──
-    const allInteriorWalls = useMemo(() => (scene ? extractAllInteriorWalls(scene) : []), [scene]);
+    const allInteriorWalls = useMemo(
+        () => (scene ? extractAllInteriorWalls(scene, stwinWallsRes?.walls) : []),
+        [scene, stwinWallsRes],
+    );
     const selectedWall = useMemo(
         () => (selectedWallId ? (allInteriorWalls.find((w) => w.id === selectedWallId) ?? null) : null),
         [allInteriorWalls, selectedWallId],
@@ -1926,14 +1991,29 @@ export function HouseTwinPage() {
 
     const handleDropWallFixture = useCallback(
         (wall: WallPlaneSpec, uM: number, vM: number) => {
+            const hitOpening = isInsideWallOpening(uM, vM, wall, 0.04);
+            if (hitOpening) {
+                toast.err(
+                    `Cannot place fixture inside ${hitOpening.label || hitOpening.kind} opening — pick a stud bay outside the frame`,
+                );
+                return;
+            }
             const meta = WALL_FIXTURE_META[wallFixtureKind];
+            const catalogMatch = stwinCatalogPrefabs.find(
+                (p) =>
+                    p.kind === wallFixtureKind ||
+                    p.catalog_id === wallFixtureKind ||
+                    p.catalog_id === `cat_${wallFixtureKind}`,
+            );
             const id = `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
             const newFixture: TwinWallFixture = {
                 id,
-                wallId: wall.id,
+                wallId: wall.wallId,
+                wallSide: wall.wallSide,
                 roomId: wall.roomId,
                 floorId: wall.floorId,
                 kind: wallFixtureKind,
+                catalogId: catalogMatch?.catalog_id ?? null,
                 label: `${wall.roomName} ${meta.shortLabel}`,
                 uM,
                 vM,
@@ -1948,7 +2028,7 @@ export function HouseTwinPage() {
             setSelectedWallFixtureId(id);
             toast.ok(`Placed ${meta.shortLabel} on ${wall.label}`);
         },
-        [persistWallWiring, wallFixtureKind],
+        [persistWallWiring, stwinCatalogPrefabs, wallFixtureKind],
     );
 
     const handleMoveWallFixture = useCallback(
@@ -2001,14 +2081,27 @@ export function HouseTwinPage() {
     const handleAutoRouteWall = useCallback(
         (chase: WallChaseLevel) => {
             if (!selectedWall) return;
-            const onWall = wallWiringState.fixtures.filter((f) => f.wallId === selectedWall.id);
+            const onWall = wallWiringState.fixtures.filter(
+                (f) =>
+                    (f.wallId === selectedWall.wallId || f.wallId === selectedWall.id) &&
+                    (f.wallSide ?? "front") === selectedWall.wallSide,
+            );
             const firstCid = onWall.find((f) => f.circuitId)?.circuitId ?? null;
             const circuit = firstCid ? (houseCircuits.find((c) => c.id === firstCid) ?? null) : null;
             const run = buildAutoWallWireRun(selectedWall, onWall, chase, circuit);
             if (!run) return;
             persistWallWiring((prev) => ({
                 ...prev,
-                wireRuns: [...prev.wireRuns.filter((r) => r.wallId !== selectedWall.id), run],
+                wireRuns: [
+                    ...prev.wireRuns.filter(
+                        (r) =>
+                            !(
+                                (r.wallId === selectedWall.wallId || r.wallId === selectedWall.id) &&
+                                (r.wallSide ?? "front") === selectedWall.wallSide
+                            ),
+                    ),
+                    run,
+                ],
             }));
             toast.ok(`Auto-routed ${run.amperes}A wire across ${selectedWall.label}`);
         },
@@ -2095,6 +2188,8 @@ export function HouseTwinPage() {
                 customWireRuns={wallWiringState.wireRuns}
                 selectedWallFixtureId={selectedWallFixtureId}
                 allInteriorWalls={allInteriorWalls}
+                catalogPrefabs={stwinCatalogPrefabs}
+                stwinWires={stwinWires}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 selectedFlightHex={selectedFlightHex}
@@ -2935,7 +3030,7 @@ export function HouseTwinPage() {
                     resources={resources}
                     pinsByResourceId={pinsByResourceId}
                     equipment={scene.equipment}
-                    seasonalRules={seasonalRules}
+                    seasonalRules={effectiveSeasonalRules}
                     ambientState={ambientState}
                     atmosphere={atmosphere}
                     showOffSeasonDecor={showOffSeasonDecor}
@@ -3247,7 +3342,7 @@ export function HouseTwinPage() {
                     linkedResourceId={pinByAssetId.get(selectedItem.asset.id)?.resourceId ?? null}
                     houseAssets={houseAssets}
                     linkedHouseAssetId={houseAssetLinks[selectedItem.asset.id] ?? null}
-                    seasonalRule={seasonalRules[selectedItem.asset.id] ?? null}
+                    seasonalRule={effectiveSeasonalRules[selectedItem.asset.id] ?? null}
                     ambientState={ambientState}
                     atmosphere={atmosphere}
                     libraryCatalog={libraryCatalog}
@@ -3383,7 +3478,7 @@ export function HouseTwinPage() {
                 <TwinPlacedAssetCard
                     placed={selectedPlacedAsset}
                     catalog={libraryCatalog}
-                    seasonalRule={seasonalRules[selectedPlacedAsset.id] ?? null}
+                    seasonalRule={effectiveSeasonalRules[selectedPlacedAsset.id] ?? null}
                     ambientState={ambientState}
                     atmosphere={atmosphere}
                     gizmoMode={gizmoMode}

@@ -21,6 +21,7 @@ import {
     NEC_HEIGHT_PRESETS,
     STUD_SPACING_M,
     WALL_FIXTURE_META,
+    findWallPlaneForOverlay,
     necRomexColorForAmps,
     pickWallFromClick,
     snapToWallGrid,
@@ -36,9 +37,11 @@ import {
     buildingZUpToGltf,
     normalizeWireDomain,
     resolveTwinAssetUrl,
+    type TwinCatalogPrefab,
     type TwinFlight,
     type TwinSceneResponse,
     type TwinWireDomain,
+    type TwinWireRecord,
 } from "./twinTypes";
 
 export interface CameraFlyCommand {
@@ -125,6 +128,8 @@ export interface TwinEngineViewState {
     customWireRuns?: ReadonlyArray<TwinCustomWireRun>;
     selectedWallFixtureId?: string | null;
     allInteriorWalls?: ReadonlyArray<WallPlaneSpec>;
+    catalogPrefabs?: ReadonlyArray<TwinCatalogPrefab>;
+    stwinWires?: ReadonlyArray<TwinWireRecord>;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -525,6 +530,8 @@ export class TwinEngine {
         origEmissiveIntensity?: number;
     }> = [];
     private readonly equipmentRoots = new Map<string, { group: THREE.Object3D; floorId: string }>();
+    private readonly roomShellRoots = new Map<string, THREE.Object3D>();
+    private readonly catalogPrefabCache = new Map<string, THREE.Object3D | "loading" | "error">();
     private readonly placedLibraryGroup = new THREE.Group();
     private readonly placedLibraryRoots = new Map<
         string,
@@ -1021,6 +1028,8 @@ export class TwinEngine {
             next.customWireRuns !== this.viewState.customWireRuns ||
             next.selectedWallFixtureId !== this.viewState.selectedWallFixtureId ||
             next.allInteriorWalls !== this.viewState.allInteriorWalls ||
+            next.catalogPrefabs !== this.viewState.catalogPrefabs ||
+            next.stwinWires !== this.viewState.stwinWires ||
             next.wiresEnabled !== this.viewState.wiresEnabled ||
             shadowVisibilityChanged;
         this.viewState = next;
@@ -1558,6 +1567,56 @@ export class TwinEngine {
         });
     }
 
+    private resolveCatalogPrefabForFixture(fx: TwinWallFixture): { key: string; url: string } | null {
+        const prefabs = this.viewState.catalogPrefabs;
+        if (!prefabs || prefabs.length === 0) return null;
+        const match =
+            (fx.catalogId ? prefabs.find((p) => p.catalog_id === fx.catalogId) : undefined) ??
+            prefabs.find(
+                (p) => p.kind === fx.kind || p.catalog_id === fx.kind || p.catalog_id === `cat_${fx.kind}`,
+            );
+        if (!match) return null;
+        const rawUrl = match.glb_url ?? match.glb_relative_path;
+        if (!rawUrl) return null;
+        return {
+            key: match.catalog_id,
+            url: resolveTwinAssetUrl(rawUrl, this.releaseId),
+        };
+    }
+
+    private ensureCatalogPrefabLoaded(key: string, url: string): THREE.Object3D | null {
+        const cached = this.catalogPrefabCache.get(key);
+        if (cached && cached !== "loading" && cached !== "error") return cached;
+        if (cached === "loading" || cached === "error") return null;
+
+        this.catalogPrefabCache.set(key, "loading");
+        fetchGlbArrayBuffer(url, this.releaseId)
+            .then(
+                (buf) =>
+                    new Promise<THREE.Object3D>((resolve, reject) => {
+                        this.libraryLoader.parse(
+                            buf.slice(0),
+                            "",
+                            (gltf) => resolve(gltf.scene),
+                            (err) => reject(err instanceof Error ? err : new Error(String(err))),
+                        );
+                    }),
+            )
+            .then((sceneObj) => {
+                if (this.disposed) {
+                    disposeObject3D(sceneObj);
+                    return;
+                }
+                this.catalogPrefabCache.set(key, sceneObj);
+                this.syncWallWiring();
+                this.needsRender = true;
+            })
+            .catch(() => {
+                this.catalogPrefabCache.set(key, "error");
+            });
+        return null;
+    }
+
     private syncWallWiring(): void {
         const clearGroup = (g: THREE.Group) => {
             while (g.children.length > 0) {
@@ -1638,17 +1697,50 @@ export class TwinEngine {
             addLine(0, 0, 0, wall.heightM, "#38bdf8", 0.72);
             addLine(wall.widthM, 0, wall.widthM, wall.heightM, "#38bdf8", 0.72);
 
-            // Vertical 16" stud lines (and optional 4" fine subdivisions)
-            const vStep = gridMode === "fine_4in" ? FINE_GRID_M : STUD_SPACING_M;
-            for (let u = vStep; u < wall.widthM - 0.02; u += vStep) {
-                const isStud = Math.abs(u / STUD_SPACING_M - Math.round(u / STUD_SPACING_M)) < 0.06;
-                addLine(u, 0, u, wall.heightM, isStud ? "#f59e0b" : "#38bdf8", isStud ? 0.55 : 0.22);
+            // Vertical 16" stud lines (using exact `studOffsetsM` from `.stwin` `graph/walls.json` when present)
+            const studStep = wall.studSpacingM > 0.05 ? wall.studSpacingM : STUD_SPACING_M;
+            if (wall.studOffsetsM && wall.studOffsetsM.length > 0) {
+                for (const s of wall.studOffsetsM) {
+                    if (s > 0.01 && s < wall.widthM - 0.01) {
+                        addLine(s, 0, s, wall.heightM, "#f59e0b", 0.62);
+                    }
+                }
+                if (gridMode === "fine_4in") {
+                    for (let u = FINE_GRID_M; u < wall.widthM - 0.02; u += FINE_GRID_M) {
+                        addLine(u, 0, u, wall.heightM, "#38bdf8", 0.2);
+                    }
+                }
+            } else {
+                const vStep = gridMode === "fine_4in" ? FINE_GRID_M : studStep;
+                for (let u = vStep; u < wall.widthM - 0.02; u += vStep) {
+                    const isStud = Math.abs(u / studStep - Math.round(u / studStep)) < 0.06;
+                    addLine(u, 0, u, wall.heightM, isStud ? "#f59e0b" : "#38bdf8", isStud ? 0.55 : 0.22);
+                }
             }
 
             // Horizontal 4" fine lines (only in fine mode)
             if (gridMode === "fine_4in") {
                 for (let v = FINE_GRID_M; v < wall.heightM - 0.02; v += FINE_GRID_M) {
                     addLine(0, v, wall.widthM, v, "#38bdf8", 0.16);
+                }
+            }
+
+            // Door & Window Opening Cutout Guides from `graph/walls.json`
+            if (wall.openings && wall.openings.length > 0) {
+                for (const op of wall.openings) {
+                    const s0 = Math.max(0, Math.min(op.s0_m, op.s1_m));
+                    const s1 = Math.min(wall.widthM, Math.max(op.s0_m, op.s1_m));
+                    const isAbsZ = op.sill_z >= wall.originZUp[2] - 0.05 && op.head_z > wall.heightM + 0.1;
+                    const z0 = Math.max(0, isAbsZ ? op.sill_z - wall.originZUp[2] : op.sill_z);
+                    const z1 = Math.min(wall.heightM, isAbsZ ? op.head_z - wall.originZUp[2] : op.head_z);
+                    if (s1 - s0 < 0.1 || z1 - z0 < 0.1) continue;
+                    const opColor = op.kind === "window" ? "#38bdf8" : "#f97316";
+                    addLine(s0, z0, s1, z0, opColor, 0.85);
+                    addLine(s0, z1, s1, z1, opColor, 0.85);
+                    addLine(s0, z0, s0, z1, opColor, 0.85);
+                    addLine(s1, z0, s1, z1, opColor, 0.85);
+                    addLine(s0, z0, s1, z1, opColor, 0.35);
+                    addLine(s1, z0, s0, z1, opColor, 0.35);
                 }
             }
 
@@ -1667,9 +1759,9 @@ export class TwinEngine {
             }
         }
 
-        // 2. Render procedural 3D Decora Outlets & Switches flush on their walls
+        // 2. Render 3D Outlets & Switches flush on their walls (reusable `.stwin` catalog GLB if present, else procedural Decora fallback)
         for (const fx of st.wallFixtures ?? []) {
-            const wall = wallsById.get(fx.wallId);
+            const wall = findWallPlaneForOverlay(fx.wallId, fx.wallSide, wallsById);
             if (!wall) continue;
             const visible = st.wallWiringMode || isFloorVisible(fx.floorId, st.activeFloor, st.wallsCutaway);
             if (!visible) continue;
@@ -1685,47 +1777,67 @@ export class TwinEngine {
             holder.position.set(gx, gy, gz);
             holder.rotation.y = yaw;
             holder.userData.twinWallFixtureId = fx.id;
-            holder.userData.twinWallId = fx.wallId;
+            holder.userData.twinWallId = wall.id;
 
-            const isDouble = fx.kind === "switch_2g" || fx.kind === "outlet_240v";
-            const plateW = isDouble ? 0.125 : 0.082;
+            const catalogRef = this.resolveCatalogPrefabForFixture(fx);
+            const catalogProto = catalogRef
+                ? this.ensureCatalogPrefabLoaded(catalogRef.key, catalogRef.url)
+                : null;
+
+            const isDouble = fx.kind === "switch_2g" || fx.kind === "switch_3g" || fx.kind === "outlet_240v";
+            const plateW = fx.kind === "switch_3g" ? 0.168 : isDouble ? 0.125 : 0.082;
             const plateH = 0.124;
 
-            // Decora wallplate
-            const plateMat = new THREE.MeshStandardMaterial({
-                color: isSelected ? "#fffbeb" : "#f4f4f5",
-                roughness: 0.35,
-                metalness: 0.08,
-                emissive: new THREE.Color(isSelected ? "#f59e0b" : meta.accentHex),
-                emissiveIntensity: isSelected ? 0.45 : st.wallWiringMode ? 0.14 : 0.04,
-            });
-            const plate = new THREE.Mesh(new THREE.BoxGeometry(plateW, plateH, 0.012), plateMat);
-            plate.userData.twinWallFixtureId = fx.id;
-            holder.add(plate);
-
-            // Recessed face detail (receptacle sockets vs rocker switch)
-            const faceMat = new THREE.MeshStandardMaterial({
-                color: meta.isSwitch ? "#e4e4e7" : "#27272a",
-                roughness: 0.45,
-                metalness: 0.12,
-            });
-            if (meta.isSwitch) {
-                const rocker = new THREE.Mesh(
-                    new THREE.BoxGeometry(isDouble ? 0.078 : 0.036, 0.068, 0.016),
-                    faceMat,
-                );
-                rocker.position.z = 0.005;
-                rocker.userData.twinWallFixtureId = fx.id;
-                holder.add(rocker);
+            if (catalogProto) {
+                // `.stwin` catalog prefabs are `-Y`-forward in Building Z-up => `+Z`-forward in glTF Y-up,
+                // which matches `holder.rotation.y = Math.atan2(nx, nz)` directly!
+                const inst = catalogProto.clone(true);
+                inst.traverse((obj) => {
+                    obj.userData.twinWallFixtureId = fx.id;
+                    obj.userData.twinWallId = wall.id;
+                });
+                holder.add(inst);
             } else {
-                const topSlot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.024, 0.008), faceMat);
-                topSlot.position.set(0, 0.022, 0.005);
-                topSlot.userData.twinWallFixtureId = fx.id;
-                holder.add(topSlot);
-                const botSlot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.024, 0.008), faceMat);
-                botSlot.position.set(0, -0.022, 0.005);
-                botSlot.userData.twinWallFixtureId = fx.id;
-                holder.add(botSlot);
+                // Procedural Decora wallplate fallback when `models/catalog/*.glb` isn't bundled yet
+                const plateMat = new THREE.MeshStandardMaterial({
+                    color: isSelected ? "#fffbeb" : "#f4f4f5",
+                    roughness: 0.35,
+                    metalness: 0.08,
+                    emissive: new THREE.Color(isSelected ? "#f59e0b" : meta.accentHex),
+                    emissiveIntensity: isSelected ? 0.45 : st.wallWiringMode ? 0.14 : 0.04,
+                });
+                const plate = new THREE.Mesh(new THREE.BoxGeometry(plateW, plateH, 0.012), plateMat);
+                plate.userData.twinWallFixtureId = fx.id;
+                holder.add(plate);
+
+                // Recessed face detail (receptacle sockets vs rocker switch)
+                const faceMat = new THREE.MeshStandardMaterial({
+                    color: meta.isSwitch ? "#e4e4e7" : fx.kind === "cat6a_jack" ? "#0284c7" : "#27272a",
+                    roughness: 0.45,
+                    metalness: 0.12,
+                });
+                if (meta.isSwitch) {
+                    const rocker = new THREE.Mesh(
+                        new THREE.BoxGeometry(
+                            fx.kind === "switch_3g" ? 0.118 : isDouble ? 0.078 : 0.036,
+                            0.068,
+                            0.016,
+                        ),
+                        faceMat,
+                    );
+                    rocker.position.z = 0.005;
+                    rocker.userData.twinWallFixtureId = fx.id;
+                    holder.add(rocker);
+                } else {
+                    const topSlot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.024, 0.008), faceMat);
+                    topSlot.position.set(0, 0.022, 0.005);
+                    topSlot.userData.twinWallFixtureId = fx.id;
+                    holder.add(topSlot);
+                    const botSlot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.024, 0.008), faceMat);
+                    botSlot.position.set(0, -0.022, 0.005);
+                    botSlot.userData.twinWallFixtureId = fx.id;
+                    holder.add(botSlot);
+                }
             }
 
             // Tiny NEC amperage / kind LED indicator dot at bottom of wallplate
@@ -1734,7 +1846,7 @@ export class TwinEngine {
                 toneMapped: false,
             });
             const dot = new THREE.Mesh(new THREE.CircleGeometry(0.01, 12), dotMat);
-            dot.position.set(0, -plateH * 0.4, 0.008);
+            dot.position.set(0, -plateH * 0.4, 0.014);
             dot.userData.twinWallFixtureId = fx.id;
             holder.add(dot);
 
@@ -1749,7 +1861,7 @@ export class TwinEngine {
                         toneMapped: false,
                     }),
                 );
-                ring.position.z = 0.012;
+                ring.position.z = 0.018;
                 ring.renderOrder = 14;
                 holder.add(ring);
             }
@@ -1762,7 +1874,7 @@ export class TwinEngine {
             Boolean(st.wallWiringMode) || Boolean(st.wiresEnabled) || st.xrayMode === "circuits";
         if (showWires) {
             for (const run of st.customWireRuns ?? []) {
-                const wall = wallsById.get(run.wallId);
+                const wall = findWallPlaneForOverlay(run.wallId, run.wallSide, wallsById);
                 if (!wall || run.waypointsUv.length < 2) continue;
                 const isActiveWall = Boolean(st.wallWiringMode && st.selectedWall?.id === wall.id);
                 const visible = isActiveWall || isFloorVisible(run.floorId, st.activeFloor, st.wallsCutaway);
@@ -1816,6 +1928,48 @@ export class TwinEngine {
                         this.customWiresGroup.add(knob);
                     });
                 }
+            }
+            // 3b. Render structured `.stwin` `graph/wiring.json` wires dynamically (skipping any `wire_id` overridden by user overlay)
+            const overriddenWireIds = new Set<string>();
+            for (const run of st.customWireRuns ?? []) {
+                if (run.overridesWireId) overriddenWireIds.add(run.overridesWireId);
+            }
+            for (const w of st.stwinWires ?? []) {
+                const wid = w.wire_id || w.edge_id || "";
+                if (wid && overriddenWireIds.has(wid)) continue;
+                if (!Array.isArray(w.points_bldg_z_up) || w.points_bldg_z_up.length < 2) continue;
+                const domain = normalizeWireDomain(w.domain || "electrical");
+                if (!st.wallWiringMode && st.xrayMode !== "circuits" && !st.visibleWireDomains[domain]) {
+                    continue;
+                }
+                const pts: THREE.Vector3[] = [];
+                for (const p of w.points_bldg_z_up) {
+                    const [gx, gy, gz] = buildingZUpToGltf(p[0], p[1], p[2]);
+                    const vec = new THREE.Vector3(gx, gy, gz);
+                    const prev = pts[pts.length - 1];
+                    if (!prev || prev.distanceToSquared(vec) > 1e-5) {
+                        pts.push(vec);
+                    }
+                }
+                if (pts.length < 2) continue;
+                const amps = w.amperage ?? w.amperes ?? null;
+                const colorHex =
+                    domain === "electrical" ? necRomexColorForAmps(amps) : WIRE_DOMAIN_META[domain].cssColor;
+                const isEstimated =
+                    w.verification_status !== "verified" && w.verification_status !== "measured";
+                const curve = new THREE.CatmullRomCurve3(pts, false, "catmullrom", 0.03);
+                const segs = Math.min(72, Math.max(12, pts.length * 8));
+                const tubeGeom = new THREE.TubeGeometry(curve, segs, 0.013, 7, false);
+                const tubeMat = new THREE.MeshBasicMaterial({
+                    color: colorHex,
+                    transparent: isEstimated,
+                    opacity: isEstimated ? 0.68 : 0.96,
+                    toneMapped: false,
+                });
+                const tube = new THREE.Mesh(tubeGeom, tubeMat);
+                tube.renderOrder = 10;
+                tube.userData.twinStwinWireId = wid;
+                this.customWiresGroup.add(tube);
             }
         }
     }
@@ -2151,7 +2305,25 @@ export class TwinEngine {
             const bulbWorldBox = new THREE.Box3();
             let coloredLedCount = 0;
 
+            const eqItem = this.sceneData.equipment.find((e) => e.asset.id === amb.assetId);
+            let bulbMeshPrefix: string | null = null;
+            let bulbMaterialName: string | null = null;
+            if (eqItem?.asset.specs_json) {
+                try {
+                    const specs = JSON.parse(eqItem.asset.specs_json) as Record<string, unknown>;
+                    if (typeof specs.bulb_mesh_prefix === "string" && specs.bulb_mesh_prefix) {
+                        bulbMeshPrefix = specs.bulb_mesh_prefix;
+                    }
+                    if (typeof specs.bulb_material === "string" && specs.bulb_material) {
+                        bulbMaterialName = specs.bulb_material;
+                    }
+                } catch {
+                    // ignore non-JSON specs
+                }
+            }
+
             if (eqRoot) {
+                const explicitRigEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
                 const luminousEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
                 const fallbackEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
                 eqRoot.group.traverse((obj) => {
@@ -2159,7 +2331,13 @@ export class TwinEngine {
                         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                         for (const m of mats) {
                             if (m instanceof THREE.MeshStandardMaterial) {
-                                if (isLuminousFixturePart(obj, m)) {
+                                const matchesExplicitRig =
+                                    (bulbMeshPrefix && obj.name.startsWith(bulbMeshPrefix)) ||
+                                    (bulbMaterialName && m.name === bulbMaterialName) ||
+                                    obj.name.startsWith("LightBulbs_");
+                                if (matchesExplicitRig) {
+                                    explicitRigEntries.push({ mesh: obj, mat: m });
+                                } else if (isLuminousFixturePart(obj, m)) {
                                     luminousEntries.push({ mesh: obj, mat: m });
                                 } else if (
                                     !NON_LUMINOUS_PART_RE.test(obj.name || "") &&
@@ -2171,7 +2349,12 @@ export class TwinEngine {
                         }
                     }
                 });
-                const targets = luminousEntries.length > 0 ? luminousEntries : fallbackEntries;
+                const targets =
+                    explicitRigEntries.length > 0
+                        ? explicitRigEntries
+                        : luminousEntries.length > 0
+                          ? luminousEntries
+                          : fallbackEntries;
                 const seenMats = new Set<THREE.MeshStandardMaterial>();
                 let matIdx = 0;
 
@@ -2362,14 +2545,37 @@ export class TwinEngine {
             renderAmbientStrand(amb, false);
         }
 
-        // Auto-enhance visible nighttime holiday string lights (colored LED vs warm incandescent)
+        // Auto-enhance visible nighttime holiday string lights & `.stwin` `rig_target: "emissive_bulbs"` seasonal items
         // even when not yet assigned to a custom Ambient group!
         if (isNightScene) {
             for (const eq of this.sceneData.equipment) {
                 const id = eq.asset.id;
                 if (handledLightAssetIds.has(id)) continue;
                 if (this.viewState.hiddenAssetIds?.has(id)) continue;
+                let hasEmissiveBulbRig = false;
+                let defaultRigColorHex = "#ffbe63";
+                if (eq.asset.specs_json) {
+                    try {
+                        const specs = JSON.parse(eq.asset.specs_json) as Record<string, unknown>;
+                        if (
+                            specs.rig_target === "emissive_bulbs" ||
+                            typeof specs.bulb_mesh_prefix === "string" ||
+                            typeof specs.bulb_material === "string"
+                        ) {
+                            hasEmissiveBulbRig = true;
+                        }
+                        if (
+                            typeof specs.default_color_hex === "string" &&
+                            /^#[0-9a-f]{6}$/i.test(specs.default_color_hex)
+                        ) {
+                            defaultRigColorHex = specs.default_color_hex;
+                        }
+                    } catch {
+                        // ignore non-JSON specs
+                    }
+                }
                 const isHolidayLight =
+                    hasEmissiveBulbRig ||
                     /holiday|xmas|christmas|gutter_light|door_light|bay_light|rail_light|string|tree|wreath|garland|menorah|seas_/i.test(
                         `${id} ${eq.asset.name}`,
                     );
@@ -2385,7 +2591,7 @@ export class TwinEngine {
                         sizeZ: eq.model.size_z || 0.5,
                         floorId: root.floorId,
                         isOn: true,
-                        colorHex: "#ffbe63",
+                        colorHex: defaultRigColorHex,
                         brightnessPct: 95,
                         festiveMulti: false,
                     },
@@ -3068,6 +3274,12 @@ export class TwinEngine {
                         obj.matrixAutoUpdate = false;
                     });
                     bucket.roomsGroup.add(root);
+                    if (shell.room_id) {
+                        this.roomShellRoots.set(shell.room_id, root);
+                        if (shell.room_id === "rm_framing_wiring" && this.viewState.wallWiringMode) {
+                            root.visible = false;
+                        }
+                    }
                     if (windowCandidates.length > 0) {
                         root.updateMatrixWorld(true);
                         for (const wc of windowCandidates) {
@@ -3566,6 +3778,13 @@ export class TwinEngine {
         for (const [placedId, entry] of this.placedLibraryRoots) {
             entry.group.visible =
                 !hiddenAssetIds?.has(placedId) && isFloorVisible(entry.floorId, activeFloor, wallsCutaway);
+        }
+
+        // Hide baked static rough-in wiring (`rm_framing_wiring`) while Wire Edit Mode is active
+        // so redrawn editable wires never visually clash with baked reference Romex (keeping `rm_framing_mep` visible!)
+        const framingWiringShell = this.roomShellRoots.get("rm_framing_wiring");
+        if (framingWiringShell) {
+            framingWiringShell.visible = !this.viewState.wallWiringMode;
         }
 
         this.cutPlane.constant = cutawayHeightForFloor(activeFloor);
