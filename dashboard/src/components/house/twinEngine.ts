@@ -231,8 +231,9 @@ function disposeObject3D(root: THREE.Object3D): void {
 }
 
 const NON_LUMINOUS_PART_RE =
-    /wire|cord|canopy|backplate|frame|trim|bezel|housing|bar|rod|cap|post|socket|stem|bark|metal|brass|swivel|mount|bracket|clip/i;
-const LUMINOUS_PART_RE = /bulb|glow|diffuser|lens|sconceglass|amber|flame|ember|filament|neon/i;
+    /wire|cord|canopy|backplate|frame|trim|bezel|housing|bar|rod|cap|post|socket|stem|bark|metal|brass|swivel|mount|bracket|clip|pine|needle|foliage|branch|trunk|skirt|stand|ribbon|bow|gift|present|box|wood|wreathgreen|garlandgreen/i;
+const LUMINOUS_PART_RE =
+    /bulb|glow|diffuser|lens|sconceglass|amber|flame|ember|filament|neon|star|topper|fairy|twinkle|treelight|xmasbulb/i;
 
 function isLuminousFixturePart(mesh: THREE.Mesh, mat: THREE.MeshStandardMaterial): boolean {
     const meshName = mesh.name || "";
@@ -1207,22 +1208,30 @@ export class TwinEngine {
 
         for (const entry of this.windowGlassEntries) {
             const glow = glowByRoom.get(entry.roomId);
+            // Keep exterior window glass genuinely see-through so interior props (like a Christmas tree)
+            // remain clearly visible from outside, while adding a subtle warm reflection glaze when lit!
             if (!glow) {
                 entry.mat.color.copy(entry.baseColor);
                 entry.mat.emissive.copy(entry.baseEmissive);
                 entry.mat.emissiveIntensity = entry.baseEmissiveIntensity;
                 entry.mat.toneMapped = entry.baseToneMapped;
+                entry.mat.transparent = true;
+                entry.mat.opacity = isNight ? 0.2 : 0.28;
+                entry.mat.depthWrite = false;
                 continue;
             }
             const bri = Math.max(8, Math.min(100, glow.brightnessPct)) / 100;
             const { color: tuned, isColoredLed } = tuneFixtureColor(new THREE.Color(glow.colorHex));
             const phaseMult = isNight ? 1.0 : isTwilight ? 0.55 : 0.14;
-            entry.mat.color.copy(entry.baseColor).lerp(tuned, isNight ? 0.85 : 0.35);
+            entry.mat.color.copy(entry.baseColor).lerp(tuned, isNight ? 0.45 : 0.2);
             entry.mat.emissive.copy(tuned);
-            entry.mat.emissiveIntensity = (0.75 + bri * 0.85) * phaseMult;
+            entry.mat.emissiveIntensity = (0.18 + bri * 0.24) * phaseMult;
             entry.mat.toneMapped = !isColoredLed;
+            entry.mat.transparent = true;
+            entry.mat.opacity = isNight ? 0.28 : 0.24;
+            entry.mat.depthWrite = false;
 
-            if (isNight) {
+            if (isNight || isTwilight) {
                 const bucket = spillBuckets.get(entry.roomId);
                 if (bucket) {
                     bucket.sum.add(entry.worldCenter);
@@ -1239,15 +1248,40 @@ export class TwinEngine {
             }
         }
 
-        if (isNight && spillBuckets.size > 0) {
+        if ((isNight || isTwilight) && spillBuckets.size > 0) {
+            const roomById = new Map(this.sceneData.rooms.map((r) => [r.id, r]));
             let added = 0;
-            for (const bucket of spillBuckets.values()) {
+            for (const [roomId, bucket] of spillBuckets.entries()) {
                 if (added >= 6) break;
+                const room = roomById.get(roomId);
                 const center = bucket.sum.divideScalar(bucket.count);
-                const spillPower = (bucket.isColored ? 3.2 : 2.5) * (0.35 + 0.65 * bucket.bri);
-                const pt = new THREE.PointLight(bucket.color, spillPower, 4.4, 2.0);
-                pt.position.set(center.x, center.y, center.z);
-                this.windowSpillGroup.add(pt);
+                // Real interior light inside the room so furniture, walls & seasonal props (like a Christmas tree)
+                // glow authentically from within and shine right out through the clear glass windows!
+                if (
+                    room &&
+                    typeof room.bbox_min_x === "number" &&
+                    typeof room.bbox_max_x === "number" &&
+                    typeof room.bbox_min_y === "number" &&
+                    typeof room.bbox_max_y === "number" &&
+                    typeof room.bbox_min_z === "number" &&
+                    typeof room.bbox_max_z === "number"
+                ) {
+                    const [rx, ry, rz] = buildingZUpToGltf(
+                        (room.bbox_min_x + room.bbox_max_x) * 0.5,
+                        (room.bbox_min_y + room.bbox_max_y) * 0.5,
+                        room.bbox_min_z + (room.bbox_max_z - room.bbox_min_z) * 0.72,
+                    );
+                    const interiorPower =
+                        (isNight ? (bucket.isColored ? 5.2 : 4.6) : 1.8) * (0.35 + 0.65 * bucket.bri);
+                    const interiorLight = new THREE.PointLight(bucket.color, interiorPower, 7.5, 1.85);
+                    interiorLight.position.set(rx, ry, rz);
+                    this.windowSpillGroup.add(interiorLight);
+                } else {
+                    const spillPower = (bucket.isColored ? 3.0 : 2.4) * (0.35 + 0.65 * bucket.bri);
+                    const pt = new THREE.PointLight(bucket.color, spillPower, 4.4, 2.0);
+                    pt.position.set(center.x, center.y, center.z);
+                    this.windowSpillGroup.add(pt);
+                }
                 added += 1;
             }
         }
@@ -1982,7 +2016,7 @@ export class TwinEngine {
                 if (handledLightAssetIds.has(id)) continue;
                 if (this.viewState.hiddenAssetIds?.has(id)) continue;
                 const isHolidayLight =
-                    /holiday|xmas|christmas|gutter_light|door_light|bay_light|rail_light|string/i.test(
+                    /holiday|xmas|christmas|gutter_light|door_light|bay_light|rail_light|string|tree|wreath|garland|menorah|seas_/i.test(
                         `${id} ${eq.asset.name}`,
                     );
                 if (!isHolidayLight) continue;
@@ -2514,16 +2548,64 @@ export class TwinEngine {
                 }
             }
             if (cleanPts.length < 2) continue;
-            const curve = new THREE.CatmullRomCurve3(cleanPts, false, "catmullrom", 0.15);
-            const radius = domain === "environmental" ? 0.045 : 0.015;
-            const segments = Math.min(48, Math.max(10, cleanPts.length * 6));
+            // Tight tension keeps 90° framing/joist-bay bends crisp instead of bowing into rooms
+            const curve = new THREE.CatmullRomCurve3(
+                cleanPts,
+                false,
+                "catmullrom",
+                domain === "electrical" ? 0.04 : 0.12,
+            );
+
+            // NEC Romex NM-B color coding & realistic cable gauge radii for electrical runs
+            let colorHex = conn.color_hex || WIRE_DOMAIN_META[domain].colorHex;
+            let radius = domain === "environmental" ? 0.045 : 0.015;
+            if (domain === "electrical" && !conn.color_hex) {
+                const metaText = `${conn.edge_type ?? ""} ${conn.label ?? ""} ${conn.cable_type ?? ""}`;
+                const amps =
+                    conn.amperes ??
+                    (/\b(200|150|125|100)\s*a\b/i.test(metaText)
+                        ? 100
+                        : /\b(60|50|40)\s*a\b/i.test(metaText)
+                          ? 50
+                          : /\b30\s*a\b/i.test(metaText)
+                            ? 30
+                            : /\b20\s*a\b/i.test(metaText)
+                              ? 20
+                              : /\b15\s*a\b/i.test(metaText)
+                                ? 15
+                                : null);
+                if (amps !== null) {
+                    if (amps >= 100) {
+                        colorHex = "#94a3b8"; // Heavy SER Feeder
+                        radius = 0.028;
+                    } else if (amps >= 40) {
+                        colorHex = "#52525b"; // 6/8 AWG Heavy Black Jacket
+                        radius = 0.02;
+                    } else if (amps >= 30) {
+                        colorHex = "#fb923c"; // 10 AWG Orange Romex
+                        radius = 0.016;
+                    } else if (amps >= 20) {
+                        colorHex = "#facc15"; // 12 AWG Yellow Romex
+                        radius = 0.013;
+                    } else {
+                        colorHex = "#e4e4e7"; // 14 AWG White Romex
+                        radius = 0.011;
+                    }
+                }
+            }
+
+            const tier = (conn.verification_tier ?? "measured").toLowerCase();
+            const isEstimated = tier === "estimated" || tier === "inferred" || tier === "schematic";
+            const segments = Math.min(64, Math.max(10, cleanPts.length * 6));
             const geom = new THREE.TubeGeometry(curve, segments, radius, 6, false);
             const mat = new THREE.MeshStandardMaterial({
-                color: WIRE_DOMAIN_META[domain].colorHex,
-                roughness: 0.35,
-                metalness: 0.25,
-                emissive: new THREE.Color(WIRE_DOMAIN_META[domain].colorHex),
-                emissiveIntensity: 0.22,
+                color: colorHex,
+                roughness: 0.38,
+                metalness: 0.2,
+                emissive: new THREE.Color(colorHex),
+                emissiveIntensity: isEstimated ? 0.14 : 0.26,
+                transparent: isEstimated,
+                opacity: isEstimated ? 0.56 : 1.0,
             });
             const mesh = new THREE.Mesh(geom, mat);
             mesh.updateMatrix();
@@ -2597,12 +2679,20 @@ export class TwinEngine {
                                 if (m) {
                                     m.side = THREE.DoubleSide;
                                     if (shouldClip) m.clippingPlanes = [this.cutPlane];
+                                    const matAndMeshName = `${m.name || ""} ${obj.name || ""}`;
+                                    const isOpaqueWindowBacking =
+                                        isExteriorSurface &&
+                                        /window.*interior|window.*dark|window.*back/i.test(matAndMeshName);
+                                    if (isOpaqueWindowBacking) {
+                                        // Hide opaque dark window backing so interior rooms & seasonal props
+                                        // (like an interior Christmas tree) are genuinely visible through clear glass!
+                                        obj.visible = false;
+                                        continue;
+                                    }
                                     const isWindowMat =
                                         isExteriorSurface &&
                                         m instanceof THREE.MeshStandardMaterial &&
-                                        /window.*glass|window.*interior|glass.*lite|sidelight.*glass/i.test(
-                                            `${m.name || ""} ${obj.name || ""}`,
-                                        );
+                                        /window.*glass|glass.*lite|sidelight.*glass/i.test(matAndMeshName);
                                     if (isWindowMat) {
                                         windowCandidates.push({ mesh: obj, matIndex: mi, mat: m });
                                     } else {
@@ -2770,9 +2860,11 @@ export class TwinEngine {
                 floors.add("fl_main");
                 floors.add("fl_lower");
             } else {
-                // In default All view, roof & exterior walls enclose the house: stream exterior & site FIRST for 3x faster startup!
+                // Stream exterior, site, AND main interior floor together so see-through windows immediately reveal
+                // interior rooms & seasonal props (like an interior Christmas tree) in All view!
                 floors.add("fl_site");
                 floors.add("fl_exterior");
+                floors.add("fl_main");
             }
         } else if (activeFloor === "fl_exterior") {
             floors.add("fl_site");

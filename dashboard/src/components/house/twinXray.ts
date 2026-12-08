@@ -458,24 +458,61 @@ export function buildCircuitXrayOverlay(
         }
     }
 
-    // 4. Construct clean orthogonal architectural conduit routes from Panel -> each target
+    // 4. Prefer real authored framing/joist wiring from scene.connections when present for this circuit,
+    //    and fall back to orthogonal joist-bay routing for circuits without authored paths yet.
+    const necColor =
+        circuit.amperes && circuit.amperes >= 40
+            ? "#94a3b8"
+            : circuit.amperes && circuit.amperes >= 30
+              ? "#fb923c"
+              : circuit.amperes && circuit.amperes >= 20
+                ? "#facc15"
+                : "#f59e0b";
+
+    const authoredConns = sceneData.connections.filter((conn) => {
+        if (conn.domain !== "electrical" || conn.points_bldg_z_up.length < 2) return false;
+        if (conn.circuit_id && conn.circuit_id === circuit.id) return true;
+        const src = conn.source_asset_id ?? conn.from_asset_id ?? "";
+        const dst = conn.target_asset_id ?? conn.to_asset_id ?? "";
+        return (src && highlightedAssetIds.has(src)) || (dst && highlightedAssetIds.has(dst));
+    });
+
+    for (const conn of authoredConns) {
+        routes.push({
+            id: `authored-circuit-route:${conn.edge_id ?? routes.length}`,
+            colorHex: conn.color_hex ?? necColor,
+            pointsZUp: conn.points_bldg_z_up,
+        });
+    }
+
     for (const target of circuitTargets) {
         markers.push({
             id: target.id,
             kind: "circuit_load",
             label: target.label,
             subtitle: target.subtitle,
-            colorHex: "#fbbf24",
+            colorHex: necColor,
             positionZUp: target.pos,
             floorId: target.floorId,
             assetId: target.assetId,
             roomId: target.roomId,
         });
 
+        const alreadyRoutedByModel =
+            target.assetId &&
+            authoredConns.some(
+                (c) =>
+                    c.source_asset_id === target.assetId ||
+                    c.target_asset_id === target.assetId ||
+                    c.from_asset_id === target.assetId ||
+                    c.to_asset_id === target.assetId,
+            );
+        if (alreadyRoutedByModel) continue;
+
         const ceilingZ = Math.max(panelPos[2], target.pos[2]) + 0.45;
         routes.push({
             id: `circuit-route:${target.id}`,
-            colorHex: "#f59e0b",
+            colorHex: necColor,
             pointsZUp: [
                 panelPos,
                 [panelPos[0], panelPos[1], ceilingZ],

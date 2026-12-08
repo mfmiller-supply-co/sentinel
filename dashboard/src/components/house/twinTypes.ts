@@ -107,6 +107,12 @@ export interface TwinConnection {
     domain: string;
     edge_type?: string | null;
     label?: string | null;
+    verification_tier?: "measured" | "verified" | "inferred" | "estimated" | string | null;
+    amperes?: number | null;
+    gauge_awg?: number | null;
+    circuit_id?: string | null;
+    color_hex?: string | null;
+    cable_type?: string | null;
     points_bldg_z_up: Array<[number, number, number]>;
 }
 
