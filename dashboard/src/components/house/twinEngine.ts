@@ -7,6 +7,7 @@ import type { TwinAtmosphereState } from "./twinAtmosphere";
 import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
 import { gltfToBuildingZUp, type TwinDevicePin, type TwinSeason } from "./twinDevices";
 import { TwinFlightsRig } from "./twinFlights";
+import { buildGhostSilhouette, computeGhostHeadingYaw } from "./twinMotionGhosts";
 import {
     buildBuiltinLibraryMesh,
     type TwinAssetSwap,
@@ -618,6 +619,7 @@ export class TwinEngine {
         mat: THREE.MeshBasicMaterial;
         phaseOffset: number;
     }> = [];
+    private presenceGhostUniforms: Array<{ uTime: { value: number } }> = [];
     private xrayPulseRings: Array<{
         ring: THREE.Mesh;
         mat: THREE.MeshBasicMaterial;
@@ -2949,56 +2951,77 @@ export class TwinEngine {
             disposeObject3D(child);
         }
         this.presenceRipples = [];
+        this.presenceGhostUniforms = [];
         this.presenceAnchorPos.clear();
 
         const detections = this.viewState.liveDetections ?? [];
         const trails = this.viewState.motionTrails ?? [];
         if (detections.length === 0 && trails.length === 0) return;
 
-        // Render smooth terrain-snapped breadcrumb motion trails
+        // Track previous trail points so active ghosts face their true direction of travel
+        const trailHeadingByKind = new Map<string, [number, number, number]>();
+
+        // Render smooth terrain-snapped breadcrumb paths + Assassin's Creed fading ghost echoes!
         for (const trail of trails) {
             if (trail.pointsZUp.length < 2) continue;
             const curvePts: THREE.Vector3[] = [];
             for (const pt of trail.pointsZUp) {
                 const [gx, gyRaw, gz] = buildingZUpToGltf(pt[0], pt[1], pt[2]);
-                const gy = this.snapGroundY(gx, gz, gyRaw, "fl_site") + 0.08;
+                const gy = this.snapGroundY(gx, gz, gyRaw, "fl_site") + 0.06;
                 curvePts.push(new THREE.Vector3(gx, gy, gz));
             }
+            const prevForHeading = curvePts[curvePts.length - 2];
+            if (prevForHeading) {
+                trailHeadingByKind.set(trail.kind, [prevForHeading.x, prevForHeading.y, prevForHeading.z]);
+            }
+
             const curve = new THREE.CatmullRomCurve3(curvePts, false, "catmullrom", 0.35);
-            const sampled = curve.getPoints(Math.min(40, curvePts.length * 6));
+            const sampled = curve.getPoints(Math.min(48, curvePts.length * 8));
             const lineGeom = new THREE.BufferGeometry().setFromPoints(sampled);
-            const lineMat = new THREE.LineBasicMaterial({
+            const lineMat = new THREE.LineDashedMaterial({
                 color: trail.accentHex,
                 transparent: true,
                 opacity: 0.72,
+                dashSize: 0.22,
+                gapSize: 0.14,
                 depthWrite: false,
             });
             const line = new THREE.Line(lineGeom, lineMat);
+            line.computeLineDistances();
             this.presenceGroup.add(line);
 
-            const dotGeom = new THREE.CircleGeometry(0.09, 12);
-            dotGeom.rotateX(-Math.PI / 2);
-            const dotMat = new THREE.MeshBasicMaterial({
-                color: trail.accentHex,
-                transparent: true,
-                opacity: 0.65,
-                side: THREE.DoubleSide,
-                depthWrite: false,
-            });
-            for (let i = 0; i < curvePts.length - 1; i += 1) {
-                const dot = new THREE.Mesh(dotGeom, dotMat);
-                dot.position.copy(curvePts[i]!);
-                this.presenceGroup.add(dot);
+            // Drop up to 3 receding translucent wireframe ghost breadcrumb echoes along earlier waypoints
+            const maxEchoes = 3;
+            const echoCount = Math.min(maxEchoes, Math.max(0, curvePts.length - 1));
+            const startIdx = Math.max(0, curvePts.length - 1 - echoCount);
+            for (let i = startIdx; i < curvePts.length - 1; i += 1) {
+                const pt = curvePts[i]!;
+                const nextPt = curvePts[i + 1]!;
+                const frac = (i - startIdx + 1) / (echoCount + 1);
+                const echoGhost = buildGhostSilhouette({
+                    kind: trail.kind,
+                    accentHex: trail.accentHex,
+                    opacity: 0.22 + frac * 0.26,
+                    isEcho: true,
+                });
+                echoGhost.group.position.set(pt.x, pt.y - 0.04, pt.z);
+                echoGhost.group.rotation.y = computeGhostHeadingYaw(
+                    [nextPt.x, nextPt.y, nextPt.z],
+                    [pt.x, pt.y, pt.z],
+                );
+                this.presenceGhostUniforms.push(...echoGhost.scanlineUniforms);
+                this.presenceGroup.add(echoGhost.group);
             }
         }
 
         const glowTex = this.getPresenceGlowTexture();
+        const camPinById = new Map(this.viewState.devicePins.map((dp) => [dp.pin.resourceId, dp.pin]));
 
         detections.forEach((det, idx) => {
             const holder = new THREE.Group();
             const [gx, gyRaw, gz] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
             const groundY = this.snapGroundY(gx, gz, gyRaw, det.floorId);
-            holder.position.set(gx, groundY + 0.04, gz);
+            holder.position.set(gx, groundY + 0.03, gz);
             holder.userData.twinPinResourceId = det.resourceId;
 
             const isVehicle = det.kind === "vehicle";
@@ -3006,14 +3029,23 @@ export class TwinEngine {
             const isPackage = det.kind === "package";
             const halfW = isVehicle ? 0.96 : isPackage ? 0.28 : 0.38;
             const halfL = isVehicle ? 1.95 : isPackage ? 0.28 : 0.38;
-            const beamHeight = isPerson ? 1.48 : isVehicle ? 1.22 : 0.92;
+            const ghostHeight = isPerson ? 1.76 : isVehicle ? 1.44 : det.kind === "animal" ? 0.78 : 0.95;
             const pulseRadius = isVehicle ? 1.25 : isPackage ? 0.36 : 0.48;
 
-            // Lock the projected floating tag strictly to the terrain-snapped 3D beacon top!
+            // Lock the projected floating tag strictly above the wireframe ghost!
             this.presenceAnchorPos.set(
                 `pres:${det.id}`,
-                new THREE.Vector3(gx, groundY + beamHeight + 0.26, gz),
+                new THREE.Vector3(gx, groundY + ghostHeight + 0.18, gz),
             );
+
+            // Compute heading from trail movement or camera orientation
+            const camPin = camPinById.get(det.resourceId);
+            const headingYaw = computeGhostHeadingYaw(
+                [gx, groundY, gz],
+                trailHeadingByKind.get(det.kind) ?? null,
+                camPin?.yawDeg,
+            );
+            holder.rotation.y = headingYaw;
 
             // 1. Soft feathered radial ground spotlight (no harsh neon circle)
             const glowSize = Math.max(halfW, halfL) * 3.1;
@@ -3149,59 +3181,15 @@ export class TwinEngine {
             core.userData.twinPinResourceId = det.resourceId;
             holder.add(core);
 
-            // 5. Razor-thin vertical gradient light-pin connecting ground reticle up to the HUD pill
-            const pinLineVerts = new Float32Array([0, 0.04, 0, 0, beamHeight, 0]);
-            const pinLineGeom = new THREE.BufferGeometry();
-            pinLineGeom.setAttribute("position", new THREE.BufferAttribute(pinLineVerts, 3));
-            const pinLineMat = new THREE.LineBasicMaterial({
-                color: det.accentHex,
-                transparent: true,
-                opacity: 0.65,
-                depthWrite: false,
+            // 5. Assassin's Creed–style holographic wireframe silhouette ghost (Person / Vehicle / Animal / Package / Motion)
+            const ghost = buildGhostSilhouette({
+                kind: det.kind,
+                accentHex: det.accentHex,
+                opacity: 0.95,
+                resourceId: det.resourceId,
             });
-            const pinLine = new THREE.Line(pinLineGeom, pinLineMat);
-            holder.add(pinLine);
-
-            // Soft crossed light ribbon fading gracefully upward (zero chunky shapes!)
-            const ribbonMat = new THREE.ShaderMaterial({
-                transparent: true,
-                depthWrite: false,
-                side: THREE.DoubleSide,
-                uniforms: {
-                    uColor: { value: new THREE.Color(det.accentHex) },
-                },
-                vertexShader: /* glsl */ `
-                    varying vec2 vUv;
-                    void main() {
-                        vUv = uv;
-                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-                    }
-                `,
-                fragmentShader: /* glsl */ `
-                    uniform vec3 uColor;
-                    varying vec2 vUv;
-                    void main() {
-                        float horiz = 1.0 - abs(vUv.x * 2.0 - 1.0);
-                        float vert = pow(1.0 - vUv.y, 1.65);
-                        float alpha = horiz * horiz * vert * 0.34;
-                        if (alpha < 0.01) discard;
-                        gl_FragColor = vec4(uColor, alpha);
-                    }
-                `,
-            });
-            const ribbonGeom = new THREE.PlaneGeometry(0.24, beamHeight);
-            const ribbonA = new THREE.Mesh(ribbonGeom, ribbonMat);
-            ribbonA.position.y = beamHeight * 0.5 + 0.02;
-            ribbonA.renderOrder = 5;
-            ribbonA.userData.twinPinResourceId = det.resourceId;
-            holder.add(ribbonA);
-
-            const ribbonB = new THREE.Mesh(ribbonGeom, ribbonMat);
-            ribbonB.position.y = beamHeight * 0.5 + 0.02;
-            ribbonB.rotation.y = Math.PI / 2;
-            ribbonB.renderOrder = 5;
-            ribbonB.userData.twinPinResourceId = det.resourceId;
-            holder.add(ribbonB);
+            this.presenceGhostUniforms.push(...ghost.scanlineUniforms);
+            holder.add(ghost.group);
 
             this.presenceGroup.add(holder);
         });
@@ -4615,10 +4603,18 @@ export class TwinEngine {
             if (t >= 1) this.flyAnim = null;
         }
 
-        // Animate pulsing radar ripple rings ONLY while active camera detections or X-Ray beacons are present
-        if (this.presenceRipples.length > 0 || this.xrayPulseRings.length > 0) {
+        // Animate pulsing radar ripple rings & holographic ghost scanlines ONLY while active detections or X-Ray beacons exist
+        if (
+            this.presenceRipples.length > 0 ||
+            this.presenceGhostUniforms.length > 0 ||
+            this.xrayPulseRings.length > 0
+        ) {
             animating = true;
             const cycleMs = 1900;
+            const timeSec = now * 0.001;
+            for (const g of this.presenceGhostUniforms) {
+                g.uTime.value = timeSec;
+            }
             for (const r of this.presenceRipples) {
                 const phase = (now / cycleMs + r.phaseOffset) % 1;
                 const scale = 0.85 + phase * 2.1;

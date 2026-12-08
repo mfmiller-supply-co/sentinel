@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { DomainEvent, Resource } from "../api/client";
+import {
+    buildGhostSilhouette,
+    computeGhostHeadingYaw,
+    type GhostPoseKeypoint,
+} from "../components/house/twinMotionGhosts";
 import { computeLiveAtmosphere, computeLunarState, lunarPhaseName } from "../components/house/twinAtmosphere";
 import {
     applyGroundHomography,
@@ -392,5 +397,30 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
         );
         expect(horizDist).toBeGreaterThanOrEqual(1.5);
         expect(horizDist).toBeLessThanOrEqual(20);
+    });
+
+    it("builds Assassin's Creed wireframe ghost silhouettes for all detection kinds and real COCO-17 pose keypoints", () => {
+        for (const kind of ["person", "vehicle", "animal", "package", "doorbell", "motion"] as const) {
+            const ghost = buildGhostSilhouette({ kind, accentHex: "#f97316", resourceId: "cam-1" });
+            expect(ghost.group.children.length).toBeGreaterThan(0);
+            expect(ghost.scanlineUniforms.length).toBeGreaterThan(0);
+        }
+
+        // Verify optional 17-keypoint skeletal pose rig builds directly from pose keypoints
+        const pose: GhostPoseKeypoint[] = Array.from({ length: 17 }, (_, i) => ({
+            x: i % 2 === 0 ? -0.15 : 0.15,
+            y: Math.max(0.05, 1.65 - i * 0.09),
+            z: 0,
+            confidence: 0.9,
+        }));
+        const posedGhost = buildGhostSilhouette({
+            kind: "person",
+            accentHex: "#38bdf8",
+            poseKeypoints: pose,
+        });
+        expect(posedGhost.group.children.length).toBeGreaterThan(10);
+
+        // Heading yaw from trail points (moving East +X -> atan2(1, 0) = PI/2)
+        expect(computeGhostHeadingYaw([5, 0, 0], [4, 0, 0])).toBeCloseTo(Math.PI / 2, 3);
     });
 });
