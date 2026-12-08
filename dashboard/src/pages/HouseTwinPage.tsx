@@ -1067,7 +1067,9 @@ export function HouseTwinPage() {
     const snowfallCm = localWeather?.current?.snowfallCm;
     const rainMm = localWeather?.current?.rainMm;
     const windSpeedMph = localWeather?.current?.windSpeed;
-    const skyClockMs = replayMode && replaySyncSky ? replayCursorMs : clockMinute * 60_000;
+    // Quantize Replay sky clock to 1-minute steps so scrubbing/playback stays 60fps with zero sun-rebuild stutter
+    const skyClockMs =
+        replayMode && replaySyncSky ? Math.floor(replayCursorMs / 60_000) * 60_000 : clockMinute * 60_000;
     const atmosphere = useMemo(
         () =>
             computeLiveAtmosphere({
@@ -1297,20 +1299,26 @@ export function HouseTwinPage() {
         [motionFidelityMode, clientCaps, measuredFps, hostResources, poseCircuitTripped],
     );
 
-    // Lazily extract real 17-joint pose in-browser from Protect event thumbnail ONLY when Tier 2 is healthy
+    // Lazily extract real 17-joint pose in-browser from Protect event thumbnail (or Replay snapshot-at) ONLY when Tier 2 is healthy
     useEffect(() => {
         if (motionTierDecision.tier !== "skeleton_pose") return;
-        const candidate = rawViewportDetections.find(
-            (det) =>
-                (det.kind === "person" || det.kind === "doorbell") &&
-                Boolean(det.protectEventId) &&
-                getCachedEventPose(`${det.resourceId}:${det.protectEventId}`) === undefined,
-        );
-        if (!candidate || !candidate.protectEventId) return;
+        const candidate = rawViewportDetections.find((det) => {
+            if (det.kind !== "person" && det.kind !== "doorbell") return false;
+            if (!det.protectEventId && det.id.startsWith("sim-")) return false;
+            const key = det.protectEventId
+                ? `${det.resourceId}:${det.protectEventId}`
+                : `${det.resourceId}:ts:${Math.round(det.timestampMs / 1000)}`;
+            return getCachedEventPose(key) === undefined;
+        });
+        if (!candidate) return;
 
         let cancelled = false;
-        const cacheKey = `${candidate.resourceId}:${candidate.protectEventId}`;
-        const thumbUrl = `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/events/${encodeURIComponent(candidate.protectEventId)}/thumbnail`;
+        const cacheKey = candidate.protectEventId
+            ? `${candidate.resourceId}:${candidate.protectEventId}`
+            : `${candidate.resourceId}:ts:${Math.round(candidate.timestampMs / 1000)}`;
+        const thumbUrl = candidate.protectEventId
+            ? `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/events/${encodeURIComponent(candidate.protectEventId)}/thumbnail`
+            : `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/snapshot-at?ts=${Math.round(candidate.timestampMs)}`;
         void extractPoseFromEventThumbnail(cacheKey, thumbUrl).then((pose) => {
             if (cancelled) return;
             if (pose) {
@@ -1330,8 +1338,10 @@ export function HouseTwinPage() {
             return rawViewportDetections;
         }
         return rawViewportDetections.map((det) => {
-            if (!det.protectEventId) return det;
-            const pose = poseByEventKey[`${det.resourceId}:${det.protectEventId}`];
+            const key = det.protectEventId
+                ? `${det.resourceId}:${det.protectEventId}`
+                : `${det.resourceId}:ts:${Math.round(det.timestampMs / 1000)}`;
+            const pose = poseByEventKey[key];
             return pose ? { ...det, poseKeypoints: pose } : det;
         });
     }, [motionTierDecision.tier, poseByEventKey, rawViewportDetections]);
@@ -1421,14 +1431,14 @@ export function HouseTwinPage() {
         return badges;
     }, [showClimate, scene, resources]);
 
-    // Smooth RAF playback clock while replaying motion timeline
+    // 10Hz React playback clock while replaying motion timeline (keeps React feather-light while Three.js animates at 60fps!)
     useEffect(() => {
         if (!replayMode || !replayPlaying) return;
-        let rafId = 0;
-        let lastFrame = performance.now();
-        const step = (now: number) => {
-            const dt = Math.min(200, Math.max(0, now - lastFrame));
-            lastFrame = now;
+        let lastTick = performance.now();
+        const intervalId = window.setInterval(() => {
+            const now = performance.now();
+            const dt = Math.min(350, Math.max(0, now - lastTick));
+            lastTick = now;
             setReplayCursorMs((prev) => {
                 const next = prev + dt * replaySpeed;
                 if (next >= replayWindowEndMs) {
@@ -1437,10 +1447,8 @@ export function HouseTwinPage() {
                 }
                 return next;
             });
-            rafId = window.requestAnimationFrame(step);
-        };
-        rafId = window.requestAnimationFrame(step);
-        return () => window.cancelAnimationFrame(rafId);
+        }, 100);
+        return () => window.clearInterval(intervalId);
     }, [replayMode, replayPlaying, replaySpeed, replayWindowEndMs]);
 
     const handleEnterReplay = useCallback(() => {

@@ -623,6 +623,12 @@ export class TwinEngine {
         phaseOffset: number;
     }> = [];
     private presenceGhostUniforms: Array<{ uTime: { value: number } }> = [];
+    private presenceGhostAnimators: Array<{
+        update: (timeSec: number, ageSec: number) => void;
+        spawnedAtMs: number;
+    }> = [];
+    private readonly presenceSpawnedAtMs = new Map<string, number>();
+    private lastPresenceSignature = "";
     private xrayPulseRings: Array<{
         ring: THREE.Mesh;
         mat: THREE.MeshBasicMaterial;
@@ -1018,12 +1024,15 @@ export class TwinEngine {
             next.atmosphere !== this.viewState.atmosphere ||
             next.activeFloor !== this.viewState.activeFloor ||
             modeChanged;
-        const shadowVisibilityChanged =
+        const lightingModeFlipped =
+            next.liveSkyEnabled !== this.viewState.liveSkyEnabled ||
+            Boolean(next.atmosphere?.isNight) !== Boolean(this.viewState.atmosphere?.isNight);
+        const geometryVisibilityChanged =
             next.activeFloor !== this.viewState.activeFloor ||
             next.wallsCutaway !== this.viewState.wallsCutaway ||
             next.hiddenAssetIds !== this.viewState.hiddenAssetIds ||
-            libraryChanged ||
-            atmosphereChanged;
+            libraryChanged;
+        const shadowVisibilityChanged = geometryVisibilityChanged || atmosphereChanged;
         const pinsChanged =
             next.devicePins !== this.viewState.devicePins ||
             next.ambientLights !== this.viewState.ambientLights ||
@@ -1031,13 +1040,14 @@ export class TwinEngine {
             next.showCameraFovs !== this.viewState.showCameraFovs ||
             next.showWifiCoverage !== this.viewState.showWifiCoverage ||
             next.stwinMaterials !== this.viewState.stwinMaterials ||
-            atmosphereChanged ||
-            shadowVisibilityChanged;
-        const presenceChanged =
-            next.liveDetections !== this.viewState.liveDetections ||
-            next.motionTrails !== this.viewState.motionTrails ||
-            next.motionRenderTier !== this.viewState.motionRenderTier ||
-            shadowVisibilityChanged;
+            lightingModeFlipped ||
+            geometryVisibilityChanged;
+        const nextPresenceSig = this.computePresenceSignature(
+            next.liveDetections ?? [],
+            next.motionTrails ?? [],
+            next.motionRenderTier ?? "wireframe_ghost",
+        );
+        const presenceChanged = nextPresenceSig !== this.lastPresenceSignature || geometryVisibilityChanged;
         const floorsChanged =
             next.activeFloor !== this.viewState.activeFloor ||
             next.wallsCutaway !== this.viewState.wallsCutaway ||
@@ -1048,7 +1058,8 @@ export class TwinEngine {
             next.flightsFetchedAtMs !== this.viewState.flightsFetchedAtMs ||
             next.selectedFlightHex !== this.viewState.selectedFlightHex ||
             next.showFlights !== this.viewState.showFlights ||
-            atmosphereChanged;
+            lightingModeFlipped ||
+            geometryVisibilityChanged;
         const climateChanged =
             next.showClimate !== this.viewState.showClimate ||
             next.climateRoomTints !== this.viewState.climateRoomTints ||
@@ -1057,8 +1068,8 @@ export class TwinEngine {
         const windowGlowChanged =
             next.roomLightGlows !== this.viewState.roomLightGlows ||
             next.stwinMaterials !== this.viewState.stwinMaterials ||
-            atmosphereChanged ||
-            shadowVisibilityChanged;
+            lightingModeFlipped ||
+            geometryVisibilityChanged;
         const wifiHeatmapChanged =
             next.showWifiCoverage !== this.viewState.showWifiCoverage ||
             next.stwinMaterials !== this.viewState.stwinMaterials ||
@@ -1071,7 +1082,7 @@ export class TwinEngine {
         const xrayChanged =
             next.xrayMode !== this.viewState.xrayMode ||
             next.xrayOverlay !== this.viewState.xrayOverlay ||
-            shadowVisibilityChanged;
+            geometryVisibilityChanged;
         const wallWiringChanged =
             next.wallWiringMode !== this.viewState.wallWiringMode ||
             next.selectedWall !== this.viewState.selectedWall ||
@@ -1083,7 +1094,7 @@ export class TwinEngine {
             next.catalogPrefabs !== this.viewState.catalogPrefabs ||
             next.stwinWires !== this.viewState.stwinWires ||
             next.wiresEnabled !== this.viewState.wiresEnabled ||
-            shadowVisibilityChanged;
+            geometryVisibilityChanged;
         this.viewState = next;
         this.renderer.domElement.style.cursor =
             next.placementMode || next.calibrationPickMode || next.wallWiringMode ? "crosshair" : "grab";
@@ -2949,6 +2960,27 @@ export class TwinEngine {
         return tex;
     }
 
+    private computePresenceSignature(
+        detections: ReadonlyArray<TwinLiveCameraDetection>,
+        trails: ReadonlyArray<TwinMotionTrail>,
+        renderTier: MotionRenderTier,
+    ): string {
+        if (detections.length === 0 && trails.length === 0) return "";
+        const detPart = detections
+            .map(
+                (d) =>
+                    `${d.id}:${d.kind}:${Math.round(d.worldZUp[0] * 100)},${Math.round(d.worldZUp[1] * 100)}:${d.poseKeypoints ? d.poseKeypoints.length : 0}`,
+            )
+            .join("|");
+        const trailPart = trails
+            .map((t) => {
+                const last = t.pointsZUp[t.pointsZUp.length - 1];
+                return `${t.id}:${t.pointsZUp.length}:${last ? `${Math.round(last[0] * 100)},${Math.round(last[1] * 100)}` : ""}`;
+            })
+            .join("|");
+        return `${renderTier}#${detPart}#${trailPart}`;
+    }
+
     private rebuildPresenceMarkers(): void {
         while (this.presenceGroup.children.length > 0) {
             const child = this.presenceGroup.children[0];
@@ -2958,13 +2990,25 @@ export class TwinEngine {
         }
         this.presenceRipples = [];
         this.presenceGhostUniforms = [];
+        this.presenceGhostAnimators = [];
         this.presenceAnchorPos.clear();
 
         const detections = this.viewState.liveDetections ?? [];
         const trails = this.viewState.motionTrails ?? [];
-        if (detections.length === 0 && trails.length === 0) return;
-
         const renderTier: MotionRenderTier = this.viewState.motionRenderTier ?? "wireframe_ghost";
+        this.lastPresenceSignature = this.computePresenceSignature(detections, trails, renderTier);
+        if (detections.length === 0 && trails.length === 0) {
+            this.presenceSpawnedAtMs.clear();
+            return;
+        }
+
+        const nowMs = performance.now();
+        const activeIds = new Set(detections.map((d) => d.id));
+        for (const existingId of this.presenceSpawnedAtMs.keys()) {
+            if (!activeIds.has(existingId)) {
+                this.presenceSpawnedAtMs.delete(existingId);
+            }
+        }
         const isMinimal = renderTier === "minimal_indicator";
 
         // Track previous trail points so active ghosts face their true direction of travel
@@ -3205,6 +3249,11 @@ export class TwinEngine {
 
             // 5. Assassin's Creed–style holographic wireframe silhouette ghost (Tier 1 sculpted / Tier 2 skeletal pose)
             if (!isMinimal) {
+                let spawnedAtMs = this.presenceSpawnedAtMs.get(det.id);
+                if (spawnedAtMs === undefined) {
+                    spawnedAtMs = nowMs;
+                    this.presenceSpawnedAtMs.set(det.id, spawnedAtMs);
+                }
                 const ghost = buildGhostSilhouette({
                     kind: det.kind,
                     accentHex: det.accentHex,
@@ -3213,6 +3262,7 @@ export class TwinEngine {
                     poseKeypoints: renderTier === "skeleton_pose" ? det.poseKeypoints : undefined,
                 });
                 this.presenceGhostUniforms.push(...ghost.scanlineUniforms);
+                this.presenceGhostAnimators.push({ update: ghost.update, spawnedAtMs });
                 holder.add(ghost.group);
             }
 
@@ -4647,10 +4697,11 @@ export class TwinEngine {
             if (t >= 1) this.flyAnim = null;
         }
 
-        // Animate pulsing radar ripple rings & holographic ghost scanlines ONLY while active detections or X-Ray beacons exist
+        // Animate pulsing radar ripple rings & holographic ghost animations ONLY while active detections or X-Ray beacons exist
         if (
             this.presenceRipples.length > 0 ||
             this.presenceGhostUniforms.length > 0 ||
+            this.presenceGhostAnimators.length > 0 ||
             this.xrayPulseRings.length > 0
         ) {
             animating = true;
@@ -4658,6 +4709,9 @@ export class TwinEngine {
             const timeSec = now * 0.001;
             for (const g of this.presenceGhostUniforms) {
                 g.uTime.value = timeSec;
+            }
+            for (const anim of this.presenceGhostAnimators) {
+                anim.update(timeSec, (now - anim.spawnedAtMs) * 0.001);
             }
             for (const r of this.presenceRipples) {
                 const phase = (now / cycleMs + r.phaseOffset) % 1;

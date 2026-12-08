@@ -411,6 +411,12 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
             const ghost = buildGhostSilhouette({ kind, accentHex: "#f97316", resourceId: "cam-1" });
             expect(ghost.group.children.length).toBeGreaterThan(0);
             expect(ghost.scanlineUniforms.length).toBeGreaterThan(0);
+            // Verify procedural materialize + locomotion animator updates transforms cleanly
+            ghost.update(1.25, 0.15);
+            expect(ghost.group.scale.y).toBeGreaterThan(0.08);
+            expect(ghost.group.scale.y).toBeLessThan(1.0);
+            ghost.update(2.5, 0.6);
+            expect(ghost.group.scale.y).toBeCloseTo(1.0, 2);
         }
 
         // Verify optional 17-keypoint skeletal pose rig builds directly from pose keypoints

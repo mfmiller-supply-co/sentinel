@@ -18,6 +18,8 @@ export interface GhostPoseKeypoint {
 export interface GhostHologramHandle {
     group: THREE.Group;
     scanlineUniforms: Array<{ uTime: { value: number } }>;
+    /** Lightweight per-frame GPU-transform animator (stride gait, wheel spin, gyro orbit, materialize) */
+    update: (timeSec: number, ageSec: number) => void;
 }
 
 function createHologramShellMaterial(
@@ -77,7 +79,7 @@ function addWirePart(
     rot: [number, number, number] = [0, 0, 0],
     resourceId?: string,
     edgeThreshold = 18,
-): void {
+): THREE.Group {
     const part = new THREE.Group();
     part.position.set(pos[0], pos[1], pos[2]);
     part.rotation.set(rot[0], rot[1], rot[2]);
@@ -94,6 +96,7 @@ function addWirePart(
     part.add(wire);
 
     parent.add(part);
+    return part;
 }
 
 function addBoneLink(
@@ -140,6 +143,18 @@ export function buildGhostSilhouette(opts: {
     const { kind, accentHex, opacity = 1.0, resourceId, isEcho = false, poseKeypoints } = opts;
     const group = new THREE.Group();
     const scanlineUniforms: Array<{ uTime: { value: number } }> = [];
+    const animators: Array<(timeSec: number) => void> = [];
+
+    const materializeUpdate = (timeSec: number, ageSec: number) => {
+        if (!isEcho) {
+            const t = Math.min(1, Math.max(0, ageSec / 0.38));
+            const ease = 1 - Math.pow(1 - t, 3);
+            group.scale.set(0.86 + 0.14 * ease, 0.08 + 0.92 * ease, 0.86 + 0.14 * ease);
+        }
+        for (const fn of animators) {
+            fn(timeSec);
+        }
+    };
 
     const shellOpacity = isEcho ? opacity * 0.42 : opacity * 0.85;
     const wireOpacity = isEcho ? opacity * 0.48 : Math.min(1, opacity * 0.92);
@@ -205,13 +220,21 @@ export function buildGhostSilhouette(opts: {
                     12,
                 );
             }
-            return { group, scanlineUniforms };
+            if (!isEcho) {
+                animators.push((t) => {
+                    group.position.y = Math.sin(t * 2.4) * 0.014;
+                });
+            }
+            return { group, scanlineUniforms, update: materializeUpdate };
         }
 
-        // Sculpted Assassin's Creed Animus mid-stride humanoid wireframe + inner skeleton
+        // Sculpted Assassin's Creed Animus articulated humanoid wireframe + inner skeleton
+        const bodyRoot = new THREE.Group();
+        group.add(bodyRoot);
+
         // Head (faceted icosahedron)
         addWirePart(
-            group,
+            bodyRoot,
             new THREE.IcosahedronGeometry(0.11, 1),
             shellMat,
             wireMat,
@@ -222,7 +245,7 @@ export function buildGhostSilhouette(opts: {
         );
         // Sculpted upper torso (tapered athletic chest)
         addWirePart(
-            group,
+            bodyRoot,
             new THREE.CylinderGeometry(0.175, 0.135, 0.46, 6),
             shellMat,
             wireMat,
@@ -233,7 +256,7 @@ export function buildGhostSilhouette(opts: {
         );
         // Pelvis / hips
         addWirePart(
-            group,
+            bodyRoot,
             new THREE.CylinderGeometry(0.14, 0.125, 0.18, 6),
             shellMat,
             wireMat,
@@ -243,91 +266,123 @@ export function buildGhostSilhouette(opts: {
             15,
         );
 
-        // Articulated skeletal arms (natural walking swing)
+        // Shoulder-pivoted articulated arms
+        const leftArmPivot = new THREE.Group();
+        leftArmPivot.position.set(-0.21, 1.41, 0);
         addWirePart(
-            group,
+            leftArmPivot,
             new THREE.CylinderGeometry(0.042, 0.036, 0.3, 5),
             shellMat,
             wireMat,
-            [-0.21, 1.27, 0.05],
-            [-0.28, 0, 0.1],
+            [0, -0.15, 0],
+            [0, 0, 0.08],
             resourceId,
         );
         addWirePart(
-            group,
+            leftArmPivot,
             new THREE.CylinderGeometry(0.035, 0.028, 0.28, 5),
             shellMat,
             wireMat,
-            [-0.23, 1.03, 0.15],
-            [-0.62, 0, 0.06],
+            [-0.02, -0.4, 0.06],
+            [-0.36, 0, 0.04],
             resourceId,
         );
-        addWirePart(
-            group,
-            new THREE.CylinderGeometry(0.042, 0.036, 0.3, 5),
-            shellMat,
-            wireMat,
-            [0.21, 1.27, -0.05],
-            [0.32, 0, -0.1],
-            resourceId,
-        );
-        addWirePart(
-            group,
-            new THREE.CylinderGeometry(0.035, 0.028, 0.28, 5),
-            shellMat,
-            wireMat,
-            [0.22, 1.01, -0.14],
-            [0.12, 0, -0.06],
-            resourceId,
-        );
+        bodyRoot.add(leftArmPivot);
 
-        // Articulated mid-stride legs (front left stride, trailing right stride)
+        const rightArmPivot = new THREE.Group();
+        rightArmPivot.position.set(0.21, 1.41, 0);
         addWirePart(
-            group,
+            rightArmPivot,
+            new THREE.CylinderGeometry(0.042, 0.036, 0.3, 5),
+            shellMat,
+            wireMat,
+            [0, -0.15, 0],
+            [0, 0, -0.08],
+            resourceId,
+        );
+        addWirePart(
+            rightArmPivot,
+            new THREE.CylinderGeometry(0.035, 0.028, 0.28, 5),
+            shellMat,
+            wireMat,
+            [0.02, -0.4, 0.06],
+            [-0.36, 0, -0.04],
+            resourceId,
+        );
+        bodyRoot.add(rightArmPivot);
+
+        // Hip-pivoted articulated legs
+        const leftLegPivot = new THREE.Group();
+        leftLegPivot.position.set(-0.095, 0.88, 0);
+        addWirePart(
+            leftLegPivot,
             new THREE.CylinderGeometry(0.064, 0.05, 0.43, 5),
             shellMat,
             wireMat,
-            [-0.095, 0.67, 0.09],
-            [-0.28, 0, 0],
+            [0, -0.22, 0],
+            [0, 0, 0],
             resourceId,
         );
         addWirePart(
-            group,
+            leftLegPivot,
             new THREE.CylinderGeometry(0.048, 0.036, 0.44, 5),
             shellMat,
             wireMat,
-            [-0.095, 0.25, 0.16],
-            [0.06, 0, 0],
+            [0, -0.64, -0.03],
+            [0.14, 0, 0],
             resourceId,
         );
+        bodyRoot.add(leftLegPivot);
+
+        const rightLegPivot = new THREE.Group();
+        rightLegPivot.position.set(0.095, 0.88, 0);
         addWirePart(
-            group,
+            rightLegPivot,
             new THREE.CylinderGeometry(0.064, 0.05, 0.43, 5),
             shellMat,
             wireMat,
-            [0.095, 0.67, -0.08],
-            [0.3, 0, 0],
+            [0, -0.22, 0],
+            [0, 0, 0],
             resourceId,
         );
         addWirePart(
-            group,
+            rightLegPivot,
             new THREE.CylinderGeometry(0.048, 0.036, 0.44, 5),
             shellMat,
             wireMat,
-            [0.095, 0.25, -0.2],
-            [0.22, 0, 0],
+            [0, -0.64, -0.03],
+            [0.14, 0, 0],
             resourceId,
         );
+        bodyRoot.add(rightLegPivot);
+
+        // Set crisp default mid-stride pose (used statically for breadcrumb echoes!)
+        leftLegPivot.rotation.x = -0.3;
+        rightLegPivot.rotation.x = 0.3;
+        leftArmPivot.rotation.x = 0.28;
+        rightArmPivot.rotation.x = -0.28;
 
         // Crisp glowing skeletal spine & shoulder joint nodes inside the ghost
         if (!isEcho) {
-            addBoneLink(group, [0, 1.48, 0.01], [0, 0.92, 0], wireMat, jointMat, resourceId);
-            addBoneLink(group, [-0.19, 1.41, 0], [0.19, 1.41, 0], wireMat, jointMat, resourceId);
+            addBoneLink(bodyRoot, [0, 1.48, 0.01], [0, 0.92, 0], wireMat, jointMat, resourceId);
+            addBoneLink(bodyRoot, [-0.19, 1.41, 0], [0.19, 1.41, 0], wireMat, jointMat, resourceId);
+            // Smooth procedural holographic walking stride (60fps GPU transform only)
+            animators.push((t) => {
+                const stride = Math.sin(t * 4.4);
+                leftLegPivot.rotation.x = stride * 0.42;
+                rightLegPivot.rotation.x = -stride * 0.42;
+                leftArmPivot.rotation.x = -stride * 0.36;
+                rightArmPivot.rotation.x = stride * 0.36;
+                bodyRoot.position.y = Math.abs(stride) * 0.036;
+                bodyRoot.rotation.y = stride * 0.05;
+            });
         }
     } else if (kind === "vehicle") {
         // Low-poly wireframe SUV / sedan silhouette (aligned along +Z forward)
+        const chassis = new THREE.Group();
+        group.add(chassis);
         addWirePart(
-            group,
+            chassis,
             new THREE.BoxGeometry(1.78, 0.56, 4.1),
             shellMat,
             wireMat,
@@ -338,7 +393,7 @@ export function buildGhostSilhouette(opts: {
         );
         // Tapered greenhouse cabin
         addWirePart(
-            group,
+            chassis,
             new THREE.CylinderGeometry(0.88, 1.15, 0.52, 4),
             shellMat,
             wireMat,
@@ -347,15 +402,16 @@ export function buildGhostSilhouette(opts: {
             resourceId,
             12,
         );
-        // 4 wireframe wheels
+        // 4 spinning wireframe wheels
         const wheelCoords: Array<[number, number, number]> = [
             [-0.86, 0.34, 1.25],
             [0.86, 0.34, 1.25],
             [-0.86, 0.34, -1.25],
             [0.86, 0.34, -1.25],
         ];
+        const wheels: THREE.Group[] = [];
         for (const wc of wheelCoords) {
-            addWirePart(
+            const w = addWirePart(
                 group,
                 new THREE.CylinderGeometry(0.34, 0.34, 0.22, 10),
                 shellMat,
@@ -365,15 +421,24 @@ export function buildGhostSilhouette(opts: {
                 resourceId,
                 22,
             );
+            wheels.push(w);
         }
         // Subtle glowing headlight bar on front bumper
         if (!isEcho) {
-            addBoneLink(group, [-0.68, 0.66, 2.07], [0.68, 0.66, 2.07], wireMat, jointMat, resourceId);
+            addBoneLink(chassis, [-0.68, 0.66, 2.07], [0.68, 0.66, 2.07], wireMat, jointMat, resourceId);
+            animators.push((t) => {
+                chassis.position.y = Math.sin(t * 7.0) * 0.009;
+                for (const w of wheels) {
+                    w.rotation.x = t * 5.0;
+                }
+            });
         }
     } else if (kind === "animal") {
         // Compact low-poly wireframe quadruped (dog/deer/fox)
+        const animalBody = new THREE.Group();
+        group.add(animalBody);
         addWirePart(
-            group,
+            animalBody,
             new THREE.BoxGeometry(0.24, 0.24, 0.56),
             shellMat,
             wireMat,
@@ -382,7 +447,7 @@ export function buildGhostSilhouette(opts: {
             resourceId,
         );
         addWirePart(
-            group,
+            animalBody,
             new THREE.BoxGeometry(0.18, 0.18, 0.24),
             shellMat,
             wireMat,
@@ -390,42 +455,60 @@ export function buildGhostSilhouette(opts: {
             [0.12, 0, 0],
             resourceId,
         );
-        const legPos: Array<[number, number, number]> = [
-            [-0.08, 0.16, 0.2],
-            [0.08, 0.16, 0.2],
-            [-0.08, 0.16, -0.2],
-            [0.08, 0.16, -0.2],
+        const legCoords: Array<[number, number, number, number]> = [
+            [-0.08, 0.32, 0.2, 1],
+            [0.08, 0.32, 0.2, -1],
+            [-0.08, 0.32, -0.2, -1],
+            [0.08, 0.32, -0.2, 1],
         ];
-        for (const lp of legPos) {
+        const legPivots: Array<{ pivot: THREE.Group; phase: number }> = [];
+        for (const [lx, ly, lz, phase] of legCoords) {
+            const pivot = new THREE.Group();
+            pivot.position.set(lx, ly, lz);
             addWirePart(
-                group,
+                pivot,
                 new THREE.CylinderGeometry(0.028, 0.022, 0.32, 5),
                 shellMat,
                 wireMat,
-                lp,
+                [0, -0.16, 0],
                 [0, 0, 0],
                 resourceId,
             );
+            animalBody.add(pivot);
+            legPivots.push({ pivot, phase });
         }
-        addBoneLink(group, [0, 0.48, -0.28], [0, 0.62, -0.44], wireMat, jointMat, resourceId);
+        addBoneLink(animalBody, [0, 0.48, -0.28], [0, 0.62, -0.44], wireMat, jointMat, resourceId);
+        if (!isEcho) {
+            animators.push((t) => {
+                const trot = Math.sin(t * 6.4);
+                for (const lp of legPivots) {
+                    lp.pivot.rotation.x = trot * 0.38 * lp.phase;
+                }
+                animalBody.position.y = Math.abs(trot) * 0.025;
+            });
+        }
     } else if (kind === "package") {
         // Isometric wireframe delivery parcel box
-        addWirePart(
+        const parcel = addWirePart(
             group,
             new THREE.BoxGeometry(0.44, 0.34, 0.38),
             shellMat,
             wireMat,
-            [0, 0.19, 0],
+            [0, 0.22, 0],
             [0, 0.35, 0],
             resourceId,
             10,
         );
         if (!isEcho) {
-            addBoneLink(group, [-0.22, 0.37, 0], [0.22, 0.37, 0], wireMat, jointMat, resourceId);
+            addBoneLink(parcel, [-0.22, 0.18, 0], [0.22, 0.18, 0], wireMat, jointMat, resourceId);
+            animators.push((t) => {
+                parcel.position.y = 0.22 + Math.sin(t * 2.4) * 0.035;
+                parcel.rotation.y = 0.35 + t * 0.65;
+            });
         }
     } else {
         // Generic motion: hovering holographic wireframe octahedron + outer gyro ring
-        addWirePart(
+        const prism = addWirePart(
             group,
             new THREE.OctahedronGeometry(0.26, 0),
             shellMat,
@@ -441,9 +524,18 @@ export function buildGhostSilhouette(opts: {
         gyro.renderOrder = 6;
         if (resourceId) gyro.userData.twinPinResourceId = resourceId;
         group.add(gyro);
+        if (!isEcho) {
+            animators.push((t) => {
+                prism.position.y = 0.68 + Math.sin(t * 2.6) * 0.045;
+                prism.rotation.y = t * 1.4;
+                gyro.position.y = prism.position.y;
+                gyro.rotation.z = -t * 1.8;
+                gyro.rotation.x = Math.PI / 2.6 + Math.sin(t * 1.2) * 0.25;
+            });
+        }
     }
 
-    return { group, scanlineUniforms };
+    return { group, scanlineUniforms, update: materializeUpdate };
 }
 
 /** Computes a heading yaw (radians around glTF Y) from consecutive points or falls back to camera orientation */
