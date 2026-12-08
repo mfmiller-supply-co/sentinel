@@ -516,11 +516,21 @@ export function HouseTwinPage() {
         retry: false,
     });
 
+    const { data: stwinMaterialsRes } = useQuery({
+        queryKey: ["twin-materials", manifest?.release_id],
+        queryFn: twinApi.materials,
+        enabled: Boolean(manifest),
+        staleTime: 60_000,
+        retry: false,
+    });
+
     const stwinCatalogPrefabs = useMemo(
         () => stwinCatalogRes?.items ?? stwinCatalogRes?.prefabs ?? [],
         [stwinCatalogRes],
     );
     const stwinWires = useMemo(() => stwinWiringRes?.wires ?? [], [stwinWiringRes]);
+    const stwinWalls = useMemo(() => stwinWallsRes?.walls ?? [], [stwinWallsRes]);
+    const stwinMaterials = stwinMaterialsRes?.present ? stwinMaterialsRes : null;
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: events = [] } = useQuery(sentinelQueries.events());
@@ -2190,6 +2200,8 @@ export function HouseTwinPage() {
                 allInteriorWalls={allInteriorWalls}
                 catalogPrefabs={stwinCatalogPrefabs}
                 stwinWires={stwinWires}
+                stwinWalls={stwinWalls}
+                stwinMaterials={stwinMaterials}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 selectedFlightHex={selectedFlightHex}

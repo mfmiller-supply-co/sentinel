@@ -33,13 +33,22 @@ import {
     type WallPlaneSpec,
 } from "./twinWallWiring";
 import {
+    computeFloorRfHeatmap,
+    computePhysicalFixtureIntensity,
+    indexMaterialsMetadata,
+    kelvinToHex,
+    roomLrvBounceMultiplier,
+} from "./twinPhysics";
+import {
     WIRE_DOMAIN_META,
     buildingZUpToGltf,
     normalizeWireDomain,
     resolveTwinAssetUrl,
     type TwinCatalogPrefab,
     type TwinFlight,
+    type TwinMaterialsResponse,
     type TwinSceneResponse,
+    type TwinWallRecord,
     type TwinWireDomain,
     type TwinWireRecord,
 } from "./twinTypes";
@@ -130,6 +139,8 @@ export interface TwinEngineViewState {
     allInteriorWalls?: ReadonlyArray<WallPlaneSpec>;
     catalogPrefabs?: ReadonlyArray<TwinCatalogPrefab>;
     stwinWires?: ReadonlyArray<TwinWireRecord>;
+    stwinWalls?: ReadonlyArray<TwinWallRecord>;
+    stwinMaterials?: TwinMaterialsResponse | null;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -552,6 +563,7 @@ export class TwinEngine {
     private readonly wallGridGroup = new THREE.Group();
     private readonly wallFixturesGroup = new THREE.Group();
     private readonly customWiresGroup = new THREE.Group();
+    private readonly wifiHeatmapGroup = new THREE.Group();
     private wallDragState:
         | {
               kind: "fixture";
@@ -886,6 +898,8 @@ export class TwinEngine {
         this.scene.add(this.wallFixturesGroup);
         this.customWiresGroup.name = "twin:custom_wires";
         this.scene.add(this.customWiresGroup);
+        this.wifiHeatmapGroup.name = "twin:wifi_rf_heatmap";
+        this.scene.add(this.wifiHeatmapGroup);
         this.placedLibraryGroup.name = "twin:placed_library";
         this.scene.add(this.placedLibraryGroup);
         this.swappedLibraryGroup.name = "twin:swapped_library";
@@ -988,6 +1002,7 @@ export class TwinEngine {
             next.selectedPinResourceId !== this.viewState.selectedPinResourceId ||
             next.showCameraFovs !== this.viewState.showCameraFovs ||
             next.showWifiCoverage !== this.viewState.showWifiCoverage ||
+            next.stwinMaterials !== this.viewState.stwinMaterials ||
             atmosphereChanged ||
             shadowVisibilityChanged;
         const presenceChanged =
@@ -1012,8 +1027,15 @@ export class TwinEngine {
             next.xrayOverlay !== this.viewState.xrayOverlay;
         const windowGlowChanged =
             next.roomLightGlows !== this.viewState.roomLightGlows ||
+            next.stwinMaterials !== this.viewState.stwinMaterials ||
             atmosphereChanged ||
             shadowVisibilityChanged;
+        const wifiHeatmapChanged =
+            next.showWifiCoverage !== this.viewState.showWifiCoverage ||
+            next.stwinMaterials !== this.viewState.stwinMaterials ||
+            next.stwinWalls !== this.viewState.stwinWalls ||
+            next.activeFloor !== this.viewState.activeFloor ||
+            next.wallsCutaway !== this.viewState.wallsCutaway;
         const gizmoChanged =
             selChanged || libraryChanged || modeChanged || next.gizmoMode !== this.viewState.gizmoMode;
         const xrayChanged =
@@ -1066,6 +1088,9 @@ export class TwinEngine {
         }
         if (wallWiringChanged) {
             this.syncWallWiring();
+        }
+        if (wifiHeatmapChanged) {
+            this.syncWifiRfHeatmap();
         }
         if (climateChanged) {
             this.applyClimateRoomTints();
@@ -1330,11 +1355,13 @@ export class TwinEngine {
 
         if ((isNight || isTwilight) && spillBuckets.size > 0) {
             const roomById = new Map(this.sceneData.rooms.map((r) => [r.id, r]));
+            const { roomLrvById } = indexMaterialsMetadata(this.viewState.stwinMaterials);
             let added = 0;
             for (const [roomId, bucket] of spillBuckets.entries()) {
                 if (added >= 6) break;
                 const room = roomById.get(roomId);
                 const center = bucket.sum.divideScalar(bucket.count);
+                const lrvMult = roomLrvBounceMultiplier(roomLrvById.get(roomId));
                 // Real interior light inside the room so furniture, walls & seasonal props (like a Christmas tree)
                 // glow authentically from within and shine right out through the clear glass windows!
                 if (
@@ -1352,12 +1379,14 @@ export class TwinEngine {
                         room.bbox_min_z + (room.bbox_max_z - room.bbox_min_z) * 0.72,
                     );
                     const interiorPower =
-                        (isNight ? (bucket.isColored ? 5.2 : 4.6) : 1.8) * (0.35 + 0.65 * bucket.bri);
+                        (isNight ? (bucket.isColored ? 5.2 : 4.6) : 1.8) *
+                        (0.35 + 0.65 * bucket.bri) *
+                        lrvMult;
                     const interiorLight = new THREE.PointLight(bucket.color, interiorPower, 7.5, 1.85);
                     interiorLight.position.set(rx, ry, rz);
                     this.windowSpillGroup.add(interiorLight);
                 } else {
-                    const spillPower = (bucket.isColored ? 3.0 : 2.4) * (0.35 + 0.65 * bucket.bri);
+                    const spillPower = (bucket.isColored ? 3.0 : 2.4) * (0.35 + 0.65 * bucket.bri) * lrvMult;
                     const pt = new THREE.PointLight(bucket.color, spillPower, 4.4, 2.0);
                     pt.position.set(center.x, center.y, center.z);
                     this.windowSpillGroup.add(pt);
@@ -1615,6 +1644,93 @@ export class TwinEngine {
                 this.catalogPrefabCache.set(key, "error");
             });
         return null;
+    }
+
+    private syncWifiRfHeatmap(): void {
+        while (this.wifiHeatmapGroup.children.length > 0) {
+            const c = this.wifiHeatmapGroup.children[0];
+            if (!c) break;
+            this.wifiHeatmapGroup.remove(c);
+            disposeObject3D(c);
+        }
+
+        const st = this.viewState;
+        if (!st.showWifiCoverage) return;
+
+        const materials = st.stwinMaterials;
+        const walls = st.stwinWalls ?? [];
+        const emitters = materials?.rf_emitters ?? [];
+        if (emitters.length === 0 || walls.length === 0) return;
+
+        const barriers = materials?.horizontal_barriers ?? [];
+        const targetFloors: string[] =
+            st.activeFloor === "fl_lower" || st.activeFloor === "fl_main" ? [st.activeFloor] : ["fl_main"];
+
+        for (const fl of targetFloors) {
+            const floorWalls = walls.filter((w) => w.floor_id === fl);
+            if (floorWalls.length === 0) continue;
+
+            let minX = Number.POSITIVE_INFINITY;
+            let maxX = Number.NEGATIVE_INFINITY;
+            let minY = Number.POSITIVE_INFINITY;
+            let maxY = Number.NEGATIVE_INFINITY;
+            let zFloor = Number.POSITIVE_INFINITY;
+            for (const w of floorWalls) {
+                minX = Math.min(minX, w.p0[0], w.p1[0]);
+                maxX = Math.max(maxX, w.p0[0], w.p1[0]);
+                minY = Math.min(minY, w.p0[1], w.p1[1]);
+                maxY = Math.max(maxY, w.p0[1], w.p1[1]);
+                zFloor = Math.min(zFloor, w.z_bottom);
+            }
+            if (!Number.isFinite(minX) || !Number.isFinite(zFloor)) continue;
+
+            const pad = 0.8;
+            const res = computeFloorRfHeatmap({
+                minX: minX - pad,
+                maxX: maxX + pad,
+                minY: minY - pad,
+                maxY: maxY + pad,
+                zFloor,
+                emitters,
+                walls,
+                barriers,
+                band: "5ghz",
+            });
+            if (!res) continue;
+
+            const canvas = document.createElement("canvas");
+            canvas.width = res.width;
+            canvas.height = res.height;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) continue;
+            const imgData = new ImageData(new Uint8ClampedArray(res.rgba), res.width, res.height);
+            ctx.putImageData(imgData, 0, 0);
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.minFilter = THREE.LinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            tex.needsUpdate = true;
+
+            const spanX = res.maxX - res.minX;
+            const spanY = res.maxY - res.minY;
+            const centerX = (res.minX + res.maxX) * 0.5;
+            const centerY = (res.minY + res.maxY) * 0.5;
+            const [gx, gy, gz] = buildingZUpToGltf(centerX, centerY, res.zFloor + 0.045);
+
+            const geom = new THREE.PlaneGeometry(spanX, spanY);
+            const mat = new THREE.MeshBasicMaterial({
+                map: tex,
+                transparent: true,
+                opacity: 0.78,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+            });
+            const plane = new THREE.Mesh(geom, mat);
+            plane.rotation.x = -Math.PI / 2;
+            plane.position.set(gx, gy, gz);
+            plane.renderOrder = 4;
+            this.wifiHeatmapGroup.add(plane);
+        }
     }
 
     private syncWallWiring(): void {
@@ -2187,12 +2303,24 @@ export class TwinEngine {
                 }
 
                 if (lightOn) {
-                    const power =
+                    const { roomLrvById, fixtureByAssetId } = indexMaterialsMetadata(
+                        this.viewState.stwinMaterials,
+                    );
+                    const physFixture = pin.linkedAssetId
+                        ? fixtureByAssetId.get(pin.linkedAssetId)
+                        : undefined;
+                    const roomLrv = physFixture?.room_id ? roomLrvById.get(physFixture.room_id) : undefined;
+                    const basePower =
                         (isNightScene ? (isColoredLed ? 6.8 : 4.4) : isColoredLed ? 2.6 : 1.6) *
                         (0.25 + 0.75 * bri);
+                    const power = computePhysicalFixtureIntensity(physFixture, roomLrv, basePower);
+                    const effectiveLightColor =
+                        !isColoredLed && physFixture?.cct_kelvin
+                            ? new THREE.Color(kelvinToHex(physFixture.cct_kelvin))
+                            : tunedColor;
                     const dist = isColoredLed ? 6.0 : 5.2;
                     const decay = isColoredLed ? 1.85 : 1.95;
-                    const ptLight = new THREE.PointLight(tunedColor, power, dist, decay);
+                    const ptLight = new THREE.PointLight(effectiveLightColor, power, dist, decay);
                     ptLight.position.set(0, -0.05, 0);
                     holder.add(ptLight);
                 }

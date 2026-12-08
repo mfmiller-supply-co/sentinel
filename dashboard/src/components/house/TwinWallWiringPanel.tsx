@@ -97,7 +97,9 @@ export function TwinWallWiringPanel({
     }
 
     const activeRoomId = selectedWall?.roomId ?? roomsList[0]?.roomId ?? "";
-    const wallsInRoom = walls.filter((w) => w.roomId === activeRoomId);
+    const wallsInRoom = walls.filter(
+        (w) => w.roomId === activeRoomId || Boolean(w.roomIds?.includes(activeRoomId)),
+    );
     const fixturesOnWall = selectedWall
         ? fixtures.filter(
               (f) =>

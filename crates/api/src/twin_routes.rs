@@ -39,6 +39,7 @@ pub fn twin_router() -> Router<ApiState> {
         .route("/twin/walls", get(get_twin_walls))
         .route("/twin/wiring", get(get_twin_wiring))
         .route("/twin/catalog", get(get_twin_catalog))
+        .route("/twin/materials", get(get_twin_materials))
         .route("/twin/assets/{*path}", get(get_twin_asset))
         .route("/twin/motion-events", get(get_twin_motion_events))
         .route("/twin/flights", get(get_twin_flights))
@@ -565,6 +566,39 @@ async fn get_twin_catalog(
             Ok(Json(val))
         }
         None => Ok(Json(json!({ "present": false, "items": [] }))),
+    }
+}
+
+async fn get_twin_materials(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Observe) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Observe scope required".into(),
+            corr,
+        ));
+    }
+    match load_optional_active_json(&state, "graph/materials.json", &corr).await? {
+        Some((release_id, mut val)) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("release_id".into(), Value::String(release_id));
+                obj.insert("present".into(), Value::Bool(true));
+            }
+            Ok(Json(val))
+        }
+        None => Ok(Json(json!({
+            "present": false,
+            "materials": {},
+            "room_surfaces": [],
+            "horizontal_barriers": [],
+            "rf_emitters": [],
+            "lighting_fixtures": []
+        }))),
     }
 }
 

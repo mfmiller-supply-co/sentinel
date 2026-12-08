@@ -116,6 +116,12 @@ export interface TwinConnection {
     points_bldg_z_up: Array<[number, number, number]>;
 }
 
+export interface TwinRfAttenuationDb {
+    "2.4ghz"?: number;
+    "5ghz"?: number;
+    "6ghz"?: number;
+}
+
 export interface TwinWallOpening {
     kind: "door" | "window" | "pass_through" | string;
     s0_m: number;
@@ -123,20 +129,28 @@ export interface TwinWallOpening {
     sill_z: number;
     head_z: number;
     label?: string | null;
+    material_id?: string | null;
+    rf_attenuation_db?: TwinRfAttenuationDb | null;
+    visible_light_transmittance?: number | null;
 }
 
 export interface TwinWallRecord {
     wall_id: string;
     floor_id: string;
     room_ids: string[];
+    name?: string | null;
     label?: string | null;
     /** Start point [x, y] in Canonical Building Z-up meters */
     p0: [number, number];
     /** End point [x, y] in Canonical Building Z-up meters */
     p1: [number, number];
+    length_m?: number;
     z_bottom: number;
     height_m: number;
     thickness_m?: number;
+    is_exterior?: boolean;
+    material_id?: string | null;
+    rf_attenuation_db?: TwinRfAttenuationDb | null;
     /** Unit normal [nx, ny] (or [nx, ny, nz]) pointing out of the "front" face in Building Z-up */
     normal: [number, number] | [number, number, number];
     stud_spacing_m?: number;
@@ -190,6 +204,78 @@ export interface TwinCatalogResponse {
     release_id?: string;
     items?: TwinCatalogPrefab[];
     prefabs?: TwinCatalogPrefab[];
+}
+
+export interface TwinRoomSurfaceSpec {
+    room_id: string;
+    floor_id: string;
+    wall_material_id?: string | null;
+    floor_material_id?: string | null;
+    floor_rf_material_id?: string | null;
+    ceiling_material_id?: string | null;
+    average_lrv?: number | null;
+}
+
+export interface TwinHorizontalBarrierSpec {
+    barrier_id: string;
+    name: string;
+    material_id?: string | null;
+    rf_attenuation_db?: TwinRfAttenuationDb | null;
+    bbox_min: [number, number, number];
+    bbox_max: [number, number, number];
+}
+
+export interface TwinRfBandSpec {
+    tx_power_dbm?: number;
+    antenna_gain_dbi?: number;
+    channel_width_mhz?: number;
+}
+
+export interface TwinRfEmitterSpec {
+    asset_id: string;
+    name: string;
+    room_id?: string | null;
+    position_bldg_z_up: [number, number, number];
+    mount_type?: string | null;
+    radiation_pattern?: string | null;
+    bands?: {
+        "2.4ghz"?: TwinRfBandSpec;
+        "5ghz"?: TwinRfBandSpec;
+        "6ghz"?: TwinRfBandSpec;
+    };
+}
+
+export interface TwinLightingFixtureSpec {
+    asset_id: string;
+    name: string;
+    room_id?: string | null;
+    equipment_class?: string | null;
+    fixture_type?: string | null;
+    position_bldg_z_up: [number, number, number];
+    direction_bldg_z_up?: [number, number, number];
+    lumens?: number | null;
+    cct_kelvin?: number | null;
+    cri?: number | null;
+    beam_angle_deg?: number | null;
+    dimmable?: boolean;
+    rgb_capable?: boolean;
+    default_color_hex?: string | null;
+    rig_target?: string | null;
+    bulb_mesh?: string | null;
+    bulb_material?: string | null;
+    is_seasonal?: boolean;
+    season?: string | null;
+}
+
+export interface TwinMaterialsResponse {
+    present?: boolean;
+    release_id?: string;
+    rf_standard?: string;
+    materials?: Record<string, unknown>;
+    room_surfaces?: TwinRoomSurfaceSpec[];
+    horizontal_barriers?: TwinHorizontalBarrierSpec[];
+    rf_emitters?: TwinRfEmitterSpec[];
+    lighting_fixtures?: TwinLightingFixtureSpec[];
 }
 
 export interface TwinSceneResponse {
@@ -579,6 +665,7 @@ export const twinApi = {
     walls: () => apiFetch<TwinWallsResponse>("/api/v1/twin/walls"),
     wiring: () => apiFetch<TwinWiringResponse>("/api/v1/twin/wiring"),
     catalog: () => apiFetch<TwinCatalogResponse>("/api/v1/twin/catalog"),
+    materials: () => apiFetch<TwinMaterialsResponse>("/api/v1/twin/materials"),
     motionEvents: (hours = 24, limit = 800) =>
         apiFetch<DomainEvent[]>(
             `/api/v1/twin/motion-events?hours=${encodeURIComponent(String(hours))}&limit=${encodeURIComponent(String(limit))}`,

@@ -152,8 +152,11 @@ export interface WallPlaneSpec {
     wallId: string;
     wallSide: WallSide;
     roomId: string;
+    /** All rooms touching this wall face (e.g. multi-room exterior walls) */
+    roomIds?: string[];
     roomName: string;
     floorId: string;
+    isExterior?: boolean;
     side: "north" | "south" | "east" | "west";
     label: string;
     /** Bottom-left corner (`s = 0, z = z_bottom`) of this wall face in Building Z-up meters */
@@ -414,19 +417,23 @@ export function convertStwinWallsToPlanes(
         const frontRoomId = rec.room_ids[0] ?? rec.floor_id;
         const frontRoomName = roomById.get(frontRoomId)?.name ?? frontRoomId;
         const frontSide = cardinalFromInwardNormal(nx, ny);
-        const frontLabel =
+        const baseLabel =
             rec.label?.trim() ||
+            rec.name?.trim() ||
             `${frontRoomName} · ${frontSide[0]!.toUpperCase()}${frontSide.slice(1)} Wall`;
+        const isInteriorPartition = !rec.is_exterior && rec.room_ids.length >= 2;
 
         planes.push({
             id: rec.wall_id,
             wallId: rec.wall_id,
             wallSide: "front",
             roomId: frontRoomId,
+            roomIds: rec.room_ids.length > 0 ? [...rec.room_ids] : [frontRoomId],
             roomName: frontRoomName,
             floorId: rec.floor_id,
+            isExterior: Boolean(rec.is_exterior),
             side: frontSide,
-            label: frontLabel,
+            label: isInteriorPartition ? `${baseLabel} (Side A)` : baseLabel,
             originZUp: [rec.p0[0] + nx * halfThick, rec.p0[1] + ny * halfThick, rec.z_bottom],
             uAxisZUp: uAxis,
             normalZUp: [nx, ny, 0],
@@ -439,9 +446,9 @@ export function convertStwinWallsToPlanes(
             source: "stwin",
         });
 
-        // Shared interior partition wall: expose the back face (`-normal`) for the adjacent room too!
-        if (rec.room_ids.length >= 2 && rec.room_ids[1]) {
-            const backRoomId = rec.room_ids[1];
+        // Shared interior partition wall (NOT exterior walls): expose the back face (`-normal`) too!
+        if (isInteriorPartition) {
+            const backRoomId = rec.room_ids[1]!;
             const backRoomName = roomById.get(backRoomId)?.name ?? backRoomId;
             const backSide = cardinalFromInwardNormal(-nx, -ny);
             planes.push({
@@ -449,10 +456,12 @@ export function convertStwinWallsToPlanes(
                 wallId: rec.wall_id,
                 wallSide: "back",
                 roomId: backRoomId,
+                roomIds: [...rec.room_ids],
                 roomName: backRoomName,
                 floorId: rec.floor_id,
+                isExterior: false,
                 side: backSide,
-                label: `${backRoomName} · ${backSide[0]!.toUpperCase()}${backSide.slice(1)} Wall`,
+                label: `${baseLabel} (Side B)`,
                 originZUp: [rec.p0[0] - nx * halfThick, rec.p0[1] - ny * halfThick, rec.z_bottom],
                 uAxisZUp: uAxis,
                 normalZUp: [-nx, -ny, 0],

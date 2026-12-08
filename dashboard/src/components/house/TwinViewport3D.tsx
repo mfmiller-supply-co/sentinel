@@ -36,7 +36,9 @@ import {
     type TwinCameraPreset,
     type TwinCatalogPrefab,
     type TwinFlight,
+    type TwinMaterialsResponse,
     type TwinSceneResponse,
+    type TwinWallRecord,
     type TwinWireDomain,
     type TwinWireRecord,
 } from "./twinTypes";
@@ -94,6 +96,8 @@ export interface TwinViewport3DProps {
     allInteriorWalls?: ReadonlyArray<WallPlaneSpec>;
     catalogPrefabs?: ReadonlyArray<TwinCatalogPrefab>;
     stwinWires?: ReadonlyArray<TwinWireRecord>;
+    stwinWalls?: ReadonlyArray<TwinWallRecord>;
+    stwinMaterials?: TwinMaterialsResponse | null;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
@@ -172,6 +176,8 @@ export function TwinViewport3D({
     allInteriorWalls = [],
     catalogPrefabs = [],
     stwinWires = [],
+    stwinWalls = [],
+    stwinMaterials = null,
     selectedAssetId,
     selectedPinResourceId,
     selectedFlightHex = null,
@@ -491,6 +497,8 @@ export function TwinViewport3D({
             allInteriorWalls,
             catalogPrefabs,
             stwinWires,
+            stwinWalls,
+            stwinMaterials,
             labelMeta,
         });
     }, [
@@ -536,6 +544,8 @@ export function TwinViewport3D({
         allInteriorWalls,
         catalogPrefabs,
         stwinWires,
+        stwinWalls,
+        stwinMaterials,
         labelMeta,
     ]);
 

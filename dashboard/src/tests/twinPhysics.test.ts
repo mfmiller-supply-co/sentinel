@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import {
+    computeFloorRfHeatmap,
+    computePhysicalFixtureIntensity,
+    evaluateRssiDbm,
+    kelvinToHex,
+    roomLrvBounceMultiplier,
+} from "../components/house/twinPhysics";
+import type {
+    TwinHorizontalBarrierSpec,
+    TwinRfEmitterSpec,
+    TwinWallRecord,
+} from "../components/house/twinTypes";
+
+const TEST_EMITTER: TwinRfEmitterSpec = {
+    asset_id: "ast_ap_1",
+    name: "Test AP",
+    position_bldg_z_up: [2, 2, 4.5],
+    bands: {
+        "5ghz": { tx_power_dbm: 23, antenna_gain_dbi: 6 },
+    },
+};
+
+const CONCRETE_WALL: TwinWallRecord = {
+    wall_id: "wl_conc",
+    floor_id: "fl_main",
+    room_ids: ["rm_a"],
+    p0: [5, 0],
+    p1: [5, 6],
+    z_bottom: 3.0,
+    height_m: 2.8,
+    normal: [-1, 0],
+    rf_attenuation_db: { "5ghz": 20.0 },
+    openings: [
+        {
+            kind: "door",
+            s0_m: 4.0,
+            s1_m: 5.0,
+            sill_z: 0.0,
+            head_z: 2.1,
+            rf_attenuation_db: { "5ghz": 1.0 },
+        },
+    ],
+};
+
+const FLOOR_DECK: TwinHorizontalBarrierSpec = {
+    barrier_id: "hb_deck",
+    name: "Floor Deck",
+    rf_attenuation_db: { "5ghz": 11.0 },
+    bbox_min: [0, 0, 2.8],
+    bbox_max: [10, 6, 3.0],
+};
+
+describe("Digital Twin Physical RF & Photometric Engine", () => {
+    it("applies ITU-R P.2040 concrete wall attenuation vs doorway opening passthrough", () => {
+        // Behind solid concrete wall: ray (2,2)->(7,2) hits x=5 at y=2.0 (solid concrete, outside door 4..5m)
+        const behindConcrete = evaluateRssiDbm(TEST_EMITTER, 7, 2, 4.2, [CONCRETE_WALL], [], "5ghz");
+        // Through doorway opening: ray (2,2)->(7,6.2) hits x=5 at y=4.52 (right inside door 4..5m!)
+        const throughDoor = evaluateRssiDbm(TEST_EMITTER, 7, 6.2, 4.2, [CONCRETE_WALL], [], "5ghz");
+        expect(throughDoor - behindConcrete).toBeGreaterThan(15);
+    });
+
+    it("applies horizontal floor slab barrier loss when crossing floors", () => {
+        const sameFloor = evaluateRssiDbm(TEST_EMITTER, 4, 2, 4.2, [], [FLOOR_DECK], "5ghz");
+        const belowSlab = evaluateRssiDbm(TEST_EMITTER, 4, 2, 1.5, [], [FLOOR_DECK], "5ghz");
+        expect(sameFloor - belowSlab).toBeGreaterThan(10);
+    });
+
+    it("generates a non-empty RGBA floor RF heatmap with coverage metrics", () => {
+        const res = computeFloorRfHeatmap({
+            minX: 0,
+            maxX: 26,
+            minY: 0,
+            maxY: 6,
+            zFloor: 3.0,
+            emitters: [TEST_EMITTER],
+            walls: [CONCRETE_WALL],
+            barriers: [FLOOR_DECK],
+            band: "5ghz",
+            width: 32,
+            height: 16,
+        });
+        expect(res).not.toBeNull();
+        expect(res!.rgba.length).toBe(32 * 16 * 4);
+        expect(res!.strongCoveragePct).toBeGreaterThan(0);
+        expect(res!.strongCoveragePct).toBeLessThan(100);
+    });
+
+    it("maps CCT Kelvin and room LRV / fixture lumens accurately", () => {
+        const warmHex = kelvinToHex(2700);
+        const coolHex = kelvinToHex(8000);
+        expect(warmHex).toMatch(/^#ff[a-f0-9]{4}$/i);
+        expect(coolHex).toMatch(/^#[a-f0-9]{4}ff$/i);
+        expect(parseInt(coolHex.slice(5, 7), 16)).toBeGreaterThan(parseInt(warmHex.slice(5, 7), 16));
+        expect(roomLrvBounceMultiplier(0.8)).toBeGreaterThan(roomLrvBounceMultiplier(0.25));
+        const bright = computePhysicalFixtureIntensity(
+            { asset_id: "l1", name: "High Bay", position_bldg_z_up: [0, 0, 3], lumens: 2400 },
+            0.75,
+            4.0,
+        );
+        const dim = computePhysicalFixtureIntensity(
+            { asset_id: "l2", name: "Accent", position_bldg_z_up: [0, 0, 3], lumens: 450 },
+            0.35,
+            4.0,
+        );
+        expect(bright).toBeGreaterThan(dim * 1.8);
+    });
+});
