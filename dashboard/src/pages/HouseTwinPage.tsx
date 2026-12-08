@@ -263,6 +263,7 @@ export function HouseTwinPage() {
     const [replayPlaying, setReplayPlaying] = useState(false);
     const [replaySpeed, setReplaySpeed] = useState<TwinReplaySpeed>(5);
     const [replaySyncSky, setReplaySyncSky] = useState(true);
+    const [selectedReplayEventId, setSelectedReplayEventId] = useState<string | null>(null);
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
     const [selectedPlacedAssetId, setSelectedPlacedAssetId] = useState<string | null>(null);
@@ -1060,6 +1061,7 @@ export function HouseTwinPage() {
 
     const handleExitReplay = useCallback(() => {
         setReplayPlaying(false);
+        setSelectedReplayEventId(null);
         setReplayMode(false);
     }, []);
 
@@ -1074,19 +1076,30 @@ export function HouseTwinPage() {
         [latestEventMs],
     );
 
+    const handlePlayReplayEvent = useCallback(
+        (ev: { id: string; timestampMs: number }) => {
+            const leadInMs = Math.max(replayWindowStartMs, ev.timestampMs - 2_000);
+            setReplayCursorMs(leadInMs);
+            setSelectedReplayEventId(ev.id);
+            setShowPresence(true);
+            setReplayPlaying(true);
+        },
+        [replayWindowStartMs],
+    );
+
     const handleJumpPrevEvent = useCallback(() => {
         if (replayTimeline.length === 0) return;
         const prev = [...replayTimeline].reverse().find((ev) => ev.timestampMs < replayCursorMs - 1500);
         const target = prev ?? replayTimeline[0]!;
-        setReplayCursorMs(target.timestampMs);
-    }, [replayTimeline, replayCursorMs]);
+        handlePlayReplayEvent(target);
+    }, [replayTimeline, replayCursorMs, handlePlayReplayEvent]);
 
     const handleJumpNextEvent = useCallback(() => {
         if (replayTimeline.length === 0) return;
         const next = replayTimeline.find((ev) => ev.timestampMs > replayCursorMs + 1500);
         const target = next ?? replayTimeline[replayTimeline.length - 1]!;
-        setReplayCursorMs(target.timestampMs);
-    }, [replayTimeline, replayCursorMs]);
+        handlePlayReplayEvent(target);
+    }, [replayTimeline, replayCursorMs, handlePlayReplayEvent]);
 
     const handleDismissDetection = useCallback((detectionId: string) => {
         setDismissedDetectionIds((prev) => (prev.includes(detectionId) ? prev : [...prev, detectionId]));
@@ -2602,12 +2615,19 @@ export function HouseTwinPage() {
                     syncSky={replaySyncSky}
                     timeline={replayTimeline}
                     activeDetections={replayActiveDetections}
+                    selectedClipEvent={
+                        selectedReplayEventId
+                            ? (replayTimeline.find((ev) => ev.id === selectedReplayEventId) ?? null)
+                            : null
+                    }
                     activeCount={replayActiveDetections.length}
                     fullscreen={zenFullscreen}
                     onCursorChange={(ms) => {
                         setReplayPlaying(false);
                         setReplayCursorMs(ms);
                     }}
+                    onPlayEvent={handlePlayReplayEvent}
+                    onDismissClipEvent={() => setSelectedReplayEventId(null)}
                     onTogglePlay={() => {
                         setReplayPlaying((playing) => {
                             if (!playing && replayCursorMs >= replayWindowEndMs - 1000) {

@@ -208,8 +208,66 @@ function disposeObject3D(root: THREE.Object3D): void {
             for (const m of mats) {
                 if (m) m.dispose();
             }
+        } else if (obj instanceof THREE.Sprite) {
+            obj.material?.dispose();
         }
     });
+}
+
+const NON_LUMINOUS_PART_RE =
+    /wire|cord|canopy|backplate|frame|trim|bezel|housing|bar|rod|cap|post|socket|stem|bark|metal|brass|swivel|mount|bracket|clip/i;
+const LUMINOUS_PART_RE = /bulb|glow|diffuser|lens|sconceglass|amber|flame|ember|filament|neon/i;
+
+function isLuminousFixturePart(mesh: THREE.Mesh, mat: THREE.MeshStandardMaterial): boolean {
+    const meshName = mesh.name || "";
+    const matName = mat.name || "";
+    if (NON_LUMINOUS_PART_RE.test(meshName) || NON_LUMINOUS_PART_RE.test(matName)) {
+        return false;
+    }
+    if (LUMINOUS_PART_RE.test(meshName) || LUMINOUS_PART_RE.test(matName)) {
+        return true;
+    }
+    const emSum = mat.emissive.r + mat.emissive.g + mat.emissive.b;
+    return emSum > 0.08 && mat.emissiveIntensity > 0.05;
+}
+
+function isSaturatedHolidayEmissive(color: THREE.Color): boolean {
+    const maxC = Math.max(color.r, color.g, color.b);
+    const minC = Math.min(color.r, color.g, color.b);
+    return maxC > 0.4 && maxC - minC > 0.35;
+}
+
+function sampleWorldBulbPoints(
+    meshes: ReadonlyArray<{ mesh: THREE.Mesh; color: THREE.Color }>,
+    minSpacingM: number,
+    maxPoints: number,
+): Array<{ pos: THREE.Vector3; color: THREE.Color }> {
+    const samples: Array<{ pos: THREE.Vector3; color: THREE.Color }> = [];
+    const minDistSq = minSpacingM * minSpacingM;
+    const v = new THREE.Vector3();
+
+    for (const entry of meshes) {
+        entry.mesh.updateWorldMatrix(true, false);
+        const posAttr = entry.mesh.geometry?.getAttribute("position");
+        if (!posAttr || posAttr.count === 0) continue;
+        // Stride lightly across vertices to find evenly distributed bulb centers quickly
+        const stride = Math.max(1, Math.floor(posAttr.count / Math.max(24, maxPoints * 4)));
+        for (let i = 0; i < posAttr.count; i += stride) {
+            v.fromBufferAttribute(posAttr, i).applyMatrix4(entry.mesh.matrixWorld);
+            let tooClose = false;
+            for (const existing of samples) {
+                if (existing.pos.distanceToSquared(v) < minDistSq) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (!tooClose) {
+                samples.push({ pos: v.clone(), color: entry.color.clone() });
+                if (samples.length >= maxPoints) return samples;
+            }
+        }
+    }
+    return samples;
 }
 
 function buildCameraFovFrustum(
@@ -470,6 +528,7 @@ export class TwinEngine {
     private readonly labelVisibleCache = new Map<string, boolean>();
     private readonly labelTransformCache = new Map<string, string>();
     private presenceGlowTex: THREE.CanvasTexture | null = null;
+    private lightHaloTex: THREE.CanvasTexture | null = null;
     private wiresBuilt = false;
     private idlePrewarmTimer: number | null = null;
     private visibleLoadTotal = 0;
@@ -995,8 +1054,8 @@ export class TwinEngine {
             holder.rotation.x = isCamera ? (pin.pitchDeg * Math.PI) / 180 : 0;
             holder.userData.twinPinResourceId = pin.resourceId;
 
-            // When bound to a real 3D .glb model, animate the actual model's light/emissive/FOV/RF dome
-            // with ZERO synthetic floating bubble!
+            // When bound to a real 3D .glb model, animate ONLY the fixture's luminous bulb/glass parts
+            // (preserving black metal frames, brass rods, bezels & wires) with physically grounded glow!
             if (isLight && !isCamera) {
                 const lightOn = Boolean(item.lightOn);
                 const colorHex = item.lightColorHex ?? "#ffcf8c";
@@ -1008,7 +1067,7 @@ export class TwinEngine {
                     const bulbMat = new THREE.MeshStandardMaterial({
                         color: lightOn ? colorHex : "#52525b",
                         emissive: lightOn ? colorHex : "#18181b",
-                        emissiveIntensity: lightOn ? 1.4 + bri * 1.4 : 0.08,
+                        emissiveIntensity: lightOn ? 1.2 + bri * 1.1 : 0.05,
                         roughness: 0.2,
                         metalness: 0.1,
                     });
@@ -1016,33 +1075,87 @@ export class TwinEngine {
                     bulb.userData.twinPinResourceId = pin.resourceId;
                     holder.add(bulb);
                 } else if (pin.linkedAssetId) {
-                    // Tint the real 3D fixture mesh's emissive material gently when ON
-                    const eqRoot = this.equipmentRoots.get(pin.linkedAssetId);
-                    if (eqRoot && lightOn) {
+                    const eqRoot =
+                        this.swappedRoots.get(pin.linkedAssetId) ??
+                        this.equipmentRoots.get(pin.linkedAssetId);
+                    if (eqRoot) {
+                        const luminousEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> =
+                            [];
+                        const fallbackEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> =
+                            [];
                         eqRoot.group.traverse((obj) => {
                             if (obj instanceof THREE.Mesh) {
                                 const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                                 for (const m of mats) {
                                     if (m instanceof THREE.MeshStandardMaterial) {
-                                        this.lightTintBackup.push({
-                                            mat: m,
-                                            emissive: m.emissive.clone(),
-                                            intensity: m.emissiveIntensity,
-                                        });
-                                        m.emissive.set(colorHex);
-                                        m.emissiveIntensity = 0.85 + bri * 1.25;
+                                        if (isLuminousFixturePart(obj, m)) {
+                                            luminousEntries.push({ mesh: obj, mat: m });
+                                        } else if (
+                                            !NON_LUMINOUS_PART_RE.test(obj.name || "") &&
+                                            !NON_LUMINOUS_PART_RE.test(m.name || "")
+                                        ) {
+                                            fallbackEntries.push({ mesh: obj, mat: m });
+                                        }
                                     }
                                 }
                             }
                         });
+                        const targets = luminousEntries.length > 0 ? luminousEntries : fallbackEntries;
+                        const seenMats = new Set<THREE.MeshStandardMaterial>();
+                        for (const { mat } of targets) {
+                            if (seenMats.has(mat)) continue;
+                            seenMats.add(mat);
+                            this.lightTintBackup.push({
+                                mat,
+                                emissive: mat.emissive.clone(),
+                                intensity: mat.emissiveIntensity,
+                            });
+                            if (lightOn) {
+                                mat.emissive.set(colorHex);
+                                mat.emissiveIntensity = 1.05 + bri * 1.2;
+                            } else {
+                                mat.emissive.setHex(0x0b0b0e);
+                                mat.emissiveIntensity = 0.02;
+                            }
+                        }
+
+                        if (lightOn && targets.length > 0) {
+                            // Soft optical bulb halo sprites directly on luminous glass/bulbs
+                            const haloTex = this.getLightHaloTexture();
+                            const bulbColor = new THREE.Color(colorHex);
+                            const pts = sampleWorldBulbPoints(
+                                targets.map((t) => ({ mesh: t.mesh, color: bulbColor })),
+                                0.55,
+                                24,
+                            );
+                            const isStrand = pts.length > 3;
+                            const haloScale = isStrand ? 0.34 : 0.62;
+                            const haloOpacity = (isNightScene ? 0.52 : 0.24) * (0.4 + 0.6 * bri);
+                            for (const pt of pts) {
+                                const sp = new THREE.Sprite(
+                                    new THREE.SpriteMaterial({
+                                        map: haloTex,
+                                        color: pt.color,
+                                        transparent: true,
+                                        opacity: haloOpacity,
+                                        blending: THREE.AdditiveBlending,
+                                        depthWrite: false,
+                                    }),
+                                );
+                                sp.position.copy(pt.pos);
+                                sp.scale.setScalar(haloScale);
+                                sp.renderOrder = 6;
+                                this.devicePinsGroup.add(sp);
+                            }
+                        }
                     }
                 }
 
                 if (lightOn) {
-                    // Real 3D PointLight illuminating surrounding walls, porch, furniture, and yard in live color
-                    const power = (isNightScene ? 18 : 9.5) * (0.25 + 0.75 * bri);
-                    const ptLight = new THREE.PointLight(colorHex, power, 10.0, 1.45);
-                    ptLight.position.set(0, -0.06, 0);
+                    // Physically grounded inverse-square PointLight (decay=2 prevents weird bleed through walls)
+                    const power = (isNightScene ? 4.4 : 1.5) * (0.25 + 0.75 * bri);
+                    const ptLight = new THREE.PointLight(colorHex, power, 5.2, 2.0);
+                    ptLight.position.set(0, -0.05, 0);
                     holder.add(ptLight);
                 }
             } else if (isWifiAp) {
@@ -1132,8 +1245,8 @@ export class TwinEngine {
         // Scheduled Ambient Lights & Non-Smart Light Groups (Patio String Lights, Christmas Lights, Landscape Lights)
         const ambientLights = this.viewState.ambientLights ?? [];
         const festivePalette = ["#ff4d4f", "#22c55e", "#fbbf24", "#38bdf8"];
+        const haloTex = this.getLightHaloTexture();
         for (const amb of ambientLights) {
-            if (!amb.isOn) continue;
             if (this.viewState.hiddenAssetIds?.has(amb.assetId)) continue;
             const visible =
                 activeFloor === "all" ||
@@ -1146,66 +1259,169 @@ export class TwinEngine {
                 this.swappedRoots.get(amb.assetId) ??
                 this.equipmentRoots.get(amb.assetId) ??
                 this.placedLibraryRoots.get(amb.assetId);
+
+            const bulbMeshesWithColor: Array<{ mesh: THREE.Mesh; color: THREE.Color }> = [];
+            const bulbWorldBox = new THREE.Box3();
+            let avgR = 0;
+            let avgG = 0;
+            let avgB = 0;
+            let colorSamples = 0;
+
             if (eqRoot) {
-                let meshIdx = 0;
+                const luminousEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
+                const fallbackEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
                 eqRoot.group.traverse((obj) => {
                     if (obj instanceof THREE.Mesh) {
                         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                         for (const m of mats) {
                             if (m instanceof THREE.MeshStandardMaterial) {
-                                this.lightTintBackup.push({
-                                    mat: m,
-                                    emissive: m.emissive.clone(),
-                                    intensity: m.emissiveIntensity,
-                                });
-                                const tint = amb.festiveMulti
-                                    ? (festivePalette[meshIdx % festivePalette.length] ?? amb.colorHex)
-                                    : amb.colorHex;
-                                m.emissive.set(tint);
-                                m.emissiveIntensity = 0.6 + bri * 1.1;
-                                meshIdx += 1;
+                                if (isLuminousFixturePart(obj, m)) {
+                                    luminousEntries.push({ mesh: obj, mat: m });
+                                } else if (
+                                    !NON_LUMINOUS_PART_RE.test(obj.name || "") &&
+                                    !NON_LUMINOUS_PART_RE.test(m.name || "")
+                                ) {
+                                    fallbackEntries.push({ mesh: obj, mat: m });
+                                }
                             }
                         }
                     }
                 });
+                const targets = luminousEntries.length > 0 ? luminousEntries : fallbackEntries;
+                const seenMats = new Set<THREE.MeshStandardMaterial>();
+                let matIdx = 0;
+
+                for (const { mesh, mat } of targets) {
+                    const alreadyBackedUp = seenMats.has(mat);
+                    const origColor = mat.emissive.clone();
+                    if (!alreadyBackedUp) {
+                        seenMats.add(mat);
+                        this.lightTintBackup.push({
+                            mat,
+                            emissive: origColor,
+                            intensity: mat.emissiveIntensity,
+                        });
+                    }
+                    if (!amb.isOn) {
+                        if (!alreadyBackedUp) {
+                            mat.emissive.setHex(0x0b0b0e);
+                            mat.emissiveIntensity = 0.02;
+                        }
+                        continue;
+                    }
+
+                    // Preserve authentic baked Christmas bulb colors (Red, Green, Blue, Gold, Purple)
+                    // instead of overwriting them or painting the green electrical wire!
+                    let activeBulbColor: THREE.Color;
+                    if (isSaturatedHolidayEmissive(origColor)) {
+                        activeBulbColor = origColor.clone();
+                        if (!alreadyBackedUp) {
+                            mat.emissive.copy(origColor);
+                            mat.emissiveIntensity = 1.15 + bri * 1.15;
+                        }
+                    } else if (amb.festiveMulti) {
+                        const tintHex = festivePalette[matIdx % festivePalette.length] ?? amb.colorHex;
+                        activeBulbColor = new THREE.Color(tintHex);
+                        if (!alreadyBackedUp) {
+                            mat.emissive.copy(activeBulbColor);
+                            mat.emissiveIntensity = 1.05 + bri * 1.1;
+                        }
+                    } else {
+                        activeBulbColor = new THREE.Color(amb.colorHex);
+                        if (!alreadyBackedUp) {
+                            mat.emissive.copy(activeBulbColor);
+                            mat.emissiveIntensity = 1.05 + bri * 1.1;
+                        }
+                    }
+                    if (!alreadyBackedUp) matIdx += 1;
+
+                    bulbMeshesWithColor.push({ mesh, color: activeBulbColor });
+                    bulbWorldBox.expandByObject(mesh);
+                    avgR += activeBulbColor.r;
+                    avgG += activeBulbColor.g;
+                    avgB += activeBulbColor.b;
+                    colorSamples += 1;
+                }
             }
 
-            // Place 1 PointLight for compact fixtures, or 3 evenly spaced soft PointLights along wide strands
-            // (patio string lights, roofline Christmas lights) so the full run casts a realistic warm glow!
-            const holder = new THREE.Group();
-            const [gx, gy, gz] = buildingZUpToGltf(
-                amb.positionZUp[0],
-                amb.positionZUp[1],
-                amb.positionZUp[2],
-            );
-            holder.position.set(gx, gy, gz);
+            if (!amb.isOn) continue;
 
-            const isWideStrand = amb.sizeX > 2.0 || amb.sizeY > 2.0;
-            const basePower = (isNightScene ? 14 : 6.5) * (0.25 + 0.75 * bri);
-            if (isWideStrand) {
-                const alongX = amb.sizeX >= amb.sizeY;
-                const span = Math.min(14, alongX ? amb.sizeX : amb.sizeY);
-                const offsets = [-0.34 * span, 0, 0.34 * span];
-                const strandColors = amb.festiveMulti
-                    ? ["#ff5c5c", "#ffd166", "#34d399"]
-                    : [amb.colorHex, amb.colorHex, amb.colorHex];
-                offsets.forEach((off, idx) => {
-                    const pt = new THREE.PointLight(
-                        strandColors[idx] ?? amb.colorHex,
-                        basePower * 0.62,
-                        8.5,
-                        1.55,
+            // Crisp optical bulb halos right along the actual luminous bulbs (sparkly, zero wall bleed!)
+            const isWideStrand = amb.sizeX > 2.0 || amb.sizeY > 2.0 || amb.sizeZ > 1.6;
+            if (bulbMeshesWithColor.length > 0) {
+                const maxDim = Math.max(amb.sizeX, amb.sizeY, amb.sizeZ, 1);
+                const spacing = maxDim > 16 ? 0.95 : maxDim > 6 ? 0.65 : 0.42;
+                const bulbPts = sampleWorldBulbPoints(bulbMeshesWithColor, spacing, 36);
+                const haloScale = isWideStrand ? 0.3 : 0.52;
+                const haloOpacity = (isNightScene ? 0.58 : 0.22) * (0.4 + 0.6 * bri);
+                for (let i = 0; i < bulbPts.length; i += 1) {
+                    const pt = bulbPts[i]!;
+                    // When Festive Multi is enabled on a single-mesh warm-white strand, alternate festive bulb halos!
+                    const spriteColor =
+                        amb.festiveMulti && bulbMeshesWithColor.length === 1
+                            ? new THREE.Color(festivePalette[i % festivePalette.length] ?? amb.colorHex)
+                            : pt.color;
+                    const sp = new THREE.Sprite(
+                        new THREE.SpriteMaterial({
+                            map: haloTex,
+                            color: spriteColor,
+                            transparent: true,
+                            opacity: haloOpacity,
+                            blending: THREE.AdditiveBlending,
+                            depthWrite: false,
+                        }),
                     );
-                    if (alongX) {
-                        pt.position.set(off, -0.1, 0);
-                    } else {
-                        pt.position.set(0, -0.1, off);
+                    sp.position.copy(pt.pos);
+                    sp.scale.setScalar(haloScale);
+                    sp.renderOrder = 6;
+                    this.devicePinsGroup.add(sp);
+                }
+            }
+
+            // Gentle, physically-decayed local wash lights along the ACTUAL full luminous span (decay=2.0)
+            const washColor =
+                colorSamples > 0
+                    ? new THREE.Color(avgR / colorSamples, avgG / colorSamples, avgB / colorSamples)
+                    : new THREE.Color(amb.colorHex);
+            // If multi-colored, soften wash toward warm white so adjacent walls get a natural cozy glow instead of neon blotches
+            if (bulbMeshesWithColor.length >= 3 || amb.festiveMulti) {
+                washColor.lerp(new THREE.Color("#ffddb0"), 0.55);
+            }
+
+            const holder = new THREE.Group();
+            const basePower = (isNightScene ? 2.6 : 0.7) * (0.25 + 0.75 * bri);
+            if (!bulbWorldBox.isEmpty()) {
+                const size = new THREE.Vector3();
+                const center = new THREE.Vector3();
+                bulbWorldBox.getSize(size);
+                bulbWorldBox.getCenter(center);
+                const horizSpan = Math.max(size.x, size.z);
+                if (horizSpan > 2.4) {
+                    const alongX = size.x >= size.z;
+                    const count = horizSpan > 16 ? 4 : horizSpan > 7 ? 3 : 2;
+                    for (let i = 0; i < count; i += 1) {
+                        const frac = (i / (count - 1) - 0.5) * 0.78;
+                        const pt = new THREE.PointLight(washColor, basePower, 4.4, 2.0);
+                        pt.position.set(
+                            center.x + (alongX ? frac * size.x : 0),
+                            center.y - 0.08,
+                            center.z + (alongX ? 0 : frac * size.z),
+                        );
+                        holder.add(pt);
                     }
+                } else {
+                    const pt = new THREE.PointLight(washColor, basePower * 1.1, 4.2, 2.0);
+                    pt.position.set(center.x, center.y - 0.06, center.z);
                     holder.add(pt);
-                });
+                }
             } else {
-                const pt = new THREE.PointLight(amb.colorHex, basePower, 8.5, 1.5);
-                pt.position.set(0, -0.08, 0);
+                const [gx, gy, gz] = buildingZUpToGltf(
+                    amb.positionZUp[0],
+                    amb.positionZUp[1],
+                    amb.positionZUp[2],
+                );
+                const pt = new THREE.PointLight(washColor, basePower, 4.2, 2.0);
+                pt.position.set(gx, gy - 0.08, gz);
                 holder.add(pt);
             }
             this.devicePinsGroup.add(holder);
@@ -1259,6 +1475,27 @@ export class TwinEngine {
         const tex = new THREE.CanvasTexture(canvas);
         tex.needsUpdate = true;
         this.presenceGlowTex = tex;
+        return tex;
+    }
+
+    private getLightHaloTexture(): THREE.CanvasTexture {
+        if (this.lightHaloTex) return this.lightHaloTex;
+        const canvas = document.createElement("canvas");
+        canvas.width = 96;
+        canvas.height = 96;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+            const g = ctx.createRadialGradient(48, 48, 1, 48, 48, 46);
+            g.addColorStop(0, "rgba(255,255,255,1)");
+            g.addColorStop(0.18, "rgba(255,255,255,0.68)");
+            g.addColorStop(0.45, "rgba(255,255,255,0.18)");
+            g.addColorStop(1, "rgba(255,255,255,0)");
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, 96, 96);
+        }
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.needsUpdate = true;
+        this.lightHaloTex = tex;
         return tex;
     }
 
@@ -1643,6 +1880,7 @@ export class TwinEngine {
         this.renderer.domElement.removeEventListener("webglcontextrestored", this.handleContextRestored);
         this.controls.dispose();
         this.presenceGlowTex?.dispose();
+        this.lightHaloTex?.dispose();
         this.skyRig.dispose();
         this.weatherRig.dispose();
         this.flightsRig.dispose();
