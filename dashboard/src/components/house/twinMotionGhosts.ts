@@ -33,7 +33,8 @@ function createHologramShellMaterial(
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
+        toneMapped: false,
         uniforms: {
             uColor: { value: new THREE.Color(accentHex) },
             uOpacity: { value: opacity },
@@ -59,12 +60,13 @@ function createHologramShellMaterial(
             varying vec3 vViewDir;
             varying float vLocalY;
             void main() {
-                float fresnel = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 2.1);
-                float scan = 0.5 + 0.5 * sin(vLocalY * 34.0 - uTime * 5.2);
-                float sweep = smoothstep(0.82, 1.0, 0.5 + 0.5 * sin(vLocalY * 2.4 - uTime * 2.1));
-                float alpha = (0.14 + fresnel * 0.42 + scan * 0.1 + sweep * 0.24) * uOpacity;
+                float fresnel = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 1.75);
+                float scan = 0.5 + 0.5 * sin(vLocalY * 30.0 - uTime * 5.6);
+                float sweep = smoothstep(0.76, 1.0, 0.5 + 0.5 * sin(vLocalY * 2.6 - uTime * 2.4));
+                float alpha = clamp((0.26 + fresnel * 0.48 + scan * 0.12 + sweep * 0.28) * uOpacity, 0.0, 0.92);
                 if (alpha < 0.01) discard;
-                gl_FragColor = vec4(uColor * (1.0 + sweep * 0.55), alpha);
+                vec3 bright = mix(uColor, vec3(1.0), sweep * 0.45 + fresnel * 0.25);
+                gl_FragColor = vec4(bright, alpha);
             }
         `,
     });
@@ -109,6 +111,17 @@ function addBoneLink(
 ): void {
     const va = new THREE.Vector3(...a);
     const vb = new THREE.Vector3(...b);
+    const dir = new THREE.Vector3().subVectors(vb, va);
+    const len = dir.length();
+    if (len > 0.01) {
+        const boneGeom = new THREE.CylinderGeometry(0.022, 0.022, len, 6);
+        const bone = new THREE.Mesh(boneGeom, jointMat);
+        bone.position.copy(va).addScaledVector(dir, 0.5);
+        bone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+        bone.renderOrder = 7;
+        if (resourceId) bone.userData.twinPinResourceId = resourceId;
+        parent.add(bone);
+    }
     const lineGeom = new THREE.BufferGeometry().setFromPoints([va, vb]);
     const line = new THREE.Line(lineGeom, wireMat);
     line.renderOrder = 7;
@@ -116,7 +129,7 @@ function addBoneLink(
     parent.add(line);
 
     for (const pt of [va, vb]) {
-        const node = new THREE.Mesh(new THREE.OctahedronGeometry(0.028, 0), jointMat);
+        const node = new THREE.Mesh(new THREE.OctahedronGeometry(0.04, 0), jointMat);
         node.position.copy(pt);
         node.renderOrder = 7;
         if (resourceId) node.userData.twinPinResourceId = resourceId;

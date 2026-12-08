@@ -414,6 +414,17 @@ export function HouseTwinPage() {
     const [seasonMode, setSeasonMode] = useState<TwinSeasonMode>("auto");
     const [motionFidelityMode, setMotionFidelityMode] = useState<MotionFidelityMode>("auto");
     const [measuredFps, setMeasuredFps] = useState<number | null>(null);
+    const lowFpsStrikesRef = useRef(0);
+    const handleMeasuredFps = useCallback((fps: number) => {
+        if (fps < 18) {
+            lowFpsStrikesRef.current += 1;
+            // Require 2 consecutive sustained low-FPS windows (~3s) before demoting to Minimal
+            if (lowFpsStrikesRef.current < 2) return;
+        } else {
+            lowFpsStrikesRef.current = 0;
+        }
+        setMeasuredFps(fps);
+    }, []);
     const [poseByEventKey, setPoseByEventKey] = useState<Record<string, GhostPoseKeypoint[]>>({});
     const [poseCircuitTripped, setPoseCircuitTripped] = useState(false);
     const [clientCaps] = useState(() => readClientHardwareCapabilities());
@@ -2524,7 +2535,7 @@ export function HouseTwinPage() {
                 onLoadProgress={(loaded, total) => setLoadProgress({ loaded, total })}
                 onFirstFrame={handleFirstFrame}
                 onViewSettled={handleViewSettled}
-                onMeasuredFps={setMeasuredFps}
+                onMeasuredFps={handleMeasuredFps}
             />
 
             {/* Themed 3D Splash: stays up until initial meshes finish loading & first full frame paints */}

@@ -720,7 +720,8 @@ export class TwinEngine {
     private disposed = false;
     private rafId = 0;
     private fpsSampleCount = 0;
-    private fpsWindowStartMs = 0;
+    private fpsElapsedMs = 0;
+    private fpsLastFrameMs = 0;
 
     constructor(
         container: HTMLElement,
@@ -4761,23 +4762,34 @@ export class TwinEngine {
             this.needsRender = false;
             this.settleFrames = 0;
 
-            if (animating && this.callbacks.onMeasuredFps) {
-                if (this.fpsWindowStartMs === 0) {
-                    this.fpsWindowStartMs = now;
-                    this.fpsSampleCount = 1;
-                } else {
-                    this.fpsSampleCount += 1;
-                    const elapsed = now - this.fpsWindowStartMs;
-                    if (elapsed >= 2500) {
-                        const measured = Math.round((this.fpsSampleCount * 1000) / elapsed);
+            if (
+                this.meshesReady &&
+                animating &&
+                this.callbacks.onMeasuredFps &&
+                document.visibilityState === "visible"
+            ) {
+                if (this.fpsLastFrameMs > 0) {
+                    const dt = now - this.fpsLastFrameMs;
+                    if (dt > 0 && dt < 250) {
+                        this.fpsSampleCount += 1;
+                        this.fpsElapsedMs += dt;
+                        if (this.fpsSampleCount >= 30 && this.fpsElapsedMs >= 1500) {
+                            const measured = Math.round((this.fpsSampleCount * 1000) / this.fpsElapsedMs);
+                            this.fpsSampleCount = 0;
+                            this.fpsElapsedMs = 0;
+                            this.callbacks.onMeasuredFps(measured);
+                        }
+                    } else {
+                        // Ignore idle/tab-switch gaps so paused RAF never produces fake low-FPS spikes
                         this.fpsSampleCount = 0;
-                        this.fpsWindowStartMs = now;
-                        this.callbacks.onMeasuredFps(measured);
+                        this.fpsElapsedMs = 0;
                     }
                 }
+                this.fpsLastFrameMs = now;
             } else {
                 this.fpsSampleCount = 0;
-                this.fpsWindowStartMs = 0;
+                this.fpsElapsedMs = 0;
+                this.fpsLastFrameMs = 0;
             }
 
             if (!this.firstFrameEmitted && this.meshesReady) {
@@ -4797,6 +4809,9 @@ export class TwinEngine {
             this.rafId = window.requestAnimationFrame(this.animate);
         } else {
             this.rafRunning = false;
+            this.fpsSampleCount = 0;
+            this.fpsElapsedMs = 0;
+            this.fpsLastFrameMs = 0;
         }
     };
 

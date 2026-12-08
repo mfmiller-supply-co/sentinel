@@ -462,12 +462,13 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
             "wireframe_ghost",
         );
 
-        // Tier 0 fallbacks (very low FPS, weak client hardware, or reduced motion)
+        // Tier 0 fallbacks (very low FPS or weak client hardware)
         expect(evaluateMotionRenderTier({ ...healthy, measuredFps: 14 }).tier).toBe("minimal_indicator");
         expect(evaluateMotionRenderTier({ ...healthy, hardwareCores: 2 }).tier).toBe("minimal_indicator");
         expect(evaluateMotionRenderTier({ ...healthy, deviceMemoryGb: 1 }).tier).toBe("minimal_indicator");
+        // Reduced motion keeps the sculpted wireframe ghost instead of erasing it to a flat puck
         expect(evaluateMotionRenderTier({ ...healthy, prefersReducedMotion: true }).tier).toBe(
-            "minimal_indicator",
+            "wireframe_ghost",
         );
 
         // Manual overrides still honor safety circuit breaker & severe FPS floor

@@ -49,14 +49,15 @@ export function evaluateMotionRenderTier(snap: MotionResourceSnapshot): MotionTi
     }
 
     // Auto mode: strict resource checks so we NEVER brick or bog down any device or Sentinel host
-    if (snap.prefersReducedMotion) {
-        return { tier: "minimal_indicator", reason: "Reduced motion enabled" };
-    }
     if (snap.hardwareCores <= 2 || (snap.deviceMemoryGb !== null && snap.deviceMemoryGb < 2)) {
         return { tier: "minimal_indicator", reason: "Low-memory/CPU client device" };
     }
     if (snap.measuredFps !== null && snap.measuredFps < 18) {
         return { tier: "minimal_indicator", reason: "Low 3D frame rate (<18 FPS)" };
+    }
+
+    if (snap.prefersReducedMotion) {
+        return { tier: "wireframe_ghost", reason: "Reduced motion — wireframe ghost active" };
     }
 
     if (snap.poseCircuitTripped) {
