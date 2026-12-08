@@ -187,16 +187,36 @@ export interface TwinWiringResponse {
     wires: TwinWireRecord[];
 }
 
+export interface TwinSeasonalFoliageState {
+    visible?: boolean;
+    color_hex?: string;
+    opacity?: number;
+    scale?: number;
+    note?: string;
+}
+
 export interface TwinCatalogPrefab {
     catalog_id: string;
     kind?: string | null;
     label?: string | null;
+    name?: string | null;
     category?: string | null;
+    equipment_class?: string | null;
+    domain?: string | null;
+    species_id?: string | null;
+    species?: string | null;
+    growth_stage?: "mature" | "sapling" | string | null;
+    foliage_type?: "deciduous" | "evergreen" | string | null;
+    rig_target?: string | null;
+    trunk_mesh?: string | null;
+    foliage_mesh_prefix?: string | null;
+    seasonal_states?: Record<string, TwinSeasonalFoliageState> | null;
     glb_relative_path?: string | null;
     glb_url?: string | null;
     default_height_m?: number | null;
     default_amps?: number | null;
     forward_axis?: string | null;
+    removable?: boolean;
 }
 
 export interface TwinCatalogResponse {

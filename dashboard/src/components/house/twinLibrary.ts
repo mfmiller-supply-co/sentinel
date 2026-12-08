@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { api } from "../../api/client";
-import type { TwinLibraryAsset } from "./twinTypes";
+import type { TwinCatalogPrefab, TwinLibraryAsset, TwinSeasonalFoliageState } from "./twinTypes";
 
 export const TWIN_ASSET_LIBRARY_PREF_KEY = "twin_asset_library_state";
 const LOCAL_CACHE_KEY = "sentinel.twin.asset_library.v1";
@@ -32,7 +32,7 @@ export interface TwinLibraryCatalogItem {
     name: string;
     category: TwinLibraryCategory;
     tags: string[];
-    source: "builtin" | "upload" | "ios_scan" | "nas_sync";
+    source: "builtin" | "upload" | "ios_scan" | "nas_sync" | "stwin";
     glbUrl?: string;
     thumbnailUrl?: string | null;
     sizeBytes?: number;
@@ -40,6 +40,12 @@ export interface TwinLibraryCatalogItem {
     accentHex: string;
     summary: string;
     createdAt?: string;
+    /** Optional `.stwin` 4-season botanical tree rig metadata */
+    seasonalFoliage?: {
+        trunkMesh: string;
+        foliageMeshPrefix: string;
+        states: Record<string, TwinSeasonalFoliageState>;
+    };
 }
 
 export interface TwinPlacedLibraryAsset {
@@ -233,7 +239,42 @@ export function normalizeLibraryCategory(raw?: string | null): TwinLibraryCatego
     return "custom";
 }
 
-export function mergeLibraryCatalog(serverAssets: ReadonlyArray<TwinLibraryAsset>): TwinLibraryCatalogItem[] {
+export function stwinCatalogIdToLibraryId(catalogId: string): string {
+    return `stwin:${catalogId}`;
+}
+
+export function mergeLibraryCatalog(
+    serverAssets: ReadonlyArray<TwinLibraryAsset>,
+    stwinTreePrefabs: ReadonlyArray<TwinCatalogPrefab> = [],
+): TwinLibraryCatalogItem[] {
+    const stwinTreeItems: TwinLibraryCatalogItem[] = stwinTreePrefabs
+        .filter((p) => p.category === "landscape_tree" && Boolean(p.glb_url || p.glb_relative_path))
+        .map((p) => {
+            const foliageType = p.foliage_type === "evergreen" ? "Evergreen" : "Deciduous";
+            const stage = p.growth_stage === "sapling" ? "Sapling" : "Mature";
+            const tags = ["tree", "landscape", foliageType.toLowerCase(), stage.toLowerCase()];
+            if (p.species_id) tags.push(p.species_id);
+            return {
+                id: stwinCatalogIdToLibraryId(p.catalog_id),
+                name: p.label || p.name || p.catalog_id,
+                category: "yard" as const,
+                tags,
+                source: "stwin" as const,
+                glbUrl: p.glb_url ?? p.glb_relative_path ?? undefined,
+                defaultScale: 1.0,
+                accentHex: p.foliage_type === "evergreen" ? "#10b981" : "#22c55e",
+                summary: `${p.species || p.label || p.catalog_id} · ${stage} ${foliageType}`,
+                seasonalFoliage:
+                    p.rig_target === "seasonal_foliage" && p.seasonal_states
+                        ? {
+                              trunkMesh: p.trunk_mesh || "TreeTrunk",
+                              foliageMeshPrefix: p.foliage_mesh_prefix || "TreeFoliage",
+                              states: p.seasonal_states,
+                          }
+                        : undefined,
+            };
+        });
+
     const customItems: TwinLibraryCatalogItem[] = serverAssets.map((a) => {
         const category = normalizeLibraryCategory(a.category);
         const src: TwinLibraryCatalogItem["source"] =
@@ -260,7 +301,7 @@ export function mergeLibraryCatalog(serverAssets: ReadonlyArray<TwinLibraryAsset
             createdAt: a.created_at,
         };
     });
-    return [...customItems, ...BUILTIN_LIBRARY_ASSETS];
+    return [...stwinTreeItems, ...customItems, ...BUILTIN_LIBRARY_ASSETS];
 }
 
 export function sanitizeAssetLibraryState(raw: unknown): TwinAssetLibraryState {

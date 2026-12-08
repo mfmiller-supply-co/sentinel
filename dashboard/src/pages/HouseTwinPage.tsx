@@ -536,6 +536,14 @@ export function HouseTwinPage() {
         () => stwinCatalogRes?.items ?? stwinCatalogRes?.prefabs ?? [],
         [stwinCatalogRes],
     );
+    const stwinElectricalPrefabs = useMemo(
+        () => stwinCatalogPrefabs.filter((p) => p.category !== "landscape_tree"),
+        [stwinCatalogPrefabs],
+    );
+    const stwinTreePrefabs = useMemo(
+        () => stwinCatalogPrefabs.filter((p) => p.category === "landscape_tree"),
+        [stwinCatalogPrefabs],
+    );
     const stwinWires = useMemo(() => stwinWiringRes?.wires ?? [], [stwinWiringRes]);
     const stwinWalls = useMemo(() => stwinWallsRes?.walls ?? [], [stwinWallsRes]);
     const stwinMaterials = stwinMaterialsRes?.present ? stwinMaterialsRes : null;
@@ -618,8 +626,8 @@ export function HouseTwinPage() {
     });
     const libraryState = libraryStateDraft ?? serverLibraryState;
     const libraryCatalog = useMemo(
-        () => mergeLibraryCatalog(serverLibraryRes?.assets ?? []),
-        [serverLibraryRes],
+        () => mergeLibraryCatalog(serverLibraryRes?.assets ?? [], stwinTreePrefabs),
+        [serverLibraryRes, stwinTreePrefabs],
     );
     const libraryCatalogById = useMemo(
         () => new Map(libraryCatalog.map((item) => [item.id, item])),
@@ -2061,7 +2069,7 @@ export function HouseTwinPage() {
                 return;
             }
             const meta = WALL_FIXTURE_META[wallFixtureKind];
-            const catalogMatch = stwinCatalogPrefabs.find(
+            const catalogMatch = stwinElectricalPrefabs.find(
                 (p) =>
                     p.kind === wallFixtureKind ||
                     p.catalog_id === wallFixtureKind ||
@@ -2090,7 +2098,7 @@ export function HouseTwinPage() {
             setSelectedWallFixtureId(id);
             toast.ok(`Placed ${meta.shortLabel} on ${wall.label}`);
         },
-        [persistWallWiring, stwinCatalogPrefabs, wallFixtureKind],
+        [persistWallWiring, stwinElectricalPrefabs, wallFixtureKind],
     );
 
     const handleMoveWallFixture = useCallback(
@@ -2250,7 +2258,7 @@ export function HouseTwinPage() {
                 customWireRuns={wallWiringState.wireRuns}
                 selectedWallFixtureId={selectedWallFixtureId}
                 allInteriorWalls={allInteriorWalls}
-                catalogPrefabs={stwinCatalogPrefabs}
+                catalogPrefabs={stwinElectricalPrefabs}
                 stwinWires={stwinWires}
                 stwinWalls={stwinWalls}
                 stwinMaterials={stwinMaterials}
@@ -3468,6 +3476,7 @@ export function HouseTwinPage() {
                     ambientState={ambientState}
                     atmosphere={atmosphere}
                     libraryCatalog={libraryCatalog}
+                    treeCatalogPrefabs={stwinTreePrefabs}
                     assetSwap={libraryState.swaps[selectedItem.asset.id] ?? null}
                     isAssetHidden={userHiddenAssets.includes(selectedItem.asset.id)}
                     fullscreen={zenFullscreen}

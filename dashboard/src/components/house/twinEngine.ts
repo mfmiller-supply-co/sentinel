@@ -1669,6 +1669,59 @@ export class TwinEngine {
         return null;
     }
 
+    private registerSeasonalFoliageRig(
+        rigKey: string,
+        root: THREE.Object3D,
+        spec: {
+            trunkMesh: string;
+            foliageMeshPrefix: string;
+            states: Partial<Record<TwinSeason, SeasonalFoliageStateSpec>>;
+        },
+        isExterior: boolean,
+    ): void {
+        const foliageMeshes: SeasonalFoliageRig["foliageMeshes"] = [];
+        root.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh)) return;
+            if (obj.name === spec.trunkMesh || !obj.name.startsWith(spec.foliageMeshPrefix)) return;
+            const rawMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            const clonedMats: THREE.MeshStandardMaterial[] = [];
+            const nextMats = rawMats.map((m) => {
+                if (m instanceof THREE.MeshStandardMaterial) {
+                    const c = m.clone();
+                    if (isExterior) {
+                        attachExteriorWeatherShader(c, this.weatherRig.surfaceUniforms);
+                    }
+                    clonedMats.push(c);
+                    return c;
+                }
+                return m;
+            });
+            obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0]!;
+            const lower = obj.name.toLowerCase();
+            const variant: "outer" | "inner" | "accent" | "default" = lower.includes("inner")
+                ? "inner"
+                : lower.includes("accent")
+                  ? "accent"
+                  : lower.includes("outer")
+                    ? "outer"
+                    : "default";
+            foliageMeshes.push({
+                mesh: obj,
+                baseScale: obj.scale.clone(),
+                variant,
+                mats: clonedMats,
+            });
+        });
+        if (foliageMeshes.length > 0) {
+            const rig: SeasonalFoliageRig = {
+                states: spec.states,
+                foliageMeshes,
+            };
+            this.seasonalFoliageRigs.set(rigKey, rig);
+            this.applySeasonalFoliageToRig(rig, this.viewState.activeSeason ?? "summer");
+        }
+    }
+
     private applySeasonalFoliageToRig(rig: SeasonalFoliageRig, season: TwinSeason): void {
         const st = rig.states[season] ?? rig.states.summer;
         if (!st) return;
@@ -3608,67 +3661,25 @@ export class TwinEngine {
                                 specs.seasonal_states &&
                                 typeof specs.seasonal_states === "object"
                             ) {
-                                const prefix =
-                                    typeof specs.foliage_mesh_prefix === "string" && specs.foliage_mesh_prefix
-                                        ? specs.foliage_mesh_prefix
-                                        : "TreeFoliage";
-                                const trunkName =
-                                    typeof specs.trunk_mesh === "string" && specs.trunk_mesh
-                                        ? specs.trunk_mesh
-                                        : "TreeTrunk";
-                                const foliageMeshes: SeasonalFoliageRig["foliageMeshes"] = [];
-                                gltf.scene.traverse((obj) => {
-                                    if (!(obj instanceof THREE.Mesh)) return;
-                                    if (obj.name === trunkName || !obj.name.startsWith(prefix)) return;
-                                    const rawMats = Array.isArray(obj.material)
-                                        ? obj.material
-                                        : [obj.material];
-                                    const clonedMats: THREE.MeshStandardMaterial[] = [];
-                                    const nextMats = rawMats.map((m) => {
-                                        if (m instanceof THREE.MeshStandardMaterial) {
-                                            const c = m.clone();
-                                            if (isExteriorEq) {
-                                                attachExteriorWeatherShader(
-                                                    c,
-                                                    this.weatherRig.surfaceUniforms,
-                                                );
-                                            }
-                                            clonedMats.push(c);
-                                            return c;
-                                        }
-                                        return m;
-                                    });
-                                    obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0]!;
-                                    const lower = obj.name.toLowerCase();
-                                    const variant: "outer" | "inner" | "accent" | "default" = lower.includes(
-                                        "inner",
-                                    )
-                                        ? "inner"
-                                        : lower.includes("accent")
-                                          ? "accent"
-                                          : lower.includes("outer")
-                                            ? "outer"
-                                            : "default";
-                                    foliageMeshes.push({
-                                        mesh: obj,
-                                        baseScale: obj.scale.clone(),
-                                        variant,
-                                        mats: clonedMats,
-                                    });
-                                });
-                                if (foliageMeshes.length > 0) {
-                                    const rig: SeasonalFoliageRig = {
+                                this.registerSeasonalFoliageRig(
+                                    eq.asset.id,
+                                    gltf.scene,
+                                    {
+                                        trunkMesh:
+                                            typeof specs.trunk_mesh === "string" && specs.trunk_mesh
+                                                ? specs.trunk_mesh
+                                                : "TreeTrunk",
+                                        foliageMeshPrefix:
+                                            typeof specs.foliage_mesh_prefix === "string" &&
+                                            specs.foliage_mesh_prefix
+                                                ? specs.foliage_mesh_prefix
+                                                : "TreeFoliage",
                                         states: specs.seasonal_states as Partial<
                                             Record<TwinSeason, SeasonalFoliageStateSpec>
                                         >,
-                                        foliageMeshes,
-                                    };
-                                    this.seasonalFoliageRigs.set(eq.asset.id, rig);
-                                    this.applySeasonalFoliageToRig(
-                                        rig,
-                                        this.viewState.activeSeason ?? "summer",
-                                    );
-                                }
+                                    },
+                                    isExteriorEq,
+                                );
                             }
                         } catch {
                             // ignore non-JSON specs
@@ -3896,6 +3907,14 @@ export class TwinEngine {
                     disposeObject3D(ch);
                 }
                 attachModel(gltf.scene, true);
+                if (catalogItem.seasonalFoliage) {
+                    this.registerSeasonalFoliageRig(
+                        `${userDataKey}:${userDataVal}`,
+                        gltf.scene,
+                        catalogItem.seasonalFoliage,
+                        isExterior,
+                    );
+                }
                 this.applySelectionHighlight(
                     this.viewState.selectedAssetId,
                     this.viewState.selectedPlacedAssetId ?? null,
@@ -3927,6 +3946,7 @@ export class TwinEngine {
                 this.placedLibraryGroup.remove(entry.group);
                 disposeObject3D(entry.group);
                 this.placedLibraryRoots.delete(id);
+                this.seasonalFoliageRigs.delete(`twinPlacedAssetId:${id}`);
             }
         }
 
@@ -3984,6 +4004,7 @@ export class TwinEngine {
                 this.swappedLibraryGroup.remove(entry.group);
                 disposeObject3D(entry.group);
                 this.swappedRoots.delete(assetId);
+                this.seasonalFoliageRigs.delete(`twinAssetId:${assetId}`);
             }
         }
 

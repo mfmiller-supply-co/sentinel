@@ -34,8 +34,18 @@ import {
     type TwinSeasonalPreset,
     type TwinSeasonalRule,
 } from "./twinDevices";
-import { LIBRARY_CATEGORY_META, type TwinAssetSwap, type TwinLibraryCatalogItem } from "./twinLibrary";
-import { TWIN_TO_HOUSE_REGISTRY_MAP, type TwinEquipmentItem, type TwinServicePage } from "./twinTypes";
+import {
+    LIBRARY_CATEGORY_META,
+    stwinCatalogIdToLibraryId,
+    type TwinAssetSwap,
+    type TwinLibraryCatalogItem,
+} from "./twinLibrary";
+import {
+    TWIN_TO_HOUSE_REGISTRY_MAP,
+    type TwinCatalogPrefab,
+    type TwinEquipmentItem,
+    type TwinServicePage,
+} from "./twinTypes";
 
 const MONTH_OPTIONS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -81,6 +91,7 @@ export function TwinInspectorDrawer({
     ambientState = EMPTY_AMBIENT_LIGHTING_STATE,
     atmosphere = null,
     libraryCatalog = [],
+    treeCatalogPrefabs = [],
     assetSwap = null,
     isAssetHidden = false,
     fullscreen = false,
@@ -105,6 +116,7 @@ export function TwinInspectorDrawer({
     ambientState?: TwinAmbientLightingState;
     atmosphere?: TwinAtmosphereState | null;
     libraryCatalog?: ReadonlyArray<TwinLibraryCatalogItem>;
+    treeCatalogPrefabs?: ReadonlyArray<TwinCatalogPrefab>;
     assetSwap?: TwinAssetSwap | null;
     isAssetHidden?: boolean;
     fullscreen?: boolean;
@@ -130,6 +142,64 @@ export function TwinInspectorDrawer({
         specs.some(([k, v]) => k.toLowerCase() === "removable" && v.toLowerCase() === "true") ||
         item.model.equipment_class === "landscape_tree";
     const speciesLabel = specs.find(([k]) => k.toLowerCase() === "species")?.[1] ?? null;
+
+    // Group `.stwin` `landscape_tree` catalog prefabs by `species_id` -> { mature, sapling }
+    const treeSpeciesGroups = (() => {
+        const map = new Map<
+            string,
+            {
+                speciesId: string;
+                displayName: string;
+                mature?: TwinCatalogPrefab;
+                sapling?: TwinCatalogPrefab;
+            }
+        >();
+        for (const p of treeCatalogPrefabs) {
+            if (p.category !== "landscape_tree") continue;
+            const spId = p.species_id || p.catalog_id.replace(/_sapling$/, "");
+            const existing = map.get(spId) ?? {
+                speciesId: spId,
+                displayName: (p.label || p.name || spId).replace(/\s*\(Mature\)|\s*Sapling$/i, "").trim(),
+            };
+            if (p.growth_stage === "sapling" || p.catalog_id.endsWith("_sapling")) {
+                existing.sapling = p;
+            } else {
+                existing.mature = p;
+                existing.displayName = (p.label || p.name || spId)
+                    .replace(/\s*\(Mature\)|\s*Sapling$/i, "")
+                    .trim();
+            }
+            map.set(spId, existing);
+        }
+        return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
+    })();
+
+    const activeTreeSwapPrefab = assetSwap
+        ? (treeCatalogPrefabs.find(
+              (p) => stwinCatalogIdToLibraryId(p.catalog_id) === assetSwap.libraryAssetId,
+          ) ?? null)
+        : null;
+    const activeTreeSpeciesId = activeTreeSwapPrefab
+        ? activeTreeSwapPrefab.species_id || activeTreeSwapPrefab.catalog_id.replace(/_sapling$/, "")
+        : "";
+    const activeTreeStage: "mature" | "sapling" =
+        activeTreeSwapPrefab?.growth_stage === "sapling" ||
+        activeTreeSwapPrefab?.catalog_id.endsWith("_sapling")
+            ? "sapling"
+            : "mature";
+
+    const applyTreeSwap = (speciesId: string, stage: "mature" | "sapling") => {
+        if (!onSetAssetSwap) return;
+        const grp = treeSpeciesGroups.find((g) => g.speciesId === speciesId);
+        const target = stage === "sapling" ? (grp?.sapling ?? grp?.mature) : (grp?.mature ?? grp?.sapling);
+        if (!target) return;
+        onSetAssetSwap({
+            libraryAssetId: stwinCatalogIdToLibraryId(target.catalog_id),
+            scale: 1.0,
+            yawOffsetDeg: assetSwap?.yawOffsetDeg ?? 0,
+            zOffsetM: 0,
+        });
+    };
     const upstream = servicePage?.upstream ?? [];
     const downstream = servicePage?.downstream ?? [];
     const parts = servicePage?.parts ?? [];
@@ -462,27 +532,103 @@ export function TwinInspectorDrawer({
                     </div>
                 )}
 
-                {/* Removable Asset Toggle (e.g. Exterior Botanical Trees with `removable: true`) */}
-                {onToggleHideAsset && (isRemovableAsset || isAssetHidden) && (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3 py-2.5">
-                        <div className="min-w-0">
-                            <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                                {item.model.equipment_class === "landscape_tree"
-                                    ? "Landscape Tree"
-                                    : "Removable Asset"}
+                {/* Landscape Tree Species/Stage Swapper + Removable Asset Toggle */}
+                {(isRemovableAsset || isAssetHidden) && (
+                    <div className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                                    {item.model.equipment_class === "landscape_tree"
+                                        ? "Landscape Tree"
+                                        : "Removable Asset"}
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                    {activeTreeSwapPrefab?.species ??
+                                        speciesLabel ??
+                                        (isAssetHidden
+                                            ? "Hidden in Sentinel overlay"
+                                            : "Visible in 3D scene")}
+                                </div>
                             </div>
-                            <div className="truncate text-[11px] text-[var(--text-muted)]">
-                                {speciesLabel ??
-                                    (isAssetHidden ? "Hidden in Sentinel overlay" : "Visible in 3D scene")}
-                            </div>
+                            {onToggleHideAsset && (
+                                <Button
+                                    size="sm"
+                                    variant={isAssetHidden ? "primary" : "secondary"}
+                                    onClick={onToggleHideAsset}
+                                >
+                                    {isAssetHidden ? "Restore" : "Hide / Remove"}
+                                </Button>
+                            )}
                         </div>
-                        <Button
-                            size="sm"
-                            variant={isAssetHidden ? "primary" : "secondary"}
-                            onClick={onToggleHideAsset}
-                        >
-                            {isAssetHidden ? "Restore" : "Hide / Remove"}
-                        </Button>
+
+                        {item.model.equipment_class === "landscape_tree" &&
+                            treeSpeciesGroups.length > 0 &&
+                            onSetAssetSwap && (
+                                <div className="space-y-2 border-t border-emerald-500/20 pt-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-emerald-200/80">
+                                            Species & Stage
+                                        </span>
+                                        {activeTreeSwapPrefab && (
+                                            <button
+                                                type="button"
+                                                onClick={() => onSetAssetSwap(null)}
+                                                className="cursor-pointer text-[10.5px] font-medium text-emerald-300 hover:underline"
+                                            >
+                                                Reset Original
+                                            </button>
+                                        )}
+                                    </div>
+                                    <select
+                                        aria-label="Swap tree species"
+                                        value={activeTreeSpeciesId}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            if (!val) {
+                                                onSetAssetSwap(null);
+                                            } else {
+                                                applyTreeSwap(val, activeTreeStage);
+                                            }
+                                        }}
+                                        className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-emerald-400 focus:outline-none"
+                                    >
+                                        <option value="">Original as-built tree</option>
+                                        {treeSpeciesGroups.map((g) => (
+                                            <option key={g.speciesId} value={g.speciesId}>
+                                                {g.displayName}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {activeTreeSpeciesId && (
+                                        <div
+                                            role="group"
+                                            aria-label="Tree growth stage"
+                                            className="grid grid-cols-2 gap-1.5"
+                                        >
+                                            {(["mature", "sapling"] as const).map((stage) => {
+                                                const active = activeTreeStage === stage;
+                                                return (
+                                                    <button
+                                                        key={stage}
+                                                        type="button"
+                                                        aria-pressed={active}
+                                                        onClick={() =>
+                                                            applyTreeSwap(activeTreeSpeciesId, stage)
+                                                        }
+                                                        className={`h-7 cursor-pointer rounded-lg text-[11px] font-semibold capitalize transition ${
+                                                            active
+                                                                ? "bg-emerald-500 text-zinc-950 shadow-xs"
+                                                                : "bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                        }`}
+                                                    >
+                                                        {stage}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                     </div>
                 )}
 

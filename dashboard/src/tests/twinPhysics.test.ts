@@ -4,6 +4,7 @@ import {
     isSeasonalRuleActive,
     representativeDateForSeason,
 } from "../components/house/twinDevices";
+import { mergeLibraryCatalog, stwinCatalogIdToLibraryId } from "../components/house/twinLibrary";
 import {
     computeFloorRfHeatmap,
     computePhysicalFixtureIntensity,
@@ -126,5 +127,42 @@ describe("Digital Twin Physical RF & Photometric Engine", () => {
         expect(
             isSeasonalRuleActive({ preset: "fall_halloween" }, representativeDateForSeason("autumn")),
         ).toBe(true);
+    });
+
+    it("merges .stwin landscape_tree catalog prefabs into Yard library with seasonalFoliage rigs while excluding electrical prefabs", () => {
+        const merged = mergeLibraryCatalog(
+            [],
+            [
+                {
+                    catalog_id: "outlet_15a",
+                    category: "receptacle",
+                    label: "15A Duplex Outlet",
+                    glb_url: "/api/v1/twin/assets/models/catalog/outlet_15a.glb",
+                },
+                {
+                    catalog_id: "tree_redbud_sapling",
+                    category: "landscape_tree",
+                    species_id: "redbud",
+                    species: "Eastern Redbud (Cercis canadensis)",
+                    growth_stage: "sapling",
+                    foliage_type: "deciduous",
+                    rig_target: "seasonal_foliage",
+                    trunk_mesh: "TreeTrunk",
+                    foliage_mesh_prefix: "TreeFoliage",
+                    seasonal_states: {
+                        spring: { visible: true, color_hex: "#E682B0", opacity: 0.96, scale: 0.94 },
+                        winter: { visible: false, color_hex: "#4A3F35", opacity: 0.0, scale: 0.0 },
+                    },
+                    label: "Redbud Sapling",
+                    glb_url: "/api/v1/twin/assets/models/catalog/tree_redbud_sapling.glb",
+                },
+            ],
+        );
+        expect(merged.some((i) => i.id === stwinCatalogIdToLibraryId("outlet_15a"))).toBe(false);
+        const redbud = merged.find((i) => i.id === stwinCatalogIdToLibraryId("tree_redbud_sapling"));
+        expect(redbud).toBeDefined();
+        expect(redbud?.category).toBe("yard");
+        expect(redbud?.seasonalFoliage?.states.spring?.color_hex).toBe("#E682B0");
+        expect(redbud?.seasonalFoliage?.states.winter?.visible).toBe(false);
     });
 });
