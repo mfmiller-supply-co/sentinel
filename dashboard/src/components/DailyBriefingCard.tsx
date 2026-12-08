@@ -132,19 +132,27 @@ export function DailyBriefingCard() {
                 <button
                     type="button"
                     onClick={toggleExpand}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 overflow-hidden text-left"
                 >
                     <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
                         <Sparkles className="h-3.5 w-3.5" />
                     </div>
                     <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                            <span className="text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="shrink-0 text-[13px] font-semibold tracking-tight text-[var(--text-primary)] sm:text-[12.5px]">
                                 Briefing
                             </span>
-                            {offline > 0 && <Badge tone="warn">{offline} offline</Badge>}
-                            {overdueCount > 0 && <Badge tone="err">{overdueCount} overdue</Badge>}
-                            <span className="hidden truncate text-[12px] text-[var(--text-muted)] sm:inline">
+                            {offline > 0 && (
+                                <Badge tone="warn" className="hidden sm:inline-flex">
+                                    {offline} offline
+                                </Badge>
+                            )}
+                            {overdueCount > 0 && (
+                                <Badge tone="err" className="hidden sm:inline-flex">
+                                    {overdueCount} overdue
+                                </Badge>
+                            )}
+                            <span className="hidden min-w-0 truncate text-[12px] text-[var(--text-muted)] sm:inline">
                                 · {briefing.summary_line || `${detections} detections · ${unreadRss} unread`}
                             </span>
                         </div>
@@ -159,7 +167,7 @@ export function DailyBriefingCard() {
                     <button
                         type="button"
                         onClick={() => setBriefModalOpen(true)}
-                        className={`relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition active:scale-95 ${
+                        className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition active:scale-95 ${
                             !seenToday
                                 ? "border-[var(--accent)]/55 bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
                                 : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
@@ -203,9 +211,26 @@ export function DailyBriefingCard() {
                 </div>
             </div>
 
+            {/* Mobile alert chips when collapsed so they never collide with Play Brief */}
+            {!expanded && (offline > 0 || overdueCount > 0) && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 sm:hidden">
+                    {offline > 0 && <Badge tone="warn">{offline} offline</Badge>}
+                    {overdueCount > 0 && <Badge tone="err">{overdueCount} overdue</Badge>}
+                </div>
+            )}
+
             {/* Quick metric pills (shown when expanded so collapsed bar stays ultra-slim) */}
             {expanded && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
+                    {offline > 0 && (
+                        <Link
+                            to="/resources"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11.5px] font-medium text-amber-300 transition hover:border-amber-400/60 sm:hidden"
+                        >
+                            <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+                            <span>{offline} offline</span>
+                        </Link>
+                    )}
                     <Link
                         to="/security"
                         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
