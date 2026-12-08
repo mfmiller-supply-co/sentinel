@@ -36,7 +36,7 @@
         "react-dom": "^19.1.0",
         "recharts": "^3.11.3",
         "three": "^0.187.0",
-        "zod": "^3.25.0",
+        "zod": "^4.6.6",
         "zustand": "^5.1.0"
     },
     "devDependencies": {
