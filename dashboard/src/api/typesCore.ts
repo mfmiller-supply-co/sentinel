@@ -424,3 +424,43 @@ export interface GuestPassRecord {
     created_at: string;
     last_used_at?: string | null;
 }
+
+export interface CompiledAutomationResponse {
+    definition: AutomationDefinition;
+    dry_run: DryRunResult;
+    explanation: string;
+    engine_used: "ai" | "local_compiler" | string;
+    warnings: string[];
+}
+
+export interface ProactiveInsightAction {
+    label: string;
+    kind: "navigate" | "command" | "compile_automation" | string;
+    href?: string | null;
+    command_name?: string | null;
+    resource_id?: string | null;
+    input?: Record<string, unknown> | null;
+    prompt?: string | null;
+}
+
+export interface ProactiveInsight {
+    id: string;
+    severity: "critical" | "warning" | "info" | string;
+    category: "maintenance" | "climate" | "lighting" | "security" | "automations" | "devices" | string;
+    title: string;
+    detail: string;
+    detected_at: string;
+    resource_id?: string | null;
+    actions: ProactiveInsightAction[];
+}
+
+export interface ProactiveInsightsResponse {
+    generated_at: string;
+    summary: string;
+    counts: {
+        critical: number;
+        warning: number;
+        info: number;
+    };
+    insights: ProactiveInsight[];
+}

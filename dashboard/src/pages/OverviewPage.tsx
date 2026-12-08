@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, ShieldAlert } from "lucide-react";
 import { api } from "../api/client";
+import { ProactiveInsightsCard } from "../components/ProactiveInsightsCard";
 import {
     Badge,
     EmptyState,
@@ -89,6 +90,8 @@ export function OverviewPage() {
                     },
                 ]}
             />
+
+            <ProactiveInsightsCard />
 
             <Section
                 title="Daily Home Briefing"

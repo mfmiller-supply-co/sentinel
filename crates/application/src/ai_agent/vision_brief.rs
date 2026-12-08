@@ -453,7 +453,7 @@ fn parse_caption_json_or_text(raw: &str) -> (String, Vec<String>) {
     (clean.chars().take(280).collect(), Vec::new())
 }
 
-async fn call_text_completion_model(
+pub(super) async fn call_text_completion_model(
     rt: &EffectiveModelRuntime,
     system_prompt: &str,
     user_prompt: &str,

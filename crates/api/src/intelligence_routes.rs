@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use sentinel_application::{
-    DailyBriefAiNarrative, PushNotificationAction, PushNotificationPayload,
+    CompileNaturalLanguageAutomationRequest, CompiledAutomationResponse, DailyBriefAiNarrative,
+    ProactiveInsightsResponse, PushNotificationAction, PushNotificationPayload,
 };
 use sentinel_core::{
     ActorContext, DomainEvent, PermissionScope, Resource, ResourceHealth, ResourceId, ResourceKind,
@@ -157,6 +158,8 @@ pub fn intelligence_router() -> Router<ApiState> {
         .route("/notifications/dismiss", post(post_notifications_dismiss))
         .route("/house/binder", get(get_house_binder))
         .route("/commands/preview", post(post_command_preview))
+        .route("/automations/compile-nl", post(post_compile_nl_automation))
+        .route("/intelligence/insights", get(get_proactive_insights))
 }
 
 async fn list_camera_bookmarks(
@@ -1991,4 +1994,33 @@ async fn post_notifications_dismiss(
     }
     save_notif_state(state.app.store(), &actor, &st).await;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn post_compile_nl_automation(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<CompileNaturalLanguageAutomationRequest>,
+) -> Result<Json<CompiledAutomationResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let res = state
+        .app
+        .compile_natural_language_automation(&actor, &req.prompt, req.profile_id.as_deref())
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
+}
+
+async fn get_proactive_insights(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<ProactiveInsightsResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let res = state
+        .app
+        .compute_proactive_insights(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
 }

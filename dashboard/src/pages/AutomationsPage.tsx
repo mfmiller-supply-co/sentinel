@@ -45,6 +45,7 @@ import { HouseholdScheduleTimeline } from "../components/HouseholdScheduleTimeli
 import { SmartRecipesPanel } from "../components/SmartRecipesPanel";
 import { Badge, Button, IosSwitch, SegmentedControl, healthTone } from "../components/ui";
 import { SENTINEL_FLOW_NODE_TYPES } from "../components/automation/FlowNodes";
+import { NaturalLanguageRuleBar } from "../components/automation/NaturalLanguageRuleBar";
 import { NodeInspector } from "../components/automation/NodeInspector";
 import {
     automationToFlowGraph,
@@ -424,6 +425,11 @@ export function AutomationsPage() {
     const conditionCount = nodes.filter((n) => n.data.role === "condition").length;
     const actionCount = nodes.filter((n) => n.data.role === "action").length;
 
+    const initialNlPrompt =
+        typeof window !== "undefined"
+            ? (new URLSearchParams(window.location.search).get("prompt") ?? "")
+            : "";
+
     return (
         <div className="w-full space-y-5 pb-8">
             {/* Clean Native Automations Header + Animated Mode Switcher */}
@@ -451,6 +457,19 @@ export function AutomationsPage() {
                     ]}
                 />
             </div>
+
+            <NaturalLanguageRuleBar
+                resources={resources}
+                initialPrompt={initialNlPrompt}
+                saving={saveMut.isPending}
+                onOpenInStudio={(def) => {
+                    loadDefinitionIntoCanvas(def, true);
+                    setPageMode("studio");
+                }}
+                onSaveDirect={(def) => {
+                    saveMut.mutate(def);
+                }}
+            />
 
             {pageMode === "schedule" && (
                 <HouseholdScheduleTimeline

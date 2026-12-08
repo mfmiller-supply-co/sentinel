@@ -333,6 +333,11 @@ export function buildingZUpToGltf(x: number, y: number, z: number): [number, num
     return [x, z, -y];
 }
 
+/** Converts glTF / Three.js Y-up meters back to canonical Building Z-up meters (East, North, Up) */
+export function gltfToBuildingZUp(gx: number, gy: number, gz: number): [number, number, number] {
+    return [gx, -gz, gy];
+}
+
 /** Computes Three.js camera position & target from a curated Z-up camera preset */
 export function computePresetCameraPose(preset: TwinCameraPreset): {
     target: [number, number, number];

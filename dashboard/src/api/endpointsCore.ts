@@ -10,6 +10,7 @@ import type {
     CommandDescriptor,
     CommandExecution,
     CommandRequest,
+    CompiledAutomationResponse,
     CreatedToken,
     DomainEvent,
     DryRunResult,
@@ -29,6 +30,7 @@ import type {
     PasskeyChallengeResponse,
     PasskeySummary,
     PermissionScope,
+    ProactiveInsightsResponse,
     PushDispatchReport,
     PushSubscriptionSummary,
     Relationship,
@@ -229,6 +231,12 @@ export const endpointsCore = {
             method: "POST",
             body: JSON.stringify(def),
         }),
+    compileNaturalLanguageAutomation: (prompt: string, profile_id?: string) =>
+        apiFetch<CompiledAutomationResponse>("/api/v1/automations/compile-nl", {
+            method: "POST",
+            body: JSON.stringify({ prompt, profile_id }),
+        }),
+    getProactiveInsights: () => apiFetch<ProactiveInsightsResponse>("/api/v1/intelligence/insights"),
     deleteAutomation: (id: string) =>
         apiFetch<void>(`/api/v1/automations/${encodeURIComponent(id)}`, { method: "DELETE" }),
     listAutomationRuns: (limit = 50) => apiFetch<AutomationRun[]>(`/api/v1/automations/runs?limit=${limit}`),

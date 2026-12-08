@@ -1,4 +1,4 @@
-import { Calendar, Crosshair, Move, Sparkles, Trash2, X } from "lucide-react";
+import { Calendar, Crosshair, Maximize2, Move, RotateCw, Sparkles, Trash2, X } from "lucide-react";
 import { Badge, Button } from "../ui";
 import { TwinAmbientConfigControls } from "./TwinAmbientEditor";
 import {
@@ -22,6 +22,7 @@ import {
     type TwinLibraryCatalogItem,
     type TwinPlacedLibraryAsset,
 } from "./twinLibrary";
+import type { TwinGizmoMode } from "./twinXray";
 
 export function TwinPlacedAssetCard({
     placed,
@@ -29,8 +30,10 @@ export function TwinPlacedAssetCard({
     seasonalRule = null,
     ambientState = EMPTY_AMBIENT_LIGHTING_STATE,
     atmosphere = null,
+    gizmoMode = "translate",
     fullscreen = false,
     onUpdate,
+    onSetGizmoMode,
     onMoveIn3D,
     onFocus,
     onRemove,
@@ -43,8 +46,10 @@ export function TwinPlacedAssetCard({
     seasonalRule?: TwinSeasonalRule | null;
     ambientState?: TwinAmbientLightingState;
     atmosphere?: TwinAtmosphereState | null;
+    gizmoMode?: TwinGizmoMode;
     fullscreen?: boolean;
     onUpdate: (patch: Partial<TwinPlacedLibraryAsset>) => void;
+    onSetGizmoMode?: (mode: TwinGizmoMode) => void;
     onMoveIn3D: () => void;
     onFocus: () => void;
     onRemove: () => void;
@@ -187,21 +192,55 @@ export function TwinPlacedAssetCard({
                     </select>
                 </div>
 
-                {/* Transform Controls: Rotation, Scale, Height */}
+                {/* Transform Controls: Interactive 3D Gizmo + Fine Sliders */}
                 <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/40 p-3">
                     <div className="flex items-center justify-between gap-2">
                         <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            Placement &amp; Scale
+                            3D Gizmo &amp; Transform
                         </span>
                         <button
                             type="button"
                             onClick={onMoveIn3D}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--accent)]/50 bg-[var(--accent-soft)]/60 px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition hover:brightness-110"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                         >
-                            <Move className="h-3 w-3" />
-                            Move in 3D
+                            Re-Drop
                         </button>
                     </div>
+
+                    {onSetGizmoMode && (
+                        <div
+                            role="group"
+                            aria-label="3D Transform Gizmo Mode"
+                            className="grid grid-cols-4 gap-1 rounded-lg border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5"
+                        >
+                            {(
+                                [
+                                    { id: "translate", label: "Move", keyHint: "T", Icon: Move },
+                                    { id: "rotate", label: "Rotate", keyHint: "R", Icon: RotateCw },
+                                    { id: "scale", label: "Scale", keyHint: "S", Icon: Maximize2 },
+                                    { id: null, label: "Off", keyHint: "", Icon: null },
+                                ] as const
+                            ).map((opt) => {
+                                const active = gizmoMode === opt.id;
+                                return (
+                                    <button
+                                        key={opt.label}
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() => onSetGizmoMode(opt.id)}
+                                        className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition ${
+                                            active
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {opt.Icon && <opt.Icon className="h-3 w-3 shrink-0" />}
+                                        <span>{opt.label}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
 
                     <label className="block space-y-1">
                         <div className="flex justify-between text-[11px]">

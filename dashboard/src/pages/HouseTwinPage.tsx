@@ -20,6 +20,7 @@ import {
     Radar,
     RotateCcw,
     Scissors,
+    ShieldAlert,
     SlidersHorizontal,
     Sun,
     Target,
@@ -27,6 +28,7 @@ import {
     Video,
     Wifi,
     X,
+    Zap,
 } from "lucide-react";
 import { api, sentinelQueries } from "../api/client";
 import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspectorCard";
@@ -94,6 +96,13 @@ import {
     type TwinLibraryCategory,
     type TwinPlacedLibraryAsset,
 } from "../components/house/twinLibrary";
+import {
+    buildCircuitXrayOverlay,
+    buildEmergencyShutoffMarkers,
+    matchRoomLightGlows,
+    type TwinGizmoMode,
+    type TwinXrayMode,
+} from "../components/house/twinXray";
 import { useLocalWeather } from "../hooks/useLocalWeather";
 import {
     CURATED_CAMERA_PRESETS,
@@ -267,6 +276,16 @@ export function HouseTwinPage() {
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
     const [selectedPlacedAssetId, setSelectedPlacedAssetId] = useState<string | null>(null);
+    const [gizmoMode, setGizmoMode] = useState<TwinGizmoMode>("translate");
+    const [xrayMode, setXrayMode] = useState<TwinXrayMode>(() => {
+        if (typeof window === "undefined") return "off";
+        const p = new URLSearchParams(window.location.search).get("xray");
+        return p === "circuits" || p === "shutoffs" ? p : "off";
+    });
+    const [selectedXrayCircuitId, setSelectedXrayCircuitId] = useState<string | null>(() => {
+        if (typeof window === "undefined") return null;
+        return new URLSearchParams(window.location.search).get("circuit");
+    });
     const [placingResourceId, setPlacingResourceId] = useState<string | null>(null);
     const [placingLibraryAssetId, setPlacingLibraryAssetId] = useState<string | null>(null);
     const [movingPlacedAssetId, setMovingPlacedAssetId] = useState<string | null>(null);
@@ -464,6 +483,20 @@ export function HouseTwinPage() {
     const { data: houseAssets = [] } = useQuery({
         queryKey: ["house-assets"],
         queryFn: () => api.houseListAssets(),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const { data: houseCircuits = [] } = useQuery({
+        queryKey: ["house-circuits"],
+        queryFn: () => api.houseListCircuits(),
+        enabled: xrayMode === "circuits",
+        staleTime: 60_000,
+        retry: false,
+    });
+    const { data: houseRelationships = [] } = useQuery({
+        queryKey: ["house-relationships"],
+        queryFn: () => api.houseListRelationships(),
+        enabled: xrayMode === "circuits",
         staleTime: 60_000,
         retry: false,
     });
@@ -1729,6 +1762,81 @@ export function HouseTwinPage() {
     const selectedPlacedAsset = selectedPlacedAssetId
         ? (libraryState.placed.find((p) => p.id === selectedPlacedAssetId) ?? null)
         : null;
+
+    // Interior room window glow at night from active Hue/LIFX/smart lights
+    const roomLightGlows = useMemo(
+        () => (scene ? matchRoomLightGlows(resources, pins, scene) : []),
+        [resources, pins, scene],
+    );
+
+    // Active breaker circuit for Circuits X-Ray mode
+    const activeXrayCircuit = useMemo(() => {
+        if (xrayMode !== "circuits" || houseCircuits.length === 0) return null;
+        if (selectedXrayCircuitId) {
+            const found = houseCircuits.find((c) => c.id === selectedXrayCircuitId);
+            if (found) return found;
+        }
+        return houseCircuits[0] ?? null;
+    }, [xrayMode, houseCircuits, selectedXrayCircuitId]);
+
+    // 3D House X-Ray overlay data (Emergency Shutoffs or Selected Electrical Circuit)
+    const xrayOverlay = useMemo(() => {
+        if (!scene || xrayMode === "off") return null;
+        if (xrayMode === "shutoffs") {
+            return buildEmergencyShutoffMarkers(scene, houseAssets, houseAssetLinks);
+        }
+        return buildCircuitXrayOverlay(
+            activeXrayCircuit,
+            houseRelationships,
+            houseAssets,
+            scene,
+            houseAssetLinks,
+        );
+    }, [scene, xrayMode, houseAssets, houseAssetLinks, activeXrayCircuit, houseRelationships]);
+
+    // Keyboard shortcuts T/R/S for 3D Transform Gizmo while a placed library prop is selected
+    useEffect(() => {
+        if (!selectedPlacedAssetId) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (
+                target &&
+                (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")
+            ) {
+                return;
+            }
+            if (e.key === "t" || e.key === "T") setGizmoMode("translate");
+            else if (e.key === "r" || e.key === "R") setGizmoMode("rotate");
+            else if (e.key === "s" || e.key === "S") setGizmoMode("scale");
+            else if (e.key === "Escape") setGizmoMode(null);
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [selectedPlacedAssetId]);
+
+    const handleSelectXrayMarker = useCallback(
+        (markerId: string) => {
+            const marker = xrayOverlay?.markers.find((m) => m.id === markerId);
+            if (!marker) return;
+            const [tx, ty, tz] = buildingZUpToGltf(
+                marker.positionZUp[0],
+                marker.positionZUp[1],
+                marker.positionZUp[2],
+            );
+            setCameraCommand({
+                seq: ++seqRef.current,
+                target: [tx, ty, tz],
+                position: [tx + 3.4, ty + 2.6, tz + 3.8],
+                preserveAzimuth: true,
+            });
+            if (marker.assetId) {
+                setSelectedAssetId(marker.assetId);
+                setSelectedPinResourceId(null);
+                setSelectedPlacedAssetId(null);
+            }
+        },
+        [xrayOverlay],
+    );
     const movingPlacedAsset = movingPlacedAssetId
         ? (libraryState.placed.find((p) => p.id === movingPlacedAssetId) ?? null)
         : null;
@@ -1799,6 +1907,10 @@ export function HouseTwinPage() {
                 liveFlights={liveFlights}
                 flightsFetchedAtMs={flightsFetchedAtMs}
                 roomClimates={roomClimates}
+                roomLightGlows={roomLightGlows}
+                gizmoMode={selectedPlacedAssetId ? gizmoMode : null}
+                xrayMode={xrayMode}
+                xrayOverlay={xrayOverlay}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 selectedFlightHex={selectedFlightHex}
@@ -1811,6 +1923,8 @@ export function HouseTwinPage() {
                 onSelectAsset={handleSelectAsset}
                 onSelectPin={handleSelectPin}
                 onSelectPlacedAsset={handleSelectPlacedAsset}
+                onTransformPlacedAsset={(placedId, patch) => handleUpdatePlacedAsset(placedId, patch)}
+                onSelectXrayMarker={handleSelectXrayMarker}
                 onSelectFlight={(hex) => {
                     setSelectedFlightHex(hex);
                     if (hex) {
@@ -2432,6 +2546,59 @@ export function HouseTwinPage() {
                             </button>
                         </div>
 
+                        {/* 3D House X-Ray: Emergency Shutoffs & Live Breaker Circuit Tracing */}
+                        <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
+                            <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                                <span className="inline-flex items-center gap-1">
+                                    <ShieldAlert className="h-3 w-3 text-amber-400" />
+                                    House X-Ray
+                                </span>
+                                {xrayMode !== "off" && (
+                                    <span className="text-amber-300">
+                                        {xrayMode === "shutoffs"
+                                            ? "Emergency Shutoffs"
+                                            : "Electrical Circuits"}
+                                    </span>
+                                )}
+                            </div>
+                            <div
+                                role="group"
+                                aria-label="3D House X-Ray mode"
+                                className="grid grid-cols-3 gap-1"
+                            >
+                                {(
+                                    [
+                                        { id: "off", label: "Off" },
+                                        { id: "shutoffs", label: "Shutoffs" },
+                                        { id: "circuits", label: "Circuits" },
+                                    ] as const
+                                ).map((opt) => {
+                                    const active = xrayMode === opt.id;
+                                    return (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            aria-pressed={active}
+                                            onClick={() => {
+                                                setXrayMode(opt.id);
+                                                if (opt.id !== "off") {
+                                                    setActiveFloor("all");
+                                                    setMobileControlsOpen(false);
+                                                }
+                                            }}
+                                            className={`h-7 cursor-pointer rounded-lg text-[11px] font-semibold transition ${
+                                                active
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                    : "bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
                         {/* Live / Preview 3D Weather (Rain & Puddles, Accurate Snow Buildup, Storm) */}
                         {liveSkyEnabled && (
                             <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
@@ -2874,6 +3041,68 @@ export function HouseTwinPage() {
                 />
             )}
 
+            {/* Floating 3D House X-Ray HUD Bar (Emergency Shutoffs Quick-Jump or Breaker Circuit Picker) */}
+            {xrayMode !== "off" && (
+                <div
+                    role="region"
+                    aria-label="3D House X-Ray Bar"
+                    className="sentinel-glass-bar pointer-events-auto absolute top-[62px] left-1/2 z-20 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-amber-400/50 px-3 py-2 shadow-xl md:top-[64px]"
+                >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                        {xrayMode === "shutoffs" ? (
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                            <Zap className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{xrayMode === "shutoffs" ? "Emergency Shutoffs" : "Circuit X-Ray"}</span>
+                    </div>
+
+                    {xrayMode === "circuits" ? (
+                        houseCircuits.length > 0 ? (
+                            <select
+                                aria-label="Select electrical breaker circuit"
+                                value={activeXrayCircuit?.id ?? ""}
+                                onChange={(e) => setSelectedXrayCircuitId(e.target.value)}
+                                className="h-7 max-w-[230px] cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            >
+                                {houseCircuits.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                        #{c.positions.join("–")} · {c.label_verbatim}
+                                        {c.amperes ? ` (${c.amperes}A)` : ""}
+                                    </option>
+                                ))}
+                            </select>
+                        ) : (
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                                No circuits in House Registry yet
+                            </span>
+                        )
+                    ) : (
+                        <div className="no-scrollbar flex max-w-[420px] items-center gap-1 overflow-x-auto">
+                            {(xrayOverlay?.markers ?? []).slice(0, 6).map((m) => (
+                                <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => handleSelectXrayMarker(m.id)}
+                                    className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[var(--text-primary)] transition hover:border-amber-400"
+                                >
+                                    {m.label}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={() => setXrayMode("off")}
+                        className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                    >
+                        <X className="h-3 w-3" />
+                        Exit
+                    </button>
+                </div>
+            )}
+
             {/* Click-to-Edit Placed 3D Library Prop Card */}
             {selectedPlacedAsset && !selectedItem && !selectedPin && (
                 <TwinPlacedAssetCard
@@ -2882,8 +3111,10 @@ export function HouseTwinPage() {
                     seasonalRule={seasonalRules[selectedPlacedAsset.id] ?? null}
                     ambientState={ambientState}
                     atmosphere={atmosphere}
+                    gizmoMode={gizmoMode}
                     fullscreen={zenFullscreen}
                     onUpdate={(patch) => handleUpdatePlacedAsset(selectedPlacedAsset.id, patch)}
+                    onSetGizmoMode={setGizmoMode}
                     onMoveIn3D={() => {
                         setMovingPlacedAssetId(selectedPlacedAsset.id);
                         setPlacingResourceId(null);

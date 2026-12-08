@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CheckCircle2, Cpu, ExternalLink, Pencil, Plug, Plus, Trash2, X, Zap } from "lucide-react";
+import { Box, CheckCircle2, Cpu, ExternalLink, Pencil, Plug, Plus, Trash2, X, Zap } from "lucide-react";
 import { api, type HouseAsset, type HouseCircuit, type HouseRelationship } from "../../api/client";
 import { toast } from "../../store/toastStore";
 import { Badge, Button, IosSwitch, ModalDialog, SegmentedControl } from "../ui";
@@ -230,6 +230,17 @@ export function BreakerInspectorModal({
                         <span />
                     )}
                     <div className="flex items-center gap-2">
+                        {circuit && (
+                            <Link
+                                to="/house/twin"
+                                search={{ xray: "circuits", circuit: circuit.id } as Record<string, string>}
+                                onClick={() => onOpenChange(false)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20"
+                            >
+                                <Box className="h-3.5 w-3.5" />
+                                3D X-Ray
+                            </Link>
+                        )}
                         <Button size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
                             Close
                         </Button>

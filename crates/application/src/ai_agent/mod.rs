@@ -13,6 +13,7 @@ use crate::ai_memory::AgentStreamEvent;
 mod chat_loop;
 mod config;
 mod local_agent;
+mod proactive;
 mod speech;
 mod tool_exec;
 mod types;
@@ -21,6 +22,10 @@ mod vision_brief;
 #[allow(unused_imports)]
 pub(crate) use config::{
     default_base_url, default_chat_model, default_vision_model, normalize_provider,
+};
+pub use proactive::{
+    CompileNaturalLanguageAutomationRequest, CompiledAutomationResponse, ProactiveInsight,
+    ProactiveInsightAction, ProactiveInsightCounts, ProactiveInsightsResponse,
 };
 pub use speech::strip_markdown_for_speech;
 pub use types::*;

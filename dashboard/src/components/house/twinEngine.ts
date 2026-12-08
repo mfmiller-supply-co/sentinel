@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
@@ -14,6 +15,7 @@ import {
 } from "./twinLibrary";
 import { TwinSkyRig } from "./twinSky";
 import { attachExteriorWeatherShader, TwinWeatherRig } from "./twinWeather";
+import type { TwinGizmoMode, TwinRoomLightGlow, TwinXrayMode, TwinXrayOverlayData } from "./twinXray";
 import {
     WIRE_DOMAIN_META,
     buildingZUpToGltf,
@@ -34,7 +36,7 @@ export interface CameraFlyCommand {
 
 export interface TwinLabelMeta {
     id: string;
-    kind: "pin" | "room" | "equipment" | "device" | "presence" | "flight" | "climate";
+    kind: "pin" | "room" | "equipment" | "device" | "presence" | "flight" | "climate" | "xray";
     floorId: string;
     worldPos: THREE.Vector3;
     priority: number;
@@ -97,6 +99,10 @@ export interface TwinEngineViewState {
     liveFlights?: ReadonlyArray<TwinFlight>;
     flightsFetchedAtMs?: number;
     climateRoomTints?: ReadonlyMap<string, string>;
+    roomLightGlows?: ReadonlyArray<TwinRoomLightGlow>;
+    gizmoMode?: TwinGizmoMode;
+    xrayMode?: TwinXrayMode;
+    xrayOverlay?: TwinXrayOverlayData | null;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -105,6 +111,16 @@ export interface TwinEngineCallbacks {
     onSelectPin?: (resourceId: string | null) => void;
     onSelectFlight?: (flightHex: string | null) => void;
     onSelectPlacedAsset?: (placedId: string | null) => void;
+    onTransformPlacedAsset?: (
+        placedId: string,
+        patch: {
+            positionZUp: [number, number, number];
+            yawDeg: number;
+            scale: number;
+            zOffsetM: number;
+        },
+    ) => void;
+    onSelectXrayMarker?: (markerId: string) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint?: (
         positionZUp: [number, number, number],
@@ -496,6 +512,11 @@ export class TwinEngine {
     private readonly wireGroups = new Map<TwinWireDomain, THREE.Group>();
     private readonly devicePinsGroup = new THREE.Group();
     private readonly presenceGroup = new THREE.Group();
+    private readonly windowSpillGroup = new THREE.Group();
+    private readonly xrayGroup = new THREE.Group();
+    private readonly transformControls: TransformControls;
+    private gizmoDragging = false;
+    private gizmoJustReleasedAt = 0;
     private readonly skyRig: TwinSkyRig;
     private readonly weatherRig: TwinWeatherRig;
     private readonly flightsRig: TwinFlightsRig;
@@ -506,6 +527,27 @@ export class TwinEngine {
         ring: THREE.Mesh;
         mat: THREE.MeshBasicMaterial;
         phaseOffset: number;
+    }> = [];
+    private xrayPulseRings: Array<{
+        ring: THREE.Mesh;
+        mat: THREE.MeshBasicMaterial;
+        phaseOffset: number;
+    }> = [];
+    private windowGlassEntries: Array<{
+        mat: THREE.MeshStandardMaterial;
+        baseColor: THREE.Color;
+        baseEmissive: THREE.Color;
+        baseEmissiveIntensity: number;
+        baseToneMapped: boolean;
+        roomId: string;
+        worldCenter: THREE.Vector3;
+        floorId: string;
+    }> = [];
+    private xrayShellBackup: Array<{
+        mat: THREE.Material;
+        opacity: number;
+        transparent: boolean;
+        depthWrite: boolean;
     }> = [];
     private readonly cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 100);
     private readonly labelsContainer: HTMLElement | null;
@@ -775,11 +817,36 @@ export class TwinEngine {
         this.scene.add(this.devicePinsGroup);
         this.presenceGroup.name = "twin:camera_presence";
         this.scene.add(this.presenceGroup);
+        this.windowSpillGroup.name = "twin:window_spill";
+        this.scene.add(this.windowSpillGroup);
+        this.xrayGroup.name = "twin:xray_overlay";
+        this.scene.add(this.xrayGroup);
         this.placedLibraryGroup.name = "twin:placed_library";
         this.scene.add(this.placedLibraryGroup);
         this.swappedLibraryGroup.name = "twin:swapped_library";
         this.scene.add(this.swappedLibraryGroup);
         this.libraryLoader.setWithCredentials(true);
+
+        const transformControls = new TransformControls(perspCam, renderer.domElement);
+        transformControls.setSize(0.75);
+        transformControls.setSpace("world");
+        transformControls.addEventListener("dragging-changed", (ev) => {
+            const dragging = Boolean((ev as { value?: unknown }).value);
+            this.gizmoDragging = dragging;
+            this.controls.enabled = !dragging;
+            if (!dragging) {
+                this.gizmoJustReleasedAt = performance.now();
+                this.commitTransformGizmo();
+            }
+            this.scheduleRender(true);
+        });
+        transformControls.addEventListener("change", () => {
+            if (this.gizmoDragging) {
+                this.scheduleRender(true);
+            }
+        });
+        this.scene.add(transformControls.getHelper());
+        this.transformControls = transformControls;
         this.skyRig = new TwinSkyRig();
         this.scene.add(this.skyRig.group);
         this.weatherRig = new TwinWeatherRig();
@@ -864,7 +931,8 @@ export class TwinEngine {
         const floorsChanged =
             next.activeFloor !== this.viewState.activeFloor ||
             next.wallsCutaway !== this.viewState.wallsCutaway ||
-            next.selectedAssetId !== this.viewState.selectedAssetId;
+            next.selectedAssetId !== this.viewState.selectedAssetId ||
+            next.xrayMode !== this.viewState.xrayMode;
         const flightsChanged =
             next.liveFlights !== this.viewState.liveFlights ||
             next.flightsFetchedAtMs !== this.viewState.flightsFetchedAtMs ||
@@ -873,7 +941,19 @@ export class TwinEngine {
             atmosphereChanged;
         const climateChanged =
             next.showClimate !== this.viewState.showClimate ||
-            next.climateRoomTints !== this.viewState.climateRoomTints;
+            next.climateRoomTints !== this.viewState.climateRoomTints ||
+            next.xrayMode !== this.viewState.xrayMode ||
+            next.xrayOverlay !== this.viewState.xrayOverlay;
+        const windowGlowChanged =
+            next.roomLightGlows !== this.viewState.roomLightGlows ||
+            atmosphereChanged ||
+            shadowVisibilityChanged;
+        const gizmoChanged =
+            selChanged || libraryChanged || modeChanged || next.gizmoMode !== this.viewState.gizmoMode;
+        const xrayChanged =
+            next.xrayMode !== this.viewState.xrayMode ||
+            next.xrayOverlay !== this.viewState.xrayOverlay ||
+            shadowVisibilityChanged;
         this.viewState = next;
         this.renderer.domElement.style.cursor =
             next.placementMode || next.calibrationPickMode ? "crosshair" : "grab";
@@ -894,11 +974,17 @@ export class TwinEngine {
         if (pinsChanged) {
             this.rebuildDevicePins();
         }
+        if (windowGlowChanged) {
+            this.syncInteriorWindowGlow();
+        }
         if (presenceChanged) {
             this.rebuildPresenceMarkers();
         }
         if (flightsChanged) {
             this.syncFlights();
+        }
+        if (xrayChanged) {
+            this.syncXrayOverlay();
         }
         if (climateChanged) {
             this.applyClimateRoomTints();
@@ -908,6 +994,9 @@ export class TwinEngine {
         }
         if (selChanged || libraryChanged) {
             this.applySelectionHighlight(next.selectedAssetId, next.selectedPlacedAssetId ?? null);
+        }
+        if (gizmoChanged) {
+            this.syncTransformGizmo();
         }
         if (shadowVisibilityChanged || modeChanged) {
             this.viewTransitionPending = true;
@@ -1017,21 +1106,351 @@ export class TwinEngine {
     private applyClimateRoomTints(): void {
         const enabled = Boolean(this.viewState.showClimate);
         const tints = this.viewState.climateRoomTints;
+        const xrayActive = this.viewState.xrayMode === "circuits";
+        const xrayRooms =
+            xrayActive && this.viewState.xrayOverlay
+                ? new Set(this.viewState.xrayOverlay.highlightedRoomIds)
+                : null;
+
         for (const entry of this.roomShellMaterials) {
             if (!(entry.mat instanceof THREE.MeshStandardMaterial)) continue;
             if (!entry.origEmissive) {
                 entry.origEmissive = entry.mat.emissive.clone();
                 entry.origEmissiveIntensity = entry.mat.emissiveIntensity;
             }
-            const hex = enabled && entry.roomId ? tints?.get(entry.roomId) : undefined;
-            if (hex) {
-                entry.mat.emissive.set(hex);
-                entry.mat.emissiveIntensity = 0.22;
+            if (xrayRooms && entry.roomId && xrayRooms.has(entry.roomId)) {
+                entry.mat.emissive.set("#f59e0b");
+                entry.mat.emissiveIntensity = 0.28;
             } else {
-                entry.mat.emissive.copy(entry.origEmissive);
-                entry.mat.emissiveIntensity = entry.origEmissiveIntensity ?? 0;
+                const hex = enabled && entry.roomId ? tints?.get(entry.roomId) : undefined;
+                if (hex) {
+                    entry.mat.emissive.set(hex);
+                    entry.mat.emissiveIntensity = 0.22;
+                } else {
+                    entry.mat.emissive.copy(entry.origEmissive);
+                    entry.mat.emissiveIntensity = entry.origEmissiveIntensity ?? 0;
+                }
             }
         }
+    }
+
+    private findNearestInteriorRoomId(worldPos: THREE.Vector3): string | null {
+        const [bx, by, bz] = gltfToBuildingZUp(worldPos.x, worldPos.y, worldPos.z);
+        let bestId: string | null = null;
+        let bestDistSq = Number.POSITIVE_INFINITY;
+        for (const r of this.sceneData.rooms) {
+            const fl = r.parent_id ?? r.floor_id ?? "fl_main";
+            if (
+                fl === "fl_site" ||
+                fl === "fl_exterior" ||
+                fl === "fl_framing" ||
+                r.id === "rm_exterior_shell" ||
+                r.id === "rm_site_terrain" ||
+                r.id === "rm_foundation"
+            ) {
+                continue;
+            }
+            const minX = r.bbox_min_x ?? r.bounds_min?.[0];
+            const maxX = r.bbox_max_x ?? r.bounds_max?.[0];
+            const minY = r.bbox_min_y ?? r.bounds_min?.[1];
+            const maxY = r.bbox_max_y ?? r.bounds_max?.[1];
+            const minZ = r.bbox_min_z ?? r.bounds_min?.[2];
+            const maxZ = r.bbox_max_z ?? r.bounds_max?.[2];
+            if (
+                typeof minX !== "number" ||
+                typeof maxX !== "number" ||
+                typeof minY !== "number" ||
+                typeof maxY !== "number" ||
+                typeof minZ !== "number" ||
+                typeof maxZ !== "number"
+            ) {
+                continue;
+            }
+            const cx = Math.max(minX, Math.min(maxX, bx));
+            const cy = Math.max(minY, Math.min(maxY, by));
+            const cz = Math.max(minZ, Math.min(maxZ, bz));
+            const dx = bx - cx;
+            const dy = by - cy;
+            const dz = (bz - cz) * 2.2;
+            const distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq;
+                bestId = r.id;
+            }
+        }
+        return bestDistSq <= 16 ? bestId : null;
+    }
+
+    private syncInteriorWindowGlow(): void {
+        while (this.windowSpillGroup.children.length > 0) {
+            const child = this.windowSpillGroup.children[0];
+            if (!child) break;
+            this.windowSpillGroup.remove(child);
+            disposeObject3D(child);
+        }
+
+        const glows = this.viewState.roomLightGlows ?? [];
+        const glowByRoom = new Map<string, TwinRoomLightGlow>();
+        for (const g of glows) {
+            glowByRoom.set(g.roomId, g);
+        }
+
+        const atm = this.viewState.atmosphere;
+        const liveAtm = this.isLiveAtmosphereActive();
+        const isNight = liveAtm && Boolean(atm?.isNight);
+        const isTwilight = liveAtm && (atm?.phase === "dawn" || atm?.phase === "dusk");
+
+        const spillBuckets = new Map<
+            string,
+            { sum: THREE.Vector3; count: number; color: THREE.Color; bri: number; isColored: boolean }
+        >();
+
+        for (const entry of this.windowGlassEntries) {
+            const glow = glowByRoom.get(entry.roomId);
+            if (!glow) {
+                entry.mat.color.copy(entry.baseColor);
+                entry.mat.emissive.copy(entry.baseEmissive);
+                entry.mat.emissiveIntensity = entry.baseEmissiveIntensity;
+                entry.mat.toneMapped = entry.baseToneMapped;
+                continue;
+            }
+            const bri = Math.max(8, Math.min(100, glow.brightnessPct)) / 100;
+            const { color: tuned, isColoredLed } = tuneFixtureColor(new THREE.Color(glow.colorHex));
+            const phaseMult = isNight ? 1.0 : isTwilight ? 0.55 : 0.14;
+            entry.mat.color.copy(entry.baseColor).lerp(tuned, isNight ? 0.85 : 0.35);
+            entry.mat.emissive.copy(tuned);
+            entry.mat.emissiveIntensity = (0.75 + bri * 0.85) * phaseMult;
+            entry.mat.toneMapped = !isColoredLed;
+
+            if (isNight) {
+                const bucket = spillBuckets.get(entry.roomId);
+                if (bucket) {
+                    bucket.sum.add(entry.worldCenter);
+                    bucket.count += 1;
+                } else {
+                    spillBuckets.set(entry.roomId, {
+                        sum: entry.worldCenter.clone(),
+                        count: 1,
+                        color: tuned,
+                        bri,
+                        isColored: isColoredLed,
+                    });
+                }
+            }
+        }
+
+        if (isNight && spillBuckets.size > 0) {
+            let added = 0;
+            for (const bucket of spillBuckets.values()) {
+                if (added >= 6) break;
+                const center = bucket.sum.divideScalar(bucket.count);
+                const spillPower = (bucket.isColored ? 3.2 : 2.5) * (0.35 + 0.65 * bucket.bri);
+                const pt = new THREE.PointLight(bucket.color, spillPower, 4.4, 2.0);
+                pt.position.set(center.x, center.y, center.z);
+                this.windowSpillGroup.add(pt);
+                added += 1;
+            }
+        }
+    }
+
+    private syncTransformGizmo(): void {
+        const { selectedPlacedAssetId, gizmoMode, viewMode } = this.viewState;
+        if (!selectedPlacedAssetId || !gizmoMode || viewMode !== "3d") {
+            if (this.transformControls.object) {
+                this.transformControls.detach();
+            }
+            return;
+        }
+        const entry = this.placedLibraryRoots.get(selectedPlacedAssetId);
+        if (!entry || !entry.group.visible) {
+            if (this.transformControls.object) {
+                this.transformControls.detach();
+            }
+            return;
+        }
+        this.transformControls.setMode(gizmoMode);
+        if (gizmoMode === "rotate") {
+            this.transformControls.showX = false;
+            this.transformControls.showY = true;
+            this.transformControls.showZ = false;
+        } else {
+            this.transformControls.showX = true;
+            this.transformControls.showY = true;
+            this.transformControls.showZ = true;
+        }
+        if (this.transformControls.object !== entry.group) {
+            this.transformControls.attach(entry.group);
+        }
+    }
+
+    private commitTransformGizmo(): void {
+        const placedId = this.viewState.selectedPlacedAssetId;
+        if (!placedId || !this.callbacks.onTransformPlacedAsset) return;
+        const entry = this.placedLibraryRoots.get(placedId);
+        const placed = this.viewState.placedLibraryAssets?.find((p) => p.id === placedId);
+        if (!entry || !placed) return;
+        const catalogItem = this.viewState.libraryCatalogById?.get(placed.libraryAssetId);
+        const defaultScale = catalogItem?.defaultScale ?? 1.0;
+
+        const [bx, by, bz] = gltfToBuildingZUp(
+            entry.group.position.x,
+            entry.group.position.y,
+            entry.group.position.z,
+        );
+        const yawDeg = Math.round(((((-entry.group.rotation.y * 180) / Math.PI) % 360) + 360) % 360);
+        const rawScale = (entry.group.scale.x + entry.group.scale.y + entry.group.scale.z) / 3;
+        const nextScale = Math.max(
+            0.2,
+            Math.min(4.0, Math.round((rawScale / Math.max(0.05, defaultScale)) * 100) / 100),
+        );
+
+        this.callbacks.onTransformPlacedAsset(placedId, {
+            positionZUp: [
+                Math.round(bx * 100) / 100,
+                Math.round(by * 100) / 100,
+                Math.round((bz - placed.zOffsetM) * 100) / 100,
+            ],
+            yawDeg,
+            scale: nextScale,
+            zOffsetM: placed.zOffsetM,
+        });
+    }
+
+    private syncXrayOverlay(): void {
+        // 1. Restore any previous translucent X-Ray shell material overrides
+        for (const prev of this.xrayShellBackup) {
+            prev.mat.opacity = prev.opacity;
+            prev.mat.transparent = prev.transparent;
+            prev.mat.depthWrite = prev.depthWrite;
+            prev.mat.needsUpdate = true;
+        }
+        this.xrayShellBackup = [];
+
+        while (this.xrayGroup.children.length > 0) {
+            const child = this.xrayGroup.children[0];
+            if (!child) break;
+            this.xrayGroup.remove(child);
+            disposeObject3D(child);
+        }
+        this.xrayPulseRings = [];
+
+        const mode = this.viewState.xrayMode ?? "off";
+        const overlay = this.viewState.xrayOverlay;
+        if (mode === "off" || !overlay) return;
+
+        // 2. Apply translucent architectural X-Ray to exterior walls & roof so interior panels/shutoffs shine through
+        const seenMats = new Set<THREE.Material>();
+        for (const entry of this.roomShellMaterials) {
+            if (entry.floorId !== "fl_exterior") continue;
+            if (seenMats.has(entry.mat)) continue;
+            seenMats.add(entry.mat);
+            this.xrayShellBackup.push({
+                mat: entry.mat,
+                opacity: entry.mat.opacity,
+                transparent: entry.mat.transparent,
+                depthWrite: entry.mat.depthWrite,
+            });
+            entry.mat.transparent = true;
+            entry.mat.opacity = 0.16;
+            entry.mat.depthWrite = false;
+            entry.mat.needsUpdate = true;
+        }
+
+        // 3. Render glowing 3D X-Ray power / plumbing conduit routes
+        for (const route of overlay.routes) {
+            if (route.pointsZUp.length < 2) continue;
+            const pts: THREE.Vector3[] = [];
+            for (const [x, y, z] of route.pointsZUp) {
+                const [gx, gy, gz] = buildingZUpToGltf(x, y, z);
+                const v = new THREE.Vector3(gx, gy, gz);
+                const prev = pts[pts.length - 1];
+                if (!prev || prev.distanceToSquared(v) > 1e-5) {
+                    pts.push(v);
+                }
+            }
+            if (pts.length < 2) continue;
+            const curve = new THREE.CatmullRomCurve3(pts, false, "catmullrom", 0.08);
+            const segs = Math.min(64, Math.max(12, pts.length * 10));
+            const tubeGeom = new THREE.TubeGeometry(
+                curve,
+                segs,
+                mode === "circuits" ? 0.042 : 0.028,
+                8,
+                false,
+            );
+            const tubeMat = new THREE.MeshBasicMaterial({
+                color: route.colorHex,
+                transparent: true,
+                opacity: mode === "circuits" ? 0.92 : 0.62,
+                depthTest: false,
+                toneMapped: false,
+            });
+            const tube = new THREE.Mesh(tubeGeom, tubeMat);
+            tube.renderOrder = 12;
+            this.xrayGroup.add(tube);
+        }
+
+        // 4. Render high-visibility glowing X-Ray beacons & pulsing rings for shutoffs / circuit loads
+        const haloTex = this.getLightHaloTexture();
+        overlay.markers.forEach((marker, idx) => {
+            const [gx, gy, gz] = buildingZUpToGltf(
+                marker.positionZUp[0],
+                marker.positionZUp[1],
+                marker.positionZUp[2],
+            );
+            const holder = new THREE.Group();
+            holder.position.set(gx, gy, gz);
+            holder.userData.twinXrayMarkerId = marker.id;
+
+            const orbGeom = new THREE.SphereGeometry(marker.kind === "circuit_panel" ? 0.18 : 0.14, 16, 12);
+            const orbMat = new THREE.MeshBasicMaterial({
+                color: marker.colorHex,
+                depthTest: false,
+                toneMapped: false,
+            });
+            const orb = new THREE.Mesh(orbGeom, orbMat);
+            orb.renderOrder = 14;
+            orb.userData.twinXrayMarkerId = marker.id;
+            holder.add(orb);
+
+            const halo = new THREE.Sprite(
+                new THREE.SpriteMaterial({
+                    map: haloTex,
+                    color: marker.colorHex,
+                    transparent: true,
+                    opacity: 0.78,
+                    blending: THREE.AdditiveBlending,
+                    depthTest: false,
+                    depthWrite: false,
+                    toneMapped: false,
+                }),
+            );
+            halo.scale.setScalar(marker.kind === "circuit_panel" ? 1.15 : 0.88);
+            halo.renderOrder = 13;
+            holder.add(halo);
+
+            const ringGeom = new THREE.RingGeometry(0.24, 0.3, 28);
+            ringGeom.rotateX(-Math.PI / 2);
+            const ringMat = new THREE.MeshBasicMaterial({
+                color: marker.colorHex,
+                transparent: true,
+                opacity: 0.85,
+                side: THREE.DoubleSide,
+                depthTest: false,
+                depthWrite: false,
+                toneMapped: false,
+            });
+            const ring = new THREE.Mesh(ringGeom, ringMat);
+            ring.renderOrder = 13;
+            holder.add(ring);
+            this.xrayPulseRings.push({
+                ring,
+                mat: ringMat,
+                phaseOffset: (idx * 0.27) % 1,
+            });
+
+            this.xrayGroup.add(holder);
+        });
     }
 
     private rebuildDevicePins(): void {
@@ -2039,6 +2458,8 @@ export class TwinEngine {
         this.renderer.domElement.removeEventListener("webglcontextlost", this.handleContextLost);
         this.renderer.domElement.removeEventListener("webglcontextrestored", this.handleContextRestored);
         this.controls.dispose();
+        this.transformControls.detach();
+        this.transformControls.dispose();
         this.presenceGlowTex?.dispose();
         this.lightHaloTex?.dispose();
         this.skyRig.dispose();
@@ -2156,6 +2577,11 @@ export class TwinEngine {
                     }
                     const shouldClip =
                         this.viewState.wallsCutaway && (floorId === "fl_lower" || floorId === "fl_main");
+                    const windowCandidates: Array<{
+                        mesh: THREE.Mesh;
+                        matIndex: number;
+                        mat: THREE.MeshStandardMaterial;
+                    }> = [];
                     root.traverse((obj) => {
                         if (isInteriorRoom && shell.room_id) {
                             obj.userData.twinRoomId = shell.room_id;
@@ -2166,18 +2592,29 @@ export class TwinEngine {
                             obj.receiveShadow = true;
                             const isExteriorSurface = floorId === "fl_site" || floorId === "fl_exterior";
                             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-                            for (const m of mats) {
+                            for (let mi = 0; mi < mats.length; mi += 1) {
+                                const m = mats[mi];
                                 if (m) {
                                     m.side = THREE.DoubleSide;
                                     if (shouldClip) m.clippingPlanes = [this.cutPlane];
-                                    if (isExteriorSurface && m instanceof THREE.MeshStandardMaterial) {
-                                        attachExteriorWeatherShader(m, this.weatherRig.surfaceUniforms);
+                                    const isWindowMat =
+                                        isExteriorSurface &&
+                                        m instanceof THREE.MeshStandardMaterial &&
+                                        /window.*glass|window.*interior|glass.*lite|sidelight.*glass/i.test(
+                                            `${m.name || ""} ${obj.name || ""}`,
+                                        );
+                                    if (isWindowMat) {
+                                        windowCandidates.push({ mesh: obj, matIndex: mi, mat: m });
+                                    } else {
+                                        if (isExteriorSurface && m instanceof THREE.MeshStandardMaterial) {
+                                            attachExteriorWeatherShader(m, this.weatherRig.surfaceUniforms);
+                                        }
+                                        this.roomShellMaterials.push({
+                                            mat: m,
+                                            floorId,
+                                            roomId: shell.room_id,
+                                        });
                                     }
-                                    this.roomShellMaterials.push({
-                                        mat: m,
-                                        floorId,
-                                        roomId: shell.room_id,
-                                    });
                                 }
                             }
                         }
@@ -2186,6 +2623,39 @@ export class TwinEngine {
                         obj.matrixAutoUpdate = false;
                     });
                     bucket.roomsGroup.add(root);
+                    if (windowCandidates.length > 0) {
+                        root.updateMatrixWorld(true);
+                        for (const wc of windowCandidates) {
+                            const cloned = wc.mat.clone();
+                            cloned.side = THREE.DoubleSide;
+                            if (Array.isArray(wc.mesh.material)) {
+                                wc.mesh.material[wc.matIndex] = cloned;
+                            } else {
+                                wc.mesh.material = cloned;
+                            }
+                            const box = new THREE.Box3().setFromObject(wc.mesh);
+                            const worldCenter = box.getCenter(new THREE.Vector3());
+                            const matchedRoomId = this.findNearestInteriorRoomId(worldCenter);
+                            if (matchedRoomId) {
+                                this.windowGlassEntries.push({
+                                    mat: cloned,
+                                    baseColor: cloned.color.clone(),
+                                    baseEmissive: cloned.emissive.clone(),
+                                    baseEmissiveIntensity: cloned.emissiveIntensity,
+                                    baseToneMapped: cloned.toneMapped,
+                                    roomId: matchedRoomId,
+                                    worldCenter,
+                                    floorId,
+                                });
+                            }
+                            this.roomShellMaterials.push({
+                                mat: cloned,
+                                floorId,
+                                roomId: shell.room_id,
+                            });
+                        }
+                        this.syncInteriorWindowGlow();
+                    }
                 } catch {
                     // skip missing/failed shell cleanly
                 }
@@ -2287,9 +2757,14 @@ export class TwinEngine {
     }
 
     private desiredImmediateFloors(): string[] {
-        const { activeFloor, wallsCutaway, selectedAssetId } = this.viewState;
+        const { activeFloor, wallsCutaway, selectedAssetId, xrayMode } = this.viewState;
         const floors = new Set<string>();
-        if (activeFloor === "all") {
+        if (xrayMode && xrayMode !== "off") {
+            floors.add("fl_site");
+            floors.add("fl_exterior");
+            floors.add("fl_main");
+            floors.add("fl_lower");
+        } else if (activeFloor === "all") {
             if (wallsCutaway) {
                 floors.add("fl_site");
                 floors.add("fl_main");
@@ -2391,7 +2866,9 @@ export class TwinEngine {
         if (allImmediateDone) {
             this.meshesReady = true;
             this.rebuildDevicePins();
+            this.syncInteriorWindowGlow();
             this.rebuildPresenceMarkers();
+            this.syncXrayOverlay();
             this.applyClimateRoomTints();
             this.scheduleIdleFloorPrewarm();
         }
@@ -2621,10 +3098,13 @@ export class TwinEngine {
     }
 
     private applyVisibility(): void {
-        const { activeFloor, wallsCutaway, wiresEnabled, visibleWireDomains, hiddenAssetIds } =
+        const { activeFloor, wallsCutaway, wiresEnabled, visibleWireDomains, hiddenAssetIds, xrayMode } =
             this.viewState;
+        const isXray = Boolean(xrayMode && xrayMode !== "off");
         for (const [floorId, bucket] of this.floorBuckets) {
-            const visible = isFloorVisible(floorId, activeFloor, wallsCutaway);
+            const visible = isXray
+                ? floorId !== "fl_framing"
+                : isFloorVisible(floorId, activeFloor, wallsCutaway);
             bucket.roomsGroup.visible = visible;
             bucket.equipmentGroup.visible = visible;
         }
@@ -2793,6 +3273,7 @@ export class TwinEngine {
     private readonly handlePointerUp = (e: PointerEvent) => {
         if (!this.pointerDown.active) return;
         this.pointerDown.active = false;
+        if (this.gizmoDragging || performance.now() - this.gizmoJustReleasedAt < 180) return;
         const dist = Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y);
         const maxTapDist = e.pointerType === "touch" ? 14 : 6;
         if (dist > maxTapDist) return;
@@ -2870,14 +3351,18 @@ export class TwinEngine {
             return;
         }
 
-        // 1. Check 3D live flights, presence beacons & pinned live devices / cameras first
+        // 1. Check 3D X-Ray beacons, live flights, presence beacons & pinned live devices / cameras first
         const pinHits = this.raycaster.intersectObjects(
-            [this.flightsRig.group, this.presenceGroup, this.devicePinsGroup],
+            [this.xrayGroup, this.flightsRig.group, this.presenceGroup, this.devicePinsGroup],
             true,
         );
         for (const hit of pinHits) {
             let cur: THREE.Object3D | null = hit.object;
             while (cur) {
+                if (typeof cur.userData.twinXrayMarkerId === "string") {
+                    this.callbacks.onSelectXrayMarker?.(cur.userData.twinXrayMarkerId);
+                    return;
+                }
                 if (typeof cur.userData.twinFlightHex === "string") {
                     this.callbacks.onSelectFlight?.(cur.userData.twinFlightHex);
                     return;
@@ -2970,8 +3455,8 @@ export class TwinEngine {
             if (t >= 1) this.flyAnim = null;
         }
 
-        // Animate pulsing radar ripple rings ONLY while active camera detections are present
-        if (this.presenceRipples.length > 0) {
+        // Animate pulsing radar ripple rings ONLY while active camera detections or X-Ray beacons are present
+        if (this.presenceRipples.length > 0 || this.xrayPulseRings.length > 0) {
             animating = true;
             const cycleMs = 1900;
             for (const r of this.presenceRipples) {
@@ -2979,6 +3464,12 @@ export class TwinEngine {
                 const scale = 0.85 + phase * 2.1;
                 r.ring.scale.set(scale, scale, 1);
                 r.mat.opacity = Math.max(0, (1 - phase) * 0.72);
+            }
+            for (const xr of this.xrayPulseRings) {
+                const phase = (now / 1700 + xr.phaseOffset) % 1;
+                const scale = 0.8 + phase * 1.9;
+                xr.ring.scale.set(scale, scale, 1);
+                xr.mat.opacity = Math.max(0, (1 - phase) * 0.82);
             }
         }
 
@@ -3075,6 +3566,9 @@ export class TwinEngine {
             if (entry.kind === "pin") {
                 // On compact phones, curated views live cleanly in the bottom thumb bar so they don't cover the 3D house
                 show = st.showViewsPins && st.viewMode === "3d" && !isMobileViewport;
+            } else if (entry.kind === "xray") {
+                show = Boolean(st.xrayMode && st.xrayMode !== "off");
+                priority = 165;
             } else if (entry.kind === "presence") {
                 show = true;
                 priority = 160;

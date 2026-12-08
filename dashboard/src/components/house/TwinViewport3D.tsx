@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
     Bell,
     Car,
+    Droplets,
+    Flame,
     Footprints,
     Lightbulb,
     Package,
@@ -11,6 +13,7 @@ import {
     Thermometer,
     Video,
     Wifi,
+    Zap,
 } from "lucide-react";
 import * as THREE from "three";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
@@ -25,6 +28,7 @@ import {
 } from "./twinEngine";
 import { projectFlightToGltf } from "./twinFlights";
 import type { TwinAssetSwap, TwinLibraryCatalogItem, TwinPlacedLibraryAsset } from "./twinLibrary";
+import type { TwinGizmoMode, TwinRoomLightGlow, TwinXrayMode, TwinXrayOverlayData } from "./twinXray";
 import {
     buildingZUpToGltf,
     getRoomCenterGltf,
@@ -74,6 +78,10 @@ export interface TwinViewport3DProps {
     liveFlights?: ReadonlyArray<TwinFlight>;
     flightsFetchedAtMs?: number;
     roomClimates?: ReadonlyArray<TwinRoomClimateBadge>;
+    roomLightGlows?: ReadonlyArray<TwinRoomLightGlow>;
+    gizmoMode?: TwinGizmoMode;
+    xrayMode?: TwinXrayMode;
+    xrayOverlay?: TwinXrayOverlayData | null;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
@@ -87,6 +95,16 @@ export interface TwinViewport3DProps {
     onSelectPin: (resourceId: string | null) => void;
     onSelectFlight?: (flightHex: string | null) => void;
     onSelectPlacedAsset?: (placedId: string | null) => void;
+    onTransformPlacedAsset?: (
+        placedId: string,
+        patch: {
+            positionZUp: [number, number, number];
+            yawDeg: number;
+            scale: number;
+            zOffsetM: number;
+        },
+    ) => void;
+    onSelectXrayMarker?: (markerId: string) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint: (
         positionZUp: [number, number, number],
@@ -124,6 +142,10 @@ export function TwinViewport3D({
     liveFlights = [],
     flightsFetchedAtMs,
     roomClimates = [],
+    roomLightGlows = [],
+    gizmoMode = null,
+    xrayMode = "off",
+    xrayOverlay = null,
     selectedAssetId,
     selectedPinResourceId,
     selectedFlightHex = null,
@@ -137,6 +159,8 @@ export function TwinViewport3D({
     onSelectPin,
     onSelectFlight,
     onSelectPlacedAsset,
+    onTransformPlacedAsset,
+    onSelectXrayMarker,
     onSelectRoom,
     onPlaceAtPoint,
     onCalibrationPickPoint,
@@ -269,6 +293,19 @@ export function TwinViewport3D({
             });
         }
 
+        if (xrayMode !== "off" && xrayOverlay) {
+            for (const m of xrayOverlay.markers) {
+                const [x, y, z] = buildingZUpToGltf(m.positionZUp[0], m.positionZUp[1], m.positionZUp[2]);
+                entries.push({
+                    id: `xray:${m.id}`,
+                    kind: "xray",
+                    floorId: m.floorId,
+                    worldPos: new THREE.Vector3(x, y + 0.45, z),
+                    priority: 165,
+                });
+            }
+        }
+
         return entries;
     }, [
         activePresets,
@@ -276,6 +313,8 @@ export function TwinViewport3D({
         liveDetections,
         liveFlights,
         roomClimates,
+        xrayMode,
+        xrayOverlay,
         sceneData.rooms,
         sceneData.equipment,
         roomFloorById,
@@ -341,6 +380,8 @@ export function TwinViewport3D({
             onSelectPin,
             onSelectFlight,
             onSelectPlacedAsset,
+            onTransformPlacedAsset,
+            onSelectXrayMarker,
             onSelectRoom,
             onPlaceAtPoint,
             onCalibrationPickPoint,
@@ -356,6 +397,8 @@ export function TwinViewport3D({
         onSelectPin,
         onSelectFlight,
         onSelectPlacedAsset,
+        onTransformPlacedAsset,
+        onSelectXrayMarker,
         onSelectRoom,
         onPlaceAtPoint,
         onCalibrationPickPoint,
@@ -394,6 +437,10 @@ export function TwinViewport3D({
             liveFlights,
             flightsFetchedAtMs,
             climateRoomTints,
+            roomLightGlows,
+            gizmoMode,
+            xrayMode,
+            xrayOverlay,
             labelMeta,
         });
     }, [
@@ -426,6 +473,10 @@ export function TwinViewport3D({
         liveFlights,
         flightsFetchedAtMs,
         climateRoomTints,
+        roomLightGlows,
+        gizmoMode,
+        xrayMode,
+        xrayOverlay,
         labelMeta,
     ]);
 
@@ -606,6 +657,30 @@ export function TwinViewport3D({
                         </button>
                     );
                 })}
+
+                {xrayMode !== "off" &&
+                    xrayOverlay?.markers.map((m) => (
+                        <button
+                            key={`xray:${m.id}`}
+                            data-twin-label={`xray:${m.id}`}
+                            type="button"
+                            onClick={() => onSelectXrayMarker?.(m.id)}
+                            style={{ display: "none", borderColor: `${m.colorHex}cc` }}
+                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/92 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-xl backdrop-blur-md transition hover:scale-105"
+                        >
+                            {m.kind === "shutoff_water" ? (
+                                <Droplets className="h-3 w-3 shrink-0" style={{ color: m.colorHex }} />
+                            ) : m.kind === "shutoff_hvac" || m.kind === "shutoff_gas" ? (
+                                <Flame className="h-3 w-3 shrink-0" style={{ color: m.colorHex }} />
+                            ) : (
+                                <Zap className="h-3 w-3 shrink-0" style={{ color: m.colorHex }} />
+                            )}
+                            <span>{m.label}</span>
+                            <span className="max-w-[130px] truncate text-[10px] font-normal text-zinc-300">
+                                · {m.subtitle}
+                            </span>
+                        </button>
+                    ))}
 
                 {roomClimates.map((rc) => (
                     <button
