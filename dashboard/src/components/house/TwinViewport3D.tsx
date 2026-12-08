@@ -222,7 +222,12 @@ export function TwinViewport3D({
 
         for (const det of liveDetections) {
             const [x, y, z] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
-            const heightOffset = det.kind === "person" || det.kind === "doorbell" ? 2.05 : 1.15;
+            const heightOffset =
+                det.kind === "person" || det.kind === "doorbell"
+                    ? 1.56
+                    : det.kind === "vehicle"
+                      ? 1.28
+                      : 0.98;
             entries.push({
                 id: `pres:${det.id}`,
                 kind: "presence",

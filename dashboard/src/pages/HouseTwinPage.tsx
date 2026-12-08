@@ -1776,47 +1776,50 @@ export function HouseTwinPage() {
             )}
 
             {/* Active Detection Presence Alert Pill (with quick 1-tap dismiss) */}
-            {activeViewportDetections.length > 0 && !placingResource && !calibrationSession && (
-                <div className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+4.25rem)] left-1/2 z-20 -translate-x-1/2">
-                    <div
-                        style={{ borderColor: `${activeViewportDetections[0]!.accentHex}88` }}
-                        className="sentinel-glass-bar pointer-events-auto flex items-center gap-1 rounded-full border py-1 pr-1.5 pl-3 text-xs font-semibold text-[var(--text-primary)] shadow-lg"
-                    >
-                        <button
-                            type="button"
-                            onClick={() => {
-                                const first = activeViewportDetections[0];
-                                if (first) handleSelectPin(first.resourceId);
-                            }}
-                            className="flex cursor-pointer items-center gap-2 transition hover:brightness-110 active:scale-95"
+            {activeViewportDetections.length > 0 &&
+                !viewLoadingLabel &&
+                !placingResource &&
+                !calibrationSession && (
+                    <div className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+4.25rem)] left-1/2 z-20 -translate-x-1/2">
+                        <div
+                            style={{ borderColor: `${activeViewportDetections[0]!.accentHex}88` }}
+                            className="sentinel-glass-bar pointer-events-auto flex items-center gap-1 rounded-full border py-1 pr-1.5 pl-3 text-xs font-semibold text-[var(--text-primary)] shadow-lg"
                         >
-                            <Radar
-                                className="h-3.5 w-3.5 shrink-0 animate-pulse"
-                                style={{ color: activeViewportDetections[0]!.accentHex }}
-                            />
-                            <span className="whitespace-nowrap">
-                                {replayMode ? "Replay · " : ""}
-                                {activeViewportDetections[0]!.label} ·{" "}
-                                {activeViewportDetections[0]!.cameraName}
-                                {activeViewportDetections.length > 1
-                                    ? ` (+${activeViewportDetections.length - 1})`
-                                    : ""}
-                            </span>
-                        </button>
-                        {!replayMode && (
                             <button
                                 type="button"
-                                onClick={() => handleDismissDetection(activeViewportDetections[0]!.id)}
-                                aria-label="Dismiss detection marker"
-                                title="Hide this detection"
-                                className="ml-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                onClick={() => {
+                                    const first = activeViewportDetections[0];
+                                    if (first) handleSelectPin(first.resourceId);
+                                }}
+                                className="flex cursor-pointer items-center gap-2 transition hover:brightness-110 active:scale-95"
                             >
-                                <X className="h-3 w-3" />
+                                <Radar
+                                    className="h-3.5 w-3.5 shrink-0 animate-pulse"
+                                    style={{ color: activeViewportDetections[0]!.accentHex }}
+                                />
+                                <span className="whitespace-nowrap">
+                                    {replayMode ? "Replay · " : ""}
+                                    {activeViewportDetections[0]!.label} ·{" "}
+                                    {activeViewportDetections[0]!.cameraName}
+                                    {activeViewportDetections.length > 1
+                                        ? ` (+${activeViewportDetections.length - 1})`
+                                        : ""}
+                                </span>
                             </button>
-                        )}
+                            {!replayMode && (
+                                <button
+                                    type="button"
+                                    onClick={() => handleDismissDetection(activeViewportDetections[0]!.id)}
+                                    aria-label="Dismiss detection marker"
+                                    title="Hide this detection"
+                                    className="ml-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                    <X className="h-3 w-3" />
+                                </button>
+                            )}
+                        </div>
                     </div>
-                </div>
-            )}
+                )}
 
             {/* Click-to-Place Active Banner */}
             {placingResource && (

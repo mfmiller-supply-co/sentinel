@@ -440,6 +440,20 @@ export class TwinEngine {
         maxZ: number;
     };
     private readonly dioramaMinCamY: number;
+    private readonly sceneData: TwinSceneResponse;
+    private readonly floorLoadTasks = new Map<string, Array<() => Promise<void>>>();
+    private readonly floorLoadState = new Map<string, "idle" | "loading" | "done">();
+    private readonly groundYCache = new Map<string, number>();
+    private readonly labelVisibleCache = new Map<string, boolean>();
+    private readonly labelTransformCache = new Map<string, string>();
+    private presenceGlowTex: THREE.CanvasTexture | null = null;
+    private wiresBuilt = false;
+    private idlePrewarmTimer: number | null = null;
+    private visibleLoadTotal = 0;
+    private visibleLoadDone = 0;
+    private viewportWidth = 800;
+    private viewportHeight = 600;
+    private isInteracting = false;
     private pointerDown = { x: 0, y: 0, active: false };
     private readonly prevCamPos = new THREE.Vector3();
     private readonly prevTarget = new THREE.Vector3();
@@ -462,10 +476,13 @@ export class TwinEngine {
         callbacks: TwinEngineCallbacks,
     ) {
         this.container = container;
+        this.sceneData = sceneData;
         this.releaseId = sceneData.release_id ?? "active";
         this.labelsContainer = labelsContainer;
         this.viewState = initialState;
         this.callbacks = callbacks;
+        this.viewportWidth = Math.max(1, container.clientWidth || 800);
+        this.viewportHeight = Math.max(1, container.clientHeight || 600);
         this.refreshLabelElements();
 
         const renderer = new THREE.WebGLRenderer({
@@ -476,14 +493,14 @@ export class TwinEngine {
         this.renderer = renderer;
 
         const isMobile = window.innerWidth < 768;
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.75 : 2));
-        renderer.setSize(container.clientWidth || 800, container.clientHeight || 600);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 1.75));
+        renderer.setSize(this.viewportWidth, this.viewportHeight);
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = 1.06;
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.shadowMap.enabled = true;
         renderer.shadowMap.type = THREE.PCFShadowMap;
-        // Cache the 4096x4096 shadow map across orbit/zoom frames; re-bake only when geometry or visibility changes
+        // Cache shadow map across orbit/zoom frames; re-bake only when geometry or visibility changes
         renderer.shadowMap.autoUpdate = false;
         renderer.shadowMap.needsUpdate = true;
         renderer.localClippingEnabled = true;
@@ -519,7 +536,7 @@ export class TwinEngine {
         sun.position.set(28, 36, 26);
         sun.target.position.set(13.1, 2.5, -4.5);
         sun.castShadow = true;
-        const shadowSize = isMobile ? 2048 : 4096;
+        const shadowSize = isMobile ? 1024 : 2048;
         sun.shadow.mapSize.set(shadowSize, shadowSize);
         sun.shadow.camera.near = 2;
         sun.shadow.camera.far = 140;
@@ -638,6 +655,7 @@ export class TwinEngine {
         this.clampCameraBounds();
         controls.addEventListener("start", this.handleControlStart);
         controls.addEventListener("change", this.handleControlChange);
+        controls.addEventListener("end", this.handleControlEnd);
         this.prevCamPos.copy(perspCam.position);
         this.prevTarget.copy(controls.target);
 
@@ -656,8 +674,16 @@ export class TwinEngine {
         this.flightsRig = new TwinFlightsRig();
         this.scene.add(this.flightsRig.group);
 
-        this.buildWires(sceneData);
-        this.loadSceneGlbs(sceneData, roomFloorById);
+        // Lazy wire groups: TubeGeometries are built only on first time Wires is enabled
+        (["electrical", "plumbing", "networking", "environmental"] as TwinWireDomain[]).forEach((domain) => {
+            const g = new THREE.Group();
+            g.name = `wires:${domain}`;
+            g.visible = false;
+            this.scene.add(g);
+            this.wireGroups.set(domain, g);
+        });
+        this.prepareFloorLoadTasks(sceneData, roomFloorById);
+        this.ensureFloorsLoadedForView();
         this.applyAtmosphere();
         this.rebuildDevicePins();
         this.syncFlights();
@@ -705,13 +731,19 @@ export class TwinEngine {
         const pinsChanged =
             next.devicePins !== this.viewState.devicePins ||
             next.ambientLights !== this.viewState.ambientLights ||
-            next.liveDetections !== this.viewState.liveDetections ||
-            next.motionTrails !== this.viewState.motionTrails ||
             next.selectedPinResourceId !== this.viewState.selectedPinResourceId ||
             next.showCameraFovs !== this.viewState.showCameraFovs ||
             next.showWifiCoverage !== this.viewState.showWifiCoverage ||
             atmosphereChanged ||
             shadowVisibilityChanged;
+        const presenceChanged =
+            next.liveDetections !== this.viewState.liveDetections ||
+            next.motionTrails !== this.viewState.motionTrails ||
+            shadowVisibilityChanged;
+        const floorsChanged =
+            next.activeFloor !== this.viewState.activeFloor ||
+            next.wallsCutaway !== this.viewState.wallsCutaway ||
+            next.selectedAssetId !== this.viewState.selectedAssetId;
         const flightsChanged =
             next.liveFlights !== this.viewState.liveFlights ||
             next.flightsFetchedAtMs !== this.viewState.flightsFetchedAtMs ||
@@ -725,12 +757,20 @@ export class TwinEngine {
         this.renderer.domElement.style.cursor =
             next.placementMode || next.calibrationPickMode ? "crosshair" : "grab";
         this.refreshLabelElements();
+        if (next.wiresEnabled && !this.wiresBuilt) {
+            this.buildWires(this.sceneData);
+        }
+        if (floorsChanged) {
+            this.ensureFloorsLoadedForView();
+        }
         this.applyVisibility();
         if (atmosphereChanged) {
             this.applyAtmosphere();
         }
         if (pinsChanged) {
             this.rebuildDevicePins();
+        }
+        if (presenceChanged) {
             this.rebuildPresenceMarkers();
         }
         if (flightsChanged) {
@@ -1131,14 +1171,16 @@ export class TwinEngine {
     }
 
     private snapGroundY(gx: number, gz: number, fallbackY: number): number {
+        const key = `${Math.round(gx * 4)}:${Math.round(gz * 4)}:${this.viewState.activeFloor}`;
+        const cached = this.groundYCache.get(key);
+        if (cached !== undefined) return cached;
+
         const groundSurfaces: THREE.Object3D[] = [];
-        for (const [floorId, bucket] of this.floorBuckets) {
-            if (
-                floorId === "fl_site" ||
-                isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)
-            ) {
-                groundSurfaces.push(bucket.roomsGroup);
-            }
+        const siteBucket = this.floorBuckets.get("fl_site");
+        if (siteBucket) groundSurfaces.push(siteBucket.roomsGroup);
+        if (this.viewState.activeFloor !== "all" && this.viewState.activeFloor !== "fl_site") {
+            const activeBucket = this.floorBuckets.get(this.viewState.activeFloor);
+            if (activeBucket) groundSurfaces.push(activeBucket.roomsGroup);
         }
         if (groundSurfaces.length === 0) return fallbackY;
         this.raycaster.set(new THREE.Vector3(gx, 24, gz), new THREE.Vector3(0, -1, 0));
@@ -1152,7 +1194,30 @@ export class TwinEngine {
                 bestY = h.point.y;
             }
         }
+        if (this.groundYCache.size > 256) this.groundYCache.clear();
+        this.groundYCache.set(key, bestY);
         return bestY;
+    }
+
+    private getPresenceGlowTexture(): THREE.CanvasTexture {
+        if (this.presenceGlowTex) return this.presenceGlowTex;
+        const canvas = document.createElement("canvas");
+        canvas.width = 128;
+        canvas.height = 128;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+            const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+            g.addColorStop(0, "rgba(255,255,255,0.82)");
+            g.addColorStop(0.32, "rgba(255,255,255,0.34)");
+            g.addColorStop(0.7, "rgba(255,255,255,0.08)");
+            g.addColorStop(1, "rgba(255,255,255,0)");
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, 128, 128);
+        }
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.needsUpdate = true;
+        this.presenceGlowTex = tex;
+        return tex;
     }
 
     private rebuildPresenceMarkers(): void {
@@ -1178,7 +1243,7 @@ export class TwinEngine {
                 curvePts.push(new THREE.Vector3(gx, gy, gz));
             }
             const curve = new THREE.CatmullRomCurve3(curvePts, false, "catmullrom", 0.35);
-            const sampled = curve.getPoints(Math.min(48, curvePts.length * 8));
+            const sampled = curve.getPoints(Math.min(40, curvePts.length * 6));
             const lineGeom = new THREE.BufferGeometry().setFromPoints(sampled);
             const lineMat = new THREE.LineBasicMaterial({
                 color: trail.accentHex,
@@ -1189,11 +1254,14 @@ export class TwinEngine {
             const line = new THREE.Line(lineGeom, lineMat);
             this.presenceGroup.add(line);
 
-            const dotGeom = new THREE.SphereGeometry(0.11, 10, 8);
+            const dotGeom = new THREE.CircleGeometry(0.09, 12);
+            dotGeom.rotateX(-Math.PI / 2);
             const dotMat = new THREE.MeshBasicMaterial({
                 color: trail.accentHex,
                 transparent: true,
                 opacity: 0.65,
+                side: THREE.DoubleSide,
+                depthWrite: false,
             });
             for (let i = 0; i < curvePts.length - 1; i += 1) {
                 const dot = new THREE.Mesh(dotGeom, dotMat);
@@ -1202,6 +1270,8 @@ export class TwinEngine {
             }
         }
 
+        const glowTex = this.getPresenceGlowTexture();
+
         detections.forEach((det, idx) => {
             const holder = new THREE.Group();
             const [gx, gyRaw, gz] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
@@ -1209,32 +1279,119 @@ export class TwinEngine {
             holder.position.set(gx, groundY + 0.04, gz);
             holder.userData.twinPinResourceId = det.resourceId;
 
-            const discRadius = det.kind === "vehicle" ? 1.15 : det.kind === "package" ? 0.36 : 0.45;
-            const discGeom = new THREE.CircleGeometry(discRadius, 28);
-            discGeom.rotateX(-Math.PI / 2);
-            const discMat = new THREE.MeshBasicMaterial({
+            const isVehicle = det.kind === "vehicle";
+            const isPerson = det.kind === "person" || det.kind === "doorbell";
+            const isPackage = det.kind === "package";
+            const halfW = isVehicle ? 0.96 : isPackage ? 0.28 : 0.38;
+            const halfL = isVehicle ? 1.95 : isPackage ? 0.28 : 0.38;
+            const beamHeight = isPerson ? 1.48 : isVehicle ? 1.22 : 0.92;
+            const pulseRadius = isVehicle ? 1.25 : isPackage ? 0.36 : 0.48;
+
+            // 1. Soft feathered radial ground spotlight (no harsh neon circle)
+            const glowSize = Math.max(halfW, halfL) * 3.1;
+            const glowGeom = new THREE.PlaneGeometry(glowSize, glowSize);
+            glowGeom.rotateX(-Math.PI / 2);
+            const glowMat = new THREE.MeshBasicMaterial({
+                map: glowTex,
                 color: det.accentHex,
                 transparent: true,
-                opacity: 0.34,
-                side: THREE.DoubleSide,
+                opacity: 0.45,
+                depthWrite: false,
+                polygonOffset: true,
+                polygonOffsetFactor: -2,
+                polygonOffsetUnits: -2,
+            });
+            const glowMesh = new THREE.Mesh(glowGeom, glowMat);
+            glowMesh.renderOrder = 3;
+            glowMesh.userData.twinPinResourceId = det.resourceId;
+            holder.add(glowMesh);
+
+            // 2. Crisp architectural 4-corner ground reticle brackets (spatial footprint scale)
+            const cornerLen = Math.min(halfW, halfL) * 0.48;
+            const yRet = 0.025;
+            const bVerts = new Float32Array([
+                // Front-Left
+                -halfW,
+                yRet,
+                -halfL,
+                -halfW + cornerLen,
+                yRet,
+                -halfL,
+                -halfW,
+                yRet,
+                -halfL,
+                -halfW,
+                yRet,
+                -halfL + cornerLen,
+                // Front-Right
+                halfW,
+                yRet,
+                -halfL,
+                halfW - cornerLen,
+                yRet,
+                -halfL,
+                halfW,
+                yRet,
+                -halfL,
+                halfW,
+                yRet,
+                -halfL + cornerLen,
+                // Back-Right
+                halfW,
+                yRet,
+                halfL,
+                halfW - cornerLen,
+                yRet,
+                halfL,
+                halfW,
+                yRet,
+                halfL,
+                halfW,
+                yRet,
+                halfL - cornerLen,
+                // Back-Left
+                -halfW,
+                yRet,
+                halfL,
+                -halfW + cornerLen,
+                yRet,
+                halfL,
+                -halfW,
+                yRet,
+                halfL,
+                -halfW,
+                yRet,
+                halfL - cornerLen,
+            ]);
+            const bracketGeom = new THREE.BufferGeometry();
+            bracketGeom.setAttribute("position", new THREE.BufferAttribute(bVerts, 3));
+            const bracketMat = new THREE.LineBasicMaterial({
+                color: det.accentHex,
+                transparent: true,
+                opacity: 0.92,
                 depthWrite: false,
             });
-            const disc = new THREE.Mesh(discGeom, discMat);
-            disc.userData.twinPinResourceId = det.resourceId;
-            holder.add(disc);
+            const brackets = new THREE.LineSegments(bracketGeom, bracketMat);
+            brackets.renderOrder = 4;
+            holder.add(brackets);
 
+            // 3. Expanding concentric radar pulse ring (subtle, architectural)
             for (let rIdx = 0; rIdx < 2; rIdx += 1) {
-                const ringGeom = new THREE.RingGeometry(discRadius * 0.85, discRadius * 1.05, 32);
+                const ringGeom = new THREE.RingGeometry(pulseRadius * 0.9, pulseRadius, 32);
                 ringGeom.rotateX(-Math.PI / 2);
                 const ringMat = new THREE.MeshBasicMaterial({
                     color: det.accentHex,
                     transparent: true,
-                    opacity: 0.72,
+                    opacity: 0.58,
                     side: THREE.DoubleSide,
                     depthWrite: false,
+                    polygonOffset: true,
+                    polygonOffsetFactor: -3,
+                    polygonOffsetUnits: -3,
                 });
                 const ring = new THREE.Mesh(ringGeom, ringMat);
-                ring.position.y = 0.015;
+                ring.position.y = 0.02;
+                ring.renderOrder = 4;
                 ring.userData.twinPinResourceId = det.resourceId;
                 holder.add(ring);
                 this.presenceRipples.push({
@@ -1244,55 +1401,79 @@ export class TwinEngine {
                 });
             }
 
-            if (det.kind === "person" || det.kind === "doorbell") {
-                const bodyGeom = new THREE.CapsuleGeometry(0.22, 0.92, 8, 16);
-                const bodyMat = new THREE.MeshStandardMaterial({
-                    color: det.accentHex,
-                    emissive: det.accentHex,
-                    emissiveIntensity: 0.7,
-                    transparent: true,
-                    opacity: 0.84,
-                    roughness: 0.3,
-                });
-                const body = new THREE.Mesh(bodyGeom, bodyMat);
-                body.position.y = 0.72;
-                body.userData.twinPinResourceId = det.resourceId;
-                holder.add(body);
+            // 4. Sleek machined low-profile ground puck + crisp core dot
+            const puckGeom = new THREE.CylinderGeometry(0.15, 0.18, 0.032, 20);
+            const puckMat = new THREE.MeshStandardMaterial({
+                color: 0x18181b,
+                roughness: 0.35,
+                metalness: 0.7,
+            });
+            const puck = new THREE.Mesh(puckGeom, puckMat);
+            puck.position.y = 0.018;
+            puck.userData.twinPinResourceId = det.resourceId;
+            holder.add(puck);
 
-                const headGeom = new THREE.SphereGeometry(0.16, 14, 12);
-                const head = new THREE.Mesh(headGeom, bodyMat);
-                head.position.y = 1.54;
-                head.userData.twinPinResourceId = det.resourceId;
-                holder.add(head);
-            } else if (det.kind === "vehicle") {
-                const boxGeom = new THREE.BoxGeometry(1.85, 0.9, 3.8);
-                const boxMat = new THREE.MeshStandardMaterial({
-                    color: det.accentHex,
-                    emissive: det.accentHex,
-                    emissiveIntensity: 0.55,
-                    transparent: true,
-                    opacity: 0.42,
-                    roughness: 0.35,
-                });
-                const box = new THREE.Mesh(boxGeom, boxMat);
-                box.position.y = 0.55;
-                box.userData.twinPinResourceId = det.resourceId;
-                holder.add(box);
-            } else {
-                const beaconGeom = new THREE.CylinderGeometry(0.24, 0.28, 0.42, 16);
-                const beaconMat = new THREE.MeshStandardMaterial({
-                    color: det.accentHex,
-                    emissive: det.accentHex,
-                    emissiveIntensity: 0.75,
-                    transparent: true,
-                    opacity: 0.85,
-                    roughness: 0.25,
-                });
-                const beacon = new THREE.Mesh(beaconGeom, beaconMat);
-                beacon.position.y = 0.24;
-                beacon.userData.twinPinResourceId = det.resourceId;
-                holder.add(beacon);
-            }
+            const coreGeom = new THREE.CircleGeometry(0.075, 16);
+            coreGeom.rotateX(-Math.PI / 2);
+            const coreMat = new THREE.MeshBasicMaterial({ color: det.accentHex });
+            const core = new THREE.Mesh(coreGeom, coreMat);
+            core.position.y = 0.038;
+            core.userData.twinPinResourceId = det.resourceId;
+            holder.add(core);
+
+            // 5. Razor-thin vertical gradient light-pin connecting ground reticle up to the HUD pill
+            const pinLineVerts = new Float32Array([0, 0.04, 0, 0, beamHeight, 0]);
+            const pinLineGeom = new THREE.BufferGeometry();
+            pinLineGeom.setAttribute("position", new THREE.BufferAttribute(pinLineVerts, 3));
+            const pinLineMat = new THREE.LineBasicMaterial({
+                color: det.accentHex,
+                transparent: true,
+                opacity: 0.65,
+                depthWrite: false,
+            });
+            const pinLine = new THREE.Line(pinLineGeom, pinLineMat);
+            holder.add(pinLine);
+
+            // Soft crossed light ribbon fading gracefully upward (zero chunky shapes!)
+            const ribbonMat = new THREE.ShaderMaterial({
+                transparent: true,
+                depthWrite: false,
+                side: THREE.DoubleSide,
+                uniforms: {
+                    uColor: { value: new THREE.Color(det.accentHex) },
+                },
+                vertexShader: /* glsl */ `
+                    varying vec2 vUv;
+                    void main() {
+                        vUv = uv;
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    }
+                `,
+                fragmentShader: /* glsl */ `
+                    uniform vec3 uColor;
+                    varying vec2 vUv;
+                    void main() {
+                        float horiz = 1.0 - abs(vUv.x * 2.0 - 1.0);
+                        float vert = pow(1.0 - vUv.y, 1.65);
+                        float alpha = horiz * horiz * vert * 0.34;
+                        if (alpha < 0.01) discard;
+                        gl_FragColor = vec4(uColor, alpha);
+                    }
+                `,
+            });
+            const ribbonGeom = new THREE.PlaneGeometry(0.24, beamHeight);
+            const ribbonA = new THREE.Mesh(ribbonGeom, ribbonMat);
+            ribbonA.position.y = beamHeight * 0.5 + 0.02;
+            ribbonA.renderOrder = 5;
+            ribbonA.userData.twinPinResourceId = det.resourceId;
+            holder.add(ribbonA);
+
+            const ribbonB = new THREE.Mesh(ribbonGeom, ribbonMat);
+            ribbonB.position.y = beamHeight * 0.5 + 0.02;
+            ribbonB.rotation.y = Math.PI / 2;
+            ribbonB.renderOrder = 5;
+            ribbonB.userData.twinPinResourceId = det.resourceId;
+            holder.add(ribbonB);
 
             this.presenceGroup.add(holder);
         });
@@ -1300,6 +1481,8 @@ export class TwinEngine {
 
     private refreshLabelElements(): void {
         this.labelEls.clear();
+        this.labelVisibleCache.clear();
+        this.labelTransformCache.clear();
         if (!this.labelsContainer) return;
         const nodes = this.labelsContainer.querySelectorAll<HTMLElement>("[data-twin-label]");
         for (const el of nodes) {
@@ -1400,11 +1583,16 @@ export class TwinEngine {
         this.disposed = true;
         this.rafRunning = false;
         this.setSkyDriftActive(false);
+        if (this.idlePrewarmTimer !== null) {
+            window.clearTimeout(this.idlePrewarmTimer);
+            this.idlePrewarmTimer = null;
+        }
         window.cancelAnimationFrame(this.rafId);
         this.resizeObs.disconnect();
         this.themeObserver.disconnect();
         this.controls.removeEventListener("start", this.handleControlStart);
         this.controls.removeEventListener("change", this.handleControlChange);
+        this.controls.removeEventListener("end", this.handleControlEnd);
         this.renderer.domElement.removeEventListener("pointerdown", this.handlePointerDown);
         this.renderer.domElement.removeEventListener("pointerup", this.handlePointerUp);
         this.renderer.domElement.removeEventListener("wheel", this.handleWakeInteraction);
@@ -1412,6 +1600,7 @@ export class TwinEngine {
         this.renderer.domElement.removeEventListener("webglcontextlost", this.handleContextLost);
         this.renderer.domElement.removeEventListener("webglcontextrestored", this.handleContextRestored);
         this.controls.dispose();
+        this.presenceGlowTex?.dispose();
         this.skyRig.dispose();
         this.weatherRig.dispose();
         this.flightsRig.dispose();
@@ -1448,13 +1637,8 @@ export class TwinEngine {
     }
 
     private buildWires(sceneData: TwinSceneResponse): void {
-        (["electrical", "plumbing", "networking", "environmental"] as TwinWireDomain[]).forEach((domain) => {
-            const g = new THREE.Group();
-            g.name = `wires:${domain}`;
-            g.visible = false;
-            this.scene.add(g);
-            this.wireGroups.set(domain, g);
-        });
+        if (this.wiresBuilt) return;
+        this.wiresBuilt = true;
 
         for (const conn of sceneData.connections) {
             if (!conn.points_bldg_z_up || conn.points_bldg_z_up.length < 2) continue;
@@ -1471,8 +1655,8 @@ export class TwinEngine {
             if (cleanPts.length < 2) continue;
             const curve = new THREE.CatmullRomCurve3(cleanPts, false, "catmullrom", 0.15);
             const radius = domain === "environmental" ? 0.045 : 0.015;
-            const segments = Math.min(96, Math.max(12, cleanPts.length * 10));
-            const geom = new THREE.TubeGeometry(curve, segments, radius, 8, false);
+            const segments = Math.min(48, Math.max(10, cleanPts.length * 6));
+            const geom = new THREE.TubeGeometry(curve, segments, radius, 6, false);
             const mat = new THREE.MeshStandardMaterial({
                 color: WIRE_DOMAIN_META[domain].colorHex,
                 roughness: 0.35,
@@ -1481,42 +1665,15 @@ export class TwinEngine {
                 emissiveIntensity: 0.22,
             });
             const mesh = new THREE.Mesh(geom, mat);
+            mesh.updateMatrix();
+            mesh.matrixAutoUpdate = false;
             this.wireGroups.get(domain)?.add(mesh);
         }
     }
 
-    private loadSceneGlbs(sceneData: TwinSceneResponse, roomFloorById: Map<string, string>): void {
+    private prepareFloorLoadTasks(sceneData: TwinSceneResponse, roomFloorById: Map<string, string>): void {
         const loader = new GLTFLoader();
         loader.setWithCredentials(true);
-        const total = sceneData.room_shells.length + sceneData.equipment.length;
-        let loaded = 0;
-        const bump = () => {
-            loaded += 1;
-            const done = loaded >= total;
-            if (done) {
-                this.meshesReady = true;
-                this.weatherRig.snapPuddlesToTerrain((gx, gz, fy) => this.snapGroundY(gx, gz, fy));
-                this.rebuildDevicePins();
-                this.rebuildPresenceMarkers();
-                this.applyClimateRoomTints();
-            }
-            if (!this.disposed) {
-                this.callbacks.onLoadProgress?.(loaded, total);
-                // Re-bake the 4096x4096 shadow map periodically during streaming & always on completion
-                const rebake = done || loaded === 1 || loaded % 10 === 0;
-                this.scheduleRender(rebake);
-            }
-        };
-        if (total === 0) {
-            this.meshesReady = true;
-            this.callbacks.onLoadProgress?.(1, 1);
-            this.scheduleRender(true);
-            return;
-        }
-
-        // Priority concurrency queue (max 8 parallel fetches/parses; room shells first, then equipment)
-        // prevents main-thread & HTTP socket saturation on 100+ GLB scenes (especially mobile Safari).
-        const tasks: Array<() => Promise<void>> = [];
 
         const parseCachedGlb = (url: string): Promise<{ scene: THREE.Group }> =>
             fetchGlbArrayBuffer(url, sceneData.release_id).then(
@@ -1530,11 +1687,20 @@ export class TwinEngine {
                     }),
             );
 
+        const enqueueFloorTask = (floorId: string, task: () => Promise<void>) => {
+            const list = this.floorLoadTasks.get(floorId) ?? [];
+            list.push(task);
+            this.floorLoadTasks.set(floorId, list);
+            if (!this.floorLoadState.has(floorId)) {
+                this.floorLoadState.set(floorId, "idle");
+            }
+        };
+
         for (const shell of sceneData.room_shells) {
             const floorId = shell.floor_id ?? roomFloorById.get(shell.room_id) ?? "fl_main";
             const bucket = this.ensureFloorBucket(floorId);
             const url = resolveTwinAssetUrl(shell.glb_url, sceneData.release_id);
-            tasks.push(async () => {
+            enqueueFloorTask(floorId, async () => {
                 try {
                     const gltf = await parseCachedGlb(url);
                     if (this.disposed) {
@@ -1575,12 +1741,13 @@ export class TwinEngine {
                                 }
                             }
                         }
+                        // Static room shells never move — freezing local matrices eliminates thousands of per-frame matrix multiplies
+                        obj.updateMatrix();
+                        obj.matrixAutoUpdate = false;
                     });
                     bucket.roomsGroup.add(root);
                 } catch {
                     // skip missing/failed shell cleanly
-                } finally {
-                    bump();
                 }
             });
         }
@@ -1599,8 +1766,13 @@ export class TwinEngine {
             );
             holder.userData.twinAssetId = eq.asset.id;
             holder.visible = !this.viewState.hiddenAssetIds?.has(eq.asset.id);
+            holder.updateMatrix();
+            holder.matrixAutoUpdate = false;
             bucket.equipmentGroup.add(holder);
             this.equipmentRoots.set(eq.asset.id, { group: holder, floorId });
+
+            const maxDim = Math.max(eq.model.size_x || 0, eq.model.size_y || 0, eq.model.size_z || 0);
+            const shouldCastShadow = maxDim >= 0.35 || floorId === "fl_exterior" || floorId === "fl_site";
 
             const addFallbackBox = () => {
                 const geom = new THREE.BoxGeometry(
@@ -1614,21 +1786,22 @@ export class TwinEngine {
                     metalness: 0.25,
                 });
                 const box = new THREE.Mesh(geom, mat);
-                box.castShadow = true;
+                box.castShadow = shouldCastShadow;
                 box.receiveShadow = true;
                 box.userData.twinAssetId = eq.asset.id;
+                box.updateMatrix();
+                box.matrixAutoUpdate = false;
                 holder.add(box);
             };
 
             const rawGlb = eq.model.glb_url ?? eq.model.glb_relative_path;
             if (!rawGlb) {
                 addFallbackBox();
-                bump();
                 continue;
             }
 
             const url = resolveTwinAssetUrl(rawGlb, sceneData.release_id);
-            tasks.push(async () => {
+            enqueueFloorTask(floorId, async () => {
                 try {
                     const gltf = await parseCachedGlb(url);
                     if (this.disposed) {
@@ -1639,7 +1812,7 @@ export class TwinEngine {
                     gltf.scene.traverse((obj) => {
                         obj.userData.twinAssetId = eq.asset.id;
                         if (obj instanceof THREE.Mesh) {
-                            obj.castShadow = true;
+                            obj.castShadow = shouldCastShadow;
                             obj.receiveShadow = true;
                             if (isExteriorEq) {
                                 const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -1650,6 +1823,8 @@ export class TwinEngine {
                                 }
                             }
                         }
+                        obj.updateMatrix();
+                        obj.matrixAutoUpdate = false;
                     });
                     holder.add(gltf.scene);
                     if (this.viewState.selectedAssetId === eq.asset.id) {
@@ -1657,26 +1832,141 @@ export class TwinEngine {
                     }
                 } catch {
                     if (!this.disposed) addFallbackBox();
-                } finally {
-                    bump();
                 }
             });
         }
 
-        const concurrency = 8;
+        if (this.floorLoadTasks.size === 0) {
+            this.meshesReady = true;
+            this.callbacks.onLoadProgress?.(1, 1);
+            this.scheduleRender(true);
+        }
+    }
+
+    private desiredImmediateFloors(): string[] {
+        const { activeFloor, wallsCutaway, selectedAssetId } = this.viewState;
+        const floors = new Set<string>();
+        if (activeFloor === "all") {
+            if (wallsCutaway) {
+                floors.add("fl_site");
+                floors.add("fl_main");
+                floors.add("fl_lower");
+            } else {
+                // In default All view, roof & exterior walls enclose the house: stream exterior & site FIRST for 3x faster startup!
+                floors.add("fl_site");
+                floors.add("fl_exterior");
+            }
+        } else if (activeFloor === "fl_exterior") {
+            floors.add("fl_site");
+            floors.add("fl_exterior");
+            floors.add("fl_framing");
+        } else if (activeFloor === "fl_framing") {
+            floors.add("fl_site");
+            floors.add("fl_framing");
+        } else {
+            floors.add(activeFloor);
+        }
+        if (selectedAssetId) {
+            const eq = this.equipmentRoots.get(selectedAssetId);
+            if (eq) floors.add(eq.floorId);
+        }
+        return Array.from(floors);
+    }
+
+    private ensureFloorsLoadedForView(): void {
+        const wanted = this.desiredImmediateFloors();
+        let startedAny = false;
+        for (const floorId of wanted) {
+            if (this.floorLoadState.get(floorId) === "idle") {
+                startedAny = true;
+                void this.loadFloorBucket(floorId, 6, true);
+            }
+        }
+        if (!startedAny && this.visibleLoadTotal > 0 && this.visibleLoadDone >= this.visibleLoadTotal) {
+            this.scheduleIdleFloorPrewarm();
+        }
+    }
+
+    private async loadFloorBucket(
+        floorId: string,
+        concurrency: number,
+        trackProgress: boolean,
+    ): Promise<void> {
+        const state = this.floorLoadState.get(floorId);
+        if (state && state !== "idle") return;
+        const tasks = this.floorLoadTasks.get(floorId);
+        if (!tasks || tasks.length === 0) {
+            this.floorLoadState.set(floorId, "done");
+            return;
+        }
+
+        this.floorLoadState.set(floorId, "loading");
+        if (trackProgress) {
+            this.visibleLoadTotal += tasks.length;
+            this.callbacks.onLoadProgress?.(this.visibleLoadDone, this.visibleLoadTotal);
+        }
+
         let cursor = 0;
+        let completedInBucket = 0;
         const runWorker = async () => {
             while (!this.disposed && cursor < tasks.length) {
+                // During background pre-warm, yield politely while the user is actively dragging/panning
+                if (!trackProgress && this.isInteracting) {
+                    await new Promise((r) => window.setTimeout(r, 120));
+                    continue;
+                }
                 const idx = cursor;
                 cursor += 1;
                 const task = tasks[idx];
                 if (task) await task();
+                completedInBucket += 1;
+                if (trackProgress) {
+                    this.visibleLoadDone += 1;
+                    if (!this.disposed) {
+                        this.callbacks.onLoadProgress?.(this.visibleLoadDone, this.visibleLoadTotal);
+                    }
+                }
+                if (!this.disposed && (completedInBucket === 1 || completedInBucket % 8 === 0)) {
+                    this.scheduleRender(false);
+                }
             }
         };
+
         const workerCount = Math.min(concurrency, tasks.length);
-        for (let i = 0; i < workerCount; i += 1) {
-            void runWorker();
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        if (this.disposed) return;
+
+        this.floorLoadState.set(floorId, "done");
+        this.groundYCache.clear();
+        if (floorId === "fl_site") {
+            this.weatherRig.snapPuddlesToTerrain((gx, gz, fy) => this.snapGroundY(gx, gz, fy));
         }
+
+        const allImmediateDone = this.desiredImmediateFloors().every(
+            (f) => !this.floorLoadTasks.has(f) || this.floorLoadState.get(f) === "done",
+        );
+        if (allImmediateDone) {
+            this.meshesReady = true;
+            this.rebuildDevicePins();
+            this.rebuildPresenceMarkers();
+            this.applyClimateRoomTints();
+            this.scheduleIdleFloorPrewarm();
+        }
+        this.scheduleRender(true);
+    }
+
+    private scheduleIdleFloorPrewarm(): void {
+        if (this.disposed || this.idlePrewarmTimer !== null) return;
+        const order = ["fl_main", "fl_lower", "fl_framing", "fl_exterior", "fl_site"];
+        const nextFloor = order.find((f) => this.floorLoadState.get(f) === "idle");
+        if (!nextFloor) return;
+        this.idlePrewarmTimer = window.setTimeout(() => {
+            this.idlePrewarmTimer = null;
+            if (this.disposed) return;
+            void this.loadFloorBucket(nextFloor, 2, false).then(() => {
+                this.scheduleIdleFloorPrewarm();
+            });
+        }, 900);
     }
 
     private applyVisibility(): void {
@@ -1694,8 +1984,11 @@ export class TwinEngine {
         this.cutPlane.constant = cutawayHeightForFloor(activeFloor);
         for (const { mat, floorId } of this.roomShellMaterials) {
             const shouldClip = wallsCutaway && (floorId === "fl_lower" || floorId === "fl_main");
-            mat.clippingPlanes = shouldClip ? [this.cutPlane] : [];
-            mat.needsUpdate = true;
+            const wasClipped = Boolean(mat.clippingPlanes && mat.clippingPlanes.length > 0);
+            if (shouldClip !== wasClipped) {
+                mat.clippingPlanes = shouldClip ? [this.cutPlane] : [];
+                mat.needsUpdate = true;
+            }
         }
 
         const siteVisible = isFloorVisible("fl_site", activeFloor, wallsCutaway);
@@ -1776,11 +2069,17 @@ export class TwinEngine {
 
     private readonly handleControlStart = () => {
         this.flyAnim = null;
+        this.isInteracting = true;
         this.scheduleRender();
     };
 
     private readonly handleControlChange = () => {
         this.clampCameraBounds();
+        this.scheduleRender();
+    };
+
+    private readonly handleControlEnd = () => {
+        this.isInteracting = false;
         this.scheduleRender();
     };
 
@@ -1806,6 +2105,8 @@ export class TwinEngine {
     private readonly handleResize = () => {
         const w = Math.max(1, this.container.clientWidth);
         const h = Math.max(1, this.container.clientHeight);
+        this.viewportWidth = w;
+        this.viewportHeight = h;
         const aspect = w / h;
         this.renderer.setSize(w, h, false);
         this.perspCam.aspect = aspect;
@@ -2057,8 +2358,8 @@ export class TwinEngine {
     };
 
     private projectLabels(activeCam: THREE.Camera): void {
-        const width = this.container.clientWidth;
-        const height = this.container.clientHeight;
+        const width = this.viewportWidth;
+        const height = this.viewportHeight;
         if (width <= 0 || height <= 0) return;
 
         const st = this.viewState;
@@ -2068,7 +2369,15 @@ export class TwinEngine {
                 ? 24 / Math.max(0.2, this.orthoCam.zoom)
                 : this.perspCam.position.distanceTo(this.controls.target);
 
+        const hideEl = (id: string, el: HTMLElement) => {
+            if (this.labelVisibleCache.get(id) !== false) {
+                el.style.display = "none";
+                this.labelVisibleCache.set(id, false);
+            }
+        };
+
         const candidates: Array<{
+            id: string;
             el: HTMLElement;
             x: number;
             y: number;
@@ -2125,7 +2434,7 @@ export class TwinEngine {
                 }
             } else if (entry.kind === "equipment") {
                 const assetId = entry.id.slice(3);
-                if (st.hiddenAssetIds?.has(assetId)) {
+                if (this.isInteracting || st.hiddenAssetIds?.has(assetId)) {
                     show = false;
                 } else {
                     const isSelected = st.selectedAssetId === assetId;
@@ -2142,13 +2451,13 @@ export class TwinEngine {
             }
 
             if (!show) {
-                el.style.display = "none";
+                hideEl(entry.id, el);
                 continue;
             }
 
             this.projVec.copy(entry.worldPos).project(activeCam);
             if (this.projVec.z < -1 || this.projVec.z > 1) {
-                el.style.display = "none";
+                hideEl(entry.id, el);
                 continue;
             }
 
@@ -2157,13 +2466,13 @@ export class TwinEngine {
             const topPad = isMobileViewport ? 62 : 56;
             const botPad = isMobileViewport ? 136 : 64;
             if (sx < 16 || sx > width - 16 || sy < topPad || sy > height - botPad) {
-                el.style.display = "none";
+                hideEl(entry.id, el);
                 continue;
             }
 
             const approxW = entry.kind === "pin" ? 96 : entry.kind === "room" ? 112 : 124;
             const approxH = entry.kind === "pin" ? 28 : 24;
-            candidates.push({ el, x: sx, y: sy, w: approxW, h: approxH, priority });
+            candidates.push({ id: entry.id, el, x: sx, y: sy, w: approxW, h: approxH, priority });
         }
 
         candidates.sort((a, b) => b.priority - a.priority);
@@ -2176,11 +2485,18 @@ export class TwinEngine {
             const y2 = c.y + c.h / 2;
             const overlaps = occupied.some((b) => x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1);
             if (overlaps) {
-                c.el.style.display = "none";
+                hideEl(c.id, c.el);
             } else {
                 occupied.push({ x1, y1, x2, y2 });
-                c.el.style.display = "inline-flex";
-                c.el.style.transform = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+                if (this.labelVisibleCache.get(c.id) !== true) {
+                    c.el.style.display = "inline-flex";
+                    this.labelVisibleCache.set(c.id, true);
+                }
+                const nextTransform = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+                if (this.labelTransformCache.get(c.id) !== nextTransform) {
+                    c.el.style.transform = nextTransform;
+                    this.labelTransformCache.set(c.id, nextTransform);
+                }
             }
         }
     }
