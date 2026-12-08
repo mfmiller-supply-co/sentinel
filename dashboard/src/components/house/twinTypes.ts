@@ -677,6 +677,76 @@ export interface TwinLibraryNasSyncResult {
     summary: string;
 }
 
+export interface TwinEventKeyframe {
+    t_s: number;
+    pos_bldg_z_up: [number, number, number];
+    yaw_deg: number;
+    pitch_deg: number;
+    roll_deg: number;
+    action?: string;
+}
+
+export interface TwinEventActor {
+    actor_id: string;
+    label: string;
+    catalog_id?: string | null;
+    glb_relative_path?: string | null;
+    glb_url?: string | null;
+    scale?: number;
+    trail_color_hex?: string | null;
+    rudolph_nose_hex?: string | null;
+    emissive_pulse?: boolean;
+    keyframes: TwinEventKeyframe[];
+}
+
+export interface TwinEventEffect {
+    kind: string;
+    actor_id?: string | null;
+    pos_bldg_z_up?: [number, number, number] | null;
+    t_start_s: number;
+    t_end_s: number;
+    color_hex?: string | null;
+}
+
+export interface TwinEventCameraPreset {
+    target_bldg_z_up: [number, number, number];
+    yaw_deg: number;
+    pitch_deg: number;
+    dist_m: number;
+}
+
+export interface TwinEventClipExport {
+    recommended_fps?: number;
+    recommended_resolution?: [number, number];
+    aspect?: string;
+    title_card?: string;
+    subtitle_card?: string;
+}
+
+export interface TwinSeasonalEvent {
+    event_id: string;
+    title: string;
+    subtitle?: string;
+    season: "winter_holiday" | "autumn" | "spring" | "summer" | string;
+    category?: string;
+    duration_s: number;
+    loopable?: boolean;
+    night_recommended?: boolean;
+    snowfall?: boolean;
+    camera_preset?: TwinEventCameraPreset | null;
+    clip_export?: TwinEventClipExport | null;
+    actors: TwinEventActor[];
+    effects: TwinEventEffect[];
+}
+
+export interface TwinEventsResponse {
+    present?: boolean;
+    release_id?: string;
+    schema_version?: string;
+    coordinate_frame?: string;
+    events: TwinSeasonalEvent[];
+}
+
 export const twinApi = {
     health: () => apiFetch<{ ok: boolean; active_release_id: string | null }>("/api/v1/twin/health"),
     manifest: () => apiFetch<TwinReleaseManifest>("/api/v1/twin/manifest"),
@@ -686,6 +756,7 @@ export const twinApi = {
     wiring: () => apiFetch<TwinWiringResponse>("/api/v1/twin/wiring"),
     catalog: () => apiFetch<TwinCatalogResponse>("/api/v1/twin/catalog"),
     materials: () => apiFetch<TwinMaterialsResponse>("/api/v1/twin/materials"),
+    events: () => apiFetch<TwinEventsResponse>("/api/v1/twin/events"),
     motionEvents: (hours = 24, limit = 800) =>
         apiFetch<DomainEvent[]>(
             `/api/v1/twin/motion-events?hours=${encodeURIComponent(String(hours))}&limit=${encodeURIComponent(String(limit))}`,

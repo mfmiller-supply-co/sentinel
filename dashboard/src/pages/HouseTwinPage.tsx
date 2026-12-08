@@ -38,8 +38,15 @@ import {
 import { api, sentinelQueries } from "../api/client";
 import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspectorCard";
 import { TwinDevicesDrawer } from "../components/house/TwinDevicesDrawer";
+import { TwinEventsBar } from "../components/house/TwinEventsBar";
 import { TwinInspectorDrawer } from "../components/house/TwinInspectorDrawer";
 import { TwinLoadingSplash } from "../components/house/TwinLoadingSplash";
+import {
+    computeEventCameraPose,
+    computeSantaTrackerStatus,
+    startEventClipRecording,
+    type ClipRecorderHandle,
+} from "../components/house/twinEventsRig";
 import { TwinPlacedAssetCard } from "../components/house/TwinPlacedAssetCard";
 import { TwinWallWiringPanel } from "../components/house/TwinWallWiringPanel";
 import {
@@ -151,6 +158,7 @@ import {
     getRoomSpanMeters,
     twinApi,
     type TwinCameraPreset,
+    type TwinSeasonalEvent,
     type TwinWireDomain,
 } from "../components/house/twinTypes";
 import { Button, EmptyState } from "../components/ui";
@@ -363,6 +371,28 @@ export function HouseTwinPage() {
     const [replaySpeed, setReplaySpeed] = useState<TwinReplaySpeed>(5);
     const [replaySyncSky, setReplaySyncSky] = useState(true);
     const [selectedReplayEventId, setSelectedReplayEventId] = useState<string | null>(null);
+    // Choreographed 3D Seasonal Events & Santa Tracker State
+    const [activeSeasonalEventId, setActiveSeasonalEventId] = useState<string | null>(null);
+    const [seasonalEventTimeSec, setSeasonalEventTimeSec] = useState(0);
+    const [seasonalEventPlaying, setSeasonalEventPlaying] = useState(false);
+    const [isRecordingClip, setIsRecordingClip] = useState(false);
+    const [santaRadarEnabled, setSantaRadarEnabled] = useState(false);
+    const captureBridgeRef = useRef<{
+        getCanvas: () => HTMLCanvasElement | null;
+        setPostRenderSink: (sink: ((canvas: HTMLCanvasElement) => void) | null) => void;
+    } | null>(null);
+    const clipRecorderRef = useRef<ClipRecorderHandle | null>(null);
+    const handleRegisterCaptureBridge = useCallback(
+        (
+            bridge: {
+                getCanvas: () => HTMLCanvasElement | null;
+                setPostRenderSink: (sink: ((canvas: HTMLCanvasElement) => void) | null) => void;
+            } | null,
+        ) => {
+            captureBridgeRef.current = bridge;
+        },
+        [],
+    );
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
     const [selectedPlacedAssetId, setSelectedPlacedAssetId] = useState<string | null>(null);
@@ -626,6 +656,26 @@ export function HouseTwinPage() {
         staleTime: 60_000,
         retry: false,
     });
+
+    const { data: stwinEventsRes } = useQuery({
+        queryKey: ["twin-events", manifest?.release_id],
+        queryFn: twinApi.events,
+        enabled: Boolean(manifest),
+        staleTime: 60_000,
+        retry: false,
+    });
+
+    const stwinEvents = useMemo<ReadonlyArray<TwinSeasonalEvent>>(
+        () => stwinEventsRes?.events ?? [],
+        [stwinEventsRes],
+    );
+    const activeSeasonalEvent = useMemo(
+        () =>
+            activeSeasonalEventId
+                ? (stwinEvents.find((e) => e.event_id === activeSeasonalEventId) ?? null)
+                : null,
+        [activeSeasonalEventId, stwinEvents],
+    );
 
     const { data: hostResources } = useQuery({
         queryKey: ["system-host-resources"],
@@ -926,7 +976,12 @@ export function HouseTwinPage() {
                     try {
                         const specs = JSON.parse(eq.asset.specs_json) as Record<string, unknown>;
                         if (specs.seasonal === true) isSeasonalFlag = true;
-                        if (typeof specs.season === "string") seasonTag = specs.season;
+                        if (typeof specs.season === "string") {
+                            seasonTag = specs.season;
+                            if (specs.rig_target !== "seasonal_foliage") {
+                                isSeasonalFlag = true;
+                            }
+                        }
                     } catch {
                         // ignore non-JSON specs
                     }
@@ -946,9 +1001,21 @@ export function HouseTwinPage() {
         return { ...merged, ...seasonalRules };
     }, [scene, seasonalRules]);
 
+    const eventSeasonOverride: TwinSeason | null = useMemo(() => {
+        if (!activeSeasonalEvent) return null;
+        const s = activeSeasonalEvent.season.toLowerCase();
+        if (s.includes("winter") || s.includes("holiday")) return "winter";
+        if (s.includes("autumn") || s.includes("fall")) return "autumn";
+        if (s.includes("spring")) return "spring";
+        if (s.includes("summer")) return "summer";
+        return null;
+    }, [activeSeasonalEvent]);
+
     const activeSeason: TwinSeason = useMemo(
-        () => (seasonMode === "auto" ? getActiveSeasonForDate(new Date(clockMinute * 60_000)) : seasonMode),
-        [seasonMode, clockMinute],
+        () =>
+            eventSeasonOverride ??
+            (seasonMode === "auto" ? getActiveSeasonForDate(new Date(clockMinute * 60_000)) : seasonMode),
+        [eventSeasonOverride, seasonMode, clockMinute],
     );
 
     const sceneLayerCounts = useMemo(() => {
@@ -1006,10 +1073,11 @@ export function HouseTwinPage() {
             }
         }
         if (!showOffSeasonDecor) {
-            const evalDate =
-                seasonMode === "auto"
-                    ? new Date(clockMinute * 60_000)
-                    : representativeDateForSeason(seasonMode);
+            const evalDate = eventSeasonOverride
+                ? representativeDateForSeason(eventSeasonOverride)
+                : seasonMode === "auto"
+                  ? new Date(clockMinute * 60_000)
+                  : representativeDateForSeason(seasonMode);
             for (const [assetId, rule] of Object.entries(effectiveSeasonalRules)) {
                 if (assetId === selectedAssetId || assetId === selectedPlacedAssetId) continue; // Keep visible while actively inspecting/editing
                 if (!isSeasonalRuleActive(rule, evalDate)) {
@@ -1029,6 +1097,7 @@ export function HouseTwinPage() {
         libraryCatalogById,
         effectiveSeasonalRules,
         showOffSeasonDecor,
+        eventSeasonOverride,
         seasonMode,
         clockMinute,
         selectedAssetId,
@@ -1081,37 +1150,46 @@ export function HouseTwinPage() {
     // Quantize Replay sky clock to 1-minute steps so scrubbing/playback stays 60fps with zero sun-rebuild stutter
     const skyClockMs =
         replayMode && replaySyncSky ? Math.floor(replayCursorMs / 60_000) * 60_000 : clockMinute * 60_000;
-    const atmosphere = useMemo(
-        () =>
-            computeLiveAtmosphere({
-                now: new Date(skyClockMs),
-                latitude: weatherLoc.latitude,
-                longitude: weatherLoc.longitude,
-                locationConfigured: weatherConfigured,
-                weatherCode,
-                weatherOverride: weatherPreview,
-                isDayHint: replayMode && replaySyncSky ? null : isDayHint,
-                snowDepthM,
-                snowfallCm,
-                rainMm,
-                windSpeedMph,
-            }),
-        [
-            skyClockMs,
-            weatherLoc.latitude,
-            weatherLoc.longitude,
-            weatherConfigured,
+    const atmosphere = useMemo(() => {
+        const eventNightDate = activeSeasonalEvent?.night_recommended
+            ? new Date(2025, 11, 24, 22, 30, 0)
+            : new Date(skyClockMs);
+        const effectiveWeatherOverride: TwinWeatherKind | null = activeSeasonalEvent?.snowfall
+            ? "snow"
+            : weatherPreview;
+        return computeLiveAtmosphere({
+            now: eventNightDate,
+            latitude: weatherLoc.latitude,
+            longitude: weatherLoc.longitude,
+            locationConfigured: weatherConfigured,
             weatherCode,
-            weatherPreview,
-            isDayHint,
-            snowDepthM,
-            snowfallCm,
+            weatherOverride: effectiveWeatherOverride,
+            isDayHint: activeSeasonalEvent?.night_recommended
+                ? false
+                : replayMode && replaySyncSky
+                  ? null
+                  : isDayHint,
+            snowDepthM: activeSeasonalEvent?.snowfall ? Math.max(snowDepthM ?? 0, 0.14) : snowDepthM,
+            snowfallCm: activeSeasonalEvent?.snowfall ? Math.max(snowfallCm ?? 0, 2.5) : snowfallCm,
             rainMm,
             windSpeedMph,
-            replayMode,
-            replaySyncSky,
-        ],
-    );
+        });
+    }, [
+        activeSeasonalEvent,
+        skyClockMs,
+        weatherLoc.latitude,
+        weatherLoc.longitude,
+        weatherConfigured,
+        weatherCode,
+        weatherPreview,
+        isDayHint,
+        snowDepthM,
+        snowfallCm,
+        rainMm,
+        windSpeedMph,
+        replayMode,
+        replaySyncSky,
+    ]);
 
     const { data: serverPins = [] } = useQuery({
         queryKey: ["twin-device-pins"],
@@ -1663,6 +1741,156 @@ export function HouseTwinPage() {
         },
         [],
     );
+
+    const stopActiveClipRecording = useCallback(async (download: boolean) => {
+        const rec = clipRecorderRef.current;
+        clipRecorderRef.current = null;
+        setIsRecordingClip(false);
+        if (!rec) return;
+        if (download) {
+            const ok = await rec.stopAndDownload();
+            if (ok) {
+                toast.ok("Saved 3D event video clip!");
+            }
+        } else {
+            rec.cancel();
+        }
+    }, []);
+
+    const handleSelectSeasonalEvent = useCallback(
+        (ev: TwinSeasonalEvent) => {
+            void stopActiveClipRecording(false);
+            setReplayMode(false);
+            setReplayPlaying(false);
+            setSelectedAssetId(null);
+            setSelectedPinResourceId(null);
+            setSelectedPlacedAssetId(null);
+            setShowDevicesDrawer(false);
+            setMobileControlsOpen(false);
+            setActiveFloor("all");
+            setWallsCutaway(false);
+            setViewMode("3d");
+            setLiveSkyEnabled(true);
+            setActiveSeasonalEventId(ev.event_id);
+            setSeasonalEventTimeSec(0);
+            setSeasonalEventPlaying(true);
+            if (ev.camera_preset) {
+                const pose = computeEventCameraPose(ev.camera_preset);
+                flyToPose(pose.target, pose.position);
+            }
+        },
+        [flyToPose, stopActiveClipRecording],
+    );
+
+    const handleEnterSeasonalEvents = useCallback(() => {
+        if (stwinEvents.length === 0) return;
+        const preferred = stwinEvents.find((e) => e.event_id === "evt_santa_roof_landing") ?? stwinEvents[0]!;
+        handleSelectSeasonalEvent(preferred);
+    }, [stwinEvents, handleSelectSeasonalEvent]);
+
+    const handleExitSeasonalEvents = useCallback(() => {
+        void stopActiveClipRecording(false);
+        setSeasonalEventPlaying(false);
+        setActiveSeasonalEventId(null);
+    }, [stopActiveClipRecording]);
+
+    const handleReframeEventCamera = useCallback(() => {
+        if (!activeSeasonalEvent?.camera_preset) return;
+        const pose = computeEventCameraPose(activeSeasonalEvent.camera_preset);
+        setViewMode("3d");
+        flyToPose(pose.target, pose.position);
+    }, [activeSeasonalEvent, flyToPose]);
+
+    const handleToggleRecordClip = useCallback(() => {
+        if (isRecordingClip) {
+            void stopActiveClipRecording(true);
+            return;
+        }
+        if (!activeSeasonalEvent) return;
+        const bridge = captureBridgeRef.current;
+        const canvas = bridge?.getCanvas();
+        if (!bridge || !canvas) {
+            toast.err("3D canvas is not ready to record yet");
+            return;
+        }
+        if (activeSeasonalEvent.camera_preset) {
+            const pose = computeEventCameraPose(activeSeasonalEvent.camera_preset);
+            flyToPose(pose.target, pose.position);
+        }
+        const handle = startEventClipRecording({
+            sourceCanvas: canvas,
+            event: activeSeasonalEvent,
+            fps: activeSeasonalEvent.clip_export?.recommended_fps ?? 30,
+            registerPostRender: bridge.setPostRenderSink,
+        });
+        if (!handle) {
+            toast.err("Video clip recording is not supported in this browser");
+            return;
+        }
+        clipRecorderRef.current = handle;
+        setSeasonalEventTimeSec(0);
+        setSeasonalEventPlaying(true);
+        setIsRecordingClip(true);
+        toast.info(
+            `Recording "${activeSeasonalEvent.title}" (${Math.round(activeSeasonalEvent.duration_s)}s)…`,
+        );
+    }, [activeSeasonalEvent, flyToPose, isRecordingClip, stopActiveClipRecording]);
+
+    // 10Hz React scrubber clock for Seasonal Events (TwinEngine interpolates the 3D sleigh/particles at 60fps!)
+    useEffect(() => {
+        if (!activeSeasonalEvent || !seasonalEventPlaying) return;
+        const dur = Math.max(1, activeSeasonalEvent.duration_s);
+        let lastTick = performance.now();
+        const id = window.setInterval(() => {
+            const now = performance.now();
+            const dtSec = Math.min(0.35, Math.max(0, (now - lastTick) * 0.001));
+            lastTick = now;
+            setSeasonalEventTimeSec((prev) => {
+                const next = prev + dtSec;
+                if (next >= dur) {
+                    if (clipRecorderRef.current) {
+                        void stopActiveClipRecording(true);
+                        setSeasonalEventPlaying(false);
+                        return dur;
+                    }
+                    if (activeSeasonalEvent.loopable !== false) {
+                        return next % dur;
+                    }
+                    setSeasonalEventPlaying(false);
+                    return dur;
+                }
+                return next;
+            });
+        }, 100);
+        return () => window.clearInterval(id);
+    }, [activeSeasonalEvent, seasonalEventPlaying, stopActiveClipRecording]);
+
+    // Live Dec 24 Santa Tracker Mode: automatically launch Santa's Roof Landing at midnight!
+    useEffect(() => {
+        if (!santaRadarEnabled || stwinEvents.length === 0) return;
+        const id = window.setInterval(() => {
+            const status = computeSantaTrackerStatus(new Date());
+            if (
+                status.isChristmasEve &&
+                status.arrived &&
+                activeSeasonalEventId !== "evt_santa_roof_landing"
+            ) {
+                const santaRoof = stwinEvents.find((e) => e.event_id === "evt_santa_roof_landing");
+                if (santaRoof) {
+                    handleSelectSeasonalEvent(santaRoof);
+                    toast.ok("Santa just landed on the roof!");
+                }
+            }
+        }, 1500);
+        return () => window.clearInterval(id);
+    }, [santaRadarEnabled, stwinEvents, activeSeasonalEventId, handleSelectSeasonalEvent]);
+
+    useEffect(() => {
+        return () => {
+            clipRecorderRef.current?.cancel();
+            clipRecorderRef.current = null;
+        };
+    }, []);
 
     const handleSelectRoom = useCallback(
         (roomId: string) => {
@@ -2506,6 +2734,10 @@ export function HouseTwinPage() {
                 stwinWalls={stwinWalls}
                 stwinMaterials={stwinMaterials}
                 activeSeason={activeSeason}
+                activeSeasonalEvent={activeSeasonalEvent}
+                seasonalEventTimeSec={seasonalEventTimeSec}
+                seasonalEventPlaying={seasonalEventPlaying}
+                onRegisterCaptureBridge={handleRegisterCaptureBridge}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 selectedFlightHex={selectedFlightHex}
@@ -2597,18 +2829,21 @@ export function HouseTwinPage() {
 
                 {/* Right Controls Cluster */}
                 <div className="flex shrink-0 items-center gap-1.5">
-                    {/* Live / Replay Mode Pill (md+) */}
+                    {/* Live / Replay / Events Mode Pill (md+) */}
                     <div
                         role="group"
-                        aria-label="Live or motion replay mode"
+                        aria-label="Live, motion replay, or seasonal events mode"
                         className="sentinel-glass-bar pointer-events-auto hidden h-10 shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md md:inline-flex"
                     >
                         <button
                             type="button"
-                            onClick={handleExitReplay}
-                            aria-pressed={!replayMode}
+                            onClick={() => {
+                                handleExitReplay();
+                                handleExitSeasonalEvents();
+                            }}
+                            aria-pressed={!replayMode && !activeSeasonalEvent}
                             className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
-                                !replayMode
+                                !replayMode && !activeSeasonalEvent
                                     ? "bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-xs"
                                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
@@ -2625,7 +2860,10 @@ export function HouseTwinPage() {
                         </button>
                         <button
                             type="button"
-                            onClick={handleEnterReplay}
+                            onClick={() => {
+                                handleExitSeasonalEvents();
+                                handleEnterReplay();
+                            }}
                             aria-pressed={replayMode}
                             className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
                                 replayMode
@@ -2636,6 +2874,26 @@ export function HouseTwinPage() {
                             <History className="h-3.5 w-3.5" />
                             <span>Replay</span>
                         </button>
+                        {stwinEvents.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    activeSeasonalEvent
+                                        ? handleExitSeasonalEvents()
+                                        : handleEnterSeasonalEvents()
+                                }
+                                aria-pressed={Boolean(activeSeasonalEvent)}
+                                title="Santa Tracker & 3D Seasonal Events"
+                                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
+                                    activeSeasonalEvent
+                                        ? "bg-rose-500/90 text-white shadow-xs"
+                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                <span>Events</span>
+                            </button>
+                        )}
                     </div>
 
                     {/* Devices Button (md+) */}
@@ -2726,7 +2984,11 @@ export function HouseTwinPage() {
                         <button
                             type="button"
                             aria-pressed={replayMode}
-                            onClick={() => (replayMode ? handleExitReplay() : handleEnterReplay())}
+                            onClick={() => {
+                                handleExitSeasonalEvents();
+                                if (replayMode) handleExitReplay();
+                                else handleEnterReplay();
+                            }}
                             aria-label={replayMode ? "Return to live view" : "Motion replay"}
                             className={`flex h-10 w-10 cursor-pointer items-center justify-center transition active:scale-95 ${
                                 replayMode
@@ -2736,6 +2998,28 @@ export function HouseTwinPage() {
                         >
                             <History className="h-4 w-4" />
                         </button>
+                        {stwinEvents.length > 0 && (
+                            <>
+                                <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
+                                <button
+                                    type="button"
+                                    aria-pressed={Boolean(activeSeasonalEvent)}
+                                    onClick={() =>
+                                        activeSeasonalEvent
+                                            ? handleExitSeasonalEvents()
+                                            : handleEnterSeasonalEvents()
+                                    }
+                                    aria-label="Santa Tracker and seasonal events"
+                                    className={`flex h-10 w-10 cursor-pointer items-center justify-center transition active:scale-95 ${
+                                        activeSeasonalEvent
+                                            ? "bg-rose-500/20 text-rose-400"
+                                            : "text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    <Sparkles className="h-4 w-4" />
+                                </button>
+                            </>
+                        )}
                         <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
                         <button
                             type="button"
@@ -3702,6 +3986,46 @@ export function HouseTwinPage() {
                 />
             )}
 
+            {/* Choreographed 3D Seasonal Events & Santa Tracker Player Bar */}
+            {activeSeasonalEvent &&
+                !replayMode &&
+                !selectedItem &&
+                !selectedPin &&
+                !showDevicesDrawer &&
+                !mobileControlsOpen && (
+                    <TwinEventsBar
+                        events={stwinEvents}
+                        activeEvent={activeSeasonalEvent}
+                        timeSec={seasonalEventTimeSec}
+                        isPlaying={seasonalEventPlaying}
+                        isRecording={isRecordingClip}
+                        santaRadarEnabled={santaRadarEnabled}
+                        fullscreen={zenFullscreen}
+                        onSelectEvent={handleSelectSeasonalEvent}
+                        onTimeChange={(tSec) => {
+                            setSeasonalEventPlaying(false);
+                            setSeasonalEventTimeSec(tSec);
+                        }}
+                        onTogglePlay={() => {
+                            if (
+                                !seasonalEventPlaying &&
+                                seasonalEventTimeSec >= activeSeasonalEvent.duration_s - 0.1
+                            ) {
+                                setSeasonalEventTimeSec(0);
+                            }
+                            setSeasonalEventPlaying((p) => !p);
+                        }}
+                        onRestart={() => {
+                            setSeasonalEventTimeSec(0);
+                            setSeasonalEventPlaying(true);
+                        }}
+                        onReframeCamera={handleReframeEventCamera}
+                        onToggleRecordClip={handleToggleRecordClip}
+                        onToggleSantaRadar={() => setSantaRadarEnabled((v) => !v)}
+                        onClose={handleExitSeasonalEvents}
+                    />
+                )}
+
             {/* Selected Overhead ADS-B Flight Telemetry Card */}
             {selectedFlight && !selectedItem && !selectedPin && (
                 <aside
@@ -3761,45 +4085,85 @@ export function HouseTwinPage() {
             )}
 
             {/* MOBILE BOTTOM THUMB BAR (< md): Spacious Devices + Curated Views (Reset moved to right quick rail) */}
-            {!replayMode && !selectedItem && !selectedPin && !showDevicesDrawer && !mobileControlsOpen && (
-                <div
-                    className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-2 md:hidden ${
-                        zenFullscreen
-                            ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
-                            : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)]"
-                    }`}
-                >
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setShowDevicesDrawer(true);
-                            setMobileControlsOpen(false);
-                            setSelectedAssetId(null);
-                            setSelectedPinResourceId(null);
-                        }}
-                        className="sentinel-glass-bar pointer-events-auto inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-2xl px-3.5 text-xs font-semibold text-[var(--text-primary)] shadow-lg active:scale-95"
+            {!replayMode &&
+                !activeSeasonalEvent &&
+                !selectedItem &&
+                !selectedPin &&
+                !showDevicesDrawer &&
+                !mobileControlsOpen && (
+                    <div
+                        className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-2 md:hidden ${
+                            zenFullscreen
+                                ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
+                                : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)]"
+                        }`}
                     >
-                        <Cpu className="h-4 w-4 text-[var(--accent)]" />
-                        <span>Devices</span>
-                        {pins.length > 0 && (
-                            <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10px] font-bold text-emerald-400">
-                                {pins.length}
-                            </span>
-                        )}
-                    </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowDevicesDrawer(true);
+                                setMobileControlsOpen(false);
+                                setSelectedAssetId(null);
+                                setSelectedPinResourceId(null);
+                            }}
+                            className="sentinel-glass-bar pointer-events-auto inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-2xl px-3.5 text-xs font-semibold text-[var(--text-primary)] shadow-lg active:scale-95"
+                        >
+                            <Cpu className="h-4 w-4 text-[var(--accent)]" />
+                            <span>Devices</span>
+                            {pins.length > 0 && (
+                                <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10px] font-bold text-emerald-400">
+                                    {pins.length}
+                                </span>
+                            )}
+                        </button>
 
-                    {showViewsBar && activePresets.length > 0 && (
+                        {showViewsBar && activePresets.length > 0 && (
+                            <div
+                                role="group"
+                                aria-label="Curated camera views"
+                                className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-11 min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-2xl p-1 shadow-lg"
+                            >
+                                {activePresets.map((preset) => (
+                                    <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() => handleSelectPreset(preset)}
+                                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3 text-xs font-semibold whitespace-nowrap text-[var(--text-primary)] transition active:scale-95 active:bg-[var(--accent-soft)]"
+                                    >
+                                        <span aria-hidden="true" className="text-[11px] text-[var(--accent)]">
+                                            ◎
+                                        </span>
+                                        <span>{preset.label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+            {/* DESKTOP Floating Bottom Curated Inspection Views Bar (>= md) */}
+            {!replayMode &&
+                !activeSeasonalEvent &&
+                showViewsBar &&
+                activePresets.length > 0 &&
+                !selectedItem &&
+                !selectedPin && (
+                    <div className="pointer-events-none absolute inset-x-6 bottom-5 z-20 hidden justify-center md:flex">
                         <div
                             role="group"
                             aria-label="Curated camera views"
-                            className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-11 min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-2xl p-1 shadow-lg"
+                            className="sentinel-glass-bar no-scrollbar pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl p-1.5 shadow-lg"
                         >
+                            <span className="hidden items-center gap-1 px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:inline-flex">
+                                <Compass className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                Views
+                            </span>
                             {activePresets.map((preset) => (
                                 <button
                                     key={preset.id}
                                     type="button"
                                     onClick={() => handleSelectPreset(preset)}
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3 text-xs font-semibold whitespace-nowrap text-[var(--text-primary)] transition active:scale-95 active:bg-[var(--accent-soft)]"
+                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95"
                                 >
                                     <span aria-hidden="true" className="text-[11px] text-[var(--accent)]">
                                         ◎
@@ -3808,38 +4172,8 @@ export function HouseTwinPage() {
                                 </button>
                             ))}
                         </div>
-                    )}
-                </div>
-            )}
-
-            {/* DESKTOP Floating Bottom Curated Inspection Views Bar (>= md) */}
-            {!replayMode && showViewsBar && activePresets.length > 0 && !selectedItem && !selectedPin && (
-                <div className="pointer-events-none absolute inset-x-6 bottom-5 z-20 hidden justify-center md:flex">
-                    <div
-                        role="group"
-                        aria-label="Curated camera views"
-                        className="sentinel-glass-bar no-scrollbar pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl p-1.5 shadow-lg"
-                    >
-                        <span className="hidden items-center gap-1 px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:inline-flex">
-                            <Compass className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            Views
-                        </span>
-                        {activePresets.map((preset) => (
-                            <button
-                                key={preset.id}
-                                type="button"
-                                onClick={() => handleSelectPreset(preset)}
-                                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95"
-                            >
-                                <span aria-hidden="true" className="text-[11px] text-[var(--accent)]">
-                                    ◎
-                                </span>
-                                <span>{preset.label}</span>
-                            </button>
-                        ))}
                     </div>
-                </div>
-            )}
+                )}
 
             {/* Click-to-Inspect Live Camera Feed & FOV / Smart Device Card */}
             {selectedPinResource && selectedPin && (

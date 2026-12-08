@@ -12,6 +12,11 @@ import {
     type RawPoseLandmark,
 } from "../components/house/twinPoseEngine";
 import { describeTwinLoadStage } from "../components/house/TwinLoadingSplash";
+import {
+    computeEventCameraPose,
+    computeSantaTrackerStatus,
+    sampleEventActorPose,
+} from "../components/house/twinEventsRig";
 import { computeLiveAtmosphere, computeLunarState, lunarPhaseName } from "../components/house/twinAtmosphere";
 import {
     applyGroundHomography,
@@ -540,5 +545,55 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
             pct: 100,
             label: "3D Digital Twin ready",
         });
+    });
+
+    it("interpolates seasonal event actor flight keyframes with shortest-arc yaw and computes Santa Tracker countdown", () => {
+        const actor = {
+            actor_id: "santa_test",
+            label: "Santa",
+            keyframes: [
+                {
+                    t_s: 0,
+                    pos_bldg_z_up: [10, 0, 12] as [number, number, number],
+                    yaw_deg: 350,
+                    pitch_deg: -6,
+                    roll_deg: 0,
+                    action: "approach",
+                },
+                {
+                    t_s: 4,
+                    pos_bldg_z_up: [14, 4, 10] as [number, number, number],
+                    yaw_deg: 10,
+                    pitch_deg: 4,
+                    roll_deg: 0,
+                    action: "touchdown",
+                },
+            ],
+        };
+        const mid = sampleEventActorPose(actor, 2);
+        expect(mid).not.toBeNull();
+        // Shortest-arc wrap from 350 -> 10 passes cleanly through 360/0 (not 180!)
+        const normYaw = ((mid!.yawDeg % 360) + 360) % 360;
+        expect(normYaw < 5 || normYaw > 355).toBe(true);
+        expect(mid!.positionGltf[0]).toBeCloseTo(12, 1);
+        expect(mid!.positionGltf[1]).toBeCloseTo(11, 1);
+
+        const camPose = computeEventCameraPose({
+            target_bldg_z_up: [13, 3, 8],
+            yaw_deg: 30,
+            pitch_deg: 24,
+            dist_m: 30,
+        });
+        expect(camPose.target[0]).toBeCloseTo(13, 2);
+        expect(camPose.position[1]).toBeGreaterThan(camPose.target[1]);
+
+        const dec24 = computeSantaTrackerStatus(new Date(2026, 11, 24, 21, 30, 0));
+        expect(dec24.isChristmasEve).toBe(true);
+        expect(dec24.arrived).toBe(false);
+        expect(dec24.countdownLabel).toBe("02:30:00");
+
+        const dec25 = computeSantaTrackerStatus(new Date(2026, 11, 25, 7, 0, 0));
+        expect(dec25.isChristmasMorning).toBe(true);
+        expect(dec25.arrived).toBe(true);
     });
 });

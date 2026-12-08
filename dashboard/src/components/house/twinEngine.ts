@@ -6,6 +6,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
 import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
 import { gltfToBuildingZUp, type TwinDevicePin, type TwinSeason } from "./twinDevices";
+import { TwinEventsRig } from "./twinEventsRig";
 import { TwinFlightsRig } from "./twinFlights";
 import { buildGhostSilhouette, computeGhostHeadingYaw } from "./twinMotionGhosts";
 import type { MotionRenderTier } from "./twinPoseEngine";
@@ -50,6 +51,7 @@ import {
     type TwinFlight,
     type TwinMaterialsResponse,
     type TwinSceneResponse,
+    type TwinSeasonalEvent,
     type TwinWallRecord,
     type TwinWireDomain,
     type TwinWireRecord,
@@ -145,6 +147,9 @@ export interface TwinEngineViewState {
     stwinWalls?: ReadonlyArray<TwinWallRecord>;
     stwinMaterials?: TwinMaterialsResponse | null;
     activeSeason?: TwinSeason;
+    activeSeasonalEvent?: TwinSeasonalEvent | null;
+    seasonalEventTimeSec?: number;
+    seasonalEventPlaying?: boolean;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -614,6 +619,10 @@ export class TwinEngine {
     private readonly skyRig: TwinSkyRig;
     private readonly weatherRig: TwinWeatherRig;
     private readonly flightsRig: TwinFlightsRig;
+    private readonly eventsRig: TwinEventsRig;
+    private eventPlayTimeSec = 0;
+    private eventLastFrameNowMs = 0;
+    private postRenderCaptureSink: ((canvas: HTMLCanvasElement) => void) | null = null;
     private baseRimIntensity = 0.45;
     private contextLost = false;
     private skyDriftTimer: number | null = null;
@@ -968,6 +977,8 @@ export class TwinEngine {
         this.scene.add(this.weatherRig.group);
         this.flightsRig = new TwinFlightsRig();
         this.scene.add(this.flightsRig.group);
+        this.eventsRig = new TwinEventsRig(this.releaseId);
+        this.scene.add(this.eventsRig.group);
 
         // Lazy wire groups: TubeGeometries are built only on first time Wires is enabled
         (["electrical", "plumbing", "networking", "environmental"] as TwinWireDomain[]).forEach((domain) => {
@@ -1079,6 +1090,11 @@ export class TwinEngine {
             next.activeFloor !== this.viewState.activeFloor ||
             next.wallsCutaway !== this.viewState.wallsCutaway;
         const seasonChanged = next.activeSeason !== this.viewState.activeSeason;
+        const seasonalEventChanged =
+            next.activeSeasonalEvent?.event_id !== this.viewState.activeSeasonalEvent?.event_id;
+        const seasonalEventTimeChanged =
+            next.seasonalEventTimeSec !== this.viewState.seasonalEventTimeSec ||
+            next.seasonalEventPlaying !== this.viewState.seasonalEventPlaying;
         const gizmoChanged =
             selChanged || libraryChanged || modeChanged || next.gizmoMode !== this.viewState.gizmoMode;
         const xrayChanged =
@@ -1137,6 +1153,22 @@ export class TwinEngine {
         }
         if (seasonChanged) {
             this.syncSeasonalFoliage();
+        }
+        if (seasonalEventChanged) {
+            this.eventsRig.setEvent(next.activeSeasonalEvent ?? null);
+            this.eventPlayTimeSec = next.seasonalEventTimeSec ?? 0;
+            this.eventLastFrameNowMs = 0;
+            if (next.activeSeasonalEvent) {
+                this.eventsRig.updateAtTime(this.eventPlayTimeSec, performance.now() * 0.001);
+            }
+        } else if (seasonalEventTimeChanged && next.activeSeasonalEvent) {
+            const incomingT = next.seasonalEventTimeSec ?? 0;
+            // Sync smoothly on scrub/restart/pause without fighting 60fps local playback interpolation
+            if (!next.seasonalEventPlaying || Math.abs(incomingT - this.eventPlayTimeSec) > 0.35) {
+                this.eventPlayTimeSec = incomingT;
+                this.eventLastFrameNowMs = 0;
+            }
+            this.eventsRig.updateAtTime(this.eventPlayTimeSec, performance.now() * 0.001);
         }
         if (climateChanged) {
             this.applyClimateRoomTints();
@@ -3363,6 +3395,17 @@ export class TwinEngine {
         }
     }
 
+    public getCanvasElement(): HTMLCanvasElement {
+        return this.renderer.domElement;
+    }
+
+    public setPostRenderCaptureSink(sink: ((canvas: HTMLCanvasElement) => void) | null): void {
+        this.postRenderCaptureSink = sink;
+        if (sink) {
+            this.scheduleRender(false);
+        }
+    }
+
     public dispose(): void {
         // Snapshot the current rendered frame & camera pose before tearing down WebGL so revisiting /house/twin is 0ms instant
         try {
@@ -3407,6 +3450,7 @@ export class TwinEngine {
         this.skyRig.dispose();
         this.weatherRig.dispose();
         this.flightsRig.dispose();
+        this.eventsRig.dispose();
         disposeObject3D(this.scene);
         this.envTarget.dispose();
         this.renderer.dispose();
@@ -4747,6 +4791,29 @@ export class TwinEngine {
             this.rimLight.intensity = this.baseRimIntensity;
         }
 
+        // Smooth 60fps 3D Seasonal Events & Santa Tracker choreography
+        if (this.eventsRig.hasActiveEvent && st.activeSeasonalEvent) {
+            animating = true;
+            if (st.seasonalEventPlaying) {
+                if (this.eventLastFrameNowMs > 0) {
+                    const dtSec = Math.min(0.1, Math.max(0, (now - this.eventLastFrameNowMs) * 0.001));
+                    const dur = Math.max(1, st.activeSeasonalEvent.duration_s);
+                    this.eventPlayTimeSec += dtSec;
+                    if (this.eventPlayTimeSec > dur) {
+                        this.eventPlayTimeSec = st.activeSeasonalEvent.loopable
+                            ? this.eventPlayTimeSec % dur
+                            : dur;
+                    }
+                }
+                this.eventLastFrameNowMs = now;
+            } else {
+                this.eventLastFrameNowMs = 0;
+            }
+            this.eventsRig.updateAtTime(this.eventPlayTimeSec, now * 0.001);
+        } else {
+            this.eventLastFrameNowMs = 0;
+        }
+
         // Smooth dead-reckoning & aviation strobes for live nearby flights
         if (this.flightsRig.hasFlights) {
             this.flightsRig.updateFrame(now);
@@ -4768,6 +4835,7 @@ export class TwinEngine {
             }
             this.skyRig.updateFrame(activeCam, now);
             this.renderer.render(this.scene, activeCam);
+            this.postRenderCaptureSink?.(this.renderer.domElement);
             this.projectLabels(activeCam);
             this.needsRender = false;
             this.settleFrames = 0;

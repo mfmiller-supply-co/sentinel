@@ -40,6 +40,7 @@ pub fn twin_router() -> Router<ApiState> {
         .route("/twin/wiring", get(get_twin_wiring))
         .route("/twin/catalog", get(get_twin_catalog))
         .route("/twin/materials", get(get_twin_materials))
+        .route("/twin/events", get(get_twin_events))
         .route("/twin/assets/{*path}", get(get_twin_asset))
         .route("/twin/motion-events", get(get_twin_motion_events))
         .route("/twin/flights", get(get_twin_flights))
@@ -569,6 +570,44 @@ async fn get_twin_catalog(
     }
 }
 
+fn rewrite_events_asset_urls(events_doc: &mut Value, release_id: &str) {
+    let Some(root) = events_doc.as_object_mut() else {
+        return;
+    };
+    root.insert("release_id".into(), Value::String(release_id.to_string()));
+    root.insert("present".into(), Value::Bool(true));
+
+    let Some(events) = root.get_mut("events").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for ev in events {
+        let Some(actors) = ev.get_mut("actors").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for actor in actors {
+            let Some(obj) = actor.as_object_mut() else {
+                continue;
+            };
+            if let Some(rel_raw) = obj
+                .get("glb_relative_path")
+                .or_else(|| obj.get("glb_path"))
+                .and_then(Value::as_str)
+            {
+                let rel = rel_raw
+                    .trim_start_matches("/api/v1/twin/assets/")
+                    .trim_start_matches("/assets/")
+                    .trim_start_matches('/');
+                if validate_relative_path(rel).is_ok() {
+                    obj.insert(
+                        "glb_url".into(),
+                        Value::String(format!("/api/v1/twin/assets/{rel}?r={release_id}")),
+                    );
+                }
+            }
+        }
+    }
+}
+
 async fn get_twin_materials(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -599,6 +638,29 @@ async fn get_twin_materials(
             "rf_emitters": [],
             "lighting_fixtures": []
         }))),
+    }
+}
+
+async fn get_twin_events(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Observe) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Observe scope required".into(),
+            corr,
+        ));
+    }
+    match load_optional_active_json(&state, "graph/events.json", &corr).await? {
+        Some((release_id, mut val)) => {
+            rewrite_events_asset_urls(&mut val, &release_id);
+            Ok(Json(val))
+        }
+        None => Ok(Json(json!({ "present": false, "events": [] }))),
     }
 }
 

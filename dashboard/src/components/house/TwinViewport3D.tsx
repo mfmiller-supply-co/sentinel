@@ -40,6 +40,7 @@ import {
     type TwinFlight,
     type TwinMaterialsResponse,
     type TwinSceneResponse,
+    type TwinSeasonalEvent,
     type TwinWallRecord,
     type TwinWireDomain,
     type TwinWireRecord,
@@ -102,6 +103,15 @@ export interface TwinViewport3DProps {
     stwinWalls?: ReadonlyArray<TwinWallRecord>;
     stwinMaterials?: TwinMaterialsResponse | null;
     activeSeason?: TwinSeason;
+    activeSeasonalEvent?: TwinSeasonalEvent | null;
+    seasonalEventTimeSec?: number;
+    seasonalEventPlaying?: boolean;
+    onRegisterCaptureBridge?: (
+        bridge: {
+            getCanvas: () => HTMLCanvasElement | null;
+            setPostRenderSink: (sink: ((canvas: HTMLCanvasElement) => void) | null) => void;
+        } | null,
+    ) => void;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
@@ -186,6 +196,10 @@ export function TwinViewport3D({
     stwinWalls = [],
     stwinMaterials = null,
     activeSeason = "summer",
+    activeSeasonalEvent = null,
+    seasonalEventTimeSec = 0,
+    seasonalEventPlaying = false,
+    onRegisterCaptureBridge,
     selectedAssetId,
     selectedPinResourceId,
     selectedFlightHex = null,
@@ -414,11 +428,16 @@ export function TwinViewport3D({
         }
 
         engineRef.current = engine;
+        onRegisterCaptureBridge?.({
+            getCanvas: () => engineRef.current?.getCanvasElement() ?? null,
+            setPostRenderSink: (sink) => engineRef.current?.setPostRenderCaptureSink(sink),
+        });
         return () => {
+            onRegisterCaptureBridge?.(null);
             engine.dispose();
             engineRef.current = null;
         };
-    }, [sceneData, roomFloorById, engineEpoch]);
+    }, [sceneData, roomFloorById, engineEpoch, onRegisterCaptureBridge]);
 
     // Sync view state & callbacks into imperative Three.js engine
     useEffect(() => {
@@ -517,6 +536,9 @@ export function TwinViewport3D({
             stwinWalls,
             stwinMaterials,
             activeSeason,
+            activeSeasonalEvent,
+            seasonalEventTimeSec,
+            seasonalEventPlaying,
             labelMeta,
         });
     }, [
@@ -566,6 +588,9 @@ export function TwinViewport3D({
         stwinWalls,
         stwinMaterials,
         activeSeason,
+        activeSeasonalEvent,
+        seasonalEventTimeSec,
+        seasonalEventPlaying,
         labelMeta,
     ]);
 
