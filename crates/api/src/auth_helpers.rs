@@ -136,6 +136,16 @@ pub(crate) async fn authenticate(
         return Ok((actor, corr));
     }
 
+    if state.demo_mode {
+        let (mut actor, _) = state
+            .app
+            .demo_sandbox_actor_and_session()
+            .await
+            .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+        actor.client_ip = extract_client_ip(headers);
+        return Ok((actor, corr));
+    }
+
     Err(ApiError::new(
         StatusCode::UNAUTHORIZED,
         "unauthorized",

@@ -27,6 +27,8 @@ RUN apt-get update \
     && chown -R sentinel:sentinel /data
 
 COPY --from=backend /app/target/release/sentinel /usr/local/bin/sentinel
+COPY demo/alder_ridge_demo.stwin /opt/sentinel/demo/alder_ridge_demo.stwin
+COPY demo/cameras /opt/sentinel/demo/cameras
 
 USER sentinel
 WORKDIR /data
@@ -36,6 +38,8 @@ ENV SENTINEL_BIND_HOST=0.0.0.0
 ENV SENTINEL_PORT=8443
 ENV SENTINEL_LOG_FORMAT=human
 ENV SENTINEL_LOG_LEVEL=info
+ENV SENTINEL_DEMO_STWIN_DIR=/opt/sentinel/demo/alder_ridge_demo.stwin
+ENV SENTINEL_DEMO_CAMERAS_DIR=/opt/sentinel/demo/cameras
 
 VOLUME ["/data"]
 EXPOSE 8443 51827

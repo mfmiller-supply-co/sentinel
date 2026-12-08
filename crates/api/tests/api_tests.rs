@@ -52,6 +52,7 @@ async fn api_auth_scoped_tokens_commands_confirmation_and_openapi_work() {
         ApiState {
             app: app.clone(),
             backup_dir: dir.path().join("backups"),
+            demo_mode: false,
         },
         64,
         true,
@@ -281,6 +282,7 @@ async fn roles_non_breaking_impersonation_and_user_profile_work() {
         ApiState {
             app: app.clone(),
             backup_dir: dir.path().join("backups"),
+            demo_mode: false,
         },
         64,
         false,
@@ -544,6 +546,7 @@ async fn guest_portal_sandbox_and_isolated_listener_work() {
     let state = ApiState {
         app: app.clone(),
         backup_dir: dir.path().join("backups"),
+        demo_mode: false,
     };
     let main_router = build_router(state.clone(), 64, false);
     let guest_router = build_guest_only_router(state, 64);
@@ -890,6 +893,7 @@ async fn linked_devices_presence_rename_handoff_and_revoke() {
         ApiState {
             app: app.clone(),
             backup_dir: dir.path().join("backups"),
+            demo_mode: false,
         },
         64,
         false,
@@ -1066,6 +1070,7 @@ async fn access_firewall_enrollment_policies_requests_and_forward_auth() {
         ApiState {
             app: app.clone(),
             backup_dir: dir.path().join("backups"),
+            demo_mode: false,
         },
         64,
         false,

@@ -10,23 +10,23 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use sentinel_api::{ApiState, build_guest_only_router, build_router_with_guest_info, openapi_spec};
-use sentinel_application::{AppService, HouseStorageConfig};
+use sentinel_application::{AppService, HouseStorageConfig, resolve_demo_cameras_dir};
 use sentinel_cli::{
-    BackupSubcommand, Cli, CliCommand, ConfigSubcommand, HouseSubcommand, HttpMethod,
-    McpSubcommand, SENTINEL_SKILL_MD, SentinelClient, SkillSubcommand, TokensSubcommand,
-    install_skill, run_appliances, run_audit, run_auth_command, run_automations, run_cameras,
-    run_climate, run_commands, run_events, run_integrations, run_lights, run_network, run_raw_api,
-    run_remote_runtime_status, run_resources, run_skins, run_spaces, run_status,
+    BackupSubcommand, Cli, CliCommand, ConfigSubcommand, DemoSubcommand, HouseSubcommand,
+    HttpMethod, McpSubcommand, SENTINEL_SKILL_MD, SentinelClient, SkillSubcommand,
+    TokensSubcommand, install_skill, run_appliances, run_audit, run_auth_command, run_automations,
+    run_cameras, run_climate, run_commands, run_events, run_integrations, run_lights, run_network,
+    run_raw_api, run_remote_runtime_status, run_resources, run_skins, run_spaces, run_status,
 };
 use sentinel_core::{ActorContext, PermissionScope, TransportKind};
 use sentinel_homekit::HomeKitBridge;
 use sentinel_integration_protect::UniFiProtectProvider;
 use sentinel_integrations::{
-    BlueairProvider, BoschHomeConnectProvider, EcobeeProvider, EvVehicleProvider,
-    FrigidaireProvider, HatchRestProvider, HomeAssistantProvider, IntegrationRegistry,
-    LgThinQProvider, LifxProvider, LocksGarageProvider, MediaHubProvider, MockHouseholdProvider,
-    MqttBridgeProvider, PhilipsHueProvider, RtspCamerasProvider, SmartOutletsProvider,
-    TuyaSmartLifeProvider, UniFiNetworkProvider,
+    AlderRidgeDemoProvider, BlueairProvider, BoschHomeConnectProvider, EcobeeProvider,
+    EvVehicleProvider, FrigidaireProvider, HatchRestProvider, HomeAssistantProvider,
+    IntegrationRegistry, LgThinQProvider, LifxProvider, LocksGarageProvider, MediaHubProvider,
+    MockHouseholdProvider, MqttBridgeProvider, PhilipsHueProvider, RtspCamerasProvider,
+    SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider,
 };
 use sentinel_runtime::{RuntimeConfig, RuntimeSupervisor};
 use sentinel_storage::{Database, DatabaseConfig, MasterKey, SecretBox, Store};
@@ -417,6 +417,9 @@ fn compose_app(cfg: &SentinelConfig) -> anyhow::Result<AppService> {
     registry.register(Arc::new(LocksGarageProvider::new()));
     registry.register(Arc::new(EvVehicleProvider::new()));
     registry.register(Arc::new(MockHouseholdProvider::new()));
+    registry.register(Arc::new(AlderRidgeDemoProvider::new(
+        resolve_demo_cameras_dir(None),
+    )));
 
     let homekit = HomeKitBridge::new(
         store.clone(),
@@ -855,12 +858,26 @@ streamable_http_enabled = true
                 );
             }
         }
+        CliCommand::Demo { action } => match action {
+            DemoSubcommand::Seed { stwin_dir } => {
+                init_tracing(&cfg.server.log_format, &cfg.server.log_level, true);
+                let app = compose_app(&cfg)?;
+                let report = app.seed_alder_ridge_demo(stwin_dir.as_deref()).await?;
+                if cli.compact {
+                    println!("{}", serde_json::to_string(&report)?);
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+            }
+        },
         CliCommand::Serve {
             bind,
             port,
             guest_port,
             dev_seed,
             dev_admin_password,
+            demo_mode,
+            demo_stwin_dir,
         } => {
             init_tracing(&cfg.server.log_format, &cfg.server.log_level, false);
             if let Some(b) = bind {
@@ -872,9 +889,30 @@ streamable_http_enabled = true
             if let Some(gp) = guest_port {
                 cfg.guest.port = Some(gp);
             }
+            if demo_mode {
+                // Strictly sandbox public demo: never advertise HomeKit mDNS or expose external MCP admin
+                cfg.homekit.enabled = false;
+                cfg.homekit.mdns_enabled = false;
+                cfg.mcp.streamable_http_enabled = false;
+            }
             let app = compose_app(&cfg)?;
             app.ensure_house_initialized().await?;
-            if dev_seed {
+            if demo_mode {
+                let report = app
+                    .seed_alder_ridge_demo(demo_stwin_dir.as_deref())
+                    .await
+                    .context("failed to seed Alder Ridge House demo sandbox")?;
+                tracing::info!(
+                    house = %report.house_name,
+                    stwin_release_id = ?report.stwin_release_id,
+                    resources = report.resources_seeded,
+                    house_assets = report.house_assets_seeded,
+                    circuits = report.circuits_seeded,
+                    automations = report.automations_seeded,
+                    already_seeded = report.already_seeded,
+                    "Alder Ridge House Demo Mode active (read-safe public sandbox)"
+                );
+            } else if dev_seed {
                 if !app.has_admin_user().await? {
                     app.bootstrap_admin("admin", &dev_admin_password).await?;
                     tracing::info!(
@@ -894,6 +932,7 @@ streamable_http_enabled = true
                     homekit_port: cfg.homekit.port,
                     event_retention_days: cfg.storage.event_retention_days,
                     audit_retention_days: cfg.storage.audit_retention_days,
+                    lan_discovery_enabled: !demo_mode,
                 },
                 cancel.clone(),
             );
@@ -908,6 +947,7 @@ streamable_http_enabled = true
             let api_state = ApiState {
                 app,
                 backup_dir: cfg.backup_dir(),
+                demo_mode,
             };
             let router = build_router_with_guest_info(
                 api_state.clone(),

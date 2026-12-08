@@ -141,6 +141,7 @@ export interface AuthStatusResponse {
     setup_required: boolean;
     authenticated: boolean;
     has_passkeys?: boolean;
+    demo_mode?: boolean;
     session?: AuthSessionInfo | null;
 }
 

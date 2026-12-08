@@ -1,0 +1,454 @@
+{
+  "schema_version": "1.2.0",
+  "house_name": "Alder Ridge House (Demo)",
+  "events": [
+    {
+      "event_id": "evt_santa_roof_landing",
+      "title": "Santa's Roof Landing",
+      "subtitle": "Sleigh & Rudolph swoop over the Douglas Firs, touch down on the Alder Ridge standing-seam roof, deliver gifts, and blast off!",
+      "season": "winter_holiday",
+      "category": "santa_tracker",
+      "duration_s": 18.0,
+      "loopable": true,
+      "night_recommended": true,
+      "snowfall": true,
+      "camera_preset": {
+        "target_bldg_z_up": [
+          11.5,
+          4.5,
+          5.5
+        ],
+        "yaw_deg": -28.0,
+        "pitch_deg": 24.0,
+        "dist_m": 28.0
+      },
+      "clip_export": {
+        "recommended_fps": 30,
+        "recommended_resolution": [
+          1920,
+          1080
+        ],
+        "aspect": "16:9",
+        "title_card": "Santa Visited Alder Ridge!",
+        "subtitle_card": "Caught on Sentinel 3D Radar \u2014 Roof Touchdown"
+      },
+      "actors": [
+        {
+          "actor_id": "santa_sleigh_primary",
+          "label": "Santa's Sleigh & Rudolph",
+          "catalog_id": "santa_sleigh_team",
+          "glb_relative_path": "models/catalog/santa_sleigh_team.glb",
+          "scale": 1.0,
+          "trail_color_hex": "#FFD76A",
+          "rudolph_nose_hex": "#FF1E1E",
+          "emissive_pulse": true,
+          "keyframes": [
+            {
+              "t_s": 0.0,
+              "pos_bldg_z_up": [
+                38.0,
+                22.0,
+                22.0
+              ],
+              "yaw_deg": 215.0,
+              "pitch_deg": -10.0,
+              "roll_deg": -14.0,
+              "action": "approach"
+            },
+            {
+              "t_s": 3.5,
+              "pos_bldg_z_up": [
+                24.0,
+                -10.0,
+                14.0
+              ],
+              "yaw_deg": 255.0,
+              "pitch_deg": -8.0,
+              "roll_deg": -20.0,
+              "action": "bank"
+            },
+            {
+              "t_s": 6.5,
+              "pos_bldg_z_up": [
+                4.0,
+                -6.0,
+                10.0
+              ],
+              "yaw_deg": 35.0,
+              "pitch_deg": -5.0,
+              "roll_deg": -12.0,
+              "action": "final_approach"
+            },
+            {
+              "t_s": 8.5,
+              "pos_bldg_z_up": [
+                9.5,
+                4.8,
+                7.55
+              ],
+              "yaw_deg": 90.0,
+              "pitch_deg": 2.0,
+              "roll_deg": 0.0,
+              "action": "touchdown"
+            },
+            {
+              "t_s": 12.0,
+              "pos_bldg_z_up": [
+                11.8,
+                5.0,
+                7.58
+              ],
+              "yaw_deg": 90.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "deliver_gifts"
+            },
+            {
+              "t_s": 14.0,
+              "pos_bldg_z_up": [
+                22.0,
+                1.0,
+                11.8
+              ],
+              "yaw_deg": 110.0,
+              "pitch_deg": 20.0,
+              "roll_deg": 8.0,
+              "action": "takeoff"
+            },
+            {
+              "t_s": 18.0,
+              "pos_bldg_z_up": [
+                42.0,
+                -20.0,
+                26.0
+              ],
+              "yaw_deg": 130.0,
+              "pitch_deg": 26.0,
+              "roll_deg": 12.0,
+              "action": "depart"
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "kind": "stardust_trail",
+          "actor_id": "santa_sleigh_primary",
+          "t_start_s": 0.0,
+          "t_end_s": 18.0,
+          "color_hex": "#FFE28A"
+        },
+        {
+          "kind": "rudolph_nose_beacon",
+          "actor_id": "santa_sleigh_primary",
+          "t_start_s": 0.0,
+          "t_end_s": 18.0,
+          "color_hex": "#FF1E1E"
+        },
+        {
+          "kind": "roof_sparkle",
+          "pos_bldg_z_up": [
+            10.8,
+            5.0,
+            7.8
+          ],
+          "t_start_s": 8.2,
+          "t_end_s": 12.8,
+          "color_hex": "#FFF2B2"
+        },
+        {
+          "kind": "tree_gifts_reveal",
+          "pos_bldg_z_up": [
+            19.65,
+            1.05,
+            1.0
+          ],
+          "t_start_s": 9.8,
+          "t_end_s": 18.0,
+          "color_hex": "#4ADE80"
+        }
+      ]
+    },
+    {
+      "event_id": "evt_santa_yard_landing",
+      "title": "Santa's Front Courtyard Visit",
+      "subtitle": "Sleigh glides down past the front pines and pauses on the snowy front lawn!",
+      "season": "winter_holiday",
+      "category": "santa_tracker",
+      "duration_s": 16.0,
+      "loopable": true,
+      "night_recommended": true,
+      "snowfall": true,
+      "camera_preset": {
+        "target_bldg_z_up": [
+          14.0,
+          -5.0,
+          1.8
+        ],
+        "yaw_deg": -24.0,
+        "pitch_deg": 20.0,
+        "dist_m": 22.0
+      },
+      "actors": [
+        {
+          "actor_id": "santa_sleigh_yard",
+          "label": "Santa's Sleigh & Rudolph",
+          "catalog_id": "santa_sleigh_team",
+          "glb_relative_path": "models/catalog/santa_sleigh_team.glb",
+          "scale": 1.0,
+          "trail_color_hex": "#FFD76A",
+          "rudolph_nose_hex": "#FF1E1E",
+          "emissive_pulse": true,
+          "keyframes": [
+            {
+              "t_s": 0.0,
+              "pos_bldg_z_up": [
+                32.0,
+                -14.0,
+                14.0
+              ],
+              "yaw_deg": 260.0,
+              "pitch_deg": -10.0,
+              "roll_deg": -14.0,
+              "action": "approach"
+            },
+            {
+              "t_s": 6.5,
+              "pos_bldg_z_up": [
+                15.0,
+                -6.8,
+                0.85
+              ],
+              "yaw_deg": 270.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "touchdown"
+            },
+            {
+              "t_s": 11.5,
+              "pos_bldg_z_up": [
+                13.5,
+                -6.8,
+                0.85
+              ],
+              "yaw_deg": 270.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "wave"
+            },
+            {
+              "t_s": 16.0,
+              "pos_bldg_z_up": [
+                -10.0,
+                -14.0,
+                18.0
+              ],
+              "yaw_deg": 245.0,
+              "pitch_deg": 24.0,
+              "roll_deg": 12.0,
+              "action": "depart"
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "kind": "stardust_trail",
+          "actor_id": "santa_sleigh_yard",
+          "t_start_s": 0.0,
+          "t_end_s": 16.0,
+          "color_hex": "#FFE28A"
+        },
+        {
+          "kind": "rudolph_nose_beacon",
+          "actor_id": "santa_sleigh_yard",
+          "t_start_s": 0.0,
+          "t_end_s": 16.0,
+          "color_hex": "#FF1E1E"
+        }
+      ]
+    },
+    {
+      "event_id": "evt_halloween_haunt",
+      "title": "Halloween Courtyard Haunt",
+      "subtitle": "A friendly glowing ghost drifts out from the cedar pergola and circles the firepit & jack-o'-lanterns.",
+      "season": "autumn_halloween",
+      "category": "seasonal_celebration",
+      "duration_s": 14.0,
+      "loopable": true,
+      "night_recommended": true,
+      "snowfall": false,
+      "camera_preset": {
+        "target_bldg_z_up": [
+          11.5,
+          8.0,
+          2.5
+        ],
+        "yaw_deg": 152.0,
+        "pitch_deg": 26.0,
+        "dist_m": 24.0
+      },
+      "actors": [
+        {
+          "actor_id": "courtyard_ghost",
+          "label": "Friendly Courtyard Ghost",
+          "catalog_id": "halloween_ghost",
+          "glb_relative_path": "models/catalog/halloween_ghost.glb",
+          "scale": 1.1,
+          "trail_color_hex": "#7BF2FF",
+          "emissive_pulse": true,
+          "keyframes": [
+            {
+              "t_s": 0.0,
+              "pos_bldg_z_up": [
+                16.6,
+                13.5,
+                2.2
+              ],
+              "yaw_deg": 180.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "drift"
+            },
+            {
+              "t_s": 4.5,
+              "pos_bldg_z_up": [
+                7.2,
+                15.2,
+                2.8
+              ],
+              "yaw_deg": 260.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 5.0,
+              "action": "orbit"
+            },
+            {
+              "t_s": 9.5,
+              "pos_bldg_z_up": [
+                11.0,
+                -3.5,
+                3.2
+              ],
+              "yaw_deg": 20.0,
+              "pitch_deg": 0.0,
+              "roll_deg": -5.0,
+              "action": "swoop"
+            },
+            {
+              "t_s": 14.0,
+              "pos_bldg_z_up": [
+                16.6,
+                13.5,
+                2.2
+              ],
+              "yaw_deg": 180.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "return"
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "kind": "ecto_mist",
+          "actor_id": "courtyard_ghost",
+          "t_start_s": 0.0,
+          "t_end_s": 14.0,
+          "color_hex": "#7BF2FF"
+        }
+      ]
+    },
+    {
+      "event_id": "evt_summer_fireworks",
+      "title": "Summer Ridge Fireworks",
+      "subtitle": "Golden starbursts bloom over the backyard pines while the cedar deck bistro lights glow below.",
+      "season": "summer",
+      "category": "seasonal_celebration",
+      "duration_s": 12.0,
+      "loopable": true,
+      "night_recommended": true,
+      "snowfall": false,
+      "camera_preset": {
+        "target_bldg_z_up": [
+          14.0,
+          12.0,
+          6.5
+        ],
+        "yaw_deg": -35.0,
+        "pitch_deg": 18.0,
+        "dist_m": 30.0
+      },
+      "actors": [
+        {
+          "actor_id": "firework_primary",
+          "label": "Ridge Starburst",
+          "catalog_id": "firework_star",
+          "glb_relative_path": "models/catalog/firework_star.glb",
+          "scale": 1.3,
+          "trail_color_hex": "#FFD166",
+          "emissive_pulse": true,
+          "keyframes": [
+            {
+              "t_s": 0.0,
+              "pos_bldg_z_up": [
+                16.0,
+                20.0,
+                3.0
+              ],
+              "yaw_deg": 0.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "launch"
+            },
+            {
+              "t_s": 3.0,
+              "pos_bldg_z_up": [
+                16.0,
+                20.0,
+                16.5
+              ],
+              "yaw_deg": 45.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "burst"
+            },
+            {
+              "t_s": 7.0,
+              "pos_bldg_z_up": [
+                8.0,
+                21.0,
+                18.0
+              ],
+              "yaw_deg": 90.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "burst"
+            },
+            {
+              "t_s": 12.0,
+              "pos_bldg_z_up": [
+                16.0,
+                20.0,
+                15.0
+              ],
+              "yaw_deg": 180.0,
+              "pitch_deg": 0.0,
+              "roll_deg": 0.0,
+              "action": "fade"
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "kind": "firework_sparks",
+          "actor_id": "firework_primary",
+          "t_start_s": 2.5,
+          "t_end_s": 12.0,
+          "color_hex": "#FFD166"
+        }
+      ]
+    }
+  ]
+}

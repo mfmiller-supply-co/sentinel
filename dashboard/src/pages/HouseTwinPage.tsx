@@ -165,7 +165,7 @@ import {
 import { Button, EmptyState } from "../components/ui";
 import { toast } from "../store/toastStore";
 
-const FLOOR_ORDER = ["fl_site", "fl_framing", "fl_lower", "fl_main", "fl_exterior"];
+const FLOOR_ORDER = ["fl_site", "fl_framing", "fl_lower", "fl_ground", "fl_main", "fl_upper", "fl_exterior"];
 
 const DEFAULT_WIRE_DOMAINS: Record<TwinWireDomain, boolean> = {
     electrical: true,
@@ -560,14 +560,14 @@ export function HouseTwinPage() {
             showFurniture,
             showAppliances,
         };
+        if (!prefsHydratedRef.current) {
+            prefsHydratedRef.current = true;
+            return;
+        }
         try {
             window.localStorage.setItem(TWIN_VIEW_PREFS_STORAGE_KEY, JSON.stringify(next));
         } catch {
             // ignore storage quota errors
-        }
-        if (!prefsHydratedRef.current) {
-            prefsHydratedRef.current = true;
-            return;
         }
         if (prefsSaveTimerRef.current !== null) {
             window.clearTimeout(prefsSaveTimerRef.current);
@@ -1717,15 +1717,108 @@ export function HouseTwinPage() {
         libraryState.placed,
     ]);
 
-    const activePresets = useMemo(() => {
+    const activePresets = useMemo<TwinCameraPreset[]>(() => {
+        const hasLegacyFloors = Boolean(
+            scene?.floors.some((f) => f.id === "fl_lower") && scene?.floors.some((f) => f.id === "fl_main"),
+        );
+        if (hasLegacyFloors || !scene) {
+            if (activeFloor === "all" || activeFloor === "fl_exterior" || activeFloor === "fl_site") {
+                return [...CURATED_CAMERA_PRESETS.filter((p) => p.floorId === "all")];
+            }
+            if (activeFloor === "fl_lower" || activeFloor === "fl_main") {
+                return [...CURATED_CAMERA_PRESETS.filter((p) => p.floorId === activeFloor)];
+            }
+            return [...CURATED_CAMERA_PRESETS.filter((p) => p.floorId === "all")];
+        }
+
+        // Dynamic room-derived camera presets for any `.stwin` residence (e.g. Alder Ridge House)
+        const interiorRooms = scene.rooms.filter((r) => {
+            const fl = r.parent_id ?? r.floor_id ?? "";
+            return fl !== "fl_site" && fl !== "fl_exterior" && fl !== "fl_framing";
+        });
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        let maxZ = 5.0;
+        for (const r of interiorRooms) {
+            if (
+                typeof r.bbox_min_x === "number" &&
+                typeof r.bbox_max_x === "number" &&
+                typeof r.bbox_min_y === "number" &&
+                typeof r.bbox_max_y === "number"
+            ) {
+                minX = Math.min(minX, r.bbox_min_x);
+                maxX = Math.max(maxX, r.bbox_max_x);
+                minY = Math.min(minY, r.bbox_min_y);
+                maxY = Math.max(maxY, r.bbox_max_y);
+                if (typeof r.bbox_max_z === "number") maxZ = Math.max(maxZ, r.bbox_max_z);
+            }
+        }
+        const cx = Number.isFinite(minX) ? (minX + maxX) * 0.5 : 10.5;
+        const cy = Number.isFinite(minY) ? (minY + maxY) * 0.5 : 5.5;
+        const cz = Math.max(2.6, maxZ * 0.45);
+        const span = Number.isFinite(minX) ? Math.max(18, Math.hypot(maxX - minX, maxY - minY)) : 24;
+
         if (activeFloor === "all" || activeFloor === "fl_exterior" || activeFloor === "fl_site") {
-            return CURATED_CAMERA_PRESETS.filter((p) => p.floorId === "all");
+            return [
+                {
+                    id: "front",
+                    label: "Front",
+                    floorId: "all",
+                    targetZUp: [cx, cy, cz],
+                    yawDeg: -26,
+                    pitchDeg: 22,
+                    dist: span * 1.12,
+                },
+                {
+                    id: "rear",
+                    label: "Rear Deck",
+                    floorId: "all",
+                    targetZUp: [cx, cy + 1.5, cz],
+                    yawDeg: 152,
+                    pitchDeg: 24,
+                    dist: span * 1.1,
+                },
+                {
+                    id: "aerial",
+                    label: "Aerial",
+                    floorId: "all",
+                    targetZUp: [cx, cy, cz * 0.75],
+                    yawDeg: -38,
+                    pitchDeg: 46,
+                    dist: span * 1.25,
+                },
+            ];
         }
-        if (activeFloor === "fl_lower" || activeFloor === "fl_main") {
-            return CURATED_CAMERA_PRESETS.filter((p) => p.floorId === activeFloor);
-        }
-        return CURATED_CAMERA_PRESETS.filter((p) => p.floorId === "all");
-    }, [activeFloor]);
+
+        return interiorRooms
+            .filter((r) => (r.parent_id ?? r.floor_id) === activeFloor)
+            .slice(0, 6)
+            .map((r) => {
+                const rx =
+                    typeof r.bbox_min_x === "number" && typeof r.bbox_max_x === "number"
+                        ? (r.bbox_min_x + r.bbox_max_x) * 0.5
+                        : cx;
+                const ry =
+                    typeof r.bbox_min_y === "number" && typeof r.bbox_max_y === "number"
+                        ? (r.bbox_min_y + r.bbox_max_y) * 0.5
+                        : cy;
+                const rz =
+                    typeof r.bbox_min_z === "number" && typeof r.bbox_max_z === "number"
+                        ? r.bbox_min_z + (r.bbox_max_z - r.bbox_min_z) * 0.4
+                        : 1.4;
+                return {
+                    id: `room_${r.id}`,
+                    label: r.name.replace(/Double-Height |2-Car EV |Gallery /g, ""),
+                    floorId: activeFloor,
+                    targetZUp: [rx, ry, rz] as [number, number, number],
+                    yawDeg: -28,
+                    pitchDeg: 34,
+                    dist: 8.5,
+                };
+            });
+    }, [activeFloor, scene]);
 
     const flyToPose = useCallback(
         (target: [number, number, number], position: [number, number, number], preserveAzimuth = false) => {
@@ -2779,7 +2872,13 @@ export function HouseTwinPage() {
                     {orderedFloors.map((f) => {
                         const active = activeFloor === f.id;
                         const shortName =
-                            f.id === "fl_main" ? "1st" : f.id === "fl_exterior" ? "Ext" : f.name;
+                            f.id === "fl_main" || f.id === "fl_ground"
+                                ? "1st"
+                                : f.id === "fl_upper"
+                                  ? "2nd"
+                                  : f.id === "fl_exterior"
+                                    ? "Ext"
+                                    : f.name;
                         const fullName = f.id === "fl_exterior" ? "Ext" : f.name;
                         return (
                             <button

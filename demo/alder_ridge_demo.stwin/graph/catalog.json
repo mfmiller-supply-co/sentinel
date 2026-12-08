@@ -1,0 +1,1309 @@
+{
+  "schema_version": "1.0.0",
+  "forward_axis": "-Y",
+  "coordinate_frame": "gltf_y_up_meters_origin_centered",
+  "items": [
+    {
+      "catalog_id": "outlet_15a",
+      "kind": "outlet_15a",
+      "label": "15A Duplex Outlet",
+      "name": "15A Duplex Outlet",
+      "category": "receptacle",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/outlet_15a.glb",
+      "size_m": [
+        0.07500000298023224,
+        0.014000000432133675,
+        0.11800000071525574
+      ],
+      "default_height_m": 0.44,
+      "default_amps": 15,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "outlet_20a",
+      "kind": "outlet_20a",
+      "label": "20A T-Slot Duplex Outlet",
+      "name": "20A T-Slot Duplex Outlet",
+      "category": "receptacle",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/outlet_20a.glb",
+      "size_m": [
+        0.07500000298023224,
+        0.014000000432133675,
+        0.11800000071525574
+      ],
+      "default_height_m": 0.44,
+      "default_amps": 20,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "gfci",
+      "kind": "gfci",
+      "label": "20A GFCI Outlet",
+      "name": "20A GFCI Outlet",
+      "category": "receptacle",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/gfci.glb",
+      "size_m": [
+        0.07500000298023224,
+        0.01600000075995922,
+        0.11800000071525574
+      ],
+      "default_height_m": 1.12,
+      "default_amps": 20,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "usb_outlet",
+      "kind": "usb_outlet",
+      "label": "15A USB-C Duplex Outlet",
+      "name": "15A USB-C Duplex Outlet",
+      "category": "receptacle",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/usb_outlet.glb",
+      "size_m": [
+        0.07500000298023224,
+        0.014999999664723873,
+        0.11800000071525574
+      ],
+      "default_height_m": 0.44,
+      "default_amps": 15,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "outlet_240v",
+      "kind": "outlet_240v",
+      "label": "240V 30A/50A Receptacle",
+      "name": "240V 30A/50A Receptacle",
+      "category": "receptacle",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/outlet_240v.glb",
+      "size_m": [
+        0.11800000071525574,
+        0.029999999329447746,
+        0.11800000071525574
+      ],
+      "default_height_m": 0.4,
+      "default_amps": 50,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 2,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "switch_1g",
+      "kind": "switch_1g",
+      "label": "1-Gang Decora Switch",
+      "name": "1-Gang Decora Switch",
+      "category": "switch",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/switch_1g.glb",
+      "size_m": [
+        0.07500000298023224,
+        0.01600000075995922,
+        0.11800000071525574
+      ],
+      "default_height_m": 1.22,
+      "default_amps": 15,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "switch_2g",
+      "kind": "switch_2g",
+      "label": "2-Gang Decora Switch Bank",
+      "name": "2-Gang Decora Switch Bank",
+      "category": "switch",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/switch_2g.glb",
+      "size_m": [
+        0.11999999731779099,
+        0.01600000075995922,
+        0.11800000071525574
+      ],
+      "default_height_m": 1.22,
+      "default_amps": 15,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 2,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "switch_3g",
+      "kind": "switch_3g",
+      "label": "3-Gang Decora Switch Bank",
+      "name": "3-Gang Decora Switch Bank",
+      "category": "switch",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/switch_3g.glb",
+      "size_m": [
+        0.16500000655651093,
+        0.01600000075995922,
+        0.11800000071525574
+      ],
+      "default_height_m": 1.22,
+      "default_amps": 15,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 3,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "dimmer",
+      "kind": "dimmer",
+      "label": "Smart Decora Dimmer",
+      "name": "Smart Decora Dimmer",
+      "category": "switch",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/dimmer.glb",
+      "size_m": [
+        0.07500000298023224,
+        0.017999999225139618,
+        0.11800000071525574
+      ],
+      "default_height_m": 1.22,
+      "default_amps": 15,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "cat6a_jack",
+      "kind": "cat6a_jack",
+      "label": "Cat6A Ethernet Wall Jack",
+      "name": "Cat6A Ethernet Wall Jack",
+      "category": "low_voltage",
+      "equipment_class": "electrical_outlet",
+      "domain": "networking",
+      "glb_relative_path": "models/catalog/cat6a_jack.glb",
+      "size_m": [
+        0.07500000298023224,
+        0.014000000432133675,
+        0.11800000071525574
+      ],
+      "default_height_m": 0.44,
+      "default_amps": null,
+      "forward_axis": "-Y",
+      "wall_offset_m": 0.0,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "carlon_1g",
+      "kind": "carlon_1g",
+      "label": "Carlon 1-Gang Nail-On Box",
+      "name": "Carlon 1-Gang Nail-On Box",
+      "category": "rough_in",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/carlon_1g.glb",
+      "size_m": [
+        0.057999998331069946,
+        0.0820000022649765,
+        0.09799999743700027
+      ],
+      "default_height_m": 0.44,
+      "default_amps": null,
+      "forward_axis": "-Y",
+      "wall_offset_m": -0.041,
+      "gangs": 1,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "carlon_2g",
+      "kind": "carlon_2g",
+      "label": "Carlon 2-Gang Nail-On Box",
+      "name": "Carlon 2-Gang Nail-On Box",
+      "category": "rough_in",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/carlon_2g.glb",
+      "size_m": [
+        0.11400000005960464,
+        0.0820000022649765,
+        0.09799999743700027
+      ],
+      "default_height_m": 1.22,
+      "default_amps": null,
+      "forward_axis": "-Y",
+      "wall_offset_m": -0.041,
+      "gangs": 2,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "carlon_3g",
+      "kind": "carlon_3g",
+      "label": "Carlon 3-Gang Nail-On Box",
+      "name": "Carlon 3-Gang Nail-On Box",
+      "category": "rough_in",
+      "equipment_class": "electrical_outlet",
+      "domain": "electrical",
+      "glb_relative_path": "models/catalog/carlon_3g.glb",
+      "size_m": [
+        0.1679999977350235,
+        0.0820000022649765,
+        0.09799999743700027
+      ],
+      "default_height_m": 1.22,
+      "default_amps": null,
+      "forward_axis": "-Y",
+      "wall_offset_m": -0.041,
+      "gangs": 3,
+      "mount_type": "wall"
+    },
+    {
+      "catalog_id": "tree_oak",
+      "kind": "tree_oak",
+      "label": "Oak (Mature)",
+      "name": "Oak (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "oak",
+      "species": "Northern Red / White Oak (Quercus rubra / alba)",
+      "growth_stage": "mature",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#77AA40",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Fresh oak spring foliage"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#345E28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#9E3E22",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Russet-burgundy autumn oak leaves"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_oak.glb",
+      "size_m": [
+        6.800000190734863,
+        6.800000190734863,
+        7.800000190734863
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_oak_sapling",
+      "kind": "tree_oak_sapling",
+      "label": "Oak Sapling",
+      "name": "Oak Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "oak",
+      "species": "Northern Red / White Oak (Quercus rubra / alba)",
+      "growth_stage": "sapling",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#77AA40",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Fresh oak spring foliage"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#345E28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#9E3E22",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Russet-burgundy autumn oak leaves"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_oak_sapling.glb",
+      "size_m": [
+        1.899999976158142,
+        1.899999976158142,
+        2.5
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_norway_maple",
+      "kind": "tree_norway_maple",
+      "label": "Norway Maple (Mature)",
+      "name": "Norway Maple (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "norway_maple",
+      "species": "Norway Maple (Acer platanoides)",
+      "growth_stage": "mature",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#86B842",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Chartreuse spring Norway maple buds"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#2B5624",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#E8B51E",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Glowing clear gold-yellow autumn dome"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_norway_maple.glb",
+      "size_m": [
+        6.599999904632568,
+        6.599999904632568,
+        7.599999904632568
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_norway_maple_sapling",
+      "kind": "tree_norway_maple_sapling",
+      "label": "Norway Maple Sapling",
+      "name": "Norway Maple Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "norway_maple",
+      "species": "Norway Maple (Acer platanoides)",
+      "growth_stage": "sapling",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#86B842",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Chartreuse spring Norway maple buds"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#2B5624",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#E8B51E",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Glowing clear gold-yellow autumn dome"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_norway_maple_sapling.glb",
+      "size_m": [
+        1.899999976158142,
+        1.899999976158142,
+        2.5
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_red_maple",
+      "kind": "tree_red_maple",
+      "label": "Red Maple (Mature)",
+      "name": "Red Maple (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "red_maple",
+      "species": "Red Maple (Acer rubrum)",
+      "growth_stage": "mature",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#7EB048",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Fresh spring maple shoots"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#3B6B2E",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#C9341B",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Blazing scarlet-crimson autumn foliage"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_red_maple.glb",
+      "size_m": [
+        6.199999809265137,
+        6.199999809265137,
+        7.199999809265137
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_red_maple_sapling",
+      "kind": "tree_red_maple_sapling",
+      "label": "Red Maple Sapling",
+      "name": "Red Maple Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "red_maple",
+      "species": "Red Maple (Acer rubrum)",
+      "growth_stage": "sapling",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#7EB048",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Fresh spring maple shoots"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#3B6B2E",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#C9341B",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Blazing scarlet-crimson autumn foliage"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_red_maple_sapling.glb",
+      "size_m": [
+        1.7999999523162842,
+        1.7999999523162842,
+        2.4000000953674316
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_pitch_pine",
+      "kind": "tree_pitch_pine",
+      "label": "Pitch Pine (Mature)",
+      "name": "Pitch Pine (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "pitch_pine",
+      "species": "Pitch Pine (Pinus rigida)",
+      "growth_stage": "mature",
+      "foliage_type": "evergreen",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeNeedles",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#2D5B30",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Bright new pine candles"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#234B27",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full year-round evergreen canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#264B28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Year-round rugged tufted pine needles"
+        },
+        "winter": {
+          "visible": true,
+          "color_hex": "#284A36",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Evergreen winter needles w/ crisp cool tint"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_pitch_pine.glb",
+      "size_m": [
+        5.400000095367432,
+        5.400000095367432,
+        7.400000095367432
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_pitch_pine_sapling",
+      "kind": "tree_pitch_pine_sapling",
+      "label": "Pitch Pine Sapling",
+      "name": "Pitch Pine Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "pitch_pine",
+      "species": "Pitch Pine (Pinus rigida)",
+      "growth_stage": "sapling",
+      "foliage_type": "evergreen",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeNeedles",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#2D5B30",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Bright new pine candles"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#234B27",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full year-round evergreen canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#264B28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Year-round rugged tufted pine needles"
+        },
+        "winter": {
+          "visible": true,
+          "color_hex": "#284A36",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Evergreen winter needles w/ crisp cool tint"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_pitch_pine_sapling.glb",
+      "size_m": [
+        1.7000000476837158,
+        1.7000000476837158,
+        2.4000000953674316
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_white_pine",
+      "kind": "tree_white_pine",
+      "label": "White Pine (Mature)",
+      "name": "White Pine (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "white_pine",
+      "species": "Eastern White Pine / Spruce (Pinus strobus)",
+      "growth_stage": "mature",
+      "foliage_type": "evergreen",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeNeedles",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#2C5932",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Soft evergreen pine needles"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#224B28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full year-round evergreen canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#234A2A",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Year-round whorled conifer boughs"
+        },
+        "winter": {
+          "visible": true,
+          "color_hex": "#2A4738",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Evergreen winter needles w/ crisp cool tint"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_white_pine.glb",
+      "size_m": [
+        4.800000190734863,
+        4.800000190734863,
+        8.199999809265137
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_white_pine_sapling",
+      "kind": "tree_white_pine_sapling",
+      "label": "White Pine Sapling",
+      "name": "White Pine Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "white_pine",
+      "species": "Eastern White Pine / Spruce (Pinus strobus)",
+      "growth_stage": "sapling",
+      "foliage_type": "evergreen",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeNeedles",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#2C5932",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Soft evergreen pine needles"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#224B28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full year-round evergreen canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#234A2A",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Year-round whorled conifer boughs"
+        },
+        "winter": {
+          "visible": true,
+          "color_hex": "#2A4738",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Evergreen winter needles w/ crisp cool tint"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_white_pine_sapling.glb",
+      "size_m": [
+        1.399999976158142,
+        1.399999976158142,
+        2.299999952316284
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_redbud",
+      "kind": "tree_redbud",
+      "label": "Redbud (Mature)",
+      "name": "Redbud (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "redbud",
+      "species": "Eastern Redbud / Rosebud (Cercis canadensis)",
+      "growth_stage": "mature",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#E35B9B",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Rosy magenta-pink spring redbud blossoms!"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#477A3B",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#E5C230",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Buttery clear yellow heart-shaped leaves"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_redbud.glb",
+      "size_m": [
+        4.599999904632568,
+        4.599999904632568,
+        4.400000095367432
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_redbud_sapling",
+      "kind": "tree_redbud_sapling",
+      "label": "Redbud Sapling",
+      "name": "Redbud Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "redbud",
+      "species": "Eastern Redbud / Rosebud (Cercis canadensis)",
+      "growth_stage": "sapling",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#E35B9B",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Rosy magenta-pink spring redbud blossoms!"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#477A3B",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#E5C230",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Buttery clear yellow heart-shaped leaves"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_redbud_sapling.glb",
+      "size_m": [
+        1.600000023841858,
+        1.600000023841858,
+        2.0999999046325684
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_locust",
+      "kind": "tree_locust",
+      "label": "Black Locust (Mature)",
+      "name": "Black Locust (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "locust",
+      "species": "Black Locust (Robinia pseudoacacia)",
+      "growth_stage": "mature",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#A8D164",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Feathery lime-green foliage w/ creamy spring flowers"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#4E7D3F",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#D9C038",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Pale golden-yellow lacy leaflets"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_locust.glb",
+      "size_m": [
+        5.199999809265137,
+        5.199999809265137,
+        8.199999809265137
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_locust_sapling",
+      "kind": "tree_locust_sapling",
+      "label": "Black Locust Sapling",
+      "name": "Black Locust Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "locust",
+      "species": "Black Locust (Robinia pseudoacacia)",
+      "growth_stage": "sapling",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#A8D164",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Feathery lime-green foliage w/ creamy spring flowers"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#4E7D3F",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#D9C038",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Pale golden-yellow lacy leaflets"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_locust_sapling.glb",
+      "size_m": [
+        1.600000023841858,
+        1.600000023841858,
+        2.700000047683716
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_dogwood",
+      "kind": "tree_dogwood",
+      "label": "Dogwood (Mature)",
+      "name": "Dogwood (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "dogwood",
+      "species": "Flowering Dogwood (Cornus florida)",
+      "growth_stage": "mature",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#F7EFF2",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Luminous creamy-white spring dogwood floral bracts!"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#3D6F32",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#A62436",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Deep wine-scarlet autumn foliage"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_dogwood.glb",
+      "size_m": [
+        4.599999904632568,
+        4.599999904632568,
+        4.199999809265137
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_dogwood_sapling",
+      "kind": "tree_dogwood_sapling",
+      "label": "Dogwood Sapling",
+      "name": "Dogwood Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "dogwood",
+      "species": "Flowering Dogwood (Cornus florida)",
+      "growth_stage": "sapling",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#F7EFF2",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Luminous creamy-white spring dogwood floral bracts!"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#3D6F32",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#A62436",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Deep wine-scarlet autumn foliage"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_dogwood_sapling.glb",
+      "size_m": [
+        1.600000023841858,
+        1.600000023841858,
+        2.0
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_privet",
+      "kind": "tree_privet",
+      "label": "Privet Hedge (Mature)",
+      "name": "Privet Hedge (Mature)",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "privet",
+      "species": "Border Privet Hedgerow (Ligustrum ovalifolium)",
+      "growth_stage": "mature",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#78B344",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Fresh dense spring privet foliage & small white blooms"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#2E5D28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#7C7F34",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Late-holding olive-gold autumn privet leaves"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_privet.glb",
+      "size_m": [
+        2.799999952316284,
+        2.0,
+        2.5999999046325684
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "tree_privet_sapling",
+      "kind": "tree_privet_sapling",
+      "label": "Privet Hedge Sapling",
+      "name": "Privet Hedge Sapling",
+      "category": "landscape_tree",
+      "equipment_class": "landscape_tree",
+      "domain": "environmental",
+      "species_id": "privet",
+      "species": "Border Privet Hedgerow (Ligustrum ovalifolium)",
+      "growth_stage": "sapling",
+      "foliage_type": "deciduous",
+      "rig_target": "seasonal_foliage",
+      "trunk_mesh": "TreeTrunk",
+      "foliage_mesh_prefix": "TreeFoliage",
+      "seasonal_states": {
+        "spring": {
+          "visible": true,
+          "color_hex": "#78B344",
+          "opacity": 0.96,
+          "scale": 0.94,
+          "note": "Fresh dense spring privet foliage & small white blooms"
+        },
+        "summer": {
+          "visible": true,
+          "color_hex": "#2E5D28",
+          "opacity": 1.0,
+          "scale": 1.0,
+          "note": "Full dense summer canopy"
+        },
+        "autumn": {
+          "visible": true,
+          "color_hex": "#7C7F34",
+          "opacity": 0.96,
+          "scale": 0.96,
+          "note": "Late-holding olive-gold autumn privet leaves"
+        },
+        "winter": {
+          "visible": false,
+          "color_hex": "#4A3F35",
+          "opacity": 0.0,
+          "scale": 0.0,
+          "note": "Dormant bare branches"
+        }
+      },
+      "glb_relative_path": "models/catalog/tree_privet_sapling.glb",
+      "size_m": [
+        1.2000000476837158,
+        1.100000023841858,
+        1.2999999523162842
+      ],
+      "mount_type": "exterior_pad",
+      "removable": true
+    },
+    {
+      "catalog_id": "santa_sleigh_team",
+      "kind": "santa_sleigh_team",
+      "label": "Santa's Sleigh & Reindeer Team",
+      "name": "Santa's Sleigh & Reindeer Team",
+      "category": "seasonal_event_actor",
+      "equipment_class": "seasonal_event_actor",
+      "domain": "seasonal",
+      "season": "winter_holiday",
+      "accent_color_hex": "#FF2A2A",
+      "forward_axis": "+Y",
+      "glb_relative_path": "models/catalog/santa_sleigh_team.glb",
+      "size_m": [
+        1.9,
+        6.2,
+        1.8
+      ],
+      "removable": false
+    },
+    {
+      "catalog_id": "halloween_ghost",
+      "kind": "halloween_ghost",
+      "label": "Glowing Spectral Ghost",
+      "name": "Glowing Spectral Ghost",
+      "category": "seasonal_event_actor",
+      "equipment_class": "seasonal_event_actor",
+      "domain": "seasonal",
+      "season": "autumn",
+      "accent_color_hex": "#99F6FF",
+      "forward_axis": "+Y",
+      "glb_relative_path": "models/catalog/halloween_ghost.glb",
+      "size_m": [
+        0.9,
+        0.9,
+        1.6
+      ],
+      "removable": false
+    },
+    {
+      "catalog_id": "firework_star",
+      "kind": "firework_star",
+      "label": "Luminous Firework Starburst",
+      "name": "Luminous Firework Starburst",
+      "category": "seasonal_event_actor",
+      "equipment_class": "seasonal_event_actor",
+      "domain": "seasonal",
+      "season": "summer",
+      "accent_color_hex": "#FFD166",
+      "forward_axis": "+Y",
+      "glb_relative_path": "models/catalog/firework_star.glb",
+      "size_m": [
+        3.2,
+        3.2,
+        3.2
+      ],
+      "removable": false
+    }
+  ]
+}

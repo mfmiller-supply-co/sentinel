@@ -51,6 +51,7 @@ async fn launcher_workspaces_apps_themes_assets_bookmarks_and_portability_work()
         ApiState {
             app: app.clone(),
             backup_dir: dir.path().join("backups"),
+            demo_mode: false,
         },
         64,
         true,

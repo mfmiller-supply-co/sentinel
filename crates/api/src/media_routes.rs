@@ -122,8 +122,8 @@ pub(crate) async fn get_resource_snapshot_at(
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let now_ms = Utc::now().timestamp_millis();
 
-    // Near-live timestamps (within 8s of now) use the fast live snapshot endpoint.
-    if q.ts >= now_ms - 8_000 {
+    // Near-live timestamps (within 8s of now) or sandbox demo mode use the fast live snapshot endpoint.
+    if state.demo_mode || q.ts >= now_ms - 8_000 {
         let jpeg = state
             .app
             .fetch_resource_snapshot(&actor, id)

@@ -335,7 +335,7 @@ export interface TwinServicePagesResponse {
 export interface TwinCameraPreset {
     id: string;
     label: string;
-    floorId: "all" | "fl_lower" | "fl_main";
+    floorId: string;
     /** Target in Building Z-up meters (x=East, y=North, z=Up) */
     targetZUp: [number, number, number];
     yawDeg: number;

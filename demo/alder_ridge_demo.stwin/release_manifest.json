@@ -1,0 +1,657 @@
+{
+  "format": "sentinel-twin-runtime-bundle",
+  "schema_version": "1.2.0",
+  "release_id": "stwin_20261208T200806Z_e66636",
+  "exported_at_utc": "2026-12-08T20:08:06Z",
+  "coordinate_frame": "gltf_y_up_meters_from_canonical_building_z_up",
+  "room_count": 17,
+  "equipment_count": 70,
+  "connection_count": 32,
+  "walls_count": 0,
+  "wires_count": 22,
+  "catalog_count": 34,
+  "materials_count": 19,
+  "events_count": 4,
+  "artifacts": [
+    {
+      "relative_path": "graph/catalog.json",
+      "sha256": "364e24bac882f7977f0d8ca572d295a85c7bd336d3c40ceca7969e55f8b0aed0",
+      "size_bytes": 38135
+    },
+    {
+      "relative_path": "graph/events.json",
+      "sha256": "727f39954460a619214038db7baa0ad8d25c8c1fe1b8351c37031599ca53766b",
+      "size_bytes": 11786
+    },
+    {
+      "relative_path": "graph/materials.json",
+      "sha256": "5daf7a2a6fc17048220dc1a826d83a2f311d4544182ac6155b0bb61929fc1b71",
+      "size_bytes": 20304
+    },
+    {
+      "relative_path": "graph/scene.json",
+      "sha256": "9332d6e536cc7c936feee987b4305350e3acc7236436e2e842cc5fc336425a7d",
+      "size_bytes": 177012
+    },
+    {
+      "relative_path": "graph/service_pages.json",
+      "sha256": "8ff80ddac91bc5736dc3f7a88a190f5309d3bb9c6d4b028af27dfe81f47c99dc",
+      "size_bytes": 274192
+    },
+    {
+      "relative_path": "graph/walls.json",
+      "sha256": "4ac56d7077b8de3a169dfa65ce438000347a37577334934ff383f99fc2acc6da",
+      "size_bytes": 130
+    },
+    {
+      "relative_path": "graph/wiring.json",
+      "sha256": "6663d3c607e235706e33f9f39cf356b79fdfedfc8b7d424ba37839d4dd971220",
+      "size_bytes": 15658
+    },
+    {
+      "relative_path": "models/ast_cam_deck_oem.glb",
+      "sha256": "b6d0a8016644692ec2514221dfe2f74405f0a2415825a904020c4dccfe22d019",
+      "size_bytes": 8600
+    },
+    {
+      "relative_path": "models/ast_cam_doorbell_oem.glb",
+      "sha256": "c714d42c300a0daab96e810c5ce4e004b73d1a09cb2a1770205cd275a1aa0f76",
+      "size_bytes": 8624
+    },
+    {
+      "relative_path": "models/ast_cam_driveway_oem.glb",
+      "sha256": "57797f1a0e25770e12a4ff2da3b28506cc10a1e62f1a0b3760ef9fec145b401c",
+      "size_bytes": 8624
+    },
+    {
+      "relative_path": "models/ast_cam_yard_oem.glb",
+      "sha256": "6df1ddb94375f972a6a5e6ef0b272dd815934d09e87c644d3ff3a13526cb8f85",
+      "size_bytes": 8600
+    },
+    {
+      "relative_path": "models/ast_dec_autumn_pumpkins_oem.glb",
+      "sha256": "061af3d5e3746090ccf281ee966eaa84562f3c8f8a7ffd3dcac77d20f9e66e05",
+      "size_bytes": 9620
+    },
+    {
+      "relative_path": "models/ast_dec_summer_bistro_oem.glb",
+      "sha256": "e1eb245c9b22724f3fc12ad7afab24aafa13f5172e0d63a1216a049386765c6a",
+      "size_bytes": 64796
+    },
+    {
+      "relative_path": "models/ast_dec_winter_canopy_lights_oem.glb",
+      "sha256": "79c36ecf20cb33031d564487cc7f0daa6f66659f233afeb745e1ca88a58417d3",
+      "size_bytes": 52232
+    },
+    {
+      "relative_path": "models/ast_dec_winter_eaves_oem.glb",
+      "sha256": "0f38f79c94d9fbcec3a9b3a30f1d01fcf0364ee108fccfdfc6889698807576c7",
+      "size_bytes": 142396
+    },
+    {
+      "relative_path": "models/ast_dec_winter_reindeer_oem.glb",
+      "sha256": "2a1180d10bfa429f8a03fd98f135a26053ce7740b2359e7fcfeb4a421725b652",
+      "size_bytes": 13640
+    },
+    {
+      "relative_path": "models/ast_dec_winter_wreath_oem.glb",
+      "sha256": "93a5eacbbc72e28982a962ba97c46726e58af74a9246322f0b49c6761e3c5e2a",
+      "size_bytes": 54676
+    },
+    {
+      "relative_path": "models/ast_deck_lounge_oem.glb",
+      "sha256": "bcc2e7382df4a5f58f852f673fe32215054ac8fa1ec2512a64e66ccc128041e1",
+      "size_bytes": 45044
+    },
+    {
+      "relative_path": "models/ast_din_chandelier_oem.glb",
+      "sha256": "8ebed881d84a21d0afb60ddc14543ef3b65d2b9a9c4e86f1277083754ebef745",
+      "size_bytes": 28444
+    },
+    {
+      "relative_path": "models/ast_din_table_oem.glb",
+      "sha256": "94786060b9e64c9d9c29a063bce17922d5043e67831257b7aae1af123a5bdf1d",
+      "size_bytes": 14396
+    },
+    {
+      "relative_path": "models/ast_ext_condenser_oem.glb",
+      "sha256": "9335bc59935c6888b605d7db2dbdcfd71dcdb1a46aa1743de53decbf5bfd37f2",
+      "size_bytes": 36600
+    },
+    {
+      "relative_path": "models/ast_ext_meter_oem.glb",
+      "sha256": "fe2e6701b37a84c37337fe8d9a5137643f53daae1fe84c8d75ca8863be6c84de",
+      "size_bytes": 5772
+    },
+    {
+      "relative_path": "models/ast_ext_weather_station_oem.glb",
+      "sha256": "4f1b5c321d5436363648a04056346e1d2e802d045ced396f38ef65c58be1d644",
+      "size_bytes": 14764
+    },
+    {
+      "relative_path": "models/ast_foy_console_oem.glb",
+      "sha256": "b7e919fb25ec20894de1a38e0b4c3ec9948529cecbcc9541319fbf9a2aa43717",
+      "size_bytes": 9012
+    },
+    {
+      "relative_path": "models/ast_gar_battery_1_oem.glb",
+      "sha256": "b00b0a92911c62f214d0623d3c0b8db2d746b18f437ca8ead3f2bdd61c9f3b61",
+      "size_bytes": 4040
+    },
+    {
+      "relative_path": "models/ast_gar_battery_2_oem.glb",
+      "sha256": "44e86b732c60cb2f5cf6e7413288181ea2298940462b9c4b4d5ec20344293004",
+      "size_bytes": 4040
+    },
+    {
+      "relative_path": "models/ast_gar_ev_charger_oem.glb",
+      "sha256": "0112f077eef5df4563f35f28096cb5d29fcccf704421778eefeb8273d726d334",
+      "size_bytes": 7696
+    },
+    {
+      "relative_path": "models/ast_gar_fiber_ont_oem.glb",
+      "sha256": "78aa1198447bfda0ede9b4c0737c26386be47f81fbd8311163df30bd0179f2bf",
+      "size_bytes": 4028
+    },
+    {
+      "relative_path": "models/ast_gar_main_panel_oem.glb",
+      "sha256": "99fcb5ce4ec9ea128a66c75abed73d1807dfa0a16f051586abb8433aed9ec1ea",
+      "size_bytes": 5768
+    },
+    {
+      "relative_path": "models/ast_gar_sub_panel_oem.glb",
+      "sha256": "d4a33baa0882960bcdea2db178dded55aa90c61cea5ec50b2a421a79097db3e5",
+      "size_bytes": 3868
+    },
+    {
+      "relative_path": "models/ast_gar_workbench_oem.glb",
+      "sha256": "abff16b0701eca5461dbe8dcabbaf7a12a1db1f3d4eccec8426f97daa7640b81",
+      "size_bytes": 46708
+    },
+    {
+      "relative_path": "models/ast_gr_coffee_table_oem.glb",
+      "sha256": "f69eda6b826a21ab482f496eeebf2a9dc702870498d037abaf82f134bbabd036",
+      "size_bytes": 8408
+    },
+    {
+      "relative_path": "models/ast_gr_floor_lamp_oem.glb",
+      "sha256": "03cb874ccd65dbcb161505aaa7856723fa5ef6cc65e5e9251a9215933851d8a3",
+      "size_bytes": 44408
+    },
+    {
+      "relative_path": "models/ast_gr_sectional_oem.glb",
+      "sha256": "7ed2043c01a98f0d87282519da790d22cb36bd48ccdcd4982f33780fb01251c6",
+      "size_bytes": 5148
+    },
+    {
+      "relative_path": "models/ast_gr_tv_oem.glb",
+      "sha256": "d67439e8ebc92dd91403a72564ef9843c397e1ee86cd1fe2e0c92990d0a30b21",
+      "size_bytes": 3872
+    },
+    {
+      "relative_path": "models/ast_gr_unifi_ap_oem.glb",
+      "sha256": "903bcd0e09c3a7f7d8e0e4483c306421aa8e33dcb44a6d4a461b6f999b4a1ba9",
+      "size_bytes": 7092
+    },
+    {
+      "relative_path": "models/ast_gr_xmas_tree_oem.glb",
+      "sha256": "425c9671cfcff50a381beaa18e7e34b934338cce03865a383199612cfcf1511f",
+      "size_bytes": 23404
+    },
+    {
+      "relative_path": "models/ast_guest_bed_oem.glb",
+      "sha256": "b363f2fa7e2af8a5cc23da4fc72cd4f596f62002e06462bd2db937c2719183ff",
+      "size_bytes": 22028
+    },
+    {
+      "relative_path": "models/ast_kids_bed_oem.glb",
+      "sha256": "2c9749b443706d8c076bc24d9f08193b02011509dde491e5ff5be36da7b36603",
+      "size_bytes": 57116
+    },
+    {
+      "relative_path": "models/ast_kids_desk_oem.glb",
+      "sha256": "9b55b20785e4236f5297c7ca6661fb9ee8508937716c1008b300d71c8151bc15",
+      "size_bytes": 55228
+    },
+    {
+      "relative_path": "models/ast_kit_fridge_oem.glb",
+      "sha256": "cd3c771f5636d82502aac51c831122c70b4a7a9d11421fcaa18f8dc52b94ce58",
+      "size_bytes": 5368
+    },
+    {
+      "relative_path": "models/ast_kit_island_oem.glb",
+      "sha256": "4b856b143a03e63d39cff4367d509dce20cc2f0d91a6581c597cc0fc43f67433",
+      "size_bytes": 18892
+    },
+    {
+      "relative_path": "models/ast_kit_pendants_oem.glb",
+      "sha256": "d955ff688a28a1ab34132af45b23325fbd9da890b5e7ef002b2d9ec0c0906d87",
+      "size_bytes": 29660
+    },
+    {
+      "relative_path": "models/ast_kit_range_oem.glb",
+      "sha256": "74dd2d854cb8e7398e2bd5e015d7c8e702170c5d11c79530979e7ecef4494f60",
+      "size_bytes": 5256
+    },
+    {
+      "relative_path": "models/ast_kit_sink_oem.glb",
+      "sha256": "95c09bc9459ac4cb9d93aa6358f97aec2162546cc17a284701e9bcf8845d737b",
+      "size_bytes": 9044
+    },
+    {
+      "relative_path": "models/ast_loft_reading_nook_oem.glb",
+      "sha256": "17a0b3f9af0eaaa1d2ef957fdc6ea8ca9dc0642a1d0be2326b9a6bfb56632af8",
+      "size_bytes": 5412
+    },
+    {
+      "relative_path": "models/ast_loft_unifi_ap_oem.glb",
+      "sha256": "5060a094a8a1ec122874620225da74fbdd515bb7d6a60db2f04ab826e873ed4e",
+      "size_bytes": 7100
+    },
+    {
+      "relative_path": "models/ast_mech_hvac_oem.glb",
+      "sha256": "45e97576c164e59c6b7f4bbf809dc308a0836f53657f1f99e7a02992a07ecdf2",
+      "size_bytes": 5580
+    },
+    {
+      "relative_path": "models/ast_mech_rack_oem.glb",
+      "sha256": "01af7a75e74caf798a0f2fbee860ab612e96c9a88001828d030076ef50533da6",
+      "size_bytes": 10484
+    },
+    {
+      "relative_path": "models/ast_mech_water_filter_oem.glb",
+      "sha256": "4e775311694d5943c6312f262c54031a4046e3295e00ea3e30914a74e170d96a",
+      "size_bytes": 11780
+    },
+    {
+      "relative_path": "models/ast_mech_water_heater_oem.glb",
+      "sha256": "40a946977a5d7f9eee258585e7977d3026ccbedc55e4119903ce4ae6d2b5e8f9",
+      "size_bytes": 8988
+    },
+    {
+      "relative_path": "models/ast_mech_water_main_oem.glb",
+      "sha256": "a1ed1af4e28dbc9aca7fbabb357f42d5bad336357723260eb3d4d73d4e849fce",
+      "size_bytes": 7448
+    },
+    {
+      "relative_path": "models/ast_mud_bench_oem.glb",
+      "sha256": "b9aeede826b742d33586ed243aecafd1c4f90cbe4fded9e349518e6423cb3f1a",
+      "size_bytes": 5060
+    },
+    {
+      "relative_path": "models/ast_mud_washer_dryer_oem.glb",
+      "sha256": "49197716b7ba7ccce1fe0da9f89e18f22863ed413413d649df713fcaac87a9ab",
+      "size_bytes": 8724
+    },
+    {
+      "relative_path": "models/ast_ofc_bookshelf_oem.glb",
+      "sha256": "9c483ff47c2b8d82a81245a23c0bad596a13ad106d7383bdf61bcb06710f5182",
+      "size_bytes": 2112
+    },
+    {
+      "relative_path": "models/ast_ofc_chair_oem.glb",
+      "sha256": "b9ae99d9129095fa9e0d189519a4b81b733eabc39b97ec109787a6ee1361f677",
+      "size_bytes": 7224
+    },
+    {
+      "relative_path": "models/ast_ofc_desk_oem.glb",
+      "sha256": "1e18b426f5479c28e1e5b7d2d09f89d56d6ab07ff420e3452323f2ee3d219929",
+      "size_bytes": 10212
+    },
+    {
+      "relative_path": "models/ast_pbath_tub_oem.glb",
+      "sha256": "fe95af555001d74fdce4592651d25cc91aaf9a909c9e506e78f1aeb68693e970",
+      "size_bytes": 5724
+    },
+    {
+      "relative_path": "models/ast_pbath_vanity_oem.glb",
+      "sha256": "6f651a36986bdd8bee38fa3b610e864c1217f26c1d907b8f614e9fbc53064753",
+      "size_bytes": 7048
+    },
+    {
+      "relative_path": "models/ast_pbed_bed_oem.glb",
+      "sha256": "47b8e117c5c1c62eecf2f514a723862d30ff475eafde518c18b0ae0de2ab7a80",
+      "size_bytes": 21836
+    },
+    {
+      "relative_path": "models/ast_pbed_thermostat_oem.glb",
+      "sha256": "604368ccf5f9d22e774407cd28b010e3f27352df0979f8e57efaae2a92403e76",
+      "size_bytes": 3956
+    },
+    {
+      "relative_path": "models/ast_pwd_toilet_oem.glb",
+      "sha256": "d475f2783e067df098c0f8a40fea82e7ad46604cd6e0e3ce2ecd5039df09a452",
+      "size_bytes": 5536
+    },
+    {
+      "relative_path": "models/ast_pwd_vanity_oem.glb",
+      "sha256": "f7abe5deba91468d42231ed5280019c08645c22034712fd80bcc02ae437253a2",
+      "size_bytes": 9116
+    },
+    {
+      "relative_path": "models/ast_tree_birch_1_oem.glb",
+      "sha256": "aad53b0a0361ce499203ec1fbefef5054c4892d6a8bb1cfd881007973e0d14a0",
+      "size_bytes": 16544
+    },
+    {
+      "relative_path": "models/ast_tree_birch_2_oem.glb",
+      "sha256": "673c49c50bdfe3f2ff47f41b5afd61aaebd4211a3edb08cefe4f83e901c273de",
+      "size_bytes": 16520
+    },
+    {
+      "relative_path": "models/ast_tree_df_e1_oem.glb",
+      "sha256": "cb6e613025c99dc56ac5e5eec370c4727adde8c51b3410754101aaef5031cfc8",
+      "size_bytes": 16392
+    },
+    {
+      "relative_path": "models/ast_tree_df_n1_oem.glb",
+      "sha256": "7ff08a8e52296360330b9ee72853c47626189f532b8b05463f81c224952b4efa",
+      "size_bytes": 16396
+    },
+    {
+      "relative_path": "models/ast_tree_df_n2_oem.glb",
+      "sha256": "9edcf671550ba0c2c9cfc25fb406d67a3ada5348354c4742245f6e3c45080032",
+      "size_bytes": 16388
+    },
+    {
+      "relative_path": "models/ast_tree_df_ne_oem.glb",
+      "sha256": "81192f1405732ebfcfa62ea46fce0affbc1c2dd6721496d873a21d99327976a2",
+      "size_bytes": 16400
+    },
+    {
+      "relative_path": "models/ast_tree_df_nw_oem.glb",
+      "sha256": "d2cda24a97f80a08fe4df27029f9982429d70a8d9f00f1754fadcae87fe725a3",
+      "size_bytes": 16364
+    },
+    {
+      "relative_path": "models/ast_tree_df_sw_oem.glb",
+      "sha256": "064cb0944c8ee4f9d9bf1fde06107e472f48f07032f8336225bcc7c85348f1d6",
+      "size_bytes": 16388
+    },
+    {
+      "relative_path": "models/ast_tree_dogwood_oem.glb",
+      "sha256": "184f423f33e7dbe2940ca11904f51c69dc91f8dbc87d5d1a5eb65791d8469118",
+      "size_bytes": 16588
+    },
+    {
+      "relative_path": "models/ast_tree_maple_ent_oem.glb",
+      "sha256": "6b70797cad29c42bfd34e24fa488c7f18f6111a10dca91d577001b12c8b78c54",
+      "size_bytes": 16564
+    },
+    {
+      "relative_path": "models/ast_tree_maple_pat_oem.glb",
+      "sha256": "c1eb48eab5096c17d0cc6ec137be54ec0a34f6566fcf07cf31632e38d601ffb9",
+      "size_bytes": 16592
+    },
+    {
+      "relative_path": "models/ast_tree_oak_ne_oem.glb",
+      "sha256": "15c86636015fa5112898115ea4291059b3a6c97a8388bbc83a50ba690c10bced",
+      "size_bytes": 16536
+    },
+    {
+      "relative_path": "models/ast_tree_oak_se_oem.glb",
+      "sha256": "6fc66d2ca155fdfa2222feadc94f52a844b8e7d708cb09c30b330af49a0fc02a",
+      "size_bytes": 16524
+    },
+    {
+      "relative_path": "models/ast_tree_oak_w_oem.glb",
+      "sha256": "2480cf6a3dcf751ef7302b98c71e72e079fac19a030927f2b1fd8fc2da7f3499",
+      "size_bytes": 16532
+    },
+    {
+      "relative_path": "models/catalog/carlon_1g.glb",
+      "sha256": "827d30e3bc8c5289f9191d4dbe7fb30369ad6ec65b104ae0de2774b46eaf7053",
+      "size_bytes": 5108
+    },
+    {
+      "relative_path": "models/catalog/carlon_2g.glb",
+      "sha256": "5d1f3ee8448ca5467a73a9f737876a5d3682b38127825827a58bf3acb0270bfa",
+      "size_bytes": 5104
+    },
+    {
+      "relative_path": "models/catalog/carlon_3g.glb",
+      "sha256": "354f7c7e0f2140269750ac67c802aa7f6321818a90cc7dedfbdfb8c89cdc3d78",
+      "size_bytes": 5104
+    },
+    {
+      "relative_path": "models/catalog/cat6a_jack.glb",
+      "sha256": "4b2459f949c8bea538e9a15f100cdebe46ba04795d7cf8d0ccbf4d0166273081",
+      "size_bytes": 5112
+    },
+    {
+      "relative_path": "models/catalog/dimmer.glb",
+      "sha256": "8d2ccb59f75b51d88ac6b7ff21c81a485c7e08c735dc4620b89d319a76410f43",
+      "size_bytes": 5084
+    },
+    {
+      "relative_path": "models/catalog/firework_star.glb",
+      "sha256": "a399d14d80c82e258a5efeaa456f243c19f19872c5ed67f1d2c88877ed02db39",
+      "size_bytes": 83828
+    },
+    {
+      "relative_path": "models/catalog/gfci.glb",
+      "sha256": "a85ff344a0dfe18f17f30e811565c80a666824a8a50efc1bc071c042ec66b60c",
+      "size_bytes": 5064
+    },
+    {
+      "relative_path": "models/catalog/halloween_ghost.glb",
+      "sha256": "b0eb719b614ddfc129ef0115e60050a5bab09f55eeb74e10813bf540545c68d8",
+      "size_bytes": 23884
+    },
+    {
+      "relative_path": "models/catalog/outlet_15a.glb",
+      "sha256": "882ae2cd63a38286f106007ee14ca1bcc8fb0abe60968ec0eabb4562e50dddd7",
+      "size_bytes": 5088
+    },
+    {
+      "relative_path": "models/catalog/outlet_20a.glb",
+      "sha256": "057bfcc77c633f221db249b1d95670958e1f1381980240d42755379e6c7edd13",
+      "size_bytes": 5112
+    },
+    {
+      "relative_path": "models/catalog/outlet_240v.glb",
+      "sha256": "8e7821178e1ef2e3d299f043d9ef3bb236b00356d02e129343f5b8289dfddc48",
+      "size_bytes": 5108
+    },
+    {
+      "relative_path": "models/catalog/santa_sleigh_team.glb",
+      "sha256": "1c01ac175901def6bad70568bc068176dd2e23d1eec2326bfddc508fd56a5cae",
+      "size_bytes": 56256
+    },
+    {
+      "relative_path": "models/catalog/switch_1g.glb",
+      "sha256": "3d75ea83a605555de18d1162c400b99f5fb5136a251d63534785a6182444c149",
+      "size_bytes": 5096
+    },
+    {
+      "relative_path": "models/catalog/switch_2g.glb",
+      "sha256": "62299674e0eef280bb8bd6393312158112f4b1ca6f6ae522698f1769df16e1ae",
+      "size_bytes": 5108
+    },
+    {
+      "relative_path": "models/catalog/switch_3g.glb",
+      "sha256": "ed0689923d4cc7f733e360c9839e0e1a156bf3aa182222159a62e959c814a85c",
+      "size_bytes": 5108
+    },
+    {
+      "relative_path": "models/catalog/tree_dogwood.glb",
+      "sha256": "87124d7d0adb565e3fc14e2591563653885dd26acc2fbae733325d5f62cadda8",
+      "size_bytes": 18820
+    },
+    {
+      "relative_path": "models/catalog/tree_dogwood_sapling.glb",
+      "sha256": "e02541ae717e7acb4c4c67ad3865de524c93130c7e56a2bba0a4cb000224799d",
+      "size_bytes": 18828
+    },
+    {
+      "relative_path": "models/catalog/tree_locust.glb",
+      "sha256": "b1216281f55f4a0478893a6b7eb6004e6c921d48defcc0bd36cfdb0de5bbb0d3",
+      "size_bytes": 18828
+    },
+    {
+      "relative_path": "models/catalog/tree_locust_sapling.glb",
+      "sha256": "919d40668525ce5333992fdd1d071c07bae1bc47bf24dc41388f248f4dfe6f1a",
+      "size_bytes": 18856
+    },
+    {
+      "relative_path": "models/catalog/tree_norway_maple.glb",
+      "sha256": "34d06f38d37e2b0c86c32ff3749a3a304596a4aa32320ba321e4307c09220d0b",
+      "size_bytes": 18844
+    },
+    {
+      "relative_path": "models/catalog/tree_norway_maple_sapling.glb",
+      "sha256": "1f03bd3f216d4042c3c8dd0464aa9aeec8f7fbcbdb3ca28d4e0745076af1a8ed",
+      "size_bytes": 18864
+    },
+    {
+      "relative_path": "models/catalog/tree_oak.glb",
+      "sha256": "2eb6c6fae9a30fec3147d180fe5fa1246821b5690cf76c50721ac29d94c3031d",
+      "size_bytes": 18800
+    },
+    {
+      "relative_path": "models/catalog/tree_oak_sapling.glb",
+      "sha256": "720545020800e3463be56ee6c99621e654a0edacf0cc05329c8227542dc26d1f",
+      "size_bytes": 18808
+    },
+    {
+      "relative_path": "models/catalog/tree_pitch_pine.glb",
+      "sha256": "9de126c738d2db7cb7f3720ec866e596bbeac2cdbdbeb75db1e632b90fb13bf7",
+      "size_bytes": 18828
+    },
+    {
+      "relative_path": "models/catalog/tree_pitch_pine_sapling.glb",
+      "sha256": "9a497fcdeb44d3990a9dc52a07cb82043d33ec0ddcd90f7323ae08c289f7ffd4",
+      "size_bytes": 18864
+    },
+    {
+      "relative_path": "models/catalog/tree_privet.glb",
+      "sha256": "9aa009a0a04a8c847f69138236afb453f0bf4043288e915744ea984fcf0d3ecd",
+      "size_bytes": 18836
+    },
+    {
+      "relative_path": "models/catalog/tree_privet_sapling.glb",
+      "sha256": "f8354f26b1b3798efeae89376a139d318ed0ed41d2be13fdb2fe5e6152f4415e",
+      "size_bytes": 18864
+    },
+    {
+      "relative_path": "models/catalog/tree_red_maple.glb",
+      "sha256": "67362f8b660d07c155823e5105eb3a34cfa1c1afa70d8b5fa781a9b66f26d71c",
+      "size_bytes": 18832
+    },
+    {
+      "relative_path": "models/catalog/tree_red_maple_sapling.glb",
+      "sha256": "501053138e25c8d14dbfeea436d7018376c829523775ff3cfa8ce0691b9109c5",
+      "size_bytes": 18856
+    },
+    {
+      "relative_path": "models/catalog/tree_redbud.glb",
+      "sha256": "f6d078824c8000edc0706269b2a99c681050b9afba6071f6c513e93c403a02da",
+      "size_bytes": 18812
+    },
+    {
+      "relative_path": "models/catalog/tree_redbud_sapling.glb",
+      "sha256": "25d2b5fa808690499c8c2c837382821a446551c5947639725a5265fe4edaf1c7",
+      "size_bytes": 18840
+    },
+    {
+      "relative_path": "models/catalog/tree_white_pine.glb",
+      "sha256": "2b71cc7180d2228b188dda8ed4ffc442a56caeb1ef31502a5d80f0f2c315139f",
+      "size_bytes": 18828
+    },
+    {
+      "relative_path": "models/catalog/tree_white_pine_sapling.glb",
+      "sha256": "eac3c6b428526bb883c77d0b5f6d5ce9e6d5116577d97b398a072bea245364a6",
+      "size_bytes": 18864
+    },
+    {
+      "relative_path": "models/catalog/usb_outlet.glb",
+      "sha256": "e65716b62d32c8e856505d8647855f4ca6cd37b1e828d55fa2d8bd0dbb14874b",
+      "size_bytes": 5108
+    },
+    {
+      "relative_path": "rooms/rm_dining.glb",
+      "sha256": "0e2a2c766e49329357c9bbf4a1b491918156605d779f29e312e822bd98b138f3",
+      "size_bytes": 72976
+    },
+    {
+      "relative_path": "rooms/rm_exterior_shell.glb",
+      "sha256": "74e581b54327c02ae0a46bf38009b7f2f3af894f9992af884763887b8ab2f1db",
+      "size_bytes": 518356
+    },
+    {
+      "relative_path": "rooms/rm_foyer.glb",
+      "sha256": "d5a8440cccd9021021fb32633133927d0867edf8eff49998396a5840554be005",
+      "size_bytes": 78860
+    },
+    {
+      "relative_path": "rooms/rm_framing_skeleton.glb",
+      "sha256": "04b4d0f4c3e2ecf1be4a82a9d3996c9a97c479953c4ca962e65b5a49c8c5cb58",
+      "size_bytes": 171988
+    },
+    {
+      "relative_path": "rooms/rm_garage.glb",
+      "sha256": "3d9628f86e2b898718288882591abfa931508af81dfcea800d1e2d96d1298098",
+      "size_bytes": 90068
+    },
+    {
+      "relative_path": "rooms/rm_great_room.glb",
+      "sha256": "24116beab1e85146d7af8689aa75a4375f756dc0b48a1fcb20197acfe5eda642",
+      "size_bytes": 146052
+    },
+    {
+      "relative_path": "rooms/rm_guest_bed.glb",
+      "sha256": "d82cabaff2ad04021df043785f8036f353c015d433d6bb7667c758e3aa11f272",
+      "size_bytes": 61752
+    },
+    {
+      "relative_path": "rooms/rm_kids_bed.glb",
+      "sha256": "8fa68ddb04549c9836028e4f81ed9f9d7c7864a992a65c0cb91af7f204b9898d",
+      "size_bytes": 65900
+    },
+    {
+      "relative_path": "rooms/rm_kitchen.glb",
+      "sha256": "558731a448761574b0d8ca4266191f6aaa2f22b06c55b2f9baed45407b462513",
+      "size_bytes": 60068
+    },
+    {
+      "relative_path": "rooms/rm_loft.glb",
+      "sha256": "684ba168569b8277fdabb240329552c0da3b58787de383e3b283e124837de6b8",
+      "size_bytes": 69960
+    },
+    {
+      "relative_path": "rooms/rm_mech.glb",
+      "sha256": "fe073dbc73f51722a7c082888fc615be6f0687671916f9039f2b273979750eff",
+      "size_bytes": 39316
+    },
+    {
+      "relative_path": "rooms/rm_mudroom.glb",
+      "sha256": "9b83147e8e622b13add679bd6a71d9a6345aecb47b16b5ace56d14c85a9b34da",
+      "size_bytes": 32432
+    },
+    {
+      "relative_path": "rooms/rm_office.glb",
+      "sha256": "227f7f73653c98532c4539783077a0a9ab2c559092756e73e5f6be907dcc156c",
+      "size_bytes": 74312
+    },
+    {
+      "relative_path": "rooms/rm_powder.glb",
+      "sha256": "14a9f176bf340a1a437aa4fa186f904ce4012c4807ac22593dc468145d567ca4",
+      "size_bytes": 44416
+    },
+    {
+      "relative_path": "rooms/rm_primary_bath.glb",
+      "sha256": "4f4ee87c37c3a05dda46f27a3d10625ba067b8013473ef8ffadc75648e51f313",
+      "size_bytes": 56052
+    },
+    {
+      "relative_path": "rooms/rm_primary_bed.glb",
+      "sha256": "bc7d448cc6fa61a5cf135f4ccecb0f61c7975fa4469c6a79598025098dda660a",
+      "size_bytes": 83432
+    },
+    {
+      "relative_path": "rooms/rm_site_terrain.glb",
+      "sha256": "ffaf725c34a83b12fed22f5afb008e2dfc6c3a94dbaf54f01508a454125b176b",
+      "size_bytes": 472936
+    }
+  ]
+}

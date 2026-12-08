@@ -38,8 +38,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::Extension;
-use axum::http::{HeaderValue, header};
+use axum::extract::{Extension, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use serde_json::Value;
 use tower::limit::ConcurrencyLimitLayer;
@@ -459,7 +461,7 @@ pub fn build_router_with_guest_info(
             }
         });
     }
-    {
+    if !state.demo_mode {
         let warm_app = state.app.clone();
         let warm_hub = camera_hub.clone();
         tokio::spawn(async move {
@@ -572,10 +574,19 @@ pub fn build_router_with_guest_info(
         .layer(RequestBodyLimitLayer::new(64 * 1024 * 1024))
         .with_state(state.clone());
 
+    let nested_api =
+        api_v1
+            .merge(house_uploads)
+            .merge(twin_uploads)
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                demo_sandbox_guard,
+            ));
+
     let mut router = Router::new()
         .route("/skill.md", get(get_agent_skill_md))
-        .nest("/api/v1", api_v1.merge(house_uploads).merge(twin_uploads));
-    if mcp_http_enabled {
+        .nest("/api/v1", nested_api);
+    if mcp_http_enabled && !state.demo_mode {
         router = router.merge(
             sentinel_mcp::build_streamable_http_handler(state.app)
                 .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)),
@@ -663,4 +674,48 @@ pub fn build_guest_only_router(state: ApiState, max_concurrent_requests: usize) 
             header::REFERRER_POLICY,
             HeaderValue::from_static("no-referrer"),
         ))
+}
+
+/// Strict public sandbox guardrail active ONLY when `SENTINEL_DEMO_MODE=1`.
+/// Permits read access plus safe interactive simulations (toggling simulated lights,
+/// thermostat setpoints, EV charger, Moen Flo water shutoff, Flow Studio dry-runs,
+/// and UI skin/theme/layer preferences) while blocking administrative, external,
+/// credential, upload, and backup mutations.
+async fn demo_sandbox_guard(State(state): State<ApiState>, req: Request, next: Next) -> Response {
+    if !state.demo_mode {
+        return next.run(req).await;
+    }
+    let method = req.method();
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+
+    let path = req.uri().path();
+    let allowed = matches!(
+        path,
+        "/commands/execute"
+            | "/api/v1/commands/execute"
+            | "/automations/dry-run"
+            | "/api/v1/automations/dry-run"
+            | "/cameras/warm"
+            | "/api/v1/cameras/warm"
+            | "/energy/settings"
+            | "/api/v1/energy/settings"
+            | "/auth/logout"
+            | "/api/v1/auth/logout"
+    ) || path.starts_with("/preferences/")
+        || path.starts_with("/api/v1/preferences/");
+
+    if allowed {
+        return next.run(req).await;
+    }
+
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "demo_mode_restricted",
+        "This administrative action is disabled in the live public Alder Ridge House sandbox."
+            .to_string(),
+        sentinel_core::CorrelationId::new().to_string(),
+    )
+    .into_response()
 }

@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0.0",
+  "coordinate_frame": "canonical_building_z_up_meters",
+  "stud_spacing_m": 0.4064,
+  "walls": []
+}

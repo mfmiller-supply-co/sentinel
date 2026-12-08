@@ -281,9 +281,16 @@ function isFloorVisible(floorId: string, activeFloor: string, wallsCutaway: bool
     return floorId === activeFloor;
 }
 
-function cutawayHeightForFloor(activeFloor: string): number {
+function isInteriorFloorId(floorId: string): boolean {
+    return floorId !== "fl_site" && floorId !== "fl_exterior" && floorId !== "fl_framing";
+}
+
+function cutawayHeightForFloor(activeFloor: string, hasUpperFloor = false): number {
     if (activeFloor === "fl_lower") return 1.35;
-    if (activeFloor === "fl_main" || activeFloor === "all") return 4.45;
+    if (activeFloor === "fl_ground") return 1.95;
+    if (activeFloor === "fl_upper") return 5.15;
+    if (activeFloor === "fl_main") return 4.45;
+    if (activeFloor === "all") return hasUpperFloor ? 5.15 : 4.45;
     return 100;
 }
 
@@ -913,10 +920,22 @@ export class TwinEngine {
             ONE: THREE.TOUCH.ROTATE,
             TWO: THREE.TOUCH.DOLLY_PAN,
         };
+        if (!restored) {
+            const cx = (minX + maxX) * 0.5;
+            const cy = Math.max(2.6, (minY + maxY) * 0.44);
+            const cz = (minZ + maxZ) * 0.5;
+            const span = Math.max(16, Math.hypot(maxX - minX, maxZ - minZ));
+            perspCam.position.set(cx - span * 0.42, cy + span * 0.38, cz + span * 0.88);
+            orthoCam.position.set(cx, 55, cz);
+            orthoCam.lookAt(cx, 0, cz);
+        }
         if (restored) {
             controls.target.set(...restored.target);
         } else {
-            controls.target.set(13.1, 3.2, -2.0);
+            const cx = (minX + maxX) * 0.5;
+            const cy = Math.max(2.6, (minY + maxY) * 0.44);
+            const cz = (minZ + maxZ) * 0.5;
+            controls.target.set(cx, cy, cz);
         }
         this.controls = controls;
         controls.update();
@@ -1856,8 +1875,12 @@ export class TwinEngine {
         if (emitters.length === 0 || walls.length === 0) return;
 
         const barriers = materials?.horizontal_barriers ?? [];
-        const targetFloors: string[] =
-            st.activeFloor === "fl_lower" || st.activeFloor === "fl_main" ? [st.activeFloor] : ["fl_main"];
+        const interiorFloorIds = this.sceneData.floors.map((f) => f.id).filter((id) => isInteriorFloorId(id));
+        const targetFloors: string[] = isInteriorFloorId(st.activeFloor)
+            ? [st.activeFloor]
+            : interiorFloorIds.length > 0
+              ? [interiorFloorIds[0]!]
+              : ["fl_main"];
 
         for (const fl of targetFloors) {
             const floorWalls = walls.filter((w) => w.floor_id === fl);
@@ -3630,8 +3653,7 @@ export class TwinEngine {
                     if (isInteriorRoom && shell.room_id) {
                         root.userData.twinRoomId = shell.room_id;
                     }
-                    const shouldClip =
-                        this.viewState.wallsCutaway && (floorId === "fl_lower" || floorId === "fl_main");
+                    const shouldClip = this.viewState.wallsCutaway && isInteriorFloorId(floorId);
                     const windowCandidates: Array<{
                         mesh: THREE.Mesh;
                         matIndex: number;
@@ -3863,22 +3885,21 @@ export class TwinEngine {
     private desiredImmediateFloors(): string[] {
         const { activeFloor, wallsCutaway, selectedAssetId, xrayMode } = this.viewState;
         const floors = new Set<string>();
+        const interiorFloors = this.sceneData.floors.map((f) => f.id).filter((id) => isInteriorFloorId(id));
         if (xrayMode && xrayMode !== "off") {
             floors.add("fl_site");
             floors.add("fl_exterior");
-            floors.add("fl_main");
-            floors.add("fl_lower");
+            for (const fl of interiorFloors) floors.add(fl);
         } else if (activeFloor === "all") {
             if (wallsCutaway) {
                 floors.add("fl_site");
-                floors.add("fl_main");
-                floors.add("fl_lower");
+                for (const fl of interiorFloors) floors.add(fl);
             } else {
-                // Stream exterior, site, AND main interior floor together so see-through windows immediately reveal
-                // interior rooms & seasonal props (like an interior Christmas tree) in All view!
+                // Stream exterior, site, AND interior floors together so see-through windows immediately reveal
+                // interior rooms & seasonal props in All view!
                 floors.add("fl_site");
                 floors.add("fl_exterior");
-                floors.add("fl_main");
+                for (const fl of interiorFloors) floors.add(fl);
             }
         } else if (activeFloor === "fl_exterior") {
             floors.add("fl_site");
@@ -4002,7 +4023,16 @@ export class TwinEngine {
 
     private scheduleIdleFloorPrewarm(): void {
         if (this.disposed || this.idlePrewarmTimer !== null) return;
-        const order = ["fl_main", "fl_lower", "fl_framing", "fl_exterior", "fl_site"];
+        const order = [
+            "fl_main",
+            "fl_ground",
+            "fl_upper",
+            "fl_lower",
+            "fl_framing",
+            "fl_exterior",
+            "fl_site",
+            ...this.sceneData.floors.map((f) => f.id),
+        ];
         const nextFloor = order.find((f) => this.floorLoadState.get(f) === "idle");
         if (!nextFloor) return;
         this.idlePrewarmTimer = window.setTimeout(() => {
@@ -4263,9 +4293,10 @@ export class TwinEngine {
             framingWiringShell.visible = !this.viewState.wallWiringMode;
         }
 
-        this.cutPlane.constant = cutawayHeightForFloor(activeFloor);
+        const hasUpperFloor = this.sceneData.floors.some((f) => f.id === "fl_upper");
+        this.cutPlane.constant = cutawayHeightForFloor(activeFloor, hasUpperFloor);
         for (const { mat, floorId } of this.roomShellMaterials) {
-            const shouldClip = wallsCutaway && (floorId === "fl_lower" || floorId === "fl_main");
+            const shouldClip = wallsCutaway && isInteriorFloorId(floorId);
             const wasClipped = Boolean(mat.clippingPlanes && mat.clippingPlanes.length > 0);
             if (shouldClip !== wasClipped) {
                 mat.clippingPlanes = shouldClip ? [this.cutPlane] : [];

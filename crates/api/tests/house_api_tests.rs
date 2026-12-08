@@ -42,6 +42,7 @@ fn build_test_app(
         ApiState {
             app: app.clone(),
             backup_dir: dir.path().join("backups"),
+            demo_mode: false,
         },
         64,
         true,

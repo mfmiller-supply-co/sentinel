@@ -30,6 +30,20 @@ pub(crate) async fn get_auth_status(
     headers: HeaderMap,
 ) -> Result<Json<AuthStatusResponse>, ApiError> {
     let corr = CorrelationId::new().to_string();
+    if state.demo_mode {
+        let (_, demo_session) = state
+            .app
+            .demo_sandbox_actor_and_session()
+            .await
+            .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+        return Ok(Json(AuthStatusResponse {
+            setup_required: false,
+            authenticated: true,
+            has_passkeys: false,
+            demo_mode: true,
+            session: Some(demo_session),
+        }));
+    }
     let has_admin = state
         .app
         .has_admin_user()
@@ -50,6 +64,7 @@ pub(crate) async fn get_auth_status(
         setup_required: !has_admin,
         authenticated: session.is_some(),
         has_passkeys,
+        demo_mode: false,
         session,
     }))
 }

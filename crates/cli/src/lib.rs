@@ -66,6 +66,17 @@ pub enum CliCommand {
         /// Optional initial dev admin password (used only with --dev-seed when no admin exists).
         #[arg(long, default_value = "sentinel-dev")]
         dev_admin_password: String,
+        /// Boot in strictly sandboxed public Demo Mode seeded with Alder Ridge House (`SENTINEL_DEMO_MODE=1`).
+        #[arg(
+            long,
+            env = "SENTINEL_DEMO_MODE",
+            default_value_t = false,
+            value_parser = clap::builder::BoolishValueParser::new()
+        )]
+        demo_mode: bool,
+        /// Optional path to `alder_ridge_demo.stwin` directory when running in Demo Mode.
+        #[arg(long, env = "SENTINEL_DEMO_STWIN_DIR")]
+        demo_stwin_dir: Option<PathBuf>,
     },
     /// Generate a clean Sentinel TOML configuration file (great for scripted & AI-agent setups).
     Init {
@@ -215,6 +226,21 @@ pub enum CliCommand {
     Tokens {
         #[command(subcommand)]
         action: TokensSubcommand,
+    },
+    /// Seed or manage the self-contained Alder Ridge House public demo sandbox.
+    Demo {
+        #[command(subcommand)]
+        action: DemoSubcommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DemoSubcommand {
+    /// Seed Alder Ridge House (`.stwin` v1.2.0 digital twin, 21 simulated smart-home devices, 32-circuit SPAN panel, maintenance tasks & automations) into the configured data directory.
+    Seed {
+        /// Optional path to `alder_ridge_demo.stwin` bundle directory.
+        #[arg(long, env = "SENTINEL_DEMO_STWIN_DIR")]
+        stwin_dir: Option<PathBuf>,
     },
 }
 

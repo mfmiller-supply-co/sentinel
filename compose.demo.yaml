@@ -1,0 +1,36 @@
+# Self-contained, strictly sandboxed Live Public Demo for Sentinel Core (Alder Ridge House)
+#
+# Run locally:
+#   docker compose -f compose.demo.yaml up --build
+#
+# Opens directly into Alder Ridge House at http://localhost:8443 with zero login gate,
+# preloaded `.stwin` v1.2.0 3D Digital Twin, 21 simulated smart-home devices, 32-circuit
+# SPAN panel directory, 4 Flow Studio automations, and read-safe sandbox guardrails.
+
+services:
+  sentinel-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ghcr.io/mfmiller-supply-co/sentinel:latest
+    container_name: sentinel-alder-ridge-demo
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      SENTINEL_DEMO_MODE: "1"
+      SENTINEL_BIND_HOST: "0.0.0.0"
+      SENTINEL_PORT: "8443"
+      SENTINEL_DATA_DIR: "/data"
+      SENTINEL_HOMEKIT_ENABLED: "false"
+      SENTINEL_MCP_HTTP_ENABLED: "false"
+      SENTINEL_LOG_FORMAT: "human"
+      SENTINEL_LOG_LEVEL: "info"
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=256m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8443/api/v1/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

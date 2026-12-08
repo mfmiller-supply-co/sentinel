@@ -1,4 +1,5 @@
 pub mod contract;
+pub mod demo;
 pub mod mock;
 pub mod providers;
 
@@ -7,6 +8,7 @@ pub use contract::{
     IntegrationProvider, IntegrationRegistry, IntegrationResult, ProviderCommandResult,
     ProviderEvent, StreamEndpoint,
 };
+pub use demo::AlderRidgeDemoProvider;
 pub use mock::MockHouseholdProvider;
 pub use providers::{
     BlueairProvider, BoschHomeConnectProvider, DiscoveredLifxBulb, EcobeeProvider,

@@ -25,6 +25,7 @@ pub struct RuntimeConfig {
     pub homekit_port: u16,
     pub event_retention_days: i64,
     pub audit_retention_days: i64,
+    pub lan_discovery_enabled: bool,
 }
 
 /// First-class asynchronous household operating environment.
@@ -486,12 +487,14 @@ impl RuntimeSupervisor {
             run_app_health_monitor_loop(app_health, cancel_health).await;
         });
 
-        // 8. Spawn continuous intelligent LAN auto-discovery (mDNS + Kasa UDP + UniFi co-location)
-        let app_disc = self.app.clone();
-        let cancel_disc = self.cancel.clone();
-        self.tasks.spawn(async move {
-            crate::discovery::run_lan_discovery_loop(app_disc, cancel_disc).await;
-        });
+        // 8. Spawn continuous intelligent LAN auto-discovery (disabled in public Demo Mode so host LAN is never probed)
+        if self.config.lan_discovery_enabled {
+            let app_disc = self.app.clone();
+            let cancel_disc = self.cancel.clone();
+            self.tasks.spawn(async move {
+                crate::discovery::run_lan_discovery_loop(app_disc, cancel_disc).await;
+            });
+        }
 
         // 9. Spawn Circadian Adaptive Lighting (Hue + LIFX) & Scheduled Daily Briefing Push loop
         let app_circ = self.app.clone();

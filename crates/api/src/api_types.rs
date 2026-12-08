@@ -18,6 +18,7 @@ use sentinel_core::{
 pub struct ApiState {
     pub app: AppService,
     pub backup_dir: PathBuf,
+    pub demo_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -171,6 +172,8 @@ pub struct AuthStatusResponse {
     pub setup_required: bool,
     pub authenticated: bool,
     pub has_passkeys: bool,
+    #[serde(default)]
+    pub demo_mode: bool,
     pub session: Option<AuthSessionInfo>,
 }
 

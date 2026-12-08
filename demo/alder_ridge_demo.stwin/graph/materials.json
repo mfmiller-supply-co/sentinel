@@ -1,0 +1,702 @@
+{
+  "schema_version": "1.0.0",
+  "coordinate_frame": "canonical_building_z_up_meters",
+  "rf_standard": "ITU-R P.2040 / NIST Residential 2.4/5/6 GHz",
+  "materials": {
+    "wall_interior_drywall_2x4": {
+      "name": "Interior 2x4 Wood Stud & 1/2\" Drywall",
+      "category": "wall_assembly",
+      "thickness_m": 0.114,
+      "rf": {
+        "attenuation_2_4ghz_db": 3.0,
+        "attenuation_5ghz_db": 4.2,
+        "attenuation_6ghz_db": 5.0,
+        "reflection_loss_db": 10.5,
+        "relative_permittivity": 2.94,
+        "conductivity_s_m": 0.0116
+      },
+      "optical": {
+        "albedo_hex": "#ECEBE6",
+        "reflectance_lrv": 0.82,
+        "roughness": 0.86,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.48
+      },
+      "acoustic": {
+        "stc": 34,
+        "absorption_nrc": 0.05
+      }
+    },
+    "wall_interior_wet_plumbing": {
+      "name": "Interior Wet Wall (Drywall, Plumbing, Tile/Mirror)",
+      "category": "wall_assembly",
+      "thickness_m": 0.14,
+      "rf": {
+        "attenuation_2_4ghz_db": 6.5,
+        "attenuation_5ghz_db": 9.0,
+        "attenuation_6ghz_db": 11.0,
+        "reflection_loss_db": 7.5,
+        "relative_permittivity": 5.2,
+        "conductivity_s_m": 0.045
+      },
+      "optical": {
+        "albedo_hex": "#E2E4E1",
+        "reflectance_lrv": 0.74,
+        "roughness": 0.35,
+        "metallic": 0.05,
+        "transmission": 0.0,
+        "ior": 1.52
+      },
+      "acoustic": {
+        "stc": 42,
+        "absorption_nrc": 0.04
+      }
+    },
+    "wall_exterior_wood_siding_2x6": {
+      "name": "Exterior 2x6 Stud, R-19, OSB & Lap Siding",
+      "category": "wall_assembly",
+      "thickness_m": 0.19,
+      "rf": {
+        "attenuation_2_4ghz_db": 6.0,
+        "attenuation_5ghz_db": 8.5,
+        "attenuation_6ghz_db": 10.5,
+        "reflection_loss_db": 9.0,
+        "relative_permittivity": 3.4,
+        "conductivity_s_m": 0.018
+      },
+      "optical": {
+        "albedo_hex": "#7D8B7B",
+        "reflectance_lrv": 0.26,
+        "roughness": 0.72,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.49
+      },
+      "acoustic": {
+        "stc": 45,
+        "absorption_nrc": 0.08
+      }
+    },
+    "wall_foundation_poured_concrete": {
+      "name": "8\"-10\" Reinforced Poured Concrete Foundation Wall",
+      "category": "wall_assembly",
+      "thickness_m": 0.254,
+      "rf": {
+        "attenuation_2_4ghz_db": 14.0,
+        "attenuation_5ghz_db": 20.0,
+        "attenuation_6ghz_db": 25.0,
+        "reflection_loss_db": 5.5,
+        "relative_permittivity": 5.31,
+        "conductivity_s_m": 0.066
+      },
+      "optical": {
+        "albedo_hex": "#8E8D89",
+        "reflectance_lrv": 0.28,
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.5
+      },
+      "acoustic": {
+        "stc": 54,
+        "absorption_nrc": 0.02
+      }
+    },
+    "wall_garage_fire_rated": {
+      "name": "Garage 5/8\" Type-X Fire-Rated Demising Wall",
+      "category": "wall_assembly",
+      "thickness_m": 0.135,
+      "rf": {
+        "attenuation_2_4ghz_db": 4.5,
+        "attenuation_5ghz_db": 6.2,
+        "attenuation_6ghz_db": 7.5,
+        "reflection_loss_db": 9.5,
+        "relative_permittivity": 3.1,
+        "conductivity_s_m": 0.015
+      },
+      "optical": {
+        "albedo_hex": "#E6E4DF",
+        "reflectance_lrv": 0.78,
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.48
+      },
+      "acoustic": {
+        "stc": 40,
+        "absorption_nrc": 0.05
+      }
+    },
+    "floor_wood_joist_lvp": {
+      "name": "2x10 Wood Joist Floor, 3/4\" OSB & LVP + Drywall Ceiling",
+      "category": "floor_assembly",
+      "thickness_m": 0.285,
+      "rf": {
+        "attenuation_2_4ghz_db": 7.5,
+        "attenuation_5ghz_db": 11.0,
+        "attenuation_6ghz_db": 13.5,
+        "reflection_loss_db": 8.0,
+        "relative_permittivity": 2.6,
+        "conductivity_s_m": 0.014
+      },
+      "optical": {
+        "albedo_hex": "#B6936C",
+        "reflectance_lrv": 0.37,
+        "roughness": 0.42,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.5
+      },
+      "acoustic": {
+        "stc": 44,
+        "absorption_nrc": 0.06
+      }
+    },
+    "floor_concrete_slab": {
+      "name": "4\" Poured Concrete Slab on Grade",
+      "category": "floor_assembly",
+      "thickness_m": 0.102,
+      "rf": {
+        "attenuation_2_4ghz_db": 15.0,
+        "attenuation_5ghz_db": 22.0,
+        "attenuation_6ghz_db": 28.0,
+        "reflection_loss_db": 5.0,
+        "relative_permittivity": 5.31,
+        "conductivity_s_m": 0.066
+      },
+      "optical": {
+        "albedo_hex": "#8E8D89",
+        "reflectance_lrv": 0.28,
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.5
+      },
+      "acoustic": {
+        "stc": 55,
+        "absorption_nrc": 0.02
+      }
+    },
+    "floor_porcelain_tile": {
+      "name": "Porcelain / Marble Tile over Cement Backer & Subfloor",
+      "category": "floor_assembly",
+      "thickness_m": 0.3,
+      "rf": {
+        "attenuation_2_4ghz_db": 9.0,
+        "attenuation_5ghz_db": 13.0,
+        "attenuation_6ghz_db": 16.0,
+        "reflection_loss_db": 7.0,
+        "relative_permittivity": 6.0,
+        "conductivity_s_m": 0.03
+      },
+      "optical": {
+        "albedo_hex": "#E6E4DF",
+        "reflectance_lrv": 0.72,
+        "roughness": 0.25,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.54
+      },
+      "acoustic": {
+        "stc": 46,
+        "absorption_nrc": 0.02
+      }
+    },
+    "ceiling_drywall_truss_insul": {
+      "name": "1/2\" Drywall Ceiling + R-38 Attic Insulation & Trusses",
+      "category": "ceiling_assembly",
+      "thickness_m": 0.32,
+      "rf": {
+        "attenuation_2_4ghz_db": 4.5,
+        "attenuation_5ghz_db": 6.5,
+        "attenuation_6ghz_db": 8.0,
+        "reflection_loss_db": 10.0,
+        "relative_permittivity": 2.2,
+        "conductivity_s_m": 0.01
+      },
+      "optical": {
+        "albedo_hex": "#F7F6F2",
+        "reflectance_lrv": 0.88,
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.48
+      },
+      "acoustic": {
+        "stc": 38,
+        "absorption_nrc": 0.1
+      }
+    },
+    "opening_window_low_e_double": {
+      "name": "Double-Pane Low-E Insulated Window Glass",
+      "category": "opening",
+      "thickness_m": 0.024,
+      "rf": {
+        "attenuation_2_4ghz_db": 4.5,
+        "attenuation_5ghz_db": 7.5,
+        "attenuation_6ghz_db": 9.5,
+        "reflection_loss_db": 6.5,
+        "relative_permittivity": 6.27,
+        "conductivity_s_m": 0.0043
+      },
+      "optical": {
+        "albedo_hex": "#DDF0F6",
+        "reflectance_lrv": 0.12,
+        "roughness": 0.05,
+        "metallic": 0.0,
+        "transmission": 0.78,
+        "visible_light_transmittance": 0.71,
+        "shgc": 0.34,
+        "ior": 1.52
+      },
+      "acoustic": {
+        "stc": 31,
+        "absorption_nrc": 0.04
+      }
+    },
+    "opening_door_interior_hollow": {
+      "name": "Interior Hollow-Core Painted Door",
+      "category": "opening",
+      "thickness_m": 0.035,
+      "rf": {
+        "attenuation_2_4ghz_db": 1.8,
+        "attenuation_5ghz_db": 2.5,
+        "attenuation_6ghz_db": 3.0,
+        "reflection_loss_db": 13.0,
+        "relative_permittivity": 1.99,
+        "conductivity_s_m": 0.0047
+      },
+      "optical": {
+        "albedo_hex": "#F2F1EC",
+        "reflectance_lrv": 0.85,
+        "roughness": 0.45,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.49
+      },
+      "acoustic": {
+        "stc": 22,
+        "absorption_nrc": 0.08
+      }
+    },
+    "opening_door_exterior_solid": {
+      "name": "Exterior Solid-Core Craftsman Entry Door",
+      "category": "opening",
+      "thickness_m": 0.045,
+      "rf": {
+        "attenuation_2_4ghz_db": 4.0,
+        "attenuation_5ghz_db": 5.8,
+        "attenuation_6ghz_db": 7.2,
+        "reflection_loss_db": 10.0,
+        "relative_permittivity": 2.4,
+        "conductivity_s_m": 0.012
+      },
+      "optical": {
+        "albedo_hex": "#5C3D2E",
+        "reflectance_lrv": 0.14,
+        "roughness": 0.42,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.5
+      },
+      "acoustic": {
+        "stc": 33,
+        "absorption_nrc": 0.06
+      }
+    },
+    "opening_garage_door_insulated_steel": {
+      "name": "Insulated Steel Carriage Overhead Garage Door",
+      "category": "opening",
+      "thickness_m": 0.05,
+      "rf": {
+        "attenuation_2_4ghz_db": 13.0,
+        "attenuation_5ghz_db": 18.0,
+        "attenuation_6ghz_db": 22.0,
+        "reflection_loss_db": 2.5,
+        "relative_permittivity": 1.0,
+        "conductivity_s_m": 1000000.0
+      },
+      "optical": {
+        "albedo_hex": "#F1F0EB",
+        "reflectance_lrv": 0.84,
+        "roughness": 0.38,
+        "metallic": 0.85,
+        "transmission": 0.0,
+        "ior": 1.5
+      },
+      "acoustic": {
+        "stc": 28,
+        "absorption_nrc": 0.04
+      }
+    },
+    "structural_steel_beam": {
+      "name": "W12x22 Structural Steel I-Beam & Columns",
+      "category": "structural_metal",
+      "thickness_m": 0.31,
+      "rf": {
+        "attenuation_2_4ghz_db": 18.0,
+        "attenuation_5ghz_db": 24.0,
+        "attenuation_6ghz_db": 28.0,
+        "reflection_loss_db": 1.2,
+        "relative_permittivity": 1.0,
+        "conductivity_s_m": 6000000.0
+      },
+      "optical": {
+        "albedo_hex": "#4A4E54",
+        "reflectance_lrv": 0.14,
+        "roughness": 0.48,
+        "metallic": 0.92,
+        "transmission": 0.0,
+        "ior": 2.5
+      },
+      "acoustic": {
+        "stc": 58,
+        "absorption_nrc": 0.01
+      }
+    },
+    "mep_galvanized_duct": {
+      "name": "Galvanized Sheet-Metal HVAC Ductwork",
+      "category": "mep_metal",
+      "thickness_m": 0.09,
+      "rf": {
+        "attenuation_2_4ghz_db": 16.0,
+        "attenuation_5ghz_db": 22.0,
+        "attenuation_6ghz_db": 26.0,
+        "reflection_loss_db": 1.5,
+        "relative_permittivity": 1.0,
+        "conductivity_s_m": 5000000.0
+      },
+      "optical": {
+        "albedo_hex": "#BFC4C9",
+        "reflectance_lrv": 0.62,
+        "roughness": 0.3,
+        "metallic": 0.9,
+        "transmission": 0.0,
+        "ior": 2.2
+      },
+      "acoustic": {
+        "stc": 30,
+        "absorption_nrc": 0.02
+      }
+    },
+    "finish_drywall_warm_white": {
+      "name": "Warm Alabaster Matte Drywall Paint",
+      "category": "surface_finish",
+      "thickness_m": 0.013,
+      "rf": {
+        "attenuation_2_4ghz_db": 0.5,
+        "attenuation_5ghz_db": 0.7,
+        "attenuation_6ghz_db": 0.9,
+        "reflection_loss_db": 14.0,
+        "relative_permittivity": 2.94,
+        "conductivity_s_m": 0.0116
+      },
+      "optical": {
+        "albedo_hex": "#F2EFE9",
+        "reflectance_lrv": 0.86,
+        "roughness": 0.88,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.48
+      },
+      "acoustic": {
+        "stc": 10,
+        "absorption_nrc": 0.05
+      }
+    },
+    "finish_floor_fresh_oak_lvp": {
+      "name": "Lifeproof Fresh Oak 22 MIL LVP",
+      "category": "surface_finish",
+      "thickness_m": 0.007,
+      "rf": {
+        "attenuation_2_4ghz_db": 0.6,
+        "attenuation_5ghz_db": 0.8,
+        "attenuation_6ghz_db": 1.0,
+        "reflection_loss_db": 13.0,
+        "relative_permittivity": 2.7,
+        "conductivity_s_m": 0.008
+      },
+      "optical": {
+        "albedo_hex": "#B6936C",
+        "reflectance_lrv": 0.37,
+        "roughness": 0.42,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.5
+      },
+      "acoustic": {
+        "stc": 12,
+        "absorption_nrc": 0.05
+      }
+    },
+    "finish_floor_carrara_hex": {
+      "name": "2\" Carrara Marble Hexagon Mosaic Tile",
+      "category": "surface_finish",
+      "thickness_m": 0.01,
+      "rf": {
+        "attenuation_2_4ghz_db": 1.2,
+        "attenuation_5ghz_db": 1.8,
+        "attenuation_6ghz_db": 2.2,
+        "reflection_loss_db": 9.5,
+        "relative_permittivity": 6.5,
+        "conductivity_s_m": 0.02
+      },
+      "optical": {
+        "albedo_hex": "#E6E4DF",
+        "reflectance_lrv": 0.78,
+        "roughness": 0.24,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.55
+      },
+      "acoustic": {
+        "stc": 15,
+        "absorption_nrc": 0.02
+      }
+    },
+    "finish_floor_concrete": {
+      "name": "Troweled Concrete Floor",
+      "category": "surface_finish",
+      "thickness_m": 0.02,
+      "rf": {
+        "attenuation_2_4ghz_db": 2.0,
+        "attenuation_5ghz_db": 3.0,
+        "attenuation_6ghz_db": 3.8,
+        "reflection_loss_db": 8.0,
+        "relative_permittivity": 5.31,
+        "conductivity_s_m": 0.066
+      },
+      "optical": {
+        "albedo_hex": "#8E8D89",
+        "reflectance_lrv": 0.28,
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "transmission": 0.0,
+        "ior": 1.5
+      },
+      "acoustic": {
+        "stc": 20,
+        "absorption_nrc": 0.02
+      }
+    }
+  },
+  "room_surfaces": [
+    {
+      "room_id": "rm_exterior_shell",
+      "room_name": "Exterior Shell & Solar Roof",
+      "floor_id": "fl_exterior",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_garage",
+      "room_name": "2-Car EV Garage",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_concrete",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.45
+    },
+    {
+      "room_id": "rm_kitchen",
+      "room_name": "Chef's Kitchen",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_dining",
+      "room_name": "Dining Room",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_great_room",
+      "room_name": "Double-Height Great Room",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_foyer",
+      "room_name": "Foyer & Stairwell",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_mech",
+      "room_name": "Mechanical & Network Room",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_mudroom",
+      "room_name": "Mudroom & Laundry",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_powder",
+      "room_name": "Powder Room",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_carrara_hex",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_office",
+      "room_name": "Studio Office",
+      "floor_id": "fl_ground",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_concrete_slab",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_loft",
+      "room_name": "Gallery Loft & Overlook",
+      "floor_id": "fl_upper",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_wood_joist_lvp",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_guest_bed",
+      "room_name": "Guest Suite",
+      "floor_id": "fl_upper",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_wood_joist_lvp",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_kids_bed",
+      "room_name": "Kids' Bedroom",
+      "floor_id": "fl_upper",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_wood_joist_lvp",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_primary_bath",
+      "room_name": "Primary Spa Bath",
+      "floor_id": "fl_upper",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_carrara_hex",
+      "floor_rf_material_id": "floor_porcelain_tile",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    },
+    {
+      "room_id": "rm_primary_bed",
+      "room_name": "Primary Suite",
+      "floor_id": "fl_upper",
+      "wall_material_id": "finish_drywall_warm_white",
+      "floor_material_id": "finish_floor_fresh_oak_lvp",
+      "floor_rf_material_id": "floor_wood_joist_lvp",
+      "ceiling_material_id": "ceiling_drywall_truss_insul",
+      "average_lrv": 0.68
+    }
+  ],
+  "horizontal_barriers": [],
+  "rf_emitters": [
+    {
+      "asset_id": "ast_gr_unifi_ap",
+      "name": "UniFi U7 Pro Ceiling AP (Main Floor)",
+      "room_id": "rm_great_room",
+      "position_bldg_z_up": [
+        16.8,
+        3.1,
+        5.72
+      ],
+      "mount_type": "ceiling",
+      "manufacturer": "Ubiquiti",
+      "model_number": "UniFi U7 Pro (Wi-Fi 7)",
+      "radiation_pattern": "ceiling_omni_hemisphere",
+      "bands": {
+        "2.4ghz": {
+          "tx_power_dbm": 20.0,
+          "antenna_gain_dbi": 4.0,
+          "channel_width_mhz": 20
+        },
+        "5ghz": {
+          "tx_power_dbm": 23.0,
+          "antenna_gain_dbi": 6.0,
+          "channel_width_mhz": 80
+        },
+        "6ghz": {
+          "tx_power_dbm": 21.0,
+          "antenna_gain_dbi": 5.8,
+          "channel_width_mhz": 160
+        }
+      }
+    },
+    {
+      "asset_id": "ast_loft_unifi_ap",
+      "name": "UniFi U7 Pro Ceiling AP (Upper Loft)",
+      "room_id": "rm_loft",
+      "position_bldg_z_up": [
+        10.2,
+        2.2,
+        5.82
+      ],
+      "mount_type": "ceiling",
+      "manufacturer": "Ubiquiti",
+      "model_number": "UniFi U7 Pro (Wi-Fi 7)",
+      "radiation_pattern": "ceiling_omni_hemisphere",
+      "bands": {
+        "2.4ghz": {
+          "tx_power_dbm": 20.0,
+          "antenna_gain_dbi": 4.0,
+          "channel_width_mhz": 20
+        },
+        "5ghz": {
+          "tx_power_dbm": 23.0,
+          "antenna_gain_dbi": 6.0,
+          "channel_width_mhz": 80
+        },
+        "6ghz": {
+          "tx_power_dbm": 21.0,
+          "antenna_gain_dbi": 5.8,
+          "channel_width_mhz": 160
+        }
+      }
+    }
+  ],
+  "lighting_fixtures": []
+}

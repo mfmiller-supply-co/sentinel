@@ -3,6 +3,7 @@ pub mod ai_guardrails;
 pub mod ai_memory;
 pub mod ai_memory_modules;
 pub mod ai_tools_ext;
+pub mod demo_seed;
 pub mod devices_service;
 pub mod house_api;
 pub mod house_files;
@@ -38,6 +39,10 @@ pub use lighting_engine::{
     compute_circadian_target, mark_adaptive_manual_override,
 };
 
+pub use demo_seed::{
+    DEMO_DISPLAY_NAME, DEMO_USERNAME, DemoSeedReport, install_stwin_bundle_into_data_dir,
+    resolve_demo_cameras_dir, resolve_demo_stwin_dir,
+};
 pub use devices_service::{
     DevicePresenceInput, SendDeviceCommandRequest, SendDeviceCommandResponse,
     UpdateLinkedDeviceRequest, hash_session_token,
