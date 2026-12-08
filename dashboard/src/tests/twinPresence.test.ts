@@ -11,6 +11,12 @@ import {
     solveGroundHomography,
 } from "../components/house/twinCameraPresence";
 import { projectFlightToGltf } from "../components/house/twinFlights";
+import {
+    BUILTIN_LIBRARY_ASSETS,
+    buildBuiltinLibraryMesh,
+    mergeLibraryCatalog,
+    sanitizeAssetLibraryState,
+} from "../components/house/twinLibrary";
 import type { TwinDevicePin } from "../components/house/twinDevices";
 
 describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () => {
@@ -306,5 +312,60 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
         expect(f10.pos[0]).toBeGreaterThan(f0.pos[0]);
         expect(f0.pos[1]).toBeGreaterThan(40);
         expect(f0.pos[1]).toBeLessThan(80);
+    });
+
+    it("merges NAS/iOS scanned GLBs ahead of built-in starter props, sanitizes placements & swaps, and builds valid procedural meshes", () => {
+        const merged = mergeLibraryCatalog([
+            {
+                id: "lib_scan_01",
+                name: "Patio Fire Table",
+                category: "yard",
+                tags: ["scan", "patio"],
+                source: "nas_sync",
+                glb_url: "/api/v1/twin/library/lib_scan_01/model.glb?h=abc12345",
+                size_bytes: 512_000,
+                sha256: "abc12345",
+                default_scale: 1.15,
+                created_at: "2026-12-07T18:00:00Z",
+            },
+        ]);
+        expect(merged[0]?.id).toBe("lib_scan_01");
+        expect(merged[0]?.source).toBe("nas_sync");
+        expect(merged[0]?.defaultScale).toBe(1.15);
+        expect(merged.length).toBe(BUILTIN_LIBRARY_ASSETS.length + 1);
+
+        const sanitized = sanitizeAssetLibraryState({
+            version: 1,
+            placed: [
+                {
+                    id: "p_1",
+                    libraryAssetId: "builtin:pumpkin_cluster",
+                    name: "Front Porch Pumpkins",
+                    positionZUp: [12.4, 2.1, 0.5],
+                    floorId: "fl_exterior",
+                    yawDeg: 45,
+                    scale: 1.4,
+                    zOffsetM: 0.05,
+                },
+                { id: "bad_entry", libraryAssetId: "", positionZUp: [1, 2] },
+            ],
+            swaps: {
+                ast_patio_grill: {
+                    libraryAssetId: "lib_scan_01",
+                    yawOffsetDeg: 90,
+                    scale: 1.2,
+                    zOffsetM: 0,
+                },
+                bad_swap: { libraryAssetId: "" },
+            },
+        });
+        expect(sanitized.placed).toHaveLength(1);
+        expect(sanitized.placed[0]?.name).toBe("Front Porch Pumpkins");
+        expect(Object.keys(sanitized.swaps)).toEqual(["ast_patio_grill"]);
+
+        for (const item of BUILTIN_LIBRARY_ASSETS) {
+            const mesh = buildBuiltinLibraryMesh(item.id);
+            expect(mesh.children.length).toBeGreaterThan(0);
+        }
     });
 });

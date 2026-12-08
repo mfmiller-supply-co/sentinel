@@ -13,7 +13,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use axum::routing::{get, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,8 @@ use crate::{ApiError, ApiState, authenticate};
 
 const MAX_RELEASE_ID_LEN: usize = 128;
 const MAX_TWIN_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+const MAX_LIBRARY_GLB_BYTES: usize = 32 * 1024 * 1024;
+const MAX_LIBRARY_THUMB_BYTES: usize = 4 * 1024 * 1024;
 const FLIGHTS_CACHE_TTL: StdDuration = StdDuration::from_secs(12);
 
 pub fn twin_router() -> Router<ApiState> {
@@ -37,14 +39,28 @@ pub fn twin_router() -> Router<ApiState> {
         .route("/twin/assets/{*path}", get(get_twin_asset))
         .route("/twin/motion-events", get(get_twin_motion_events))
         .route("/twin/flights", get(get_twin_flights))
+        .route("/twin/library", get(list_twin_library_assets))
+        .route("/twin/library/nas-folder", put(put_twin_library_nas_folder))
+        .route("/twin/library/sync-nas", post(post_twin_library_sync_nas))
+        .route("/twin/library/{id}", delete(delete_twin_library_asset))
+        .route(
+            "/twin/library/{id}/model.glb",
+            get(get_twin_library_model_glb),
+        )
+        .route("/twin/library/{id}/thumb", get(get_twin_library_thumb))
 }
 
-/// Dedicated upload router for `.stwin` release artifacts (allows payloads up to 64 MiB).
+/// Dedicated upload router for `.stwin` release artifacts & 3D Asset Library GLB uploads (up to 64 MiB).
 pub fn twin_upload_router() -> Router<ApiState> {
     Router::new()
         .route(
             "/twin/releases/{release_id}/files",
             put(put_twin_release_file),
+        )
+        .route("/twin/library/upload", post(upload_twin_library_asset))
+        .route(
+            "/twin/library/{id}/thumbnail",
+            put(put_twin_library_thumbnail),
         )
         .layer(DefaultBodyLimit::max(MAX_TWIN_UPLOAD_BYTES))
 }
@@ -811,6 +827,472 @@ async fn get_twin_flights(
     Ok(Json(response))
 }
 
+// ── 3D Asset Library (Uploaded GLBs + Future iOS Object Capture Pipeline) ─────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwinLibraryAsset {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub source: String,
+    pub glb_url: String,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    pub size_bytes: u64,
+    pub sha256: String,
+    #[serde(default = "default_library_scale")]
+    pub default_scale: f64,
+    pub created_at: String,
+}
+
+fn default_library_scale() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Serialize)]
+struct TwinLibraryListResponse {
+    assets: Vec<TwinLibraryAsset>,
+    nas_configured: bool,
+    nas_folder_path: Option<String>,
+    last_nas_sync_at: Option<String>,
+    last_nas_sync_summary: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TwinLibraryNasFolderBody {
+    folder_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UploadLibraryQuery {
+    name: Option<String>,
+    category: Option<String>,
+    tags: Option<String>,
+    source: Option<String>,
+    default_scale: Option<f64>,
+}
+
+fn twin_library_dir(state: &ApiState) -> PathBuf {
+    twin_root_dir(state).join("library")
+}
+
+fn validate_library_asset_id(raw: &str) -> Result<&str, &'static str> {
+    if raw.is_empty() || raw.len() > 96 {
+        return Err("asset id must be between 1 and 96 characters");
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("asset id may only contain ASCII letters, digits, '_' and '-'");
+    }
+    Ok(raw)
+}
+
+fn validate_glb_header(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.len() < 12 {
+        return Err("GLB file is too small (minimum 12-byte glTF header required)");
+    }
+    if &bytes[0..4] != b"glTF" {
+        return Err("Invalid GLB file: missing binary glTF magic header");
+    }
+    Ok(())
+}
+
+fn sanitize_library_category(raw: Option<&str>) -> String {
+    match raw
+        .map(str::trim)
+        .unwrap_or("custom")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "seasonal" => "seasonal".to_string(),
+        "furniture" => "furniture".to_string(),
+        "lighting" => "lighting".to_string(),
+        "yard" => "yard".to_string(),
+        "appliance" => "appliance".to_string(),
+        "decor" => "decor".to_string(),
+        _ => "custom".to_string(),
+    }
+}
+
+fn sanitize_library_source(raw: Option<&str>) -> String {
+    match raw
+        .map(str::trim)
+        .unwrap_or("upload")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "ios_scan" | "ios" | "scan" => "ios_scan".to_string(),
+        "studio" => "studio".to_string(),
+        _ => "upload".to_string(),
+    }
+}
+
+fn library_catalog_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn read_library_catalog_sync(lib_dir: &StdPath) -> Vec<TwinLibraryAsset> {
+    let path = lib_dir.join("catalog.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<TwinLibraryAsset>>(&raw).unwrap_or_default()
+}
+
+fn write_library_catalog_sync(
+    lib_dir: &StdPath,
+    assets: &[TwinLibraryAsset],
+) -> Result<(), String> {
+    std::fs::create_dir_all(lib_dir).map_err(|e| format!("create library dir: {e}"))?;
+    let path = lib_dir.join("catalog.json");
+    let tmp = lib_dir.join("catalog.json.tmp");
+    let data = serde_json::to_vec_pretty(assets).map_err(|e| format!("encode catalog: {e}"))?;
+    std::fs::write(&tmp, data).map_err(|e| format!("write catalog tmp: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("commit catalog: {e}"))?;
+    Ok(())
+}
+
+async fn list_twin_library_assets(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<TwinLibraryListResponse>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let lib_dir = twin_library_dir(&state);
+    let assets = tokio::task::spawn_blocking(move || {
+        let _guard = library_catalog_lock().lock().ok();
+        read_library_catalog_sync(&lib_dir)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    let nas = state.app.get_nas_twin_library_status().await;
+    Ok(Json(TwinLibraryListResponse {
+        assets,
+        nas_configured: nas.nas_configured,
+        nas_folder_path: nas.folder_path,
+        last_nas_sync_at: nas.last_sync_at,
+        last_nas_sync_summary: nas.last_sync_summary,
+    }))
+}
+
+async fn put_twin_library_nas_folder(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<TwinLibraryNasFolderBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let status = state
+        .app
+        .set_nas_twin_library_folder(&actor, body.folder_path)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(status)))
+}
+
+async fn post_twin_library_sync_nas(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<TwinLibraryNasFolderBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let override_folder = body.and_then(|Json(b)| b.folder_path);
+    let res = state
+        .app
+        .sync_twin_library_with_nas(&actor, override_folder)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(res)))
+}
+
+/// Uploads a binary `.glb` model into Sentinel's 3D Asset Library.
+/// Accepts raw `model/gltf-binary` body with query metadata (`name`, `category`, `tags`, `source`, `default_scale`)
+/// so both the Sentinel Web UI and external iOS Object Capture pipelines can publish assets with one POST.
+async fn upload_twin_library_asset(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<UploadLibraryQuery>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<TwinLibraryAsset>), ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Admin) && !actor.has_scope(PermissionScope::Control) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Control or Admin scope required to upload 3D library assets".into(),
+            corr,
+        ));
+    }
+
+    if body.len() > MAX_LIBRARY_GLB_BYTES {
+        return Err(ApiError::bad_request(
+            "GLB exceeds 32 MiB asset library limit",
+            corr,
+        ));
+    }
+    validate_glb_header(&body).map_err(|m| ApiError::bad_request(m, corr.clone()))?;
+
+    let sha256 = hex::encode(Sha256::digest(&body));
+    let short_hash = &sha256[..8];
+    let now = Utc::now();
+    let asset_id = format!("lib_{}_{}", now.format("%Y%m%dT%H%M%SZ"), short_hash);
+    let name = q
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(80).collect::<String>())
+        .unwrap_or_else(|| format!("Scanned Object {}", short_hash.to_uppercase()));
+    let category = sanitize_library_category(q.category.as_deref());
+    let source = sanitize_library_source(q.source.as_deref());
+    let tags: Vec<String> = q
+        .tags
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(10)
+        .map(|s| s.chars().take(32).collect())
+        .collect();
+    let default_scale = q
+        .default_scale
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.05, 10.0);
+
+    let asset = TwinLibraryAsset {
+        id: asset_id.clone(),
+        name,
+        category,
+        tags,
+        source,
+        glb_url: format!("/api/v1/twin/library/{asset_id}/model.glb?h={short_hash}"),
+        thumbnail_url: None,
+        size_bytes: body.len() as u64,
+        sha256,
+        default_scale,
+        created_at: now.to_rfc3339(),
+    };
+
+    let lib_dir = twin_library_dir(&state);
+    let asset_for_write = asset.clone();
+    let bytes_for_nas = body.to_vec();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let _guard = library_catalog_lock()
+            .lock()
+            .map_err(|_| "catalog lock poisoned".to_string())?;
+        let models_dir = lib_dir.join("models");
+        std::fs::create_dir_all(&models_dir).map_err(|e| format!("create models dir: {e}"))?;
+        let model_path = models_dir.join(format!("{}.glb", asset_for_write.id));
+        let tmp_path = models_dir.join(format!("{}.glb.tmp", asset_for_write.id));
+        std::fs::write(&tmp_path, &body).map_err(|e| format!("write glb: {e}"))?;
+        std::fs::rename(&tmp_path, &model_path).map_err(|e| format!("commit glb: {e}"))?;
+
+        let mut catalog = read_library_catalog_sync(&lib_dir);
+        catalog.retain(|a| a.id != asset_for_write.id);
+        catalog.insert(0, asset_for_write);
+        write_library_catalog_sync(&lib_dir, &catalog)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+    .map_err(|e| ApiError::internal(e, corr))?;
+
+    // Auto-mirror newly uploaded / iOS-scanned GLB to the configured NAS share in the background
+    let app_for_nas = state.app.clone();
+    let nas_filename = format!(
+        "{}_{}.glb",
+        asset
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            })
+            .collect::<String>(),
+        &asset.id[asset.id.len().saturating_sub(8)..]
+    );
+    tokio::spawn(async move {
+        app_for_nas
+            .mirror_twin_library_file_to_nas(&nas_filename, bytes_for_nas)
+            .await;
+    });
+
+    Ok((StatusCode::CREATED, Json(asset)))
+}
+
+async fn put_twin_library_thumbnail(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<TwinLibraryAsset>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Admin) && !actor.has_scope(PermissionScope::Control) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Control or Admin scope required".into(),
+            corr,
+        ));
+    }
+    let clean_id = validate_library_asset_id(&id)
+        .map_err(|m| ApiError::bad_request(m, corr.clone()))?
+        .to_string();
+    if body.is_empty() || body.len() > MAX_LIBRARY_THUMB_BYTES {
+        return Err(ApiError::bad_request(
+            "Thumbnail must be between 1 byte and 4 MiB",
+            corr,
+        ));
+    }
+
+    let lib_dir = twin_library_dir(&state);
+    let updated =
+        tokio::task::spawn_blocking(move || -> Result<Option<TwinLibraryAsset>, String> {
+            let _guard = library_catalog_lock()
+                .lock()
+                .map_err(|_| "catalog lock poisoned".to_string())?;
+            let mut catalog = read_library_catalog_sync(&lib_dir);
+            let Some(entry) = catalog.iter_mut().find(|a| a.id == clean_id) else {
+                return Ok(None);
+            };
+            let thumbs_dir = lib_dir.join("thumbs");
+            std::fs::create_dir_all(&thumbs_dir).map_err(|e| format!("create thumbs dir: {e}"))?;
+            let thumb_path = thumbs_dir.join(format!("{clean_id}.img"));
+            std::fs::write(&thumb_path, &body).map_err(|e| format!("write thumb: {e}"))?;
+            entry.thumbnail_url = Some(format!(
+                "/api/v1/twin/library/{clean_id}/thumb?t={}",
+                Utc::now().timestamp()
+            ));
+            let cloned = entry.clone();
+            write_library_catalog_sync(&lib_dir, &catalog)?;
+            Ok(Some(cloned))
+        })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+        .map_err(|e| ApiError::internal(e, corr.clone()))?;
+
+    let Some(asset) = updated else {
+        return Err(ApiError::not_found("Library asset not found", corr));
+    };
+    Ok(Json(asset))
+}
+
+async fn get_twin_library_model_glb(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let clean_id = validate_library_asset_id(&id)
+        .map_err(|m| ApiError::bad_request(m, corr.clone()))?
+        .to_string();
+    let model_path = twin_library_dir(&state)
+        .join("models")
+        .join(format!("{clean_id}.glb"));
+
+    let bytes = tokio::fs::read(&model_path)
+        .await
+        .map_err(|_| ApiError::not_found("3D library model not found", corr.clone()))?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("model/gltf-binary"),
+        )
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        )
+        .body(Body::from(bytes))
+        .map_err(|e| ApiError::internal(e.to_string(), corr))
+}
+
+async fn get_twin_library_thumb(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let clean_id = validate_library_asset_id(&id)
+        .map_err(|m| ApiError::bad_request(m, corr.clone()))?
+        .to_string();
+    let thumb_path = twin_library_dir(&state)
+        .join("thumbs")
+        .join(format!("{clean_id}.img"));
+    let bytes = tokio::fs::read(&thumb_path)
+        .await
+        .map_err(|_| ApiError::not_found("Thumbnail not found", corr.clone()))?;
+    let ct = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(ct))
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=86400"),
+        )
+        .body(Body::from(bytes))
+        .map_err(|e| ApiError::internal(e.to_string(), corr))
+}
+
+async fn delete_twin_library_asset(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Admin) && !actor.has_scope(PermissionScope::Control) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Control or Admin scope required".into(),
+            corr,
+        ));
+    }
+    let clean_id = validate_library_asset_id(&id)
+        .map_err(|m| ApiError::bad_request(m, corr.clone()))?
+        .to_string();
+    let lib_dir = twin_library_dir(&state);
+    let removed = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+        let _guard = library_catalog_lock()
+            .lock()
+            .map_err(|_| "catalog lock poisoned".to_string())?;
+        let mut catalog = read_library_catalog_sync(&lib_dir);
+        let before = catalog.len();
+        catalog.retain(|a| a.id != clean_id);
+        let did_remove = catalog.len() != before;
+        let _ = std::fs::remove_file(lib_dir.join("models").join(format!("{clean_id}.glb")));
+        let _ = std::fs::remove_file(lib_dir.join("thumbs").join(format!("{clean_id}.img")));
+        if did_remove {
+            write_library_catalog_sync(&lib_dir, &catalog)?;
+        }
+        Ok(did_remove)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+    .map_err(|e| ApiError::internal(e, corr))?;
+
+    Ok(Json(json!({ "deleted": removed, "id": id })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -903,5 +1385,21 @@ mod tests {
             scene["equipment"][0]["model"]["glb_url"],
             "/api/v1/twin/assets/models/hvac.glb?r=rel_01"
         );
+    }
+
+    #[test]
+    fn validates_glb_magic_header_and_library_asset_ids() {
+        let valid_glb = b"glTF\x02\x00\x00\x00\x20\x00\x00\x00";
+        assert!(validate_glb_header(valid_glb).is_ok());
+        assert!(validate_glb_header(b"NOT_A_GLB_FILE_1234").is_err());
+        assert!(validate_glb_header(b"glTF").is_err());
+
+        assert!(validate_library_asset_id("lib_20261207T201900Z_deadbeef").is_ok());
+        assert!(validate_library_asset_id("../escape").is_err());
+        assert!(validate_library_asset_id("").is_err());
+
+        assert_eq!(sanitize_library_category(Some("Seasonal")), "seasonal");
+        assert_eq!(sanitize_library_category(Some("unknown")), "custom");
+        assert_eq!(sanitize_library_source(Some("ios_scan")), "ios_scan");
     }
 }

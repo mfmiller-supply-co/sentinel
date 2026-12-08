@@ -6,6 +6,12 @@ import type { TwinAtmosphereState } from "./twinAtmosphere";
 import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
 import { gltfToBuildingZUp, type TwinDevicePin } from "./twinDevices";
 import { TwinFlightsRig } from "./twinFlights";
+import {
+    buildBuiltinLibraryMesh,
+    type TwinAssetSwap,
+    type TwinLibraryCatalogItem,
+    type TwinPlacedLibraryAsset,
+} from "./twinLibrary";
 import { TwinSkyRig } from "./twinSky";
 import { attachExteriorWeatherShader, TwinWeatherRig } from "./twinWeather";
 import {
@@ -79,7 +85,11 @@ export interface TwinEngineViewState {
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
+    selectedPlacedAssetId?: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
+    placedLibraryAssets?: ReadonlyArray<TwinPlacedLibraryAsset>;
+    assetSwaps?: Readonly<Record<string, TwinAssetSwap>>;
+    libraryCatalogById?: ReadonlyMap<string, TwinLibraryCatalogItem>;
     devicePins: ReadonlyArray<TwinDevicePinRenderItem>;
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
     liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
@@ -94,6 +104,7 @@ export interface TwinEngineCallbacks {
     onSelectAsset: (assetId: string | null) => void;
     onSelectPin?: (resourceId: string | null) => void;
     onSelectFlight?: (flightHex: string | null) => void;
+    onSelectPlacedAsset?: (placedId: string | null) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint?: (
         positionZUp: [number, number, number],
@@ -388,6 +399,18 @@ export class TwinEngine {
         origEmissiveIntensity?: number;
     }> = [];
     private readonly equipmentRoots = new Map<string, { group: THREE.Object3D; floorId: string }>();
+    private readonly placedLibraryGroup = new THREE.Group();
+    private readonly placedLibraryRoots = new Map<
+        string,
+        { group: THREE.Group; floorId: string; modelKey: string; token: number }
+    >();
+    private readonly swappedLibraryGroup = new THREE.Group();
+    private readonly swappedRoots = new Map<
+        string,
+        { group: THREE.Group; floorId: string; modelKey: string; token: number }
+    >();
+    private readonly libraryLoader = new GLTFLoader();
+    private libraryLoadToken = 0;
     private readonly wireGroups = new Map<TwinWireDomain, THREE.Group>();
     private readonly devicePinsGroup = new THREE.Group();
     private readonly presenceGroup = new THREE.Group();
@@ -667,6 +690,11 @@ export class TwinEngine {
         this.scene.add(this.devicePinsGroup);
         this.presenceGroup.name = "twin:camera_presence";
         this.scene.add(this.presenceGroup);
+        this.placedLibraryGroup.name = "twin:placed_library";
+        this.scene.add(this.placedLibraryGroup);
+        this.swappedLibraryGroup.name = "twin:swapped_library";
+        this.scene.add(this.swappedLibraryGroup);
+        this.libraryLoader.setWithCredentials(true);
         this.skyRig = new TwinSkyRig();
         this.scene.add(this.skyRig.group);
         this.weatherRig = new TwinWeatherRig();
@@ -685,6 +713,7 @@ export class TwinEngine {
         this.prepareFloorLoadTasks(sceneData, roomFloorById);
         this.ensureFloorsLoadedForView();
         this.applyAtmosphere();
+        this.syncPlacedAndSwappedAssets();
         this.rebuildDevicePins();
         this.syncFlights();
         this.applyVisibility();
@@ -717,7 +746,13 @@ export class TwinEngine {
 
     public syncState(next: TwinEngineViewState): void {
         const modeChanged = next.viewMode !== this.viewState.viewMode;
-        const selChanged = next.selectedAssetId !== this.viewState.selectedAssetId;
+        const selChanged =
+            next.selectedAssetId !== this.viewState.selectedAssetId ||
+            next.selectedPlacedAssetId !== this.viewState.selectedPlacedAssetId;
+        const libraryChanged =
+            next.placedLibraryAssets !== this.viewState.placedLibraryAssets ||
+            next.assetSwaps !== this.viewState.assetSwaps ||
+            next.libraryCatalogById !== this.viewState.libraryCatalogById;
         const atmosphereChanged =
             next.liveSkyEnabled !== this.viewState.liveSkyEnabled ||
             next.atmosphere !== this.viewState.atmosphere ||
@@ -727,6 +762,7 @@ export class TwinEngine {
             next.activeFloor !== this.viewState.activeFloor ||
             next.wallsCutaway !== this.viewState.wallsCutaway ||
             next.hiddenAssetIds !== this.viewState.hiddenAssetIds ||
+            libraryChanged ||
             atmosphereChanged;
         const pinsChanged =
             next.devicePins !== this.viewState.devicePins ||
@@ -763,6 +799,9 @@ export class TwinEngine {
         if (floorsChanged) {
             this.ensureFloorsLoadedForView();
         }
+        if (libraryChanged) {
+            this.syncPlacedAndSwappedAssets();
+        }
         this.applyVisibility();
         if (atmosphereChanged) {
             this.applyAtmosphere();
@@ -782,8 +821,8 @@ export class TwinEngine {
         if (modeChanged) {
             this.applyViewMode(next.viewMode);
         }
-        if (selChanged) {
-            this.applySelectionHighlight(next.selectedAssetId);
+        if (selChanged || libraryChanged) {
+            this.applySelectionHighlight(next.selectedAssetId, next.selectedPlacedAssetId ?? null);
         }
         if (shadowVisibilityChanged || modeChanged) {
             this.viewTransitionPending = true;
@@ -1103,7 +1142,10 @@ export class TwinEngine {
             if (!visible) continue;
 
             const bri = Math.max(10, Math.min(100, amb.brightnessPct)) / 100;
-            const eqRoot = this.equipmentRoots.get(amb.assetId);
+            const eqRoot =
+                this.swappedRoots.get(amb.assetId) ??
+                this.equipmentRoots.get(amb.assetId) ??
+                this.placedLibraryRoots.get(amb.assetId);
             if (eqRoot) {
                 let meshIdx = 0;
                 eqRoot.group.traverse((obj) => {
@@ -1828,7 +1870,10 @@ export class TwinEngine {
                     });
                     holder.add(gltf.scene);
                     if (this.viewState.selectedAssetId === eq.asset.id) {
-                        this.applySelectionHighlight(eq.asset.id);
+                        this.applySelectionHighlight(
+                            eq.asset.id,
+                            this.viewState.selectedPlacedAssetId ?? null,
+                        );
                     }
                 } catch {
                     if (!this.disposed) addFallbackBox();
@@ -1969,6 +2014,214 @@ export class TwinEngine {
         }, 900);
     }
 
+    private populateLibraryModel(
+        holder: THREE.Group,
+        catalogItem: TwinLibraryCatalogItem | undefined,
+        libraryAssetId: string,
+        isExterior: boolean,
+        userDataKey: "twinPlacedAssetId" | "twinAssetId",
+        userDataVal: string,
+        token: number,
+        isStillCurrent: () => boolean,
+    ): void {
+        const attachModel = (root: THREE.Object3D, normalizeBase: boolean) => {
+            if (normalizeBase) {
+                const box = new THREE.Box3().setFromObject(root);
+                if (!box.isEmpty()) {
+                    const center = new THREE.Vector3();
+                    box.getCenter(center);
+                    root.position.set(-center.x, -box.min.y, -center.z);
+                }
+            }
+            root.traverse((obj) => {
+                obj.userData[userDataKey] = userDataVal;
+                if (obj instanceof THREE.Mesh) {
+                    obj.castShadow = true;
+                    obj.receiveShadow = true;
+                    if (isExterior) {
+                        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                        for (const m of mats) {
+                            if (m instanceof THREE.MeshStandardMaterial) {
+                                attachExteriorWeatherShader(m, this.weatherRig.surfaceUniforms);
+                            }
+                        }
+                    }
+                }
+            });
+            holder.add(root);
+        };
+
+        if (!catalogItem || catalogItem.source === "builtin" || !catalogItem.glbUrl) {
+            const mesh = buildBuiltinLibraryMesh(libraryAssetId);
+            attachModel(mesh, false);
+            return;
+        }
+
+        const url = catalogItem.glbUrl;
+        void fetchGlbArrayBuffer(url, undefined)
+            .then(
+                (buf) =>
+                    new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+                        if (this.disposed || !isStillCurrent()) {
+                            reject(new Error("stale"));
+                            return;
+                        }
+                        this.libraryLoader.parse(buf.slice(0), "", resolve, reject);
+                    }),
+            )
+            .then((gltf) => {
+                if (this.disposed || !isStillCurrent()) {
+                    disposeObject3D(gltf.scene);
+                    return;
+                }
+                while (holder.children.length > 0) {
+                    const ch = holder.children[0];
+                    if (!ch) break;
+                    holder.remove(ch);
+                    disposeObject3D(ch);
+                }
+                attachModel(gltf.scene, true);
+                this.applySelectionHighlight(
+                    this.viewState.selectedAssetId,
+                    this.viewState.selectedPlacedAssetId ?? null,
+                );
+                this.scheduleRender(true);
+            })
+            .catch(() => {
+                if (this.disposed || !isStillCurrent() || token < 0) return;
+                // Fallback placeholder cube if GLB failed to fetch
+                const fallback = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.55, 0.55, 0.55),
+                    new THREE.MeshStandardMaterial({ color: 0x34d399, roughness: 0.5, metalness: 0.15 }),
+                );
+                fallback.position.y = 0.275;
+                attachModel(fallback, false);
+                this.scheduleRender(true);
+            });
+    }
+
+    private syncPlacedAndSwappedAssets(): void {
+        const placedList = this.viewState.placedLibraryAssets ?? [];
+        const swapsMap = this.viewState.assetSwaps ?? {};
+        const catalogById = this.viewState.libraryCatalogById;
+
+        // 1. Reconcile placed library props
+        const wantedPlacedIds = new Set(placedList.map((p) => p.id));
+        for (const [id, entry] of this.placedLibraryRoots) {
+            if (!wantedPlacedIds.has(id)) {
+                this.placedLibraryGroup.remove(entry.group);
+                disposeObject3D(entry.group);
+                this.placedLibraryRoots.delete(id);
+            }
+        }
+
+        for (const p of placedList) {
+            const catalogItem = catalogById?.get(p.libraryAssetId);
+            const isExterior = p.floorId === "fl_site" || p.floorId === "fl_exterior";
+            const modelKey = `${p.libraryAssetId}|${catalogItem?.glbUrl ?? "builtin"}|${isExterior ? "ext" : "int"}`;
+            const [gx, gy, gz] = buildingZUpToGltf(
+                p.positionZUp[0],
+                p.positionZUp[1],
+                p.positionZUp[2] + p.zOffsetM,
+            );
+            const effectiveScale = Math.max(0.05, p.scale * (catalogItem?.defaultScale ?? 1.0));
+            const existing = this.placedLibraryRoots.get(p.id);
+            if (existing && existing.modelKey === modelKey) {
+                existing.floorId = p.floorId;
+                existing.group.position.set(gx, gy, gz);
+                existing.group.rotation.y = (-p.yawDeg * Math.PI) / 180;
+                existing.group.scale.setScalar(effectiveScale);
+                continue;
+            }
+            if (existing) {
+                this.placedLibraryGroup.remove(existing.group);
+                disposeObject3D(existing.group);
+                this.placedLibraryRoots.delete(p.id);
+            }
+
+            const holder = new THREE.Group();
+            holder.name = `placed:${p.id}`;
+            holder.position.set(gx, gy, gz);
+            holder.rotation.y = (-p.yawDeg * Math.PI) / 180;
+            holder.scale.setScalar(effectiveScale);
+            holder.userData.twinPlacedAssetId = p.id;
+            this.placedLibraryGroup.add(holder);
+
+            const token = ++this.libraryLoadToken;
+            const entry = { group: holder, floorId: p.floorId, modelKey, token };
+            this.placedLibraryRoots.set(p.id, entry);
+            this.populateLibraryModel(
+                holder,
+                catalogItem,
+                p.libraryAssetId,
+                isExterior,
+                "twinPlacedAssetId",
+                p.id,
+                token,
+                () => this.placedLibraryRoots.get(p.id)?.token === token,
+            );
+        }
+
+        // 2. Reconcile in-place equipment swaps
+        const wantedSwapIds = new Set(Object.keys(swapsMap));
+        for (const [assetId, entry] of this.swappedRoots) {
+            if (!wantedSwapIds.has(assetId)) {
+                this.swappedLibraryGroup.remove(entry.group);
+                disposeObject3D(entry.group);
+                this.swappedRoots.delete(assetId);
+            }
+        }
+
+        for (const [assetId, swap] of Object.entries(swapsMap)) {
+            const eq = this.sceneData.equipment.find((e) => e.asset.id === assetId);
+            const eqRoot = this.equipmentRoots.get(assetId);
+            if (!eq || !eqRoot) continue;
+
+            const catalogItem = catalogById?.get(swap.libraryAssetId);
+            const floorId = eqRoot.floorId;
+            const isExterior = floorId === "fl_site" || floorId === "fl_exterior";
+            const modelKey = `${swap.libraryAssetId}|${catalogItem?.glbUrl ?? "builtin"}|${isExterior ? "ext" : "int"}`;
+            const baseZ = eq.model.center_z - (eq.model.size_z || 0) * 0.5 + swap.zOffsetM;
+            const [gx, gy, gz] = buildingZUpToGltf(eq.model.center_x, eq.model.center_y, baseZ);
+            const yawRad = (((eq.model.yaw_deg ?? 0) + swap.yawOffsetDeg) * Math.PI) / 180;
+            const effectiveScale = Math.max(0.05, swap.scale * (catalogItem?.defaultScale ?? 1.0));
+
+            const existing = this.swappedRoots.get(assetId);
+            if (existing && existing.modelKey === modelKey) {
+                existing.group.position.set(gx, gy, gz);
+                existing.group.rotation.y = yawRad;
+                existing.group.scale.setScalar(effectiveScale);
+                continue;
+            }
+            if (existing) {
+                this.swappedLibraryGroup.remove(existing.group);
+                disposeObject3D(existing.group);
+                this.swappedRoots.delete(assetId);
+            }
+
+            const holder = new THREE.Group();
+            holder.name = `swap:${assetId}`;
+            holder.position.set(gx, gy, gz);
+            holder.rotation.y = yawRad;
+            holder.scale.setScalar(effectiveScale);
+            holder.userData.twinAssetId = assetId;
+            this.swappedLibraryGroup.add(holder);
+
+            const token = ++this.libraryLoadToken;
+            this.swappedRoots.set(assetId, { group: holder, floorId, modelKey, token });
+            this.populateLibraryModel(
+                holder,
+                catalogItem,
+                swap.libraryAssetId,
+                isExterior,
+                "twinAssetId",
+                assetId,
+                token,
+                () => this.swappedRoots.get(assetId)?.token === token,
+            );
+        }
+    }
+
     private applyVisibility(): void {
         const { activeFloor, wallsCutaway, wiresEnabled, visibleWireDomains, hiddenAssetIds } =
             this.viewState;
@@ -1978,7 +2231,16 @@ export class TwinEngine {
             bucket.equipmentGroup.visible = visible;
         }
         for (const [assetId, entry] of this.equipmentRoots) {
-            entry.group.visible = !hiddenAssetIds?.has(assetId);
+            const isSwapped = this.swappedRoots.has(assetId);
+            entry.group.visible = !isSwapped && !hiddenAssetIds?.has(assetId);
+        }
+        for (const [assetId, entry] of this.swappedRoots) {
+            entry.group.visible =
+                !hiddenAssetIds?.has(assetId) && isFloorVisible(entry.floorId, activeFloor, wallsCutaway);
+        }
+        for (const [placedId, entry] of this.placedLibraryRoots) {
+            entry.group.visible =
+                !hiddenAssetIds?.has(placedId) && isFloorVisible(entry.floorId, activeFloor, wallsCutaway);
         }
 
         this.cutPlane.constant = cutawayHeightForFloor(activeFloor);
@@ -2030,15 +2292,21 @@ export class TwinEngine {
         }
     }
 
-    private applySelectionHighlight(selectedAssetId: string | null): void {
+    private applySelectionHighlight(
+        selectedAssetId: string | null,
+        selectedPlacedAssetId: string | null = null,
+    ): void {
         for (const item of this.highlightBackup) {
             item.mat.emissive.copy(item.emissive);
             item.mat.emissiveIntensity = item.intensity;
         }
         this.highlightBackup = [];
 
-        if (!selectedAssetId) return;
-        const found = this.equipmentRoots.get(selectedAssetId);
+        const found = selectedAssetId
+            ? (this.swappedRoots.get(selectedAssetId) ?? this.equipmentRoots.get(selectedAssetId))
+            : selectedPlacedAssetId
+              ? this.placedLibraryRoots.get(selectedPlacedAssetId)
+              : undefined;
         if (!found) return;
 
         const accentCss = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
@@ -2224,8 +2492,20 @@ export class TwinEngine {
             }
         }
 
-        // 2. Check 3D Twin equipment meshes
-        const pickables: THREE.Object3D[] = [];
+        // 2. Check placed library props, swapped models & 3D Twin equipment meshes
+        const placedHits = this.raycaster.intersectObjects([this.placedLibraryGroup], true);
+        for (const hit of placedHits) {
+            let cur: THREE.Object3D | null = hit.object;
+            while (cur) {
+                if (typeof cur.userData.twinPlacedAssetId === "string") {
+                    this.callbacks.onSelectPlacedAsset?.(cur.userData.twinPlacedAssetId);
+                    return;
+                }
+                cur = cur.parent;
+            }
+        }
+
+        const pickables: THREE.Object3D[] = [this.swappedLibraryGroup];
         for (const [floorId, bucket] of this.floorBuckets) {
             if (isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)) {
                 pickables.push(bucket.equipmentGroup);
@@ -2270,6 +2550,7 @@ export class TwinEngine {
 
         this.callbacks.onSelectAsset(null);
         this.callbacks.onSelectPin?.(null);
+        this.callbacks.onSelectPlacedAsset?.(null);
     };
 
     private readonly animate = (now: number) => {

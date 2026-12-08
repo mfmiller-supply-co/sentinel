@@ -42,6 +42,8 @@ struct StoredNasBackupConfig {
     pub folder_path: String,
     #[serde(default)]
     pub manuals_folder_path: Option<String>,
+    #[serde(default)]
+    pub twin_library_folder_path: Option<String>,
     #[serde(default = "default_true")]
     pub accept_invalid_certs: bool,
     #[serde(default = "default_true")]
@@ -62,6 +64,10 @@ struct StoredNasBackupConfig {
     pub last_manuals_sync_at: Option<String>,
     #[serde(default)]
     pub last_manuals_sync_summary: Option<String>,
+    #[serde(default)]
+    pub last_twin_library_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_twin_library_sync_summary: Option<String>,
 }
 
 fn default_folder_path() -> String {
@@ -87,6 +93,7 @@ pub struct NasBackupConfigView {
     pub has_password: bool,
     pub folder_path: String,
     pub manuals_folder_path: Option<String>,
+    pub twin_library_folder_path: Option<String>,
     pub accept_invalid_certs: bool,
     pub auto_daily: bool,
     pub keep_backups: usize,
@@ -97,6 +104,8 @@ pub struct NasBackupConfigView {
     pub last_error: Option<String>,
     pub last_manuals_sync_at: Option<String>,
     pub last_manuals_sync_summary: Option<String>,
+    pub last_twin_library_sync_at: Option<String>,
+    pub last_twin_library_sync_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -149,6 +158,26 @@ pub struct NasManualsSyncResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NasTwinLibrarySyncResult {
+    pub ok: bool,
+    pub folder_path: String,
+    pub imported_from_nas: usize,
+    pub uploaded_to_nas: usize,
+    pub skipped_existing: usize,
+    pub total_remote_glbs: usize,
+    pub completed_at: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NasTwinLibraryStatus {
+    pub nas_configured: bool,
+    pub folder_path: Option<String>,
+    pub last_sync_at: Option<String>,
+    pub last_sync_summary: Option<String>,
+}
+
 impl StoredNasBackupConfig {
     fn into_view(self, configured: bool) -> NasBackupConfigView {
         NasBackupConfigView {
@@ -163,6 +192,7 @@ impl StoredNasBackupConfig {
                 .is_some_and(|s| !s.is_empty()),
             folder_path: self.folder_path,
             manuals_folder_path: self.manuals_folder_path,
+            twin_library_folder_path: self.twin_library_folder_path,
             accept_invalid_certs: self.accept_invalid_certs,
             auto_daily: self.auto_daily,
             keep_backups: self.keep_backups.clamp(1, 90),
@@ -173,6 +203,8 @@ impl StoredNasBackupConfig {
             last_error: self.last_error,
             last_manuals_sync_at: self.last_manuals_sync_at,
             last_manuals_sync_summary: self.last_manuals_sync_summary,
+            last_twin_library_sync_at: self.last_twin_library_sync_at,
+            last_twin_library_sync_summary: self.last_twin_library_sync_summary,
         }
     }
 }
@@ -438,11 +470,12 @@ async fn synology_upload_file(
     Ok(())
 }
 
-async fn synology_list_pdfs(
+async fn synology_list_files_by_ext(
     client: &reqwest::Client,
     base_url: &str,
     sid: &str,
     folder_path: &str,
+    ext_lower: &str,
 ) -> DomainResult<Vec<(String, String)>> {
     let base = base_url.trim_end_matches('/');
     let resp = client
@@ -483,7 +516,7 @@ async fn synology_list_pdfs(
                 .filter_map(|f| {
                     let name = f.get("name").and_then(Value::as_str)?;
                     let path = f.get("path").and_then(Value::as_str)?;
-                    if name.to_ascii_lowercase().ends_with(".pdf") {
+                    if name.to_ascii_lowercase().ends_with(ext_lower) {
                         Some((name.to_string(), path.to_string()))
                     } else {
                         None
@@ -493,6 +526,15 @@ async fn synology_list_pdfs(
         })
         .unwrap_or_default();
     Ok(files)
+}
+
+async fn synology_list_pdfs(
+    client: &reqwest::Client,
+    base_url: &str,
+    sid: &str,
+    folder_path: &str,
+) -> DomainResult<Vec<(String, String)>> {
+    synology_list_files_by_ext(client, base_url, sid, folder_path, ".pdf").await
 }
 
 async fn synology_download_file(
@@ -688,6 +730,7 @@ impl AppService {
             encrypted_password,
             folder_path,
             manuals_folder_path,
+            twin_library_folder_path: existing.twin_library_folder_path,
             accept_invalid_certs: req.accept_invalid_certs,
             auto_daily: req.auto_daily,
             keep_backups: req.keep_backups.clamp(1, 90),
@@ -698,6 +741,8 @@ impl AppService {
             last_error: None,
             last_manuals_sync_at: existing.last_manuals_sync_at,
             last_manuals_sync_summary: existing.last_manuals_sync_summary,
+            last_twin_library_sync_at: existing.last_twin_library_sync_at,
+            last_twin_library_sync_summary: existing.last_twin_library_sync_summary,
         };
         self.store_nas_config(&next).await?;
         let _ = self
@@ -1485,5 +1530,479 @@ impl AppService {
                 }
             }
         }
+        if let Err(err) = self.sync_twin_library_with_nas(&actor, None).await {
+            tracing::warn!(error = %err, "Automated daily 3D Asset Library NAS sync skipped/failed");
+        }
+    }
+
+    fn resolve_twin_library_nas_folder(cfg: &StoredNasBackupConfig) -> String {
+        if let Some(existing) = cfg
+            .twin_library_folder_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            normalize_folder_path(existing, &cfg.mode)
+        } else {
+            let base = cfg.folder_path.trim_end_matches('/');
+            format!("{base}/3d-library")
+        }
+    }
+
+    /// Returns whether the NAS is configured for the 3D Asset Library + folder & last sync status.
+    pub async fn get_nas_twin_library_status(&self) -> NasTwinLibraryStatus {
+        let Ok(Some(cfg)) = self.load_stored_nas_config().await else {
+            return NasTwinLibraryStatus {
+                nas_configured: false,
+                folder_path: None,
+                last_sync_at: None,
+                last_sync_summary: None,
+            };
+        };
+        let configured = cfg.mode == NasBackupMode::LocalMount || !cfg.host_url.trim().is_empty();
+        NasTwinLibraryStatus {
+            nas_configured: configured,
+            folder_path: if configured {
+                Some(Self::resolve_twin_library_nas_folder(&cfg))
+            } else {
+                None
+            },
+            last_sync_at: cfg.last_twin_library_sync_at,
+            last_sync_summary: cfg.last_twin_library_sync_summary,
+        }
+    }
+
+    /// Updates only the 3D Asset Library NAS folder path on an existing NAS connection.
+    pub async fn set_nas_twin_library_folder(
+        &self,
+        actor: &ActorContext,
+        folder_path: Option<String>,
+    ) -> DomainResult<NasTwinLibraryStatus> {
+        if !actor.has_scope(PermissionScope::Control) {
+            return Err(DomainError::Forbidden("control scope required".into()));
+        }
+        let mut cfg = self.load_stored_nas_config().await?.ok_or_else(|| {
+            DomainError::Validation(
+                "Connect your NAS under System → Off-Box NAS Backup first.".into(),
+            )
+        })?;
+        cfg.twin_library_folder_path = folder_path
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| normalize_folder_path(&s, &cfg.mode));
+        self.store_nas_config(&cfg).await?;
+        Ok(self.get_nas_twin_library_status().await)
+    }
+
+    /// Best-effort single-file mirror of a newly uploaded/scanned 3D `.glb` up to the configured NAS share.
+    pub async fn mirror_twin_library_file_to_nas(&self, filename: &str, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(Some(cfg)) = self.load_stored_nas_config().await else {
+            return;
+        };
+        if cfg.mode != NasBackupMode::LocalMount && cfg.host_url.trim().is_empty() {
+            return;
+        }
+        let target_folder = Self::resolve_twin_library_nas_folder(&cfg);
+        match cfg.mode {
+            NasBackupMode::SynologyDsm => {
+                let Ok(password) = self.decrypt_nas_password(&cfg) else {
+                    return;
+                };
+                let Ok(client) = build_http_client(cfg.accept_invalid_certs, 120) else {
+                    return;
+                };
+                let Ok(sid) =
+                    synology_login(&client, &cfg.host_url, &cfg.username, &password).await
+                else {
+                    return;
+                };
+                synology_ensure_folder(&client, &cfg.host_url, &sid, &target_folder).await;
+                if let Err(err) = synology_upload_file(
+                    &client,
+                    &cfg.host_url,
+                    &sid,
+                    &target_folder,
+                    filename,
+                    &bytes,
+                )
+                .await
+                {
+                    tracing::warn!(file = %filename, error = %err, "Failed to mirror 3D asset to Synology NAS");
+                }
+                synology_logout(&client, &cfg.host_url, &sid).await;
+            }
+            NasBackupMode::LocalMount => {
+                let dir = Path::new(&target_folder);
+                if tokio::fs::create_dir_all(dir).await.is_ok() {
+                    let _ = tokio::fs::write(dir.join(filename), &bytes).await;
+                }
+            }
+            NasBackupMode::Webdav => {
+                let Ok(password) = self.decrypt_nas_password(&cfg) else {
+                    return;
+                };
+                let Ok(client) = build_http_client(cfg.accept_invalid_certs, 90) else {
+                    return;
+                };
+                let base_url = cfg.host_url.trim_end_matches('/');
+                let folder = target_folder.trim_matches('/');
+                let dir_url = if folder.is_empty() {
+                    base_url.to_string()
+                } else {
+                    format!("{base_url}/{folder}")
+                };
+                if let Ok(mkcol) = reqwest::Method::from_bytes(b"MKCOL") {
+                    let mut req = client.request(mkcol, &dir_url);
+                    if !cfg.username.is_empty() {
+                        req = req.basic_auth(&cfg.username, Some(&password));
+                    }
+                    let _ = req.send().await;
+                }
+                let put_url = format!("{dir_url}/{filename}");
+                let mut req = client
+                    .put(&put_url)
+                    .header(reqwest::header::CONTENT_TYPE, "model/gltf-binary")
+                    .body(bytes);
+                if !cfg.username.is_empty() {
+                    req = req.basic_auth(&cfg.username, Some(&password));
+                }
+                let _ = req.send().await;
+            }
+        }
+    }
+
+    /// Two-way sync of `.glb` 3D Asset Library models between Sentinel's local cache and the NAS folder:
+    /// 1. Imports any new `.glb` files dropped onto the NAS (e.g., from an iOS Object Capture scanner).
+    /// 2. Mirrors local Sentinel library `.glb` models up to the NAS so the NAS holds the durable library.
+    pub async fn sync_twin_library_with_nas(
+        &self,
+        actor: &ActorContext,
+        override_folder: Option<String>,
+    ) -> DomainResult<NasTwinLibrarySyncResult> {
+        if !actor.has_scope(PermissionScope::Control) {
+            return Err(DomainError::Forbidden("control scope required".into()));
+        }
+        let mut cfg = self.load_stored_nas_config().await?.ok_or_else(|| {
+            DomainError::Validation(
+                "Connect your NAS under System → Off-Box NAS Backup first.".into(),
+            )
+        })?;
+        if cfg.mode != NasBackupMode::LocalMount && cfg.host_url.trim().is_empty() {
+            return Err(DomainError::Validation(
+                "NAS URL is not configured yet. Connect your NAS in System → Off-Box NAS Backup."
+                    .into(),
+            ));
+        }
+
+        let target_folder = if let Some(raw) = override_folder.as_deref().map(str::trim)
+            && !raw.is_empty()
+        {
+            let norm = normalize_folder_path(raw, &cfg.mode);
+            cfg.twin_library_folder_path = Some(norm.clone());
+            norm
+        } else {
+            let derived = Self::resolve_twin_library_nas_folder(&cfg);
+            cfg.twin_library_folder_path = Some(derived.clone());
+            derived
+        };
+
+        let lib_dir = self
+            .store()
+            .database()
+            .data_dir()
+            .join("twin")
+            .join("library");
+        let models_dir = lib_dir.join("models");
+        let catalog_path = lib_dir.join("catalog.json");
+        tokio::fs::create_dir_all(&models_dir)
+            .await
+            .map_err(|e| DomainError::Internal(format!("create twin library dir: {e}")))?;
+
+        let mut catalog: Vec<Value> = tokio::fs::read_to_string(&catalog_path)
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+            .unwrap_or_default();
+
+        let mut known_hashes: HashSet<String> = HashSet::new();
+        let mut local_glbs: Vec<(String, PathBuf)> = Vec::new();
+        for entry in &catalog {
+            if let Some(h) = entry.get("sha256").and_then(Value::as_str) {
+                known_hashes.insert(h.to_ascii_lowercase());
+            }
+            if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                let p = models_dir.join(format!("{id}.glb"));
+                if p.is_file() {
+                    let clean_name = entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect::<String>();
+                    let short = &id[id.len().saturating_sub(8)..];
+                    local_glbs.push((format!("{clean_name}_{short}.glb"), p));
+                }
+            }
+        }
+
+        let mut imported_from_nas = 0usize;
+        let mut uploaded_to_nas = 0usize;
+        let mut skipped_existing = 0usize;
+        let mut total_remote_glbs = 0usize;
+
+        enum GlbImportOutcome {
+            Imported,
+            Skipped,
+            Invalid,
+        }
+
+        let mut register_imported_glb = |filename: &str, bytes: &[u8]| -> GlbImportOutcome {
+            if bytes.len() < 12 || &bytes[0..4] != b"glTF" || bytes.len() > 32 * 1024 * 1024 {
+                return GlbImportOutcome::Invalid;
+            }
+            let sha = hex::encode(Sha256::digest(bytes));
+            if !known_hashes.insert(sha.clone()) {
+                return GlbImportOutcome::Skipped;
+            }
+            let short = &sha[..8];
+            let now = Utc::now();
+            let id = format!("lib_{}_{}", now.format("%Y%m%dT%H%M%SZ"), short);
+            let title = filename
+                .trim_end_matches(".glb")
+                .trim_end_matches(".GLB")
+                .replace(['_', '-'], " ")
+                .trim()
+                .to_string();
+            let name = if title.is_empty() {
+                format!("NAS Scan {}", short.to_uppercase())
+            } else {
+                title.chars().take(80).collect()
+            };
+            let dest = models_dir.join(format!("{id}.glb"));
+            if std::fs::write(&dest, bytes).is_err() {
+                return GlbImportOutcome::Invalid;
+            }
+            let lower = name.to_ascii_lowercase();
+            let category = if lower.contains("pumpkin")
+                || lower.contains("wreath")
+                || lower.contains("christmas")
+                || lower.contains("tree")
+            {
+                "seasonal"
+            } else if lower.contains("light") || lower.contains("lamp") {
+                "lighting"
+            } else if lower.contains("chair")
+                || lower.contains("table")
+                || lower.contains("sofa")
+                || lower.contains("couch")
+            {
+                "furniture"
+            } else if lower.contains("grill") || lower.contains("patio") || lower.contains("plant")
+            {
+                "yard"
+            } else {
+                "custom"
+            };
+            catalog.insert(
+                0,
+                serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "category": category,
+                    "tags": ["nas", "ios-scan"],
+                    "source": "ios_scan",
+                    "glb_url": format!("/api/v1/twin/library/{id}/model.glb?h={short}"),
+                    "thumbnail_url": Value::Null,
+                    "size_bytes": bytes.len() as u64,
+                    "sha256": sha,
+                    "default_scale": 1.0,
+                    "created_at": now.to_rfc3339(),
+                }),
+            );
+            GlbImportOutcome::Imported
+        };
+
+        match cfg.mode {
+            NasBackupMode::SynologyDsm => {
+                let password = self.decrypt_nas_password(&cfg)?;
+                let client = build_http_client(cfg.accept_invalid_certs, 300)?;
+                let sid = synology_login(&client, &cfg.host_url, &cfg.username, &password).await?;
+                let sync_res: DomainResult<()> = async {
+                    synology_ensure_folder(&client, &cfg.host_url, &sid, &target_folder).await;
+                    let remote_files = synology_list_files_by_ext(
+                        &client,
+                        &cfg.host_url,
+                        &sid,
+                        &target_folder,
+                        ".glb",
+                    )
+                    .await?;
+                    let mut remote_names: HashSet<String> = remote_files
+                        .iter()
+                        .map(|(n, _)| n.to_ascii_lowercase())
+                        .collect();
+
+                    for (name, remote_path) in &remote_files {
+                        if let Ok(bytes) =
+                            synology_download_file(&client, &cfg.host_url, &sid, remote_path).await
+                        {
+                            match register_imported_glb(name, &bytes) {
+                                GlbImportOutcome::Imported => imported_from_nas += 1,
+                                GlbImportOutcome::Skipped => skipped_existing += 1,
+                                GlbImportOutcome::Invalid => {}
+                            }
+                        }
+                    }
+
+                    for (fname, local_path) in &local_glbs {
+                        if remote_names.contains(&fname.to_ascii_lowercase()) {
+                            skipped_existing += 1;
+                            continue;
+                        }
+                        if let Ok(bytes) = tokio::fs::read(local_path).await
+                            && !bytes.is_empty()
+                            && synology_upload_file(
+                                &client,
+                                &cfg.host_url,
+                                &sid,
+                                &target_folder,
+                                fname,
+                                &bytes,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            remote_names.insert(fname.to_ascii_lowercase());
+                            uploaded_to_nas += 1;
+                        }
+                    }
+                    total_remote_glbs = remote_names.len();
+                    Ok(())
+                }
+                .await;
+                synology_logout(&client, &cfg.host_url, &sid).await;
+                sync_res?;
+            }
+            NasBackupMode::LocalMount => {
+                let dir = Path::new(&target_folder);
+                tokio::fs::create_dir_all(dir)
+                    .await
+                    .map_err(|e| DomainError::Internal(format!("mkdir 3d-library folder: {e}")))?;
+                let mut remote_names: HashSet<String> = HashSet::new();
+                let mut entries = tokio::fs::read_dir(dir)
+                    .await
+                    .map_err(|e| DomainError::Internal(format!("read 3d-library folder: {e}")))?;
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let Some(name) = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string)
+                    else {
+                        continue;
+                    };
+                    if !name.to_ascii_lowercase().ends_with(".glb") {
+                        continue;
+                    }
+                    remote_names.insert(name.to_ascii_lowercase());
+                    if let Ok(bytes) = tokio::fs::read(&path).await {
+                        match register_imported_glb(&name, &bytes) {
+                            GlbImportOutcome::Imported => imported_from_nas += 1,
+                            GlbImportOutcome::Skipped => skipped_existing += 1,
+                            GlbImportOutcome::Invalid => {}
+                        }
+                    }
+                }
+                for (fname, local_path) in &local_glbs {
+                    if remote_names.contains(&fname.to_ascii_lowercase()) {
+                        skipped_existing += 1;
+                        continue;
+                    }
+                    if tokio::fs::copy(local_path, dir.join(fname)).await.is_ok() {
+                        remote_names.insert(fname.to_ascii_lowercase());
+                        uploaded_to_nas += 1;
+                    }
+                }
+                total_remote_glbs = remote_names.len();
+            }
+            NasBackupMode::Webdav => {
+                let password = self.decrypt_nas_password(&cfg)?;
+                let client = build_http_client(cfg.accept_invalid_certs, 90)?;
+                let base_url = cfg.host_url.trim_end_matches('/');
+                let folder = target_folder.trim_matches('/');
+                let dir_url = if folder.is_empty() {
+                    base_url.to_string()
+                } else {
+                    format!("{base_url}/{folder}")
+                };
+                if let Ok(mkcol) = reqwest::Method::from_bytes(b"MKCOL") {
+                    let mut req = client.request(mkcol, &dir_url);
+                    if !cfg.username.is_empty() {
+                        req = req.basic_auth(&cfg.username, Some(&password));
+                    }
+                    let _ = req.send().await;
+                }
+                for (fname, local_path) in &local_glbs {
+                    let Ok(bytes) = tokio::fs::read(local_path).await else {
+                        continue;
+                    };
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let put_url = format!("{dir_url}/{fname}");
+                    let mut req = client
+                        .put(&put_url)
+                        .header(reqwest::header::CONTENT_TYPE, "model/gltf-binary")
+                        .body(bytes);
+                    if !cfg.username.is_empty() {
+                        req = req.basic_auth(&cfg.username, Some(&password));
+                    }
+                    if req.send().await.is_ok_and(|r| r.status().is_success()) {
+                        uploaded_to_nas += 1;
+                    }
+                }
+                total_remote_glbs = uploaded_to_nas;
+            }
+        }
+
+        if imported_from_nas > 0 {
+            let encoded = serde_json::to_vec_pretty(&catalog)
+                .map_err(|e| DomainError::Internal(format!("encode catalog: {e}")))?;
+            let tmp = lib_dir.join("catalog.json.tmp");
+            let _ = tokio::fs::write(&tmp, &encoded).await;
+            let _ = tokio::fs::rename(&tmp, &catalog_path).await;
+        }
+
+        let now_str = Utc::now().to_rfc3339();
+        let message = format!(
+            "Synced 3D Library with {target_folder}: {imported_from_nas} imported, {uploaded_to_nas} mirrored to NAS ({total_remote_glbs} total .glb on NAS)."
+        );
+        cfg.last_twin_library_sync_at = Some(now_str.clone());
+        cfg.last_twin_library_sync_summary = Some(message.clone());
+        let _ = self.store_nas_config(&cfg).await;
+
+        Ok(NasTwinLibrarySyncResult {
+            ok: true,
+            folder_path: target_folder,
+            imported_from_nas,
+            uploaded_to_nas,
+            skipped_existing,
+            total_remote_glbs,
+            completed_at: now_str,
+            message,
+        })
     }
 }

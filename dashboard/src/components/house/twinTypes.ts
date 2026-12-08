@@ -446,6 +446,44 @@ export interface TwinFlightsResponse {
     flights: TwinFlight[];
 }
 
+export interface TwinLibraryAsset {
+    id: string;
+    name: string;
+    category: string;
+    tags: string[];
+    source: string;
+    glb_url: string;
+    thumbnail_url?: string | null;
+    size_bytes: number;
+    sha256: string;
+    default_scale: number;
+    created_at: string;
+}
+
+export interface TwinLibraryListResponse {
+    assets: TwinLibraryAsset[];
+    nas_configured: boolean;
+    nas_folder_path: string | null;
+    last_nas_sync_at: string | null;
+    last_nas_sync_summary: string | null;
+}
+
+export interface TwinLibraryNasStatus {
+    nas_configured: boolean;
+    folder_path: string | null;
+    last_sync_at: string | null;
+    last_sync_summary: string | null;
+}
+
+export interface TwinLibraryNasSyncResult {
+    folder_path: string;
+    imported_from_nas: number;
+    mirrored_to_nas: number;
+    skipped_existing: number;
+    invalid_files: number;
+    summary: string;
+}
+
 export const twinApi = {
     health: () => apiFetch<{ ok: boolean; active_release_id: string | null }>("/api/v1/twin/health"),
     manifest: () => apiFetch<TwinReleaseManifest>("/api/v1/twin/manifest"),
@@ -467,4 +505,38 @@ export const twinApi = {
         }
         return apiFetch<TwinFlightsResponse>(`/api/v1/twin/flights?${qs.toString()}`);
     },
+    libraryList: () => apiFetch<TwinLibraryListResponse>("/api/v1/twin/library"),
+    libraryUpload: async (
+        file: File,
+        opts: { name?: string; category?: string; tags?: string[]; source?: string; defaultScale?: number },
+    ): Promise<TwinLibraryAsset> => {
+        const qs = new URLSearchParams();
+        if (opts.name?.trim()) qs.set("name", opts.name.trim());
+        if (opts.category?.trim()) qs.set("category", opts.category.trim());
+        if (opts.tags?.length) qs.set("tags", opts.tags.join(","));
+        qs.set("source", opts.source ?? "upload");
+        if (typeof opts.defaultScale === "number" && Number.isFinite(opts.defaultScale)) {
+            qs.set("default_scale", String(opts.defaultScale));
+        }
+        const buf = await file.arrayBuffer();
+        return apiFetch<TwinLibraryAsset>(`/api/v1/twin/library/upload?${qs.toString()}`, {
+            method: "POST",
+            headers: { "Content-Type": "model/gltf-binary" },
+            body: buf,
+        });
+    },
+    libraryDelete: (id: string) =>
+        apiFetch<{ deleted: boolean; id: string }>(`/api/v1/twin/library/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    librarySetNasFolder: (folderPath: string | null) =>
+        apiFetch<TwinLibraryNasStatus>("/api/v1/twin/library/nas-folder", {
+            method: "PUT",
+            body: JSON.stringify({ folder_path: folderPath }),
+        }),
+    librarySyncNas: (folderPath?: string | null) =>
+        apiFetch<TwinLibraryNasSyncResult>("/api/v1/twin/library/sync-nas", {
+            method: "POST",
+            body: JSON.stringify({ folder_path: folderPath ?? null }),
+        }),
 };

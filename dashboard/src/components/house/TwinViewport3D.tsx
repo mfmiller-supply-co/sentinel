@@ -24,6 +24,7 @@ import {
     type TwinLabelMeta,
 } from "./twinEngine";
 import { projectFlightToGltf } from "./twinFlights";
+import type { TwinAssetSwap, TwinLibraryCatalogItem, TwinPlacedLibraryAsset } from "./twinLibrary";
 import {
     buildingZUpToGltf,
     getRoomCenterGltf,
@@ -76,11 +77,16 @@ export interface TwinViewport3DProps {
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
+    selectedPlacedAssetId?: string | null;
     hiddenAssetIds?: ReadonlySet<string>;
+    placedLibraryAssets?: ReadonlyArray<TwinPlacedLibraryAsset>;
+    assetSwaps?: Readonly<Record<string, TwinAssetSwap>>;
+    libraryCatalogById?: ReadonlyMap<string, TwinLibraryCatalogItem>;
     cameraCommand: CameraFlyCommand | null;
     onSelectAsset: (assetId: string | null) => void;
     onSelectPin: (resourceId: string | null) => void;
     onSelectFlight?: (flightHex: string | null) => void;
+    onSelectPlacedAsset?: (placedId: string | null) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint: (
         positionZUp: [number, number, number],
@@ -121,11 +127,16 @@ export function TwinViewport3D({
     selectedAssetId,
     selectedPinResourceId,
     selectedFlightHex = null,
+    selectedPlacedAssetId = null,
     hiddenAssetIds,
+    placedLibraryAssets,
+    assetSwaps,
+    libraryCatalogById,
     cameraCommand,
     onSelectAsset,
     onSelectPin,
     onSelectFlight,
+    onSelectPlacedAsset,
     onSelectRoom,
     onPlaceAtPoint,
     onCalibrationPickPoint,
@@ -329,6 +340,7 @@ export function TwinViewport3D({
             onSelectAsset,
             onSelectPin,
             onSelectFlight,
+            onSelectPlacedAsset,
             onSelectRoom,
             onPlaceAtPoint,
             onCalibrationPickPoint,
@@ -343,6 +355,7 @@ export function TwinViewport3D({
         onSelectAsset,
         onSelectPin,
         onSelectFlight,
+        onSelectPlacedAsset,
         onSelectRoom,
         onPlaceAtPoint,
         onCalibrationPickPoint,
@@ -369,7 +382,11 @@ export function TwinViewport3D({
             selectedAssetId,
             selectedPinResourceId,
             selectedFlightHex,
+            selectedPlacedAssetId,
             hiddenAssetIds,
+            placedLibraryAssets,
+            assetSwaps,
+            libraryCatalogById,
             devicePins,
             ambientLights,
             liveDetections,
@@ -397,7 +414,11 @@ export function TwinViewport3D({
         selectedAssetId,
         selectedPinResourceId,
         selectedFlightHex,
+        selectedPlacedAssetId,
         hiddenAssetIds,
+        placedLibraryAssets,
+        assetSwaps,
+        libraryCatalogById,
         devicePins,
         ambientLights,
         liveDetections,

@@ -32,6 +32,7 @@ import { api, sentinelQueries } from "../api/client";
 import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspectorCard";
 import { TwinDevicesDrawer } from "../components/house/TwinDevicesDrawer";
 import { TwinInspectorDrawer } from "../components/house/TwinInspectorDrawer";
+import { TwinPlacedAssetCard } from "../components/house/TwinPlacedAssetCard";
 import {
     TwinPlaybackBar,
     type TwinReplayRangeHours,
@@ -83,6 +84,16 @@ import {
     type TwinDevicePin,
     type TwinSeasonalRule,
 } from "../components/house/twinDevices";
+import {
+    EMPTY_ASSET_LIBRARY_STATE,
+    loadTwinAssetLibraryState,
+    mergeLibraryCatalog,
+    saveTwinAssetLibraryState,
+    type TwinAssetLibraryState,
+    type TwinAssetSwap,
+    type TwinLibraryCategory,
+    type TwinPlacedLibraryAsset,
+} from "../components/house/twinLibrary";
 import { useLocalWeather } from "../hooks/useLocalWeather";
 import {
     CURATED_CAMERA_PRESETS,
@@ -254,7 +265,13 @@ export function HouseTwinPage() {
     const [replaySyncSky, setReplaySyncSky] = useState(true);
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
     const [selectedPinResourceId, setSelectedPinResourceId] = useState<string | null>(null);
+    const [selectedPlacedAssetId, setSelectedPlacedAssetId] = useState<string | null>(null);
     const [placingResourceId, setPlacingResourceId] = useState<string | null>(null);
+    const [placingLibraryAssetId, setPlacingLibraryAssetId] = useState<string | null>(null);
+    const [movingPlacedAssetId, setMovingPlacedAssetId] = useState<string | null>(null);
+    const [uploadingGlb, setUploadingGlb] = useState(false);
+    const [syncingNas, setSyncingNas] = useState(false);
+    const [libraryStateDraft, setLibraryStateDraft] = useState<TwinAssetLibraryState | null>(null);
     const [calibrationSession, setCalibrationSession] = useState<{
         resourceId: string;
         imagePoints: Array<[number, number]>;
@@ -283,6 +300,7 @@ export function HouseTwinPage() {
     const seqRef = useRef(0);
     const saveTimerRef = useRef<number | null>(null);
     const ambientSaveTimerRef = useRef<number | null>(null);
+    const librarySaveTimerRef = useRef<number | null>(null);
     const prefsSaveTimerRef = useRef<number | null>(null);
     const prefsHydratedRef = useRef(false);
     const viewLoadingTimerRef = useRef<number | null>(null);
@@ -321,16 +339,18 @@ export function HouseTwinPage() {
     }, [zenFullscreen]);
 
     useEffect(() => {
-        if (!zenFullscreen && !placingResourceId) return;
+        if (!zenFullscreen && !placingResourceId && !placingLibraryAssetId && !movingPlacedAssetId) return;
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
                 if (placingResourceId) setPlacingResourceId(null);
+                else if (placingLibraryAssetId) setPlacingLibraryAssetId(null);
+                else if (movingPlacedAssetId) setMovingPlacedAssetId(null);
                 else setZenFullscreen(false);
             }
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [zenFullscreen, placingResourceId]);
+    }, [zenFullscreen, placingResourceId, placingLibraryAssetId, movingPlacedAssetId]);
 
     useEffect(() => {
         const id = window.setInterval(() => setClockMinute(Math.floor(Date.now() / 60_000)), 60_000);
@@ -344,6 +364,9 @@ export function HouseTwinPage() {
             }
             if (ambientSaveTimerRef.current !== null) {
                 window.clearTimeout(ambientSaveTimerRef.current);
+            }
+            if (librarySaveTimerRef.current !== null) {
+                window.clearTimeout(librarySaveTimerRef.current);
             }
             if (prefsSaveTimerRef.current !== null) {
                 window.clearTimeout(prefsSaveTimerRef.current);
@@ -462,6 +485,155 @@ export function HouseTwinPage() {
     });
     const ambientState = ambientDraft ?? serverAmbientState;
 
+    const { data: serverLibraryRes } = useQuery({
+        queryKey: ["twin-library-assets"],
+        queryFn: twinApi.libraryList,
+        staleTime: 30_000,
+        retry: false,
+    });
+    const { data: serverLibraryState = EMPTY_ASSET_LIBRARY_STATE } = useQuery({
+        queryKey: ["twin-asset-library-state"],
+        queryFn: loadTwinAssetLibraryState,
+        staleTime: 60_000,
+    });
+    const libraryState = libraryStateDraft ?? serverLibraryState;
+    const libraryCatalog = useMemo(
+        () => mergeLibraryCatalog(serverLibraryRes?.assets ?? []),
+        [serverLibraryRes],
+    );
+    const libraryCatalogById = useMemo(
+        () => new Map(libraryCatalog.map((item) => [item.id, item])),
+        [libraryCatalog],
+    );
+
+    const persistLibraryState = useCallback(
+        (next: TwinAssetLibraryState, immediate = false) => {
+            setLibraryStateDraft(next);
+            queryClient.setQueryData(["twin-asset-library-state"], next);
+            if (librarySaveTimerRef.current !== null) {
+                window.clearTimeout(librarySaveTimerRef.current);
+                librarySaveTimerRef.current = null;
+            }
+            const flush = () => {
+                void saveTwinAssetLibraryState(next).catch(() => {
+                    toast.err("Could not save 3D library placements");
+                });
+            };
+            if (immediate) flush();
+            else librarySaveTimerRef.current = window.setTimeout(flush, 350);
+        },
+        [queryClient],
+    );
+
+    const handleUploadLibraryGlb = useCallback(
+        (file: File, name: string, category: TwinLibraryCategory) => {
+            setUploadingGlb(true);
+            void twinApi
+                .libraryUpload(file, { name, category, source: "upload" })
+                .then((created) => {
+                    void queryClient.invalidateQueries({ queryKey: ["twin-library-assets"] });
+                    toast.ok(
+                        serverLibraryRes?.nas_configured
+                            ? `Added "${created.name}" to 3D Library & mirrored to NAS`
+                            : `Added "${created.name}" to 3D Asset Library`,
+                    );
+                })
+                .catch((err: unknown) => {
+                    const msg = err instanceof Error ? err.message : "Failed to upload .glb";
+                    toast.err(msg);
+                })
+                .finally(() => setUploadingGlb(false));
+        },
+        [queryClient, serverLibraryRes?.nas_configured],
+    );
+
+    const handleDeleteLibraryAsset = useCallback(
+        (libraryAssetId: string) => {
+            void twinApi
+                .libraryDelete(libraryAssetId)
+                .then(() => {
+                    void queryClient.invalidateQueries({ queryKey: ["twin-library-assets"] });
+                    toast.info("Removed model from 3D Asset Library");
+                })
+                .catch(() => {
+                    toast.err("Could not delete library model");
+                });
+        },
+        [queryClient],
+    );
+
+    const handleSaveNasFolder = useCallback(
+        (folderPath: string) => {
+            void twinApi
+                .librarySetNasFolder(folderPath.trim() || null)
+                .then(() => {
+                    void queryClient.invalidateQueries({ queryKey: ["twin-library-assets"] });
+                    toast.ok("Updated NAS 3D Library folder");
+                })
+                .catch((err: unknown) => {
+                    const msg = err instanceof Error ? err.message : "Could not save NAS folder";
+                    toast.err(msg);
+                });
+        },
+        [queryClient],
+    );
+
+    const handleSyncNasLibrary = useCallback(
+        (folderPath?: string) => {
+            setSyncingNas(true);
+            void twinApi
+                .librarySyncNas(folderPath?.trim() || null)
+                .then((res) => {
+                    void queryClient.invalidateQueries({ queryKey: ["twin-library-assets"] });
+                    toast.ok(res.summary || "Synced 3D Asset Library with NAS");
+                })
+                .catch((err: unknown) => {
+                    const msg = err instanceof Error ? err.message : "NAS sync failed";
+                    toast.err(msg);
+                })
+                .finally(() => setSyncingNas(false));
+        },
+        [queryClient],
+    );
+
+    const handleSetAssetSwap = useCallback(
+        (assetId: string, swap: TwinAssetSwap | null) => {
+            const nextSwaps = { ...libraryState.swaps };
+            if (swap) {
+                nextSwaps[assetId] = swap;
+            } else {
+                delete nextSwaps[assetId];
+            }
+            persistLibraryState({ ...libraryState, swaps: nextSwaps });
+        },
+        [libraryState, persistLibraryState],
+    );
+
+    const handleUpdatePlacedAsset = useCallback(
+        (placedId: string, patch: Partial<TwinPlacedLibraryAsset>) => {
+            persistLibraryState({
+                ...libraryState,
+                placed: libraryState.placed.map((p) => (p.id === placedId ? { ...p, ...patch } : p)),
+            });
+        },
+        [libraryState, persistLibraryState],
+    );
+
+    const handleRemovePlacedAsset = useCallback(
+        (placedId: string) => {
+            persistLibraryState(
+                {
+                    ...libraryState,
+                    placed: libraryState.placed.filter((p) => p.id !== placedId),
+                },
+                true,
+            );
+            setSelectedPlacedAssetId((prev) => (prev === placedId ? null : prev));
+            toast.info("Removed prop from 3D House");
+        },
+        [libraryState, persistLibraryState],
+    );
+
     // One-time cross-device hydration if localStorage didn't already have saved view toggles
     useEffect(() => {
         try {
@@ -514,13 +686,13 @@ export function HouseTwinPage() {
         const now = new Date(clockMinute * 60_000);
         const hidden = new Set<string>();
         for (const [assetId, rule] of Object.entries(seasonalRules)) {
-            if (assetId === selectedAssetId) continue; // Keep visible while actively inspecting/editing
+            if (assetId === selectedAssetId || assetId === selectedPlacedAssetId) continue; // Keep visible while actively inspecting/editing
             if (!isSeasonalRuleActive(rule, now)) {
                 hidden.add(assetId);
             }
         }
         return hidden;
-    }, [seasonalRules, showOffSeasonDecor, clockMinute, selectedAssetId]);
+    }, [seasonalRules, showOffSeasonDecor, clockMinute, selectedAssetId, selectedPlacedAssetId]);
     const { data: localWeather, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
 
     const { data: flightsRes } = useQuery({
@@ -1001,8 +1173,36 @@ export function HouseTwinPage() {
                 festiveMulti: Boolean(presetMeta.festiveMulti),
             });
         }
+        for (const p of libraryState.placed) {
+            const eff = resolveEffectiveAmbientConfig(p.id, ambientState);
+            if (!eff) continue;
+            const isOn = evaluateAmbientLightOn(eff.config, atmosphere, now);
+            const presetMeta = AMBIENT_COLOR_PRESETS[eff.config.colorPreset];
+            const colorHex = eff.config.colorPreset === "custom" ? eff.config.colorHex : presetMeta.hex;
+            out.push({
+                assetId: p.id,
+                positionZUp: [p.positionZUp[0], p.positionZUp[1], p.positionZUp[2] + p.zOffsetM + 0.65],
+                sizeX: p.libraryAssetId === "builtin:string_light_strand" ? 2.6 * p.scale : 0.6 * p.scale,
+                sizeY: 0.6 * p.scale,
+                sizeZ: 1.0 * p.scale,
+                floorId: p.floorId,
+                isOn,
+                colorHex,
+                brightnessPct: eff.config.brightnessPct,
+                festiveMulti: Boolean(presetMeta.festiveMulti),
+            });
+        }
         return out;
-    }, [scene, clockMinute, pinByAssetId, resourcesById, ambientState, atmosphere, roomFloorById]);
+    }, [
+        scene,
+        clockMinute,
+        pinByAssetId,
+        resourcesById,
+        ambientState,
+        atmosphere,
+        roomFloorById,
+        libraryState.placed,
+    ]);
 
     const activePresets = useMemo(() => {
         if (activeFloor === "all" || activeFloor === "fl_exterior" || activeFloor === "fl_site") {
@@ -1182,11 +1382,51 @@ export function HouseTwinPage() {
         });
     };
 
+    const handleSelectPlacedAsset = useCallback((placedId: string | null) => {
+        setSelectedPlacedAssetId(placedId);
+        if (placedId) {
+            setSelectedAssetId(null);
+            setSelectedPinResourceId(null);
+            setSelectedFlightHex(null);
+            setMobileControlsOpen(false);
+            if (typeof window !== "undefined" && window.innerWidth < 768) {
+                setShowDevicesDrawer(false);
+            }
+        }
+    }, []);
+
+    const handleFocusPlacedAsset = useCallback(
+        (placed: TwinPlacedLibraryAsset) => {
+            if (activeFloor !== "all" && activeFloor !== placed.floorId) {
+                setActiveFloor(placed.floorId);
+            }
+            const [tx, ty, tz] = buildingZUpToGltf(
+                placed.positionZUp[0],
+                placed.positionZUp[1],
+                placed.positionZUp[2] + placed.zOffsetM + 0.45,
+            );
+            const dist = Math.max(2.6, Math.min(7.0, 3.2 * placed.scale));
+            const yawRad = (((placed.yawDeg || 0) + 32) * Math.PI) / 180;
+            const pitchRad = (28 * Math.PI) / 180;
+            setViewMode("3d");
+            flyToPose(
+                [tx, ty, tz],
+                [
+                    tx + dist * Math.cos(pitchRad) * Math.sin(yawRad),
+                    ty + dist * Math.sin(pitchRad) + 0.35,
+                    tz + dist * Math.cos(pitchRad) * Math.cos(yawRad),
+                ],
+            );
+        },
+        [activeFloor, flyToPose],
+    );
+
     const handleSelectPin = useCallback(
         (resourceId: string | null) => {
             setSelectedPinResourceId(resourceId);
             if (resourceId) {
                 setSelectedAssetId(null);
+                setSelectedPlacedAssetId(null);
                 setMobileControlsOpen(false);
                 if (typeof window !== "undefined" && window.innerWidth < 768) {
                     setShowDevicesDrawer(false);
@@ -1227,6 +1467,7 @@ export function HouseTwinPage() {
             }
             setSelectedAssetId(assetId);
             setSelectedPinResourceId(null);
+            setSelectedPlacedAssetId(null);
             setMobileControlsOpen(false);
             if (typeof window !== "undefined" && window.innerWidth < 768) {
                 setShowDevicesDrawer(false);
@@ -1237,6 +1478,61 @@ export function HouseTwinPage() {
 
     const handlePlaceAtPoint = useCallback(
         (positionZUp: [number, number, number], autoYawDeg: number, floorId: string, hitAssetId?: string) => {
+            // 1. Placing a brand-new 3D Asset Library prop
+            if (placingLibraryAssetId) {
+                const catalogItem = libraryCatalogById.get(placingLibraryAssetId);
+                if (!catalogItem) {
+                    setPlacingLibraryAssetId(null);
+                    return;
+                }
+                const placedId = `placed_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+                const newPlaced: TwinPlacedLibraryAsset = {
+                    id: placedId,
+                    libraryAssetId: catalogItem.id,
+                    name: catalogItem.name,
+                    positionZUp,
+                    floorId,
+                    yawDeg: autoYawDeg,
+                    scale: 1.0,
+                    zOffsetM: 0,
+                };
+                persistLibraryState(
+                    {
+                        ...libraryState,
+                        placed: [...libraryState.placed, newPlaced],
+                    },
+                    true,
+                );
+                setPlacingLibraryAssetId(null);
+                setSelectedAssetId(null);
+                setSelectedPinResourceId(null);
+                setSelectedPlacedAssetId(placedId);
+                toast.ok(`Placed "${catalogItem.name}" on 3D House`);
+                return;
+            }
+
+            // 2. Moving an existing placed library prop
+            if (movingPlacedAssetId) {
+                const existing = libraryState.placed.find((p) => p.id === movingPlacedAssetId);
+                if (existing) {
+                    persistLibraryState(
+                        {
+                            ...libraryState,
+                            placed: libraryState.placed.map((p) =>
+                                p.id === movingPlacedAssetId
+                                    ? { ...p, positionZUp, floorId, yawDeg: autoYawDeg }
+                                    : p,
+                            ),
+                        },
+                        true,
+                    );
+                    setSelectedPlacedAssetId(movingPlacedAssetId);
+                    toast.ok(`Moved "${existing.name}"`);
+                }
+                setMovingPlacedAssetId(null);
+                return;
+            }
+
             if (!placingResourceId) return;
             const res = resourcesById.get(placingResourceId);
             if (!res) {
@@ -1293,7 +1589,20 @@ export function HouseTwinPage() {
                 toast.ok(`Placed ${res.name} on 3D House`);
             }
         },
-        [placingResourceId, resourcesById, equipmentById, roomFloorById, pinsByResourceId, pins, persistPins],
+        [
+            placingLibraryAssetId,
+            movingPlacedAssetId,
+            libraryCatalogById,
+            libraryState,
+            persistLibraryState,
+            placingResourceId,
+            resourcesById,
+            equipmentById,
+            roomFloorById,
+            pinsByResourceId,
+            pins,
+            persistPins,
+        ],
     );
 
     const handleLinkAssetToResource = useCallback(
@@ -1401,6 +1710,15 @@ export function HouseTwinPage() {
         ? (equipmentById.get(selectedPin.linkedAssetId) ?? null)
         : null;
     const placingResource = placingResourceId ? (resourcesById.get(placingResourceId) ?? null) : null;
+    const placingLibraryItem = placingLibraryAssetId
+        ? (libraryCatalogById.get(placingLibraryAssetId) ?? null)
+        : null;
+    const selectedPlacedAsset = selectedPlacedAssetId
+        ? (libraryState.placed.find((p) => p.id === selectedPlacedAssetId) ?? null)
+        : null;
+    const movingPlacedAsset = movingPlacedAssetId
+        ? (libraryState.placed.find((p) => p.id === movingPlacedAssetId) ?? null)
+        : null;
 
     const isLoading = manifestLoading || (Boolean(manifest) && sceneLoading);
     const streamingDone = !loadProgress || loadProgress.loaded >= loadProgress.total;
@@ -1458,7 +1776,7 @@ export function HouseTwinPage() {
                 showClimate={showClimate}
                 liveSkyEnabled={liveSkyEnabled}
                 atmosphere={atmosphere}
-                placementMode={Boolean(placingResourceId)}
+                placementMode={Boolean(placingResourceId || placingLibraryAssetId || movingPlacedAssetId)}
                 calibrationPickMode={Boolean(calibrationSession)}
                 activePresets={activePresets}
                 devicePins={viewportDevicePins}
@@ -1471,10 +1789,15 @@ export function HouseTwinPage() {
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 selectedFlightHex={selectedFlightHex}
+                selectedPlacedAssetId={selectedPlacedAssetId}
                 hiddenAssetIds={hiddenAssetIds}
+                placedLibraryAssets={libraryState.placed}
+                assetSwaps={libraryState.swaps}
+                libraryCatalogById={libraryCatalogById}
                 cameraCommand={cameraCommand}
                 onSelectAsset={handleSelectAsset}
                 onSelectPin={handleSelectPin}
+                onSelectPlacedAsset={handleSelectPlacedAsset}
                 onSelectFlight={(hex) => {
                     setSelectedFlightHex(hex);
                     if (hex) {
@@ -1821,18 +2144,35 @@ export function HouseTwinPage() {
                     </div>
                 )}
 
-            {/* Click-to-Place Active Banner */}
-            {placingResource && (
+            {/* Click-to-Place Active Banner (Device or 3D Library Prop) */}
+            {(placingResource || placingLibraryItem || movingPlacedAsset) && (
                 <div className="pointer-events-none absolute inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4.25rem)] z-30 flex justify-center md:inset-x-auto md:left-1/2 md:-translate-x-1/2">
                     <div className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-emerald-400/60 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
                         <MapPin className="h-3.5 w-3.5 shrink-0 animate-bounce text-emerald-400" />
                         <span className="truncate">
-                            Tap any 3D model to link <strong>{placingResource.name}</strong>, or tap a surface
-                            to place
+                            {placingResource ? (
+                                <>
+                                    Tap any 3D model to link <strong>{placingResource.name}</strong>, or tap a
+                                    surface to place
+                                </>
+                            ) : placingLibraryItem ? (
+                                <>
+                                    Tap any floor, porch, or yard surface to place{" "}
+                                    <strong>{placingLibraryItem.name}</strong>
+                                </>
+                            ) : (
+                                <>
+                                    Tap the new location for <strong>{movingPlacedAsset?.name}</strong>
+                                </>
+                            )}
                         </span>
                         <button
                             type="button"
-                            onClick={() => setPlacingResourceId(null)}
+                            onClick={() => {
+                                setPlacingResourceId(null);
+                                setPlacingLibraryAssetId(null);
+                                setMovingPlacedAssetId(null);
+                            }}
                             className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                             Cancel
@@ -2182,7 +2522,7 @@ export function HouseTwinPage() {
                 </aside>
             )}
 
-            {/* Collapsible Searchable Devices Panel (Left on Desktop, Bottom Sheet on Mobile) */}
+            {/* Collapsible Searchable Devices & 3D Asset Library Panel (Left on Desktop, Bottom Sheet on Mobile) */}
             {showDevicesDrawer && (
                 <TwinDevicesDrawer
                     resources={resources}
@@ -2194,7 +2534,17 @@ export function HouseTwinPage() {
                     showOffSeasonDecor={showOffSeasonDecor}
                     selectedPinResourceId={selectedPinResourceId}
                     selectedAssetId={selectedAssetId}
+                    selectedPlacedAssetId={selectedPlacedAssetId}
                     placingResourceId={placingResourceId}
+                    placingLibraryAssetId={placingLibraryAssetId}
+                    libraryCatalog={libraryCatalog}
+                    placedLibraryAssets={libraryState.placed}
+                    assetSwaps={libraryState.swaps}
+                    nasConfigured={Boolean(serverLibraryRes?.nas_configured)}
+                    nasFolderPath={serverLibraryRes?.nas_folder_path ?? null}
+                    lastNasSyncSummary={serverLibraryRes?.last_nas_sync_summary ?? null}
+                    uploadingGlb={uploadingGlb}
+                    syncingNas={syncingNas}
                     fullscreen={zenFullscreen}
                     onToggleShowOffSeason={() => setShowOffSeasonDecor((v) => !v)}
                     onUpdateAmbientState={handleUpdateAmbientState}
@@ -2203,12 +2553,35 @@ export function HouseTwinPage() {
                     }}
                     onStartPlacement={(resourceId) => {
                         setPlacingResourceId(resourceId);
+                        setPlacingLibraryAssetId(null);
+                        setMovingPlacedAssetId(null);
                         setSelectedAssetId(null);
                         setSelectedPinResourceId(null);
+                        setSelectedPlacedAssetId(null);
                         if (typeof window !== "undefined" && window.innerWidth < 768) {
                             setShowDevicesDrawer(false);
                         }
                     }}
+                    onStartLibraryPlacement={(libId) => {
+                        setPlacingLibraryAssetId(libId);
+                        setPlacingResourceId(null);
+                        setMovingPlacedAssetId(null);
+                        setSelectedAssetId(null);
+                        setSelectedPinResourceId(null);
+                        setSelectedPlacedAssetId(null);
+                        if (typeof window !== "undefined" && window.innerWidth < 768) {
+                            setShowDevicesDrawer(false);
+                        }
+                    }}
+                    onSelectPlacedAsset={(placedId) => {
+                        handleSelectPlacedAsset(placedId);
+                        const found = libraryState.placed.find((p) => p.id === placedId);
+                        if (found) handleFocusPlacedAsset(found);
+                    }}
+                    onUploadLibraryGlb={handleUploadLibraryGlb}
+                    onDeleteLibraryAsset={handleDeleteLibraryAsset}
+                    onSaveNasFolder={handleSaveNasFolder}
+                    onSyncNasLibrary={handleSyncNasLibrary}
                     onSelectEquipment={(assetId) => {
                         handleSelectAsset(assetId);
                         handleFocusEquipment(assetId);
@@ -2451,7 +2824,7 @@ export function HouseTwinPage() {
                 />
             )}
 
-            {/* Click-to-Inspect Equipment Drawer + Live Resource & House Registry Links */}
+            {/* Click-to-Inspect Equipment Drawer + Live Resource, Swap 3D Model & House Registry Links */}
             {selectedItem && (
                 <TwinInspectorDrawer
                     item={selectedItem}
@@ -2463,18 +2836,45 @@ export function HouseTwinPage() {
                     seasonalRule={seasonalRules[selectedItem.asset.id] ?? null}
                     ambientState={ambientState}
                     atmosphere={atmosphere}
+                    libraryCatalog={libraryCatalog}
+                    assetSwap={libraryState.swaps[selectedItem.asset.id] ?? null}
                     fullscreen={zenFullscreen}
                     onLinkResource={(resId) => handleLinkAssetToResource(selectedItem.asset.id, resId)}
                     onOpenLinkedResource={(resId) => handleSelectPin(resId)}
                     onLinkHouseAsset={(haId) => handleLinkHouseAsset(selectedItem.asset.id, haId)}
                     onSetSeasonalRule={(rule) => handleSetSeasonalRule(selectedItem.asset.id, rule)}
                     onUpdateAmbientState={handleUpdateAmbientState}
+                    onSetAssetSwap={(swap) => handleSetAssetSwap(selectedItem.asset.id, swap)}
                     onFocus={() => handleFocusEquipment(selectedItem.asset.id)}
                     onSelectAssetId={(id) => {
                         handleSelectAsset(id, true);
                         handleFocusEquipment(id);
                     }}
                     onClose={() => setSelectedAssetId(null)}
+                />
+            )}
+
+            {/* Click-to-Edit Placed 3D Library Prop Card */}
+            {selectedPlacedAsset && !selectedItem && !selectedPin && (
+                <TwinPlacedAssetCard
+                    placed={selectedPlacedAsset}
+                    catalog={libraryCatalog}
+                    seasonalRule={seasonalRules[selectedPlacedAsset.id] ?? null}
+                    ambientState={ambientState}
+                    atmosphere={atmosphere}
+                    fullscreen={zenFullscreen}
+                    onUpdate={(patch) => handleUpdatePlacedAsset(selectedPlacedAsset.id, patch)}
+                    onMoveIn3D={() => {
+                        setMovingPlacedAssetId(selectedPlacedAsset.id);
+                        setPlacingResourceId(null);
+                        setPlacingLibraryAssetId(null);
+                        setSelectedPlacedAssetId(null);
+                    }}
+                    onFocus={() => handleFocusPlacedAsset(selectedPlacedAsset)}
+                    onRemove={() => handleRemovePlacedAsset(selectedPlacedAsset.id)}
+                    onSetSeasonalRule={(rule) => handleSetSeasonalRule(selectedPlacedAsset.id, rule)}
+                    onUpdateAmbientState={handleUpdateAmbientState}
+                    onClose={() => setSelectedPlacedAssetId(null)}
                 />
             )}
         </div>

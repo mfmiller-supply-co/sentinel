@@ -1,17 +1,23 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
     Box,
     Cpu,
     Crosshair,
+    HardDrive,
     Lightbulb,
     Link2,
+    Loader2,
     Lock,
     MapPin,
+    PackagePlus,
+    RefreshCw,
     Router,
     Search,
     Server,
     Sparkles,
     Thermometer,
+    Trash2,
+    Upload,
     Video,
     Wifi,
     X,
@@ -34,9 +40,16 @@ import {
     type TwinDevicePin,
     type TwinSeasonalRule,
 } from "./twinDevices";
+import {
+    LIBRARY_CATEGORY_META,
+    type TwinAssetSwap,
+    type TwinLibraryCatalogItem,
+    type TwinLibraryCategory,
+    type TwinPlacedLibraryAsset,
+} from "./twinLibrary";
 import type { TwinEquipmentItem } from "./twinTypes";
 
-type DevicesTab = "live" | "ambient" | "equipment";
+type DevicesTab = "live" | "ambient" | "equipment" | "library";
 
 function ResourceKindIcon({ resource }: { resource: Resource }) {
     const kind = String(resource.kind);
@@ -92,12 +105,28 @@ export function TwinDevicesDrawer({
     showOffSeasonDecor = false,
     selectedPinResourceId,
     selectedAssetId,
+    selectedPlacedAssetId = null,
     placingResourceId,
+    placingLibraryAssetId = null,
+    libraryCatalog = [],
+    placedLibraryAssets = [],
+    assetSwaps = {},
+    nasConfigured = false,
+    nasFolderPath = null,
+    lastNasSyncSummary = null,
+    uploadingGlb = false,
+    syncingNas = false,
     fullscreen = false,
     onToggleShowOffSeason,
     onUpdateAmbientState,
     onSelectPin,
     onStartPlacement,
+    onStartLibraryPlacement,
+    onSelectPlacedAsset,
+    onUploadLibraryGlb,
+    onDeleteLibraryAsset,
+    onSaveNasFolder,
+    onSyncNasLibrary,
     onSelectEquipment,
     onClose,
 }: {
@@ -110,17 +139,39 @@ export function TwinDevicesDrawer({
     showOffSeasonDecor?: boolean;
     selectedPinResourceId: string | null;
     selectedAssetId: string | null;
+    selectedPlacedAssetId?: string | null;
     placingResourceId: string | null;
+    placingLibraryAssetId?: string | null;
+    libraryCatalog?: ReadonlyArray<TwinLibraryCatalogItem>;
+    placedLibraryAssets?: ReadonlyArray<TwinPlacedLibraryAsset>;
+    assetSwaps?: Readonly<Record<string, TwinAssetSwap>>;
+    nasConfigured?: boolean;
+    nasFolderPath?: string | null;
+    lastNasSyncSummary?: string | null;
+    uploadingGlb?: boolean;
+    syncingNas?: boolean;
     fullscreen?: boolean;
     onToggleShowOffSeason?: () => void;
     onUpdateAmbientState?: (next: TwinAmbientLightingState) => void;
     onSelectPin: (resourceId: string) => void;
     onStartPlacement: (resourceId: string) => void;
+    onStartLibraryPlacement?: (libraryAssetId: string) => void;
+    onSelectPlacedAsset?: (placedId: string) => void;
+    onUploadLibraryGlb?: (file: File, name: string, category: TwinLibraryCategory) => void;
+    onDeleteLibraryAsset?: (libraryAssetId: string) => void;
+    onSaveNasFolder?: (folderPath: string) => void;
+    onSyncNasLibrary?: (folderPath?: string) => void;
     onSelectEquipment: (assetId: string) => void;
     onClose: () => void;
 }) {
     const [tab, setTab] = useState<DevicesTab>("live");
     const [query, setQuery] = useState("");
+    const [libCategory, setLibCategory] = useState<"all" | "scans" | TwinLibraryCategory>("all");
+    const [uploadName, setUploadName] = useState("");
+    const [uploadCategory, setUploadCategory] = useState<TwinLibraryCategory>("custom");
+    const [nasFolderDraft, setNasFolderDraft] = useState<string | null>(null);
+    const [showNasFolderEdit, setShowNasFolderEdit] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
     const q = query.trim().toLowerCase();
 
     const groupedResources = useMemo(() => {
@@ -169,10 +220,28 @@ export function TwinDevicesDrawer({
             .sort((a, b) => a.asset.name.localeCompare(b.asset.name));
     }, [equipment, q]);
 
+    const filteredLibrary = useMemo(() => {
+        return libraryCatalog.filter((item) => {
+            if (libCategory === "scans" && item.source === "builtin") return false;
+            if (libCategory !== "all" && libCategory !== "scans" && item.category !== libCategory) {
+                return false;
+            }
+            if (!q) return true;
+            return (
+                item.name.toLowerCase().includes(q) ||
+                item.summary.toLowerCase().includes(q) ||
+                item.category.toLowerCase().includes(q) ||
+                item.tags.some((t) => t.toLowerCase().includes(q))
+            );
+        });
+    }, [libraryCatalog, libCategory, q]);
+
     const placedCount = pinsByResourceId.size;
     const ambientCount =
         ambientState.groups.length +
         Object.keys(ambientState.assetConfigById).filter((id) => !ambientState.assetGroupById[id]).length;
+    const customGlbCount = libraryCatalog.filter((c) => c.source !== "builtin").length;
+    const effectiveNasFolder = nasFolderDraft ?? nasFolderPath ?? "";
 
     return (
         <aside
@@ -211,42 +280,54 @@ export function TwinDevicesDrawer({
 
             {/* Tabs + Search */}
             <div className="shrink-0 space-y-2 border-b border-[var(--border-subtle)]/70 px-3 py-2.5">
-                <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--bg-subtle)]/70 p-1">
+                <div className="grid grid-cols-4 gap-1 rounded-xl bg-[var(--bg-subtle)]/70 p-1">
                     <button
                         type="button"
                         onClick={() => setTab("live")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition md:h-7 ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[10.5px] font-semibold transition md:h-7 ${
                             tab === "live"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                     >
                         <Video className="h-3 w-3 shrink-0" />
-                        <span>Live ({resources.length})</span>
+                        <span>Live</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setTab("library")}
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[10.5px] font-semibold transition md:h-7 ${
+                            tab === "library"
+                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <PackagePlus className="h-3 w-3 shrink-0" />
+                        <span>Library</span>
                     </button>
                     <button
                         type="button"
                         onClick={() => setTab("ambient")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition md:h-7 ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[10.5px] font-semibold transition md:h-7 ${
                             tab === "ambient"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                     >
                         <Sparkles className="h-3 w-3 shrink-0" />
-                        <span>Ambient{ambientCount > 0 ? ` (${ambientCount})` : ""}</span>
+                        <span>Glow{ambientCount > 0 ? ` ${ambientCount}` : ""}</span>
                     </button>
                     <button
                         type="button"
                         onClick={() => setTab("equipment")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition md:h-7 ${
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-[10.5px] font-semibold transition md:h-7 ${
                             tab === "equipment"
                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                     >
                         <Box className="h-3 w-3 shrink-0" />
-                        <span>3D ({equipment.length})</span>
+                        <span>3D</span>
                     </button>
                 </div>
 
@@ -258,7 +339,11 @@ export function TwinDevicesDrawer({
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
                             placeholder={
-                                tab === "live" ? "Filter cameras & devices…" : "Filter 3D equipment…"
+                                tab === "live"
+                                    ? "Filter cameras & devices…"
+                                    : tab === "library"
+                                      ? "Search props, scans & NAS GLBs…"
+                                      : "Filter 3D equipment…"
                             }
                             className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                         />
@@ -268,7 +353,314 @@ export function TwinDevicesDrawer({
 
             {/* List */}
             <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
-                {tab === "ambient" && onUpdateAmbientState ? (
+                {tab === "library" ? (
+                    <div className="space-y-3">
+                        {/* NAS-Backed 3D Library Sync Bar */}
+                        <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                    <HardDrive className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                    <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                                        NAS 3D Library
+                                    </span>
+                                    {customGlbCount > 0 && (
+                                        <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[9.5px] font-bold text-emerald-300">
+                                            {customGlbCount} GLB
+                                        </span>
+                                    )}
+                                </div>
+                                {nasConfigured && onSyncNasLibrary && (
+                                    <button
+                                        type="button"
+                                        disabled={syncingNas}
+                                        onClick={() => onSyncNasLibrary(nasFolderDraft ?? undefined)}
+                                        className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/18 px-2 text-[10.5px] font-semibold text-emerald-300 transition hover:bg-emerald-500/28 disabled:opacity-50"
+                                    >
+                                        {syncingNas ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                            <RefreshCw className="h-3 w-3" />
+                                        )}
+                                        <span>{syncingNas ? "Syncing…" : "Sync NAS"}</span>
+                                    </button>
+                                )}
+                            </div>
+
+                            {nasConfigured ? (
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                                        <span className="truncate font-mono">
+                                            {nasFolderPath || "/3d-library"}
+                                        </span>
+                                        {onSaveNasFolder && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setNasFolderDraft(nasFolderPath ?? "");
+                                                    setShowNasFolderEdit((v) => !v);
+                                                }}
+                                                className="shrink-0 cursor-pointer text-[10px] font-semibold text-emerald-300 hover:underline"
+                                            >
+                                                {showNasFolderEdit ? "Cancel" : "Change folder"}
+                                            </button>
+                                        )}
+                                    </div>
+                                    {showNasFolderEdit && onSaveNasFolder && (
+                                        <div className="flex items-center gap-1">
+                                            <input
+                                                type="text"
+                                                aria-label="NAS 3D library folder path"
+                                                value={effectiveNasFolder}
+                                                onChange={(e) => setNasFolderDraft(e.target.value)}
+                                                placeholder="/sentinel-backups/3d-library"
+                                                className="h-7 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[10.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    onSaveNasFolder(effectiveNasFolder);
+                                                    setShowNasFolderEdit(false);
+                                                }}
+                                                className="h-7 shrink-0 cursor-pointer rounded-lg bg-emerald-500 px-2.5 text-[10.5px] font-semibold text-zinc-950"
+                                            >
+                                                Save
+                                            </button>
+                                        </div>
+                                    )}
+                                    {lastNasSyncSummary && (
+                                        <p className="text-[10px] leading-snug text-emerald-300/85">
+                                            {lastNasSyncSummary}
+                                        </p>
+                                    )}
+                                    <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                                        Drop .glb scans in your NAS folder or upload below — assets sync both
+                                        ways.
+                                    </p>
+                                </div>
+                            ) : (
+                                <p className="text-[10.5px] leading-snug text-[var(--text-muted)]">
+                                    Connect a Synology, WebDAV, or mounted NAS in System → Backup to mirror
+                                    and import .glb scans automatically.
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Upload .GLB Scan / Asset */}
+                        {onUploadLibraryGlb && (
+                            <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/40 p-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        Add .GLB Asset
+                                    </span>
+                                    <span className="text-[10px] text-[var(--text-muted)]">
+                                        {nasConfigured ? "Auto-mirrors to NAS" : "Stored in Sentinel"}
+                                    </span>
+                                </div>
+                                <div className="flex gap-1.5">
+                                    <input
+                                        type="text"
+                                        aria-label="New 3D asset name"
+                                        value={uploadName}
+                                        onChange={(e) => setUploadName(e.target.value)}
+                                        placeholder="Name (optional)"
+                                        className="h-7 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                                    />
+                                    <select
+                                        aria-label="New 3D asset category"
+                                        value={uploadCategory}
+                                        onChange={(e) =>
+                                            setUploadCategory(e.target.value as TwinLibraryCategory)
+                                        }
+                                        className="h-7 cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                    >
+                                        {(Object.keys(LIBRARY_CATEGORY_META) as TwinLibraryCategory[]).map(
+                                            (cat) => (
+                                                <option key={cat} value={cat}>
+                                                    {LIBRARY_CATEGORY_META[cat].shortLabel}
+                                                </option>
+                                            ),
+                                        )}
+                                    </select>
+                                </div>
+                                <input
+                                    ref={fileInputRef}
+                                    type="file"
+                                    accept=".glb,model/gltf-binary"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (!file) return;
+                                        const inferredName =
+                                            uploadName.trim() ||
+                                            file.name
+                                                .replace(/\.glb$/i, "")
+                                                .replace(/[_-]+/g, " ")
+                                                .trim();
+                                        onUploadLibraryGlb(file, inferredName, uploadCategory);
+                                        setUploadName("");
+                                        e.target.value = "";
+                                    }}
+                                />
+                                <button
+                                    type="button"
+                                    disabled={uploadingGlb}
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--accent)]/60 bg-[var(--accent-soft)]/35 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]/60 disabled:opacity-50"
+                                >
+                                    {uploadingGlb ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <Upload className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>{uploadingGlb ? "Uploading .glb…" : "Upload .glb Model"}</span>
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Category Filter Chips */}
+                        <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
+                            {(
+                                [
+                                    { id: "all", label: "All" },
+                                    { id: "scans", label: `Scans (${customGlbCount})` },
+                                    { id: "seasonal", label: "Seasonal" },
+                                    { id: "yard", label: "Yard" },
+                                    { id: "furniture", label: "Furniture" },
+                                    { id: "lighting", label: "Lighting" },
+                                ] as const
+                            ).map((chip) => (
+                                <button
+                                    key={chip.id}
+                                    type="button"
+                                    onClick={() => setLibCategory(chip.id)}
+                                    className={`h-6 shrink-0 cursor-pointer rounded-full px-2.5 text-[10.5px] font-semibold transition ${
+                                        libCategory === chip.id
+                                            ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                            : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {chip.label}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Placed Props on House */}
+                        {placedLibraryAssets.length > 0 && (
+                            <div className="space-y-1">
+                                <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Placed on House ({placedLibraryAssets.length})
+                                </div>
+                                {placedLibraryAssets.map((p) => {
+                                    const active = selectedPlacedAssetId === p.id;
+                                    return (
+                                        <button
+                                            key={p.id}
+                                            type="button"
+                                            onClick={() => onSelectPlacedAsset?.(p.id)}
+                                            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left transition ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)]/70"
+                                                    : "border-transparent bg-[var(--bg-subtle)]/40 hover:border-[var(--border-subtle)]"
+                                            }`}
+                                        >
+                                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                {p.name}
+                                            </span>
+                                            <Crosshair className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {/* Catalog Items */}
+                        <div className="space-y-1">
+                            <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Catalog ({filteredLibrary.length}) · Tap Place or Swap in Inspector
+                            </div>
+                            {filteredLibrary.length === 0 ? (
+                                <div className="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
+                                    No library models match this filter.
+                                </div>
+                            ) : (
+                                filteredLibrary.map((item) => {
+                                    const isPlacing = placingLibraryAssetId === item.id;
+                                    const isCustom = item.source !== "builtin";
+                                    return (
+                                        <div
+                                            key={item.id}
+                                            className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition ${
+                                                isPlacing
+                                                    ? "border-emerald-400/70 bg-emerald-500/10"
+                                                    : "border-transparent bg-[var(--bg-subtle)]/40 hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]/70"
+                                            }`}
+                                        >
+                                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                                                <span
+                                                    aria-hidden="true"
+                                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10"
+                                                    style={{ backgroundColor: `${item.accentHex}22` }}
+                                                >
+                                                    <Box
+                                                        className="h-3.5 w-3.5"
+                                                        style={{ color: item.accentHex }}
+                                                    />
+                                                </span>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                            {item.name}
+                                                        </span>
+                                                        {isCustom && (
+                                                            <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 text-[9px] font-bold text-emerald-300">
+                                                                {item.source === "ios_scan"
+                                                                    ? "SCAN"
+                                                                    : item.source === "nas_sync"
+                                                                      ? "NAS"
+                                                                      : "GLB"}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="truncate text-[10px] text-[var(--text-muted)]">
+                                                        {item.summary}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div className="flex shrink-0 items-center gap-1">
+                                                {isCustom && onDeleteLibraryAsset && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onDeleteLibraryAsset(item.id)}
+                                                        title="Delete uploaded model"
+                                                        aria-label={`Delete ${item.name}`}
+                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-red-500/15 hover:text-red-300"
+                                                    >
+                                                        <Trash2 className="h-3 w-3" />
+                                                    </button>
+                                                )}
+                                                {onStartLibraryPlacement && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onStartLibraryPlacement(item.id)}
+                                                        className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition ${
+                                                            isPlacing
+                                                                ? "border-emerald-400 bg-emerald-500 text-zinc-950"
+                                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                                                        }`}
+                                                    >
+                                                        <MapPin className="h-3 w-3" />
+                                                        <span>{isPlacing ? "Tap 3D…" : "Place"}</span>
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    </div>
+                ) : tab === "ambient" && onUpdateAmbientState ? (
                     <TwinAmbientGroupsTab
                         ambientState={ambientState}
                         equipment={equipment}
@@ -399,6 +791,7 @@ export function TwinDevicesDrawer({
                             const selected = selectedAssetId === eq.asset.id;
                             const rule = seasonalRules[eq.asset.id];
                             const offSeason = rule ? !isSeasonalRuleActive(rule) : false;
+                            const isSwapped = Boolean(assetSwaps[eq.asset.id]);
                             return (
                                 <button
                                     key={eq.asset.id}
@@ -415,6 +808,11 @@ export function TwinDevicesDrawer({
                                             <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
                                                 {eq.asset.name}
                                             </span>
+                                            {isSwapped && (
+                                                <span className="shrink-0 rounded-full bg-sky-500/20 px-1.5 text-[9.5px] font-semibold text-sky-300">
+                                                    Swapped
+                                                </span>
+                                            )}
                                             {rule && (
                                                 <span
                                                     className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold ${

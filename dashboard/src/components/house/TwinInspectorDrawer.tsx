@@ -9,6 +9,8 @@ import {
     ExternalLink,
     Link2,
     MapPin,
+    RefreshCw,
+    RotateCcw,
     Sparkles,
     Wrench,
     X,
@@ -32,6 +34,7 @@ import {
     type TwinSeasonalPreset,
     type TwinSeasonalRule,
 } from "./twinDevices";
+import { LIBRARY_CATEGORY_META, type TwinAssetSwap, type TwinLibraryCatalogItem } from "./twinLibrary";
 import { TWIN_TO_HOUSE_REGISTRY_MAP, type TwinEquipmentItem, type TwinServicePage } from "./twinTypes";
 
 const MONTH_OPTIONS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -77,12 +80,15 @@ export function TwinInspectorDrawer({
     seasonalRule = null,
     ambientState = EMPTY_AMBIENT_LIGHTING_STATE,
     atmosphere = null,
+    libraryCatalog = [],
+    assetSwap = null,
     fullscreen = false,
     onLinkResource,
     onOpenLinkedResource,
     onLinkHouseAsset,
     onSetSeasonalRule,
     onUpdateAmbientState,
+    onSetAssetSwap,
     onFocus,
     onSelectAssetId,
     onClose,
@@ -96,12 +102,15 @@ export function TwinInspectorDrawer({
     seasonalRule?: TwinSeasonalRule | null;
     ambientState?: TwinAmbientLightingState;
     atmosphere?: TwinAtmosphereState | null;
+    libraryCatalog?: ReadonlyArray<TwinLibraryCatalogItem>;
+    assetSwap?: TwinAssetSwap | null;
     fullscreen?: boolean;
     onLinkResource?: (resourceId: string | null) => void;
     onOpenLinkedResource?: (resourceId: string) => void;
     onLinkHouseAsset?: (houseAssetId: string | null) => void;
     onSetSeasonalRule?: (rule: TwinSeasonalRule | null) => void;
     onUpdateAmbientState?: (next: TwinAmbientLightingState) => void;
+    onSetAssetSwap?: (swap: TwinAssetSwap | null) => void;
     onFocus: () => void;
     onSelectAssetId: (assetId: string) => void;
     onClose: () => void;
@@ -322,6 +331,126 @@ export function TwinInspectorDrawer({
                                     ))}
                                 </div>
                             )}
+                    </div>
+                )}
+
+                {/* Swap 3D Model In-Place from Asset Library (Built-in Props, Scans & NAS GLBs) */}
+                {onSetAssetSwap && libraryCatalog.length > 0 && (
+                    <div className="space-y-2.5 rounded-xl border border-sky-500/30 bg-sky-500/8 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                Swap 3D Model
+                            </span>
+                            {assetSwap && (
+                                <button
+                                    type="button"
+                                    onClick={() => onSetAssetSwap(null)}
+                                    className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-canvas)]/80 px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                                >
+                                    <RotateCcw className="h-3 w-3" />
+                                    Restore Original
+                                </button>
+                            )}
+                        </div>
+                        <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                            Replace this model in-place with any scanned .glb or built-in prop from your 3D
+                            Asset Library.
+                        </p>
+                        <select
+                            aria-label="Swap 3D model from asset library"
+                            value={assetSwap?.libraryAssetId ?? ""}
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                if (!val) {
+                                    onSetAssetSwap(null);
+                                } else {
+                                    onSetAssetSwap({
+                                        libraryAssetId: val,
+                                        yawOffsetDeg: assetSwap?.yawOffsetDeg ?? 0,
+                                        scale: assetSwap?.scale ?? 1.0,
+                                        zOffsetM: assetSwap?.zOffsetM ?? 0,
+                                    });
+                                }
+                            }}
+                            className="h-8 w-full cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        >
+                            <option value="">Original .stwin model</option>
+                            {libraryCatalog.map((lib) => (
+                                <option key={lib.id} value={lib.id}>
+                                    {lib.name} ({LIBRARY_CATEGORY_META[lib.category].shortLabel}
+                                    {lib.source !== "builtin" ? " · GLB" : ""})
+                                </option>
+                            ))}
+                        </select>
+                        {assetSwap && (
+                            <div className="space-y-2 border-t border-[var(--border-subtle)]/60 pt-2">
+                                <label className="block space-y-0.5">
+                                    <div className="flex justify-between text-[11px]">
+                                        <span className="text-[var(--text-secondary)]">Rotation</span>
+                                        <span className="font-mono text-[var(--text-primary)]">
+                                            {Math.round(assetSwap.yawOffsetDeg)}°
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={-180}
+                                        max={180}
+                                        step={5}
+                                        value={assetSwap.yawOffsetDeg}
+                                        onChange={(e) =>
+                                            onSetAssetSwap({
+                                                ...assetSwap,
+                                                yawOffsetDeg: Number(e.target.value),
+                                            })
+                                        }
+                                        className="w-full accent-sky-400"
+                                    />
+                                </label>
+                                <label className="block space-y-0.5">
+                                    <div className="flex justify-between text-[11px]">
+                                        <span className="text-[var(--text-secondary)]">Scale</span>
+                                        <span className="font-mono text-[var(--text-primary)]">
+                                            {assetSwap.scale.toFixed(2)}×
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={0.25}
+                                        max={3.0}
+                                        step={0.05}
+                                        value={assetSwap.scale}
+                                        onChange={(e) =>
+                                            onSetAssetSwap({ ...assetSwap, scale: Number(e.target.value) })
+                                        }
+                                        className="w-full accent-sky-400"
+                                    />
+                                </label>
+                                <label className="block space-y-0.5">
+                                    <div className="flex justify-between text-[11px]">
+                                        <span className="text-[var(--text-secondary)]">Height Offset</span>
+                                        <span className="font-mono text-[var(--text-primary)]">
+                                            {assetSwap.zOffsetM >= 0 ? "+" : ""}
+                                            {assetSwap.zOffsetM.toFixed(2)} m
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={-1.5}
+                                        max={2.5}
+                                        step={0.05}
+                                        value={assetSwap.zOffsetM}
+                                        onChange={(e) =>
+                                            onSetAssetSwap({
+                                                ...assetSwap,
+                                                zOffsetM: Number(e.target.value),
+                                            })
+                                        }
+                                        className="w-full accent-sky-400"
+                                    />
+                                </label>
+                            </div>
+                        )}
                     </div>
                 )}
 
