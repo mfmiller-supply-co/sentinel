@@ -131,6 +131,16 @@ export function HouseElectricalPage() {
         queryFn: api.getEnergyInsights,
         staleTime: 60_000,
     });
+    const { data: circuitLoads } = useQuery({
+        queryKey: ["stats-circuit-loads"],
+        queryFn: api.getCircuitLoads,
+        staleTime: 15_000,
+        refetchInterval: 25_000,
+    });
+    const liveLoadByCircuitId = useMemo(
+        () => new Map((circuitLoads?.circuits ?? []).map((c) => [c.circuit_id, c])),
+        [circuitLoads],
+    );
 
     const { data: offlineCircuits = [] } = useQuery({
         queryKey: ["offline-circuits-vault"],
@@ -458,6 +468,51 @@ export function HouseElectricalPage() {
                 </div>
             </div>
 
+            {circuitLoads && (
+                <div
+                    aria-label="Live Electrical Load Telemetry"
+                    className="sentinel-surface-card grid grid-cols-2 gap-3 rounded-2xl px-4 py-3 sm:grid-cols-4"
+                >
+                    <div>
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">Live Draw</div>
+                        <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                            {circuitLoads.total_live_watts >= 1000
+                                ? `${(circuitLoads.total_live_watts / 1000).toFixed(2)} kW`
+                                : `${Math.round(circuitLoads.total_live_watts)} W`}
+                        </div>
+                    </div>
+                    <div>
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">Live Cost / hr</div>
+                        <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                            {circuitLoads.currency}
+                            {circuitLoads.live_cost_per_hour.toFixed(2)}
+                        </div>
+                    </div>
+                    <div>
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">Est. Monthly</div>
+                        <div className="mt-0.5 font-mono text-lg font-bold text-[var(--accent)]">
+                            {circuitLoads.currency}
+                            {Math.round(circuitLoads.projected_monthly_usd)}
+                            <span className="ml-1 text-[11px] font-normal text-[var(--text-muted)]">
+                                @{circuitLoads.currency}
+                                {circuitLoads.rate_per_kwh.toFixed(2)}/kWh
+                            </span>
+                        </div>
+                    </div>
+                    <div>
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                            Active Circuits
+                        </div>
+                        <div className="mt-0.5 font-mono text-lg font-bold text-emerald-400">
+                            {circuitLoads.active_circuits_count}
+                            <span className="ml-1 text-xs font-normal text-[var(--text-muted)]">
+                                / {circuits.length}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {isLoading ? (
                 <div className="py-12 text-center text-xs text-[var(--text-muted)]">
                     Loading breaker panel…
@@ -473,6 +528,7 @@ export function HouseElectricalPage() {
                     schedule={schedule}
                     relationships={houseRelationships}
                     assetById={assetById}
+                    liveLoadByCircuitId={liveLoadByCircuitId}
                     matchesFilter={matchesSearchOrFilter}
                     onChangeMaxSlots={(n) => setCustomSlotCap((prev) => ({ ...prev, [activePanelId]: n }))}
                     onSelectCircuit={openInspectCircuit}

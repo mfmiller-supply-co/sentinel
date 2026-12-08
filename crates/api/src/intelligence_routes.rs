@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 use sentinel_application::{
     CompileNaturalLanguageAutomationRequest, CompiledAutomationResponse, DailyBriefAiNarrative,
     ProactiveInsightsResponse, PushNotificationAction, PushNotificationPayload,
+    WatchdogHealRequest, WatchdogHealResponse, WatchdogStatusResponse,
 };
 use sentinel_core::{
     ActorContext, DomainEvent, PermissionScope, Resource, ResourceHealth, ResourceId, ResourceKind,
@@ -160,6 +161,8 @@ pub fn intelligence_router() -> Router<ApiState> {
         .route("/commands/preview", post(post_command_preview))
         .route("/automations/compile-nl", post(post_compile_nl_automation))
         .route("/intelligence/insights", get(get_proactive_insights))
+        .route("/system/watchdog", get(get_system_watchdog))
+        .route("/system/watchdog/heal", post(post_system_watchdog_heal))
 }
 
 async fn list_camera_bookmarks(
@@ -2020,6 +2023,35 @@ async fn get_proactive_insights(
     let res = state
         .app
         .compute_proactive_insights(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
+}
+
+async fn get_system_watchdog(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<WatchdogStatusResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let res = state
+        .app
+        .get_system_watchdog_status(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(res))
+}
+
+async fn post_system_watchdog_heal(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<WatchdogHealRequest>,
+) -> Result<Json<WatchdogHealResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let res = state
+        .app
+        .run_system_watchdog_heal(&actor, req)
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(res))

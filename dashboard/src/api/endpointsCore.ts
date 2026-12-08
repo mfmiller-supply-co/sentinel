@@ -7,6 +7,7 @@ import type {
     AuthStatusResponse,
     AutomationDefinition,
     AutomationRun,
+    CircuitLoadsResponse,
     CommandDescriptor,
     CommandExecution,
     CommandRequest,
@@ -53,6 +54,9 @@ import type {
     UpdateUserProfileRequest,
     UserAccountSummary,
     VapidPublicKeyResponse,
+    WatchdogHealRequest,
+    WatchdogHealResponse,
+    WatchdogStatusResponse,
 } from "./typesCore";
 import type { SendDeviceCommandRequest, SendDeviceCommandResponse } from "./typesDomain";
 import type { DiscoveredLifxBulb, ParsedMatterQr } from "./typesExtended";
@@ -237,6 +241,13 @@ export const endpointsCore = {
             body: JSON.stringify({ prompt, profile_id }),
         }),
     getProactiveInsights: () => apiFetch<ProactiveInsightsResponse>("/api/v1/intelligence/insights"),
+    getCircuitLoads: () => apiFetch<CircuitLoadsResponse>("/api/v1/stats/circuit-loads"),
+    getSystemWatchdog: () => apiFetch<WatchdogStatusResponse>("/api/v1/system/watchdog"),
+    runSystemWatchdogHeal: (req: WatchdogHealRequest = {}) =>
+        apiFetch<WatchdogHealResponse>("/api/v1/system/watchdog/heal", {
+            method: "POST",
+            body: JSON.stringify(req),
+        }),
     deleteAutomation: (id: string) =>
         apiFetch<void>(`/api/v1/automations/${encodeURIComponent(id)}`, { method: "DELETE" }),
     listAutomationRuns: (limit = 50) => apiFetch<AutomationRun[]>(`/api/v1/automations/runs?limit=${limit}`),

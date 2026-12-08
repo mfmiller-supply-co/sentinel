@@ -31,6 +31,7 @@ import { PwaAppCard } from "../components/PwaManager";
 import { RolesManagerCard } from "../components/RolesManagerCard";
 import { ServerUpdateCard } from "../components/ServerUpdateCard";
 import { SynologyBackupCard } from "../components/SynologyBackupCard";
+import { SystemWatchdogCard } from "../components/SystemWatchdogCard";
 import {
     DEFAULT_SEARCH_ENGINES,
     SUGGESTED_SEARCH_PRESETS,
@@ -381,6 +382,8 @@ export function SystemPage() {
                     />
 
                     <ServerUpdateCard />
+
+                    <SystemWatchdogCard />
 
                     <Section
                         title="System Tools"

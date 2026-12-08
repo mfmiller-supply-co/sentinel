@@ -195,6 +195,7 @@ pub fn stats_router() -> Router<ApiState> {
         .route("/stats/wrapped", get(get_stats_wrapped))
         .route("/stats/refresh", post(post_stats_refresh))
         .route("/stats/energy", get(get_energy_insights))
+        .route("/stats/circuit-loads", get(get_circuit_loads))
         .route("/stats/climate-runtime", get(get_climate_runtime))
         .route("/stats/telemetry-series", get(get_telemetry_series))
         .route("/search/fts", get(get_fts_search))
@@ -1128,6 +1129,308 @@ async fn get_fts_search(
         .await
         .map_err(|e| ApiError::internal(corr, e.to_string()))?;
     Ok(Json(hits))
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CircuitLoadContributor {
+    pub name: String,
+    pub watts: f64,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CircuitLiveLoad {
+    pub circuit_id: String,
+    pub panel_asset_id: String,
+    pub label: String,
+    pub positions: Vec<i32>,
+    pub amperes: Option<i32>,
+    pub voltage: i32,
+    pub continuous_capacity_watts: Option<f64>,
+    pub live_watts: f64,
+    pub estimated_amps: f64,
+    pub load_pct: Option<f64>,
+    /// `"idle"` | `"nominal"` | `"elevated"` | `"high"`
+    pub status: String,
+    pub contributors: Vec<CircuitLoadContributor>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CircuitLoadsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub total_live_watts: f64,
+    pub live_cost_per_hour: f64,
+    pub projected_monthly_usd: f64,
+    pub rate_per_kwh: f64,
+    pub currency: String,
+    pub active_circuits_count: usize,
+    pub circuits: Vec<CircuitLiveLoad>,
+}
+
+async fn get_circuit_loads(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<CircuitLoadsResponse>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let store = state.app.store();
+    let settings = load_energy_settings(store).await;
+    let circuits = store.list_house_circuits(None).await.unwrap_or_default();
+    let assets = store.list_house_assets(None).await.unwrap_or_default();
+    let relationships = store
+        .list_house_relationships(None, None)
+        .await
+        .unwrap_or_default();
+    let resources = store.list_resources().await.unwrap_or_default();
+
+    let resp = compute_circuit_loads(
+        Utc::now(),
+        &settings,
+        &circuits,
+        &assets,
+        &relationships,
+        &resources,
+    );
+    Ok(Json(resp))
+}
+
+fn estimate_resource_live_watts(
+    r: &sentinel_core::Resource,
+    settings: &EnergySettings,
+) -> Option<(f64, &'static str)> {
+    if let Some(w) = r
+        .state
+        .get("poe_watts")
+        .or_else(|| r.state.get("total_poe_watts"))
+        .or_else(|| r.state.get("poe_power_w"))
+        .and_then(Value::as_f64)
+        .filter(|w| *w > 0.0)
+    {
+        return Some((w, "poe"));
+    }
+    if let Some(w) = r
+        .state
+        .get("power_watts")
+        .or_else(|| r.state.get("current_power_w"))
+        .or_else(|| r.state.get("watts"))
+        .and_then(Value::as_f64)
+        .filter(|w| *w > 0.0)
+    {
+        return Some((w, "plug"));
+    }
+    if r.kind == ResourceKind::Thermostat {
+        let action = r
+            .state
+            .get("hvac_action")
+            .or_else(|| r.state.get("hvac_state"))
+            .or_else(|| r.state.get("equipment_status"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if action.contains("heat") {
+            return Some((settings.hvac_heat_kw * 1000.0, "hvac"));
+        }
+        if action.contains("cool") {
+            return Some((settings.hvac_cool_kw * 1000.0, "hvac"));
+        }
+    }
+    if matches!(r.kind, ResourceKind::Light | ResourceKind::LightGroup)
+        && r.state.get("on").and_then(Value::as_bool).unwrap_or(false)
+    {
+        let bri = r
+            .state
+            .get("brightness")
+            .or_else(|| r.state.get("brightness_pct"))
+            .and_then(Value::as_f64)
+            .unwrap_or(100.0)
+            .clamp(5.0, 100.0)
+            / 100.0;
+        let base_w = if r.kind == ResourceKind::LightGroup {
+            24.0
+        } else {
+            8.5
+        };
+        return Some((base_w * (0.2 + 0.8 * bri), "lighting"));
+    }
+    None
+}
+
+fn compute_circuit_loads(
+    now: DateTime<Utc>,
+    settings: &EnergySettings,
+    circuits: &[sentinel_core::HouseCircuit],
+    assets: &[sentinel_core::HouseAsset],
+    relationships: &[sentinel_core::HouseRelationship],
+    resources: &[sentinel_core::Resource],
+) -> CircuitLoadsResponse {
+    // Map resource_id -> house_asset_ids -> circuit_ids
+    let mut asset_by_res: HashMap<String, Vec<&str>> = HashMap::new();
+    for a in assets {
+        if let Some(ref rid) = a.linked_resource_id {
+            asset_by_res.entry(rid.clone()).or_default().push(&a.id);
+        }
+    }
+    let mut circuits_by_asset: HashMap<&str, Vec<&str>> = HashMap::new();
+    for rel in relationships {
+        if rel.source_kind == "circuit" && rel.target_kind == "asset" {
+            circuits_by_asset
+                .entry(rel.target_id.as_str())
+                .or_default()
+                .push(rel.source_id.as_str());
+        } else if rel.target_kind == "circuit" && rel.source_kind == "asset" {
+            circuits_by_asset
+                .entry(rel.source_id.as_str())
+                .or_default()
+                .push(rel.target_id.as_str());
+        }
+    }
+
+    let mut contribs_by_circuit: HashMap<String, Vec<CircuitLoadContributor>> = HashMap::new();
+    let mut total_live_watts = 0.0_f64;
+
+    for r in resources {
+        let Some((watts, kind)) = estimate_resource_live_watts(r, settings) else {
+            continue;
+        };
+        total_live_watts += watts;
+
+        // 1. Direct registry relationship link
+        let rid_str = r.id.to_string();
+        let mut target_circuit_id: Option<String> = None;
+        if let Some(asset_ids) = asset_by_res.get(&rid_str) {
+            for aid in asset_ids {
+                if let Some(cids) = circuits_by_asset.get(aid)
+                    && let Some(first) = cids.first()
+                {
+                    target_circuit_id = Some((*first).to_string());
+                    break;
+                }
+            }
+        }
+
+        // 2. Smart fallback matching by category & room/label tokens
+        if target_circuit_id.is_none() && !circuits.is_empty() {
+            let name_lower = r.name.to_ascii_lowercase();
+            let mut best: Option<(&str, i32)> = None;
+            for c in circuits {
+                let blob = format!(
+                    "{} {} {}",
+                    c.label_verbatim,
+                    c.note.as_deref().unwrap_or(""),
+                    c.load_notes.as_deref().unwrap_or("")
+                )
+                .to_ascii_lowercase();
+                let mut score = 0;
+                if kind == "hvac"
+                    && (blob.contains("hvac")
+                        || blob.contains("air handler")
+                        || blob.contains("heat pump")
+                        || blob.contains("furnace")
+                        || blob.contains("a/c"))
+                {
+                    score += 10;
+                } else if kind == "poe"
+                    && (blob.contains("rack")
+                        || blob.contains("network")
+                        || blob.contains("office")
+                        || blob.contains("server")
+                        || blob.contains("unifi"))
+                {
+                    score += 9;
+                }
+                for tok in name_lower
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .filter(|t| t.len() >= 3)
+                {
+                    if matches!(
+                        tok,
+                        "the" | "and" | "light" | "lights" | "lamp" | "hue" | "lifx"
+                    ) {
+                        continue;
+                    }
+                    if blob.contains(tok) {
+                        score += 4;
+                    }
+                }
+                if score > best.map(|(_, s)| s).unwrap_or(0) {
+                    best = Some((c.id.as_str(), score));
+                }
+            }
+            if let Some((cid, score)) = best
+                && score >= 4
+            {
+                target_circuit_id = Some(cid.to_string());
+            }
+        }
+
+        if let Some(cid) = target_circuit_id {
+            contribs_by_circuit
+                .entry(cid)
+                .or_default()
+                .push(CircuitLoadContributor {
+                    name: r.name.clone(),
+                    watts: (watts * 10.0).round() / 10.0,
+                    kind: kind.to_string(),
+                });
+        }
+    }
+
+    let mut circuit_rows: Vec<CircuitLiveLoad> = Vec::with_capacity(circuits.len());
+    let mut active_circuits_count = 0usize;
+
+    for c in circuits {
+        let voltage = if c.pole_count >= 2 { 240 } else { 120 };
+        let continuous_capacity_watts = c.amperes.map(|a| (a as f64) * (voltage as f64) * 0.8);
+        let contributors = contribs_by_circuit.remove(&c.id).unwrap_or_default();
+        let live_watts: f64 = contributors.iter().map(|d| d.watts).sum();
+        if live_watts > 0.5 {
+            active_circuits_count += 1;
+        }
+        let estimated_amps = ((live_watts / (voltage as f64)) * 100.0).round() / 100.0;
+        let load_pct = continuous_capacity_watts
+            .filter(|cap| *cap > 0.0)
+            .map(|cap| ((live_watts / cap) * 1000.0).round() / 10.0);
+        let status = match load_pct {
+            Some(p) if p >= 80.0 => "high",
+            Some(p) if p >= 50.0 => "elevated",
+            _ if live_watts > 0.5 => "nominal",
+            _ => "idle",
+        }
+        .to_string();
+
+        circuit_rows.push(CircuitLiveLoad {
+            circuit_id: c.id.clone(),
+            panel_asset_id: c.panel_asset_id.clone(),
+            label: c.label_verbatim.clone(),
+            positions: c.positions.clone(),
+            amperes: c.amperes,
+            voltage,
+            continuous_capacity_watts,
+            live_watts: (live_watts * 10.0).round() / 10.0,
+            estimated_amps,
+            load_pct,
+            status,
+            contributors,
+        });
+    }
+
+    let total_with_overhead = total_live_watts + settings.always_on_overhead_watts;
+    let live_cost_per_hour =
+        ((total_with_overhead / 1000.0) * settings.rate_per_kwh * 1000.0).round() / 1000.0;
+    let projected_monthly_usd =
+        ((total_with_overhead / 1000.0) * 24.0 * 30.0 * settings.rate_per_kwh * 100.0).round()
+            / 100.0;
+
+    CircuitLoadsResponse {
+        generated_at: now,
+        total_live_watts: (total_with_overhead * 10.0).round() / 10.0,
+        live_cost_per_hour,
+        projected_monthly_usd,
+        rate_per_kwh: settings.rate_per_kwh,
+        currency: settings.currency.clone(),
+        active_circuits_count,
+        circuits: circuit_rows,
+    }
 }
 
 #[cfg(test)]

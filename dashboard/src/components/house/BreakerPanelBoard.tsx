@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CheckCircle2, Plug, Plus, Zap } from "lucide-react";
-import type { HouseAsset, HouseCircuit, HouseRelationship } from "../../api/client";
+import type { CircuitLiveLoad, HouseAsset, HouseCircuit, HouseRelationship } from "../../api/client";
 
 export interface PanelSlotRender {
     kind: "circuit" | "occupied_lower" | "empty";
@@ -141,6 +141,7 @@ function BreakerRow({
     side,
     isHighlighted,
     applianceNames,
+    liveLoad,
     onSelectCircuit,
     onAddAtSlot,
 }: {
@@ -148,6 +149,7 @@ function BreakerRow({
     side: "left" | "right";
     isHighlighted: boolean;
     applianceNames: string[];
+    liveLoad?: CircuitLiveLoad;
     onSelectCircuit: (circuit: HouseCircuit) => void;
     onAddAtSlot: (position: number) => void;
 }) {
@@ -296,6 +298,25 @@ function BreakerRow({
                                 aria-label="Verified"
                             />
                         )}
+                        {liveLoad && liveLoad.live_watts >= 1 && (
+                            <span
+                                title={liveLoad.contributors
+                                    .map((d) => `${d.name}: ${Math.round(d.watts)}W`)
+                                    .join(" · ")}
+                                className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                    liveLoad.status === "high"
+                                        ? "bg-red-500/20 text-red-300"
+                                        : liveLoad.status === "elevated"
+                                          ? "bg-amber-500/20 text-amber-300"
+                                          : "bg-emerald-500/15 text-emerald-400"
+                                }`}
+                            >
+                                <Zap className="h-2.5 w-2.5" />
+                                {liveLoad.live_watts >= 1000
+                                    ? `${(liveLoad.live_watts / 1000).toFixed(1)}kW`
+                                    : `${Math.round(liveLoad.live_watts)}W`}
+                            </span>
+                        )}
                     </div>
 
                     {/* Appliance chips / summary */}
@@ -359,6 +380,7 @@ export function BreakerPanelBoard({
     schedule,
     relationships,
     assetById,
+    liveLoadByCircuitId,
     matchesFilter,
     onChangeMaxSlots,
     onSelectCircuit,
@@ -373,6 +395,7 @@ export function BreakerPanelBoard({
     schedule: { left: PanelSlotRender[]; right: PanelSlotRender[] };
     relationships: HouseRelationship[];
     assetById: Map<string, HouseAsset>;
+    liveLoadByCircuitId?: ReadonlyMap<string, CircuitLiveLoad>;
     matchesFilter: (c: HouseCircuit) => boolean;
     onChangeMaxSlots: (nextSlots: number) => void;
     onSelectCircuit: (c: HouseCircuit) => void;
@@ -543,6 +566,9 @@ export function BreakerPanelBoard({
                                 side="left"
                                 isHighlighted={slot.circuit ? matchesFilter(slot.circuit) : true}
                                 applianceNames={getApplianceNames(slot.circuit)}
+                                liveLoad={
+                                    slot.circuit ? liveLoadByCircuitId?.get(slot.circuit.id) : undefined
+                                }
                                 onSelectCircuit={onSelectCircuit}
                                 onAddAtSlot={onAddAtSlot}
                             />
@@ -576,6 +602,9 @@ export function BreakerPanelBoard({
                                 side="right"
                                 isHighlighted={slot.circuit ? matchesFilter(slot.circuit) : true}
                                 applianceNames={getApplianceNames(slot.circuit)}
+                                liveLoad={
+                                    slot.circuit ? liveLoadByCircuitId?.get(slot.circuit.id) : undefined
+                                }
                                 onSelectCircuit={onSelectCircuit}
                                 onAddAtSlot={onAddAtSlot}
                             />

@@ -14,6 +14,7 @@ pub mod policy_engine;
 pub mod pwa_service;
 pub mod runtime_state;
 pub mod service;
+pub mod watchdog;
 
 pub use ai_agent::{
     AI_CONFIG_PREF_KEY, AgentChatTurnResponse, AiConfigView, AiProviderTestResult,
@@ -76,4 +77,8 @@ pub use service::{
     HouseholdMemberSummary, RoleSummary, SaveHouseholdMemberRequest, SaveRoleRequest,
     SecurityPosture, SystemDiagnostics, UpdateResourceAssignmentRequest, UpdateUserProfileRequest,
     UserAccountSummary,
+};
+pub use watchdog::{
+    WatchdogCheck, WatchdogHealActionResult, WatchdogHealRequest, WatchdogHealResponse,
+    WatchdogStatusResponse,
 };

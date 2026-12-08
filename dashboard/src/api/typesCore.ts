@@ -464,3 +464,71 @@ export interface ProactiveInsightsResponse {
     };
     insights: ProactiveInsight[];
 }
+
+export interface CircuitLoadContributor {
+    name: string;
+    watts: number;
+    kind: string;
+}
+
+export interface CircuitLiveLoad {
+    circuit_id: string;
+    panel_asset_id: string;
+    label: string;
+    positions: number[];
+    amperes?: number | null;
+    voltage: number;
+    continuous_capacity_watts?: number | null;
+    live_watts: number;
+    estimated_amps: number;
+    load_pct?: number | null;
+    status: "idle" | "nominal" | "elevated" | "high" | string;
+    contributors: CircuitLoadContributor[];
+}
+
+export interface CircuitLoadsResponse {
+    generated_at: string;
+    total_live_watts: number;
+    live_cost_per_hour: number;
+    projected_monthly_usd: number;
+    rate_per_kwh: number;
+    currency: string;
+    active_circuits_count: number;
+    circuits: CircuitLiveLoad[];
+}
+
+export interface WatchdogCheck {
+    id: string;
+    label: string;
+    status: "ok" | "warn" | "critical" | string;
+    summary: string;
+    detail?: string | null;
+    healable: boolean;
+}
+
+export interface WatchdogStatusResponse {
+    checked_at: string;
+    overall_status: "healthy" | "attention" | "degraded" | string;
+    uptime_seconds: number;
+    db_size_bytes: number;
+    wal_size_bytes: number;
+    checks: WatchdogCheck[];
+}
+
+export interface WatchdogHealRequest {
+    checkpoint_wal?: boolean;
+    reconnect_degraded_integrations?: boolean;
+    trigger_stale_backup?: boolean;
+}
+
+export interface WatchdogHealActionResult {
+    action: string;
+    succeeded: boolean;
+    detail: string;
+}
+
+export interface WatchdogHealResponse {
+    ran_at: string;
+    actions: WatchdogHealActionResult[];
+    status_after: WatchdogStatusResponse;
+}
