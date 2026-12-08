@@ -62,6 +62,13 @@ export interface TwinRoomClimateBadge {
     worldPos: [number, number, number];
 }
 
+export interface TwinViewportCaptureBridge {
+    getCanvas: () => HTMLCanvasElement | null;
+    setPostRenderSink: (sink: ((canvas: HTMLCanvasElement) => void) | null) => void;
+    seekSeasonalEvent: (tSec: number) => void;
+    getSeasonalEventTimeSec: () => number;
+}
+
 export interface TwinViewport3DProps {
     sceneData: TwinSceneResponse;
     activeFloor: string;
@@ -104,14 +111,10 @@ export interface TwinViewport3DProps {
     stwinMaterials?: TwinMaterialsResponse | null;
     activeSeason?: TwinSeason;
     activeSeasonalEvent?: TwinSeasonalEvent | null;
-    seasonalEventTimeSec?: number;
     seasonalEventPlaying?: boolean;
-    onRegisterCaptureBridge?: (
-        bridge: {
-            getCanvas: () => HTMLCanvasElement | null;
-            setPostRenderSink: (sink: ((canvas: HTMLCanvasElement) => void) | null) => void;
-        } | null,
-    ) => void;
+    seasonalEventLoop?: boolean;
+    onSeasonalEventFinished?: () => void;
+    onRegisterCaptureBridge?: (bridge: TwinViewportCaptureBridge | null) => void;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
@@ -197,8 +200,9 @@ export function TwinViewport3D({
     stwinMaterials = null,
     activeSeason = "summer",
     activeSeasonalEvent = null,
-    seasonalEventTimeSec = 0,
     seasonalEventPlaying = false,
+    seasonalEventLoop = true,
+    onSeasonalEventFinished,
     onRegisterCaptureBridge,
     selectedAssetId,
     selectedPinResourceId,
@@ -431,6 +435,8 @@ export function TwinViewport3D({
         onRegisterCaptureBridge?.({
             getCanvas: () => engineRef.current?.getCanvasElement() ?? null,
             setPostRenderSink: (sink) => engineRef.current?.setPostRenderCaptureSink(sink),
+            seekSeasonalEvent: (tSec) => engineRef.current?.seekSeasonalEvent(tSec),
+            getSeasonalEventTimeSec: () => engineRef.current?.getSeasonalEventTimeSec() ?? 0,
         });
         return () => {
             onRegisterCaptureBridge?.(null);
@@ -463,6 +469,7 @@ export function TwinViewport3D({
             },
             onViewSettled,
             onMeasuredFps,
+            onSeasonalEventFinished,
             onContextLost: () => {
                 window.setTimeout(() => setEngineEpoch((e) => e + 1), 350);
             },
@@ -486,6 +493,7 @@ export function TwinViewport3D({
         onFirstFrame,
         onViewSettled,
         onMeasuredFps,
+        onSeasonalEventFinished,
     ]);
 
     useEffect(() => {
@@ -537,8 +545,8 @@ export function TwinViewport3D({
             stwinMaterials,
             activeSeason,
             activeSeasonalEvent,
-            seasonalEventTimeSec,
             seasonalEventPlaying,
+            seasonalEventLoop,
             labelMeta,
         });
     }, [
@@ -589,8 +597,8 @@ export function TwinViewport3D({
         stwinMaterials,
         activeSeason,
         activeSeasonalEvent,
-        seasonalEventTimeSec,
         seasonalEventPlaying,
+        seasonalEventLoop,
         labelMeta,
     ]);
 

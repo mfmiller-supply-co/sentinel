@@ -238,14 +238,58 @@ function disposeGroupChildren(group: THREE.Group): void {
     }
 }
 
+interface BakedActorPath {
+    startT: number;
+    endT: number;
+    stepT: number;
+    sampleCount: number;
+    /** Flat [x, y, z, ...] in glTF coordinates */
+    coords: Float32Array;
+}
+
+function bakeActorPath(actor: TwinEventActor, durationSec: number): BakedActorPath | null {
+    const kfs = actor.keyframes;
+    if (!kfs || kfs.length === 0) return null;
+    const startT = kfs[0]!.t_s;
+    const endT = Math.max(startT, kfs[kfs.length - 1]!.t_s, durationSec);
+    const stepT = 0.1; // 10 Hz LUT -> sub-centimeter linear accuracy, 0 allocations at 60fps
+    const sampleCount = Math.max(2, Math.ceil((endT - startT) / stepT) + 1);
+    const coords = new Float32Array(sampleCount * 3);
+    for (let i = 0; i < sampleCount; i += 1) {
+        const t = Math.min(endT, startT + i * stepT);
+        const pose = sampleEventActorPose(actor, t);
+        if (pose) {
+            coords[i * 3 + 0] = pose.positionGltf[0];
+            coords[i * 3 + 1] = pose.positionGltf[1];
+            coords[i * 3 + 2] = pose.positionGltf[2];
+        }
+    }
+    return { startT, endT, stepT, sampleCount, coords };
+}
+
+function sampleBakedPosition(baked: BakedActorPath, tSec: number, out: Float32Array, outIdx: number): void {
+    const clamped = Math.max(baked.startT, Math.min(baked.endT, tSec));
+    const f = (clamped - baked.startT) / baked.stepT;
+    const i0 = Math.min(baked.sampleCount - 1, Math.max(0, Math.floor(f)));
+    const i1 = Math.min(baked.sampleCount - 1, i0 + 1);
+    const a = f - i0;
+    const c = baked.coords;
+    const o0 = i0 * 3;
+    const o1 = i1 * 3;
+    out[outIdx + 0] = c[o0 + 0]! + (c[o1 + 0]! - c[o0 + 0]!) * a;
+    out[outIdx + 1] = c[o0 + 1]! + (c[o1 + 1]! - c[o0 + 1]!) * a;
+    out[outIdx + 2] = c[o0 + 2]! + (c[o1 + 2]! - c[o0 + 2]!) * a;
+}
+
 interface ActorRuntime {
     spec: TwinEventActor;
     holder: THREE.Group;
     loadedModel: THREE.Object3D | null;
+    auraSprite: THREE.Sprite;
     rudolphSprite: THREE.Sprite | null;
-    rudolphLight: THREE.PointLight | null;
     trailPoints: THREE.Points | null;
     trailPositions: Float32Array | null;
+    bakedPath: BakedActorPath | null;
 }
 
 interface EffectRuntime {
@@ -254,7 +298,7 @@ interface EffectRuntime {
     positions: Float32Array;
     baseSeeds: Float32Array;
     mat: THREE.PointsMaterial;
-    flashLight: THREE.PointLight | null;
+    flashSprite: THREE.Sprite | null;
     centerGltf: [number, number, number];
 }
 
@@ -297,7 +341,7 @@ export class TwinEventsRig {
 
         if (!ev) return;
 
-        // 1. Mount choreographed 3D actors
+        // 1. Mount choreographed 3D actors (zero dynamic PointLights so Three.js NEVER recompiles scene shaders!)
         for (const actor of ev.actors) {
             const holder = new THREE.Group();
             holder.name = `event_actor:${actor.actor_id}`;
@@ -305,46 +349,53 @@ export class TwinEventsRig {
             const scale = actor.scale && actor.scale > 0 ? actor.scale : 1.0;
             holder.scale.setScalar(scale);
 
-            // Soft golden/accent warm light attached to actor so Santa lights up the snowy roof & yard!
+            // Soft additive golden/accent halo aura around actor (0 shader recompilations, 0 per-pixel light loops)
             const accentHex = actor.trail_color_hex || "#FFD76A";
-            const actorLight = new THREE.PointLight(accentHex, 4.2, 14, 1.6);
-            actorLight.position.set(0, 0.8, 0);
-            holder.add(actorLight);
+            const auraSprite = new THREE.Sprite(
+                new THREE.SpriteMaterial({
+                    map: this.glowTex,
+                    color: accentHex,
+                    transparent: true,
+                    opacity: 0.44,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false,
+                    toneMapped: false,
+                }),
+            );
+            auraSprite.position.set(0, 0.75, 0);
+            auraSprite.scale.setScalar(3.2);
+            auraSprite.renderOrder = 6;
+            holder.add(auraSprite);
 
             // Rudolph glowing red nose beacon ahead of sleigh (-Z forward in glTF)
             let rudolphSprite: THREE.Sprite | null = null;
-            let rudolphLight: THREE.PointLight | null = null;
             if (actor.rudolph_nose_hex) {
                 rudolphSprite = new THREE.Sprite(
                     new THREE.SpriteMaterial({
                         map: this.glowTex,
                         color: actor.rudolph_nose_hex,
                         transparent: true,
-                        opacity: 0.96,
+                        opacity: 0.98,
                         blending: THREE.AdditiveBlending,
                         depthWrite: false,
                         toneMapped: false,
                     }),
                 );
                 rudolphSprite.position.set(0, 0.65, -3.55);
-                rudolphSprite.scale.setScalar(0.95);
+                rudolphSprite.scale.setScalar(1.1);
                 rudolphSprite.renderOrder = 8;
                 holder.add(rudolphSprite);
-
-                rudolphLight = new THREE.PointLight(actor.rudolph_nose_hex, 5.5, 11, 1.8);
-                rudolphLight.position.set(0, 0.65, -3.55);
-                holder.add(rudolphLight);
             }
 
             // Stardust / spectral particle ribbon behind flying actors
-            const trailCount = 72;
+            const trailCount = 48;
             const trailPositions = new Float32Array(trailCount * 3);
             const trailGeom = new THREE.BufferGeometry();
             trailGeom.setAttribute("position", new THREE.BufferAttribute(trailPositions, 3));
             const trailMat = new THREE.PointsMaterial({
                 map: this.glowTex,
                 color: accentHex,
-                size: 0.62,
+                size: 0.66,
                 transparent: true,
                 opacity: 0.9,
                 blending: THREE.AdditiveBlending,
@@ -361,10 +412,11 @@ export class TwinEventsRig {
                 spec: actor,
                 holder,
                 loadedModel: null,
+                auraSprite,
                 rudolphSprite,
-                rudolphLight,
                 trailPoints,
                 trailPositions,
+                bakedPath: bakeActorPath(actor, ev.duration_s),
             };
             this.actors.push(runtime);
 
@@ -391,7 +443,7 @@ export class TwinEventsRig {
                 eff.pos_bldg_z_up[1],
                 eff.pos_bldg_z_up[2],
             );
-            const count = eff.kind === "firework_burst" ? 84 : eff.kind === "fireflies" ? 42 : 48;
+            const count = eff.kind === "firework_burst" ? 64 : eff.kind === "fireflies" ? 32 : 36;
             const positions = new Float32Array(count * 3);
             const baseSeeds = new Float32Array(count * 4);
             for (let i = 0; i < count; i += 1) {
@@ -414,7 +466,7 @@ export class TwinEventsRig {
             const mat = new THREE.PointsMaterial({
                 map: this.glowTex,
                 color: eff.color_hex || "#FFF2B2",
-                size: eff.kind === "firework_burst" ? 0.95 : eff.kind === "fireflies" ? 0.45 : 0.65,
+                size: eff.kind === "firework_burst" ? 0.98 : eff.kind === "fireflies" ? 0.48 : 0.68,
                 transparent: true,
                 opacity: 0,
                 blending: THREE.AdditiveBlending,
@@ -426,11 +478,23 @@ export class TwinEventsRig {
             points.renderOrder = 8;
             this.group.add(points);
 
-            let flashLight: THREE.PointLight | null = null;
+            let flashSprite: THREE.Sprite | null = null;
             if (eff.kind === "firework_burst" || eff.kind === "roof_sparkle") {
-                flashLight = new THREE.PointLight(eff.color_hex || "#FFF2B2", 0, 28, 1.5);
-                flashLight.position.set(centerGltf[0], centerGltf[1], centerGltf[2]);
-                this.group.add(flashLight);
+                flashSprite = new THREE.Sprite(
+                    new THREE.SpriteMaterial({
+                        map: this.glowTex,
+                        color: eff.color_hex || "#FFF2B2",
+                        transparent: true,
+                        opacity: 0,
+                        blending: THREE.AdditiveBlending,
+                        depthWrite: false,
+                        toneMapped: false,
+                    }),
+                );
+                flashSprite.position.set(centerGltf[0], centerGltf[1], centerGltf[2]);
+                flashSprite.visible = false;
+                flashSprite.renderOrder = 7;
+                this.group.add(flashSprite);
             }
 
             this.effects.push({
@@ -439,7 +503,7 @@ export class TwinEventsRig {
                 positions,
                 baseSeeds,
                 mat,
-                flashLight,
+                flashSprite,
                 centerGltf,
             });
         }
@@ -471,7 +535,8 @@ export class TwinEventsRig {
             // Keep emissive highlights punchy at night (Santa lanterns, Rudolph nose, ghost glow, firework star)
             gltfScene.traverse((obj) => {
                 if (obj instanceof THREE.Mesh) {
-                    obj.castShadow = true;
+                    obj.castShadow = false;
+                    obj.receiveShadow = false;
                     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                     for (const m of mats) {
                         if (m instanceof THREE.MeshStandardMaterial) {
@@ -512,29 +577,30 @@ export class TwinEventsRig {
                 (-pose.rollDeg * Math.PI) / 180,
             );
 
-            if (actor.rudolphSprite && actor.rudolphLight) {
-                const pulse = 0.82 + 0.34 * Math.sin(wallTimeSec * 7.5);
-                actor.rudolphSprite.scale.setScalar(0.85 * pulse);
-                actor.rudolphLight.intensity = 4.6 * pulse;
+            const auraPulse = 0.92 + 0.12 * Math.sin(wallTimeSec * 3.6);
+            actor.auraSprite.scale.setScalar(3.2 * auraPulse);
+
+            if (actor.rudolphSprite) {
+                const pulse = 0.85 + 0.34 * Math.sin(wallTimeSec * 7.5);
+                actor.rudolphSprite.scale.setScalar(1.05 * pulse);
             }
 
-            // Update glowing stardust / spectral ribbon trailing along [tSec - 2.6s .. tSec]
-            if (actor.trailPoints && actor.trailPositions) {
+            // Update glowing stardust / spectral ribbon trailing along [tSec - 2.6s .. tSec] (zero-allocation LUT!)
+            if (actor.trailPoints && actor.trailPositions && actor.bakedPath) {
                 const posArr = actor.trailPositions;
                 const count = posArr.length / 3;
                 const trailSpan = 2.6;
+                const invCount = 1 / Math.max(1, count - 1);
                 for (let i = 0; i < count; i += 1) {
-                    const frac = i / Math.max(1, count - 1);
+                    const frac = i * invCount;
                     const sampleT = Math.max(0, tSec - frac * trailSpan);
-                    const tp = sampleEventActorPose(actor.spec, sampleT);
-                    if (!tp) continue;
+                    const idx = i * 3;
+                    sampleBakedPosition(actor.bakedPath, sampleT, posArr, idx);
                     const jitter = 0.25 + frac * 0.95;
-                    const jx = Math.sin(i * 19.3 + wallTimeSec * 2.4) * jitter;
-                    const jy = Math.cos(i * 11.7 + wallTimeSec * 1.9) * jitter * 0.55 - frac * 0.55;
-                    const jz = Math.sin(i * 29.1 - wallTimeSec * 2.1) * jitter;
-                    posArr[i * 3 + 0] = tp.positionGltf[0] + jx;
-                    posArr[i * 3 + 1] = tp.positionGltf[1] + jy + 0.35;
-                    posArr[i * 3 + 2] = tp.positionGltf[2] + jz;
+                    posArr[idx + 0]! += Math.sin(i * 19.3 + wallTimeSec * 2.4) * jitter;
+                    posArr[idx + 1]! +=
+                        Math.cos(i * 11.7 + wallTimeSec * 1.9) * jitter * 0.55 - frac * 0.55 + 0.35;
+                    posArr[idx + 2]! += Math.sin(i * 29.1 - wallTimeSec * 2.1) * jitter;
                 }
                 const attr = actor.trailPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
                 attr.needsUpdate = true;
@@ -546,7 +612,7 @@ export class TwinEventsRig {
             const active = tSec >= t_start_s && tSec <= t_end_s;
             eff.points.visible = active;
             if (!active) {
-                if (eff.flashLight) eff.flashLight.intensity = 0;
+                if (eff.flashSprite) eff.flashSprite.visible = false;
                 continue;
             }
 
@@ -559,8 +625,13 @@ export class TwinEventsRig {
                 const expand = Math.pow(prog, 0.55) * 9.5;
                 const droop = prog * prog * 3.8;
                 eff.mat.opacity = Math.max(0, (1 - prog * prog) * 0.98);
-                if (eff.flashLight) {
-                    eff.flashLight.intensity = prog < 0.22 ? (1 - prog / 0.22) * 18 : 0;
+                if (eff.flashSprite) {
+                    const flashStrength = prog < 0.28 ? 1 - prog / 0.28 : 0;
+                    eff.flashSprite.visible = flashStrength > 0.02;
+                    if (eff.flashSprite.visible) {
+                        eff.flashSprite.scale.setScalar(2.6 + prog * 12.0);
+                        eff.flashSprite.material.opacity = flashStrength * 0.85;
+                    }
                 }
                 for (let i = 0; i < count; i += 1) {
                     const dx = eff.baseSeeds[i * 4 + 0]!;
@@ -590,8 +661,12 @@ export class TwinEventsRig {
                 // roof_sparkle & tree_gifts_reveal: rising swirling golden/emerald magic stars
                 const fade = Math.sin(prog * Math.PI);
                 eff.mat.opacity = Math.max(0.15, fade * 0.95);
-                if (eff.flashLight) {
-                    eff.flashLight.intensity = fade * 6.5;
+                if (eff.flashSprite) {
+                    eff.flashSprite.visible = fade > 0.05;
+                    if (eff.flashSprite.visible) {
+                        eff.flashSprite.scale.setScalar(3.4 + fade * 2.2);
+                        eff.flashSprite.material.opacity = fade * 0.52;
+                    }
                 }
                 for (let i = 0; i < count; i += 1) {
                     const seed = eff.baseSeeds[i * 4 + 3]!;

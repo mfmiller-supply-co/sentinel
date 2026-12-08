@@ -58,6 +58,7 @@ import {
     TwinViewport3D,
     type CameraFlyCommand,
     type TwinRoomClimateBadge,
+    type TwinViewportCaptureBridge,
     type TwinViewportDevicePin,
 } from "../components/house/TwinViewport3D";
 import {
@@ -373,24 +374,16 @@ export function HouseTwinPage() {
     const [selectedReplayEventId, setSelectedReplayEventId] = useState<string | null>(null);
     // Choreographed 3D Seasonal Events & Santa Tracker State
     const [activeSeasonalEventId, setActiveSeasonalEventId] = useState<string | null>(null);
-    const [seasonalEventTimeSec, setSeasonalEventTimeSec] = useState(0);
     const [seasonalEventPlaying, setSeasonalEventPlaying] = useState(false);
     const [isRecordingClip, setIsRecordingClip] = useState(false);
     const [santaRadarEnabled, setSantaRadarEnabled] = useState(false);
-    const captureBridgeRef = useRef<{
-        getCanvas: () => HTMLCanvasElement | null;
-        setPostRenderSink: (sink: ((canvas: HTMLCanvasElement) => void) | null) => void;
-    } | null>(null);
+    const captureBridgeRef = useRef<TwinViewportCaptureBridge | null>(null);
     const clipRecorderRef = useRef<ClipRecorderHandle | null>(null);
-    const handleRegisterCaptureBridge = useCallback(
-        (
-            bridge: {
-                getCanvas: () => HTMLCanvasElement | null;
-                setPostRenderSink: (sink: ((canvas: HTMLCanvasElement) => void) | null) => void;
-            } | null,
-        ) => {
-            captureBridgeRef.current = bridge;
-        },
+    const handleRegisterCaptureBridge = useCallback((bridge: TwinViewportCaptureBridge | null) => {
+        captureBridgeRef.current = bridge;
+    }, []);
+    const getSeasonalEventTimeSec = useCallback(
+        () => captureBridgeRef.current?.getSeasonalEventTimeSec() ?? 0,
         [],
     );
     const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
@@ -1772,7 +1765,7 @@ export function HouseTwinPage() {
             setViewMode("3d");
             setLiveSkyEnabled(true);
             setActiveSeasonalEventId(ev.event_id);
-            setSeasonalEventTimeSec(0);
+            captureBridgeRef.current?.seekSeasonalEvent(0);
             setSeasonalEventPlaying(true);
             if (ev.camera_preset) {
                 const pose = computeEventCameraPose(ev.camera_preset);
@@ -1828,7 +1821,7 @@ export function HouseTwinPage() {
             return;
         }
         clipRecorderRef.current = handle;
-        setSeasonalEventTimeSec(0);
+        bridge.seekSeasonalEvent(0);
         setSeasonalEventPlaying(true);
         setIsRecordingClip(true);
         toast.info(
@@ -1836,34 +1829,12 @@ export function HouseTwinPage() {
         );
     }, [activeSeasonalEvent, flyToPose, isRecordingClip, stopActiveClipRecording]);
 
-    // 10Hz React scrubber clock for Seasonal Events (TwinEngine interpolates the 3D sleigh/particles at 60fps!)
-    useEffect(() => {
-        if (!activeSeasonalEvent || !seasonalEventPlaying) return;
-        const dur = Math.max(1, activeSeasonalEvent.duration_s);
-        let lastTick = performance.now();
-        const id = window.setInterval(() => {
-            const now = performance.now();
-            const dtSec = Math.min(0.35, Math.max(0, (now - lastTick) * 0.001));
-            lastTick = now;
-            setSeasonalEventTimeSec((prev) => {
-                const next = prev + dtSec;
-                if (next >= dur) {
-                    if (clipRecorderRef.current) {
-                        void stopActiveClipRecording(true);
-                        setSeasonalEventPlaying(false);
-                        return dur;
-                    }
-                    if (activeSeasonalEvent.loopable !== false) {
-                        return next % dur;
-                    }
-                    setSeasonalEventPlaying(false);
-                    return dur;
-                }
-                return next;
-            });
-        }, 100);
-        return () => window.clearInterval(id);
-    }, [activeSeasonalEvent, seasonalEventPlaying, stopActiveClipRecording]);
+    const handleSeasonalEventFinished = useCallback(() => {
+        if (clipRecorderRef.current) {
+            void stopActiveClipRecording(true);
+        }
+        setSeasonalEventPlaying(false);
+    }, [stopActiveClipRecording]);
 
     // Live Dec 24 Santa Tracker Mode: automatically launch Santa's Roof Landing at midnight!
     useEffect(() => {
@@ -2735,8 +2706,9 @@ export function HouseTwinPage() {
                 stwinMaterials={stwinMaterials}
                 activeSeason={activeSeason}
                 activeSeasonalEvent={activeSeasonalEvent}
-                seasonalEventTimeSec={seasonalEventTimeSec}
                 seasonalEventPlaying={seasonalEventPlaying}
+                seasonalEventLoop={!isRecordingClip}
+                onSeasonalEventFinished={handleSeasonalEventFinished}
                 onRegisterCaptureBridge={handleRegisterCaptureBridge}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
@@ -3994,9 +3966,10 @@ export function HouseTwinPage() {
                 !showDevicesDrawer &&
                 !mobileControlsOpen && (
                     <TwinEventsBar
+                        key={activeSeasonalEvent.event_id}
                         events={stwinEvents}
                         activeEvent={activeSeasonalEvent}
-                        timeSec={seasonalEventTimeSec}
+                        getTimeSec={getSeasonalEventTimeSec}
                         isPlaying={seasonalEventPlaying}
                         isRecording={isRecordingClip}
                         santaRadarEnabled={santaRadarEnabled}
@@ -4004,19 +3977,17 @@ export function HouseTwinPage() {
                         onSelectEvent={handleSelectSeasonalEvent}
                         onTimeChange={(tSec) => {
                             setSeasonalEventPlaying(false);
-                            setSeasonalEventTimeSec(tSec);
+                            captureBridgeRef.current?.seekSeasonalEvent(tSec);
                         }}
                         onTogglePlay={() => {
-                            if (
-                                !seasonalEventPlaying &&
-                                seasonalEventTimeSec >= activeSeasonalEvent.duration_s - 0.1
-                            ) {
-                                setSeasonalEventTimeSec(0);
+                            const cur = captureBridgeRef.current?.getSeasonalEventTimeSec() ?? 0;
+                            if (!seasonalEventPlaying && cur >= activeSeasonalEvent.duration_s - 0.1) {
+                                captureBridgeRef.current?.seekSeasonalEvent(0);
                             }
                             setSeasonalEventPlaying((p) => !p);
                         }}
                         onRestart={() => {
-                            setSeasonalEventTimeSec(0);
+                            captureBridgeRef.current?.seekSeasonalEvent(0);
                             setSeasonalEventPlaying(true);
                         }}
                         onReframeCamera={handleReframeEventCamera}

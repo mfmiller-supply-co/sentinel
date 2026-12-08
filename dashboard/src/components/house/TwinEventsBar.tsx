@@ -19,7 +19,8 @@ import type { TwinSeasonalEvent } from "./twinTypes";
 export interface TwinEventsBarProps {
     events: ReadonlyArray<TwinSeasonalEvent>;
     activeEvent: TwinSeasonalEvent;
-    timeSec: number;
+    /** Imperative getter for TwinEngine's live 60fps clock so scrubbing never re-renders HouseTwinPage */
+    getTimeSec: () => number;
     isPlaying: boolean;
     isRecording: boolean;
     santaRadarEnabled: boolean;
@@ -72,7 +73,7 @@ function eventAccentClass(ev: TwinSeasonalEvent): string {
 export function TwinEventsBar({
     events,
     activeEvent,
-    timeSec,
+    getTimeSec,
     isPlaying,
     isRecording,
     santaRadarEnabled,
@@ -87,6 +88,16 @@ export function TwinEventsBar({
     onClose,
 }: TwinEventsBarProps) {
     const [radarNowMs, setRadarNowMs] = useState(() => Date.now());
+    const [timeSec, setTimeSec] = useState(0);
+
+    // Lightweight local scrubber poll (~7Hz) isolated inside this tiny bar — zero parent or 3D viewport re-renders!
+    useEffect(() => {
+        if (!isPlaying) return;
+        const id = window.setInterval(() => {
+            setTimeSec(getTimeSec());
+        }, 140);
+        return () => window.clearInterval(id);
+    }, [isPlaying, getTimeSec]);
 
     useEffect(() => {
         if (!santaRadarEnabled) return;
@@ -195,7 +206,11 @@ export function TwinEventsBar({
                             max={duration}
                             step={0.05}
                             value={Math.min(duration, Math.max(0, timeSec))}
-                            onChange={(e) => onTimeChange(Number(e.target.value))}
+                            onChange={(e) => {
+                                const next = Number(e.target.value);
+                                setTimeSec(next);
+                                onTimeChange(next);
+                            }}
                             aria-label="Seasonal event timeline scrubber"
                             className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--bg-subtle)] accent-[var(--accent)]"
                             style={{
@@ -220,7 +235,10 @@ export function TwinEventsBar({
 
                         <button
                             type="button"
-                            onClick={onRestart}
+                            onClick={() => {
+                                setTimeSec(0);
+                                onRestart();
+                            }}
                             title="Restart from beginning"
                             aria-label="Restart event"
                             className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95"

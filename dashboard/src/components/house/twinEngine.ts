@@ -148,8 +148,8 @@ export interface TwinEngineViewState {
     stwinMaterials?: TwinMaterialsResponse | null;
     activeSeason?: TwinSeason;
     activeSeasonalEvent?: TwinSeasonalEvent | null;
-    seasonalEventTimeSec?: number;
     seasonalEventPlaying?: boolean;
+    seasonalEventLoop?: boolean;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -185,6 +185,7 @@ export interface TwinEngineCallbacks {
     onFirstFrame?: () => void;
     onViewSettled?: () => void;
     onMeasuredFps?: (fps: number) => void;
+    onSeasonalEventFinished?: () => void;
     onContextLost?: () => void;
 }
 
@@ -622,6 +623,7 @@ export class TwinEngine {
     private readonly eventsRig: TwinEventsRig;
     private eventPlayTimeSec = 0;
     private eventLastFrameNowMs = 0;
+    private eventFinishedEmitted = false;
     private postRenderCaptureSink: ((canvas: HTMLCanvasElement) => void) | null = null;
     private baseRimIntensity = 0.45;
     private contextLost = false;
@@ -1092,9 +1094,17 @@ export class TwinEngine {
         const seasonChanged = next.activeSeason !== this.viewState.activeSeason;
         const seasonalEventChanged =
             next.activeSeasonalEvent?.event_id !== this.viewState.activeSeasonalEvent?.event_id;
-        const seasonalEventTimeChanged =
-            next.seasonalEventTimeSec !== this.viewState.seasonalEventTimeSec ||
-            next.seasonalEventPlaying !== this.viewState.seasonalEventPlaying;
+        const seasonalEventPlayChanged =
+            next.seasonalEventPlaying !== this.viewState.seasonalEventPlaying ||
+            next.seasonalEventLoop !== this.viewState.seasonalEventLoop;
+        const labelsChanged = next.labelMeta !== this.viewState.labelMeta;
+        const visibilityInputsChanged =
+            geometryVisibilityChanged ||
+            modeChanged ||
+            next.wiresEnabled !== this.viewState.wiresEnabled ||
+            next.visibleWireDomains !== this.viewState.visibleWireDomains ||
+            next.selectedAssetId !== this.viewState.selectedAssetId ||
+            next.xrayMode !== this.viewState.xrayMode;
         const gizmoChanged =
             selChanged || libraryChanged || modeChanged || next.gizmoMode !== this.viewState.gizmoMode;
         const xrayChanged =
@@ -1116,7 +1126,9 @@ export class TwinEngine {
         this.viewState = next;
         this.renderer.domElement.style.cursor =
             next.placementMode || next.calibrationPickMode || next.wallWiringMode ? "crosshair" : "grab";
-        this.refreshLabelElements();
+        if (labelsChanged) {
+            this.refreshLabelElements();
+        }
         if (next.wiresEnabled && !this.wiresBuilt) {
             this.buildWires(this.sceneData);
         }
@@ -1126,7 +1138,9 @@ export class TwinEngine {
         if (libraryChanged) {
             this.syncPlacedAndSwappedAssets();
         }
-        this.applyVisibility();
+        if (visibilityInputsChanged) {
+            this.applyVisibility();
+        }
         if (atmosphereChanged) {
             this.applyAtmosphere();
         }
@@ -1156,19 +1170,21 @@ export class TwinEngine {
         }
         if (seasonalEventChanged) {
             this.eventsRig.setEvent(next.activeSeasonalEvent ?? null);
-            this.eventPlayTimeSec = next.seasonalEventTimeSec ?? 0;
+            this.eventPlayTimeSec = 0;
             this.eventLastFrameNowMs = 0;
+            this.eventFinishedEmitted = false;
             if (next.activeSeasonalEvent) {
-                this.eventsRig.updateAtTime(this.eventPlayTimeSec, performance.now() * 0.001);
+                this.eventsRig.updateAtTime(0, performance.now() * 0.001);
             }
-        } else if (seasonalEventTimeChanged && next.activeSeasonalEvent) {
-            const incomingT = next.seasonalEventTimeSec ?? 0;
-            // Sync smoothly on scrub/restart/pause without fighting 60fps local playback interpolation
-            if (!next.seasonalEventPlaying || Math.abs(incomingT - this.eventPlayTimeSec) > 0.35) {
-                this.eventPlayTimeSec = incomingT;
-                this.eventLastFrameNowMs = 0;
+        } else if (seasonalEventPlayChanged && next.activeSeasonalEvent) {
+            this.eventLastFrameNowMs = 0;
+            if (next.seasonalEventPlaying) {
+                const dur = Math.max(1, next.activeSeasonalEvent.duration_s);
+                if (this.eventPlayTimeSec >= dur - 0.05) {
+                    this.eventPlayTimeSec = 0;
+                }
+                this.eventFinishedEmitted = false;
             }
-            this.eventsRig.updateAtTime(this.eventPlayTimeSec, performance.now() * 0.001);
         }
         if (climateChanged) {
             this.applyClimateRoomTints();
@@ -1436,7 +1452,7 @@ export class TwinEngine {
             const { roomLrvById } = indexMaterialsMetadata(this.viewState.stwinMaterials);
             let added = 0;
             for (const [roomId, bucket] of spillBuckets.entries()) {
-                if (added >= 6) break;
+                if (added >= 4) break;
                 const room = roomById.get(roomId);
                 const center = bucket.sum.divideScalar(bucket.count);
                 const lrvMult = roomLrvBounceMultiplier(roomLrvById.get(roomId));
@@ -2316,6 +2332,14 @@ export class TwinEngine {
         const isNightScene = this.isLiveAtmosphereActive() && Boolean(this.viewState.atmosphere?.isNight);
         const handledLightAssetIds = new Set<string>();
         const haloTex = this.getLightHaloTexture();
+        const materialsMeta = indexMaterialsMetadata(this.viewState.stwinMaterials);
+        let smartPointLightsUsed = 0;
+        const maxSmartPointLights = 6;
+        let ambientPointLightsUsed = 0;
+        const maxAmbientPointLights = 4;
+        // Batch all ambient & holiday bulb halos into ONE single THREE.Points draw call (instead of 500+ Sprites!)
+        const batchedBulbPositions: number[] = [];
+        const batchedBulbColors: number[] = [];
 
         for (const item of devicePins) {
             const { pin, accentHex, isCamera, isWifiAp, isLight, hasRealModel } = item;
@@ -2479,10 +2503,8 @@ export class TwinEngine {
                     }
                 }
 
-                if (lightOn) {
-                    const { roomLrvById, fixtureByAssetId } = indexMaterialsMetadata(
-                        this.viewState.stwinMaterials,
-                    );
+                if (lightOn && smartPointLightsUsed < maxSmartPointLights) {
+                    const { roomLrvById, fixtureByAssetId } = materialsMeta;
                     const physFixture = pin.linkedAssetId
                         ? fixtureByAssetId.get(pin.linkedAssetId)
                         : undefined;
@@ -2500,6 +2522,7 @@ export class TwinEngine {
                     const ptLight = new THREE.PointLight(effectiveLightColor, power, dist, decay);
                     ptLight.position.set(0, -0.05, 0);
                     holder.add(ptLight);
+                    smartPointLightsUsed += 1;
                 }
             } else if (isWifiAp) {
                 const mount = pin.mountStyle ?? item.mountStyle ?? "ceiling";
@@ -2734,46 +2757,37 @@ export class TwinEngine {
             const isColoredStrand = coloredLedCount > 0 || amb.festiveMulti;
             const isWideStrand = amb.sizeX > 2.0 || amb.sizeY > 2.0 || amb.sizeZ > 1.6;
 
-            // Vibrant LED bulb halos (or warm incandescent filament halos for non-colored strands)
+            // Collect vibrant LED / warm filament bulb halos into one single batched Points cloud (1 GPU draw call!)
             if (bulbMeshesWithColor.length > 0) {
                 const maxDim = Math.max(amb.sizeX, amb.sizeY, amb.sizeZ, 1);
-                const spacing = maxDim > 16 ? 0.85 : maxDim > 6 ? 0.58 : 0.36;
-                const bulbPts = sampleWorldBulbPoints(bulbMeshesWithColor, spacing, 42);
-                const haloScale = isWideStrand
-                    ? isColoredStrand
-                        ? 0.38
-                        : 0.32
-                    : isColoredStrand
-                      ? 0.52
-                      : 0.46;
-                const haloOpacity =
-                    (isNightScene ? (isColoredStrand ? 0.82 : 0.62) : isColoredStrand ? 0.38 : 0.2) *
-                    (0.4 + 0.6 * bri);
+                const spacing = maxDim > 16 ? 1.05 : maxDim > 6 ? 0.72 : 0.48;
+                const maxPts = isWideStrand ? 28 : 10;
+                const bulbPts = sampleWorldBulbPoints(bulbMeshesWithColor, spacing, maxPts);
+                const intensityGain =
+                    (isNightScene ? (isColoredStrand ? 1.0 : 0.78) : isColoredStrand ? 0.55 : 0.35) *
+                    (0.45 + 0.55 * bri);
                 for (let i = 0; i < bulbPts.length; i += 1) {
                     const pt = bulbPts[i]!;
                     const spriteColor =
                         amb.festiveMulti && bulbMeshesWithColor.length === 1
                             ? new THREE.Color(festiveLedPalette[i % festiveLedPalette.length] ?? amb.colorHex)
                             : pt.color;
-                    const sp = new THREE.Sprite(
-                        new THREE.SpriteMaterial({
-                            map: haloTex,
-                            color: spriteColor,
-                            transparent: true,
-                            opacity: haloOpacity,
-                            blending: THREE.AdditiveBlending,
-                            depthWrite: false,
-                            toneMapped: false,
-                        }),
+                    batchedBulbPositions.push(pt.pos.x, pt.pos.y, pt.pos.z);
+                    batchedBulbColors.push(
+                        spriteColor.r * intensityGain,
+                        spriteColor.g * intensityGain,
+                        spriteColor.b * intensityGain,
                     );
-                    sp.position.copy(pt.pos);
-                    sp.scale.setScalar(haloScale);
-                    sp.renderOrder = 6;
-                    this.devicePinsGroup.add(sp);
                 }
             }
 
-            // Local wash illumination: vivid LED color for colored strands, warm incandescent amber for non-colored
+            // Strictly budgeted local wash PointLights (max 4 total across all ambient & holiday strands so
+            // NUM_POINT_LIGHTS never explodes WebGL shader compile time or fragment shading FPS!)
+            const allowWashLight =
+                ambientPointLightsUsed < maxAmbientPointLights &&
+                (!preserveNativeHolidayColor || isWideStrand);
+            if (!allowWashLight) return;
+
             const distinctColors = bulbMeshesWithColor.map((b) => b.color);
             const primaryWashColor =
                 distinctColors[0]?.clone() ??
@@ -2785,53 +2799,23 @@ export class TwinEngine {
             const basePower =
                 (isNightScene
                     ? isMultiColor
-                        ? 2.4
+                        ? 2.8
                         : isColoredStrand
-                          ? 3.0
-                          : 2.4
+                          ? 3.2
+                          : 2.6
                     : isColoredStrand
                       ? 1.0
                       : 0.6) *
                 (0.25 + 0.75 * bri);
-            const washDist = isMultiColor ? 3.8 : isColoredStrand ? 4.8 : 4.4;
-            const washDecay = isColoredStrand ? 1.9 : 2.0;
+            const washDist = isWideStrand ? 6.5 : 4.6;
+            const washDecay = 1.85;
 
             if (!bulbWorldBox.isEmpty()) {
-                const size = new THREE.Vector3();
                 const center = new THREE.Vector3();
-                bulbWorldBox.getSize(size);
                 bulbWorldBox.getCenter(center);
-                const horizSpan = Math.max(size.x, size.z);
-                if (horizSpan > 2.4) {
-                    const alongX = size.x >= size.z;
-                    const count = isMultiColor
-                        ? Math.min(4, Math.max(3, Math.round(horizSpan / 1.8)))
-                        : horizSpan > 16
-                          ? 4
-                          : horizSpan > 7
-                            ? 3
-                            : 2;
-                    for (let i = 0; i < count; i += 1) {
-                        const frac = (i / (count - 1) - 0.5) * 0.78;
-                        const segColor =
-                            distinctColors.length > 1
-                                ? distinctColors[i % distinctColors.length]!
-                                : amb.festiveMulti
-                                  ? new THREE.Color(festiveLedPalette[i % festiveLedPalette.length]!)
-                                  : primaryWashColor;
-                        const pt = new THREE.PointLight(segColor, basePower, washDist, washDecay);
-                        pt.position.set(
-                            center.x + (alongX ? frac * size.x : 0),
-                            center.y - 0.08,
-                            center.z + (alongX ? 0 : frac * size.z),
-                        );
-                        holder.add(pt);
-                    }
-                } else {
-                    const pt = new THREE.PointLight(primaryWashColor, basePower * 1.1, washDist, washDecay);
-                    pt.position.set(center.x, center.y - 0.06, center.z);
-                    holder.add(pt);
-                }
+                const pt = new THREE.PointLight(primaryWashColor, basePower, washDist, washDecay);
+                pt.position.set(center.x, center.y - 0.08, center.z);
+                holder.add(pt);
             } else {
                 const [gx, gy, gz] = buildingZUpToGltf(
                     amb.positionZUp[0],
@@ -2842,6 +2826,7 @@ export class TwinEngine {
                 pt.position.set(gx, gy - 0.08, gz);
                 holder.add(pt);
             }
+            ambientPointLightsUsed += 1;
             this.devicePinsGroup.add(holder);
         };
 
@@ -2910,6 +2895,27 @@ export class TwinEngine {
                     true,
                 );
             }
+        }
+
+        if (batchedBulbPositions.length > 0) {
+            const bulbGeom = new THREE.BufferGeometry();
+            bulbGeom.setAttribute("position", new THREE.Float32BufferAttribute(batchedBulbPositions, 3));
+            bulbGeom.setAttribute("color", new THREE.Float32BufferAttribute(batchedBulbColors, 3));
+            const bulbMat = new THREE.PointsMaterial({
+                map: haloTex,
+                size: isNightScene ? 0.52 : 0.38,
+                vertexColors: true,
+                transparent: true,
+                opacity: isNightScene ? 0.92 : 0.55,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                toneMapped: false,
+                sizeAttenuation: true,
+            });
+            const bulbCloud = new THREE.Points(bulbGeom, bulbMat);
+            bulbCloud.frustumCulled = false;
+            bulbCloud.renderOrder = 6;
+            this.devicePinsGroup.add(bulbCloud);
         }
     }
 
@@ -3404,6 +3410,21 @@ export class TwinEngine {
         if (sink) {
             this.scheduleRender(false);
         }
+    }
+
+    public seekSeasonalEvent(tSec: number): void {
+        const ev = this.viewState.activeSeasonalEvent;
+        if (!ev) return;
+        const dur = Math.max(1, ev.duration_s);
+        this.eventPlayTimeSec = Math.max(0, Math.min(dur, tSec));
+        this.eventLastFrameNowMs = 0;
+        this.eventFinishedEmitted = false;
+        this.eventsRig.updateAtTime(this.eventPlayTimeSec, performance.now() * 0.001);
+        this.scheduleRender(false);
+    }
+
+    public getSeasonalEventTimeSec(): number {
+        return this.eventPlayTimeSec;
     }
 
     public dispose(): void {
@@ -4791,7 +4812,7 @@ export class TwinEngine {
             this.rimLight.intensity = this.baseRimIntensity;
         }
 
-        // Smooth 60fps 3D Seasonal Events & Santa Tracker choreography
+        // Smooth 60fps 3D Seasonal Events & Santa Tracker choreography (zero React re-renders during playback!)
         if (this.eventsRig.hasActiveEvent && st.activeSeasonalEvent) {
             animating = true;
             if (st.seasonalEventPlaying) {
@@ -4799,10 +4820,18 @@ export class TwinEngine {
                     const dtSec = Math.min(0.1, Math.max(0, (now - this.eventLastFrameNowMs) * 0.001));
                     const dur = Math.max(1, st.activeSeasonalEvent.duration_s);
                     this.eventPlayTimeSec += dtSec;
-                    if (this.eventPlayTimeSec > dur) {
-                        this.eventPlayTimeSec = st.activeSeasonalEvent.loopable
-                            ? this.eventPlayTimeSec % dur
-                            : dur;
+                    const shouldLoop =
+                        st.seasonalEventLoop !== false && st.activeSeasonalEvent.loopable !== false;
+                    if (this.eventPlayTimeSec >= dur) {
+                        if (shouldLoop) {
+                            this.eventPlayTimeSec = this.eventPlayTimeSec % dur;
+                        } else {
+                            this.eventPlayTimeSec = dur;
+                            if (!this.eventFinishedEmitted) {
+                                this.eventFinishedEmitted = true;
+                                this.callbacks.onSeasonalEventFinished?.();
+                            }
+                        }
                     }
                 }
                 this.eventLastFrameNowMs = now;
