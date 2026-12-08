@@ -1,5 +1,6 @@
 import type { DomainEvent, Resource } from "../../api/client";
 import type { TwinDevicePin } from "./twinDevices";
+import type { GhostPoseKeypoint } from "./twinMotionGhosts";
 
 export type TwinDetectionKind = "person" | "vehicle" | "animal" | "package" | "doorbell" | "motion";
 
@@ -27,6 +28,8 @@ export interface TwinLiveCameraDetection {
     confidence?: number;
     /** Optional UniFi Protect native event ID for thumbnail preview */
     protectEventId?: string;
+    /** Optional real COCO-17 pose keypoints extracted in-browser from the event thumbnail (Tier 2) */
+    poseKeypoints?: GhostPoseKeypoint[];
     /** Normalized bottom-center image point (feet/tires) if available from Protect metadata */
     imageUv?: [number, number];
     /** Projected Building Z-up ground coordinate [x, y, z] */

@@ -34,47 +34,31 @@ import {
     clearQueryCacheVault,
     hydrateQueryClientFromVault,
 } from "./pwa/queryCacheVault";
+import { isStaleChunkError, recoverFromStaleChunk } from "./pwa/chunkRecovery";
 import { usePwa } from "./pwa/usePwa";
 import { ThemeProvider } from "./theme/useTheme";
-
-const RestrictedAccessScreen = lazy(() =>
-    import("./components/RoleInspectionBanner").then((m) => ({ default: m.RestrictedAccessScreen })),
-);
-
-const CHUNK_RELOAD_KEY = "sentinel.chunk-reload.v1";
-
-function triggerSingleChunkReload(): boolean {
-    if (typeof window === "undefined") return false;
-    try {
-        const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? "0");
-        if (Date.now() - last < 15_000) {
-            return false;
-        }
-        window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
-    } catch {
-        // ignore storage errors
-    }
-    window.location.reload();
-    return true;
-}
 
 if (typeof window !== "undefined") {
     window.addEventListener("vite:preloadError", (event) => {
         event.preventDefault();
-        triggerSingleChunkReload();
+        recoverFromStaleChunk();
     });
 }
 
 function lazyRoute<T extends ComponentType<any>>(loader: () => Promise<{ default: T }>) {
     return lazy(() =>
         loader().catch((err) => {
-            if (triggerSingleChunkReload()) {
+            if (isStaleChunkError(err) && recoverFromStaleChunk()) {
                 return new Promise<{ default: T }>(() => {});
             }
             throw err;
         }),
     );
 }
+
+const RestrictedAccessScreen = lazyRoute(() =>
+    import("./components/RoleInspectionBanner").then((m) => ({ default: m.RestrictedAccessScreen })),
+);
 
 // Route-level code splitting with automatic stale-chunk recovery across deploys
 const AuthPage = lazyRoute(() => import("./pages/AuthPage").then((m) => ({ default: m.AuthPage })));
@@ -157,29 +141,57 @@ const HouseTwinPage = lazyRoute(() =>
 );
 const StatsPage = lazyRoute(() => import("./pages/StatsPage").then((m) => ({ default: m.StatsPage })));
 
-class RouteErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+class RouteErrorBoundary extends Component<
+    { children: ReactNode },
+    { error: Error | null; recovering: boolean }
+> {
     public constructor(props: { children: ReactNode }) {
         super(props);
-        this.state = { error: null };
+        this.state = { error: null, recovering: false };
     }
 
-    public static getDerivedStateFromError(error: Error): { error: Error } {
-        return { error };
+    public static getDerivedStateFromError(error: Error): { error: Error; recovering: boolean } {
+        return { error, recovering: false };
     }
 
     public componentDidCatch(error: Error, info: ErrorInfo): void {
+        if (isStaleChunkError(error) && recoverFromStaleChunk()) {
+            this.setState({ recovering: true });
+            return;
+        }
         console.error("Sentinel route error:", error, info);
     }
 
     public render(): ReactNode {
+        if (this.state.recovering) {
+            return <RouteSkeleton label="Loading latest Sentinel update…" />;
+        }
         if (this.state.error) {
+            const isUpdateMismatch = isStaleChunkError(this.state.error);
             return (
                 <ErrorSurface
                     kind="surface"
+                    title={isUpdateMismatch ? "Sentinel updated" : undefined}
+                    description={
+                        isUpdateMismatch
+                            ? "A new version of Sentinel just landed on your server. Reload to pull the latest assets."
+                            : undefined
+                    }
+                    retryLabel={isUpdateMismatch ? "Load Latest Version" : undefined}
                     error={this.state.error}
-                    onRetry={() => this.setState({ error: null })}
+                    onRetry={() => {
+                        if (isUpdateMismatch) {
+                            recoverFromStaleChunk(true);
+                            return;
+                        }
+                        this.setState({ error: null, recovering: false });
+                    }}
                     onGoHome={() => {
-                        this.setState({ error: null });
+                        if (isUpdateMismatch) {
+                            recoverFromStaleChunk(true);
+                            return;
+                        }
+                        this.setState({ error: null, recovering: false });
                         window.location.assign("/");
                     }}
                 />
@@ -254,19 +266,21 @@ function AuthenticatedShell({ onLogout }: { onLogout: () => void }) {
     const req = routeRequirement(pathname);
 
     return (
-        <AppShell session={session} wsClient={wsClient} onLogout={onLogout}>
-            <RouteErrorBoundary>
-                {allowed ? (
-                    <Suspense fallback={<RouteSkeleton />}>
-                        <Outlet />
-                    </Suspense>
-                ) : (
-                    <Suspense fallback={<RouteSkeleton />}>
-                        <RestrictedAccessScreen areaLabel={req.label} requiredScope={req.scope} />
-                    </Suspense>
-                )}
-            </RouteErrorBoundary>
-        </AppShell>
+        <RouteErrorBoundary>
+            <AppShell session={session} wsClient={wsClient} onLogout={onLogout}>
+                <RouteErrorBoundary>
+                    {allowed ? (
+                        <Suspense fallback={<RouteSkeleton />}>
+                            <Outlet />
+                        </Suspense>
+                    ) : (
+                        <Suspense fallback={<RouteSkeleton />}>
+                            <RestrictedAccessScreen areaLabel={req.label} requiredScope={req.scope} />
+                        </Suspense>
+                    )}
+                </RouteErrorBoundary>
+            </AppShell>
+        </RouteErrorBoundary>
     );
 }
 

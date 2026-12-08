@@ -68,6 +68,15 @@ import {
     type TwinDetectionKind,
 } from "../components/house/twinCameraPresence";
 import type { TwinAmbientLightRenderItem } from "../components/house/twinEngine";
+import type { GhostPoseKeypoint } from "../components/house/twinMotionGhosts";
+import {
+    evaluateMotionRenderTier,
+    extractPoseFromEventThumbnail,
+    getCachedEventPose,
+    isPoseCircuitTripped,
+    readClientHardwareCapabilities,
+    type MotionFidelityMode,
+} from "../components/house/twinPoseEngine";
 import {
     classifyNetworkRole,
     computeDevicePinFocusPose,
@@ -346,6 +355,11 @@ export function HouseTwinPage() {
     );
     const [hiddenAssetsDraft, setHiddenAssetsDraft] = useState<string[] | null>(null);
     const [seasonMode, setSeasonMode] = useState<TwinSeasonMode>("auto");
+    const [motionFidelityMode, setMotionFidelityMode] = useState<MotionFidelityMode>("auto");
+    const [measuredFps, setMeasuredFps] = useState<number | null>(null);
+    const [poseByEventKey, setPoseByEventKey] = useState<Record<string, GhostPoseKeypoint[]>>({});
+    const [poseCircuitTripped, setPoseCircuitTripped] = useState(false);
+    const [clientCaps] = useState(() => readClientHardwareCapabilities());
     const [ambientDraft, setAmbientDraft] = useState<TwinAmbientLightingState | null>(null);
     const [showOffSeasonDecor, setShowOffSeasonDecor] = useState(initialPrefs.showOffSeasonDecor);
     const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
@@ -529,6 +543,13 @@ export function HouseTwinPage() {
         queryFn: twinApi.materials,
         enabled: Boolean(manifest),
         staleTime: 60_000,
+        retry: false,
+    });
+
+    const { data: hostResources } = useQuery({
+        queryKey: ["system-host-resources"],
+        queryFn: api.getHostResources,
+        staleTime: 10_000,
         retry: false,
     });
 
@@ -1125,7 +1146,62 @@ export function HouseTwinPage() {
         [replayMode, showPresence, replayTimeline, replayCursorMs],
     );
 
-    const activeViewportDetections = replayMode ? replayActiveDetections : visibleLiveDetections;
+    const rawViewportDetections = replayMode ? replayActiveDetections : visibleLiveDetections;
+
+    const motionTierDecision = useMemo(
+        () =>
+            evaluateMotionRenderTier({
+                mode: motionFidelityMode,
+                hardwareCores: clientCaps.hardwareCores,
+                deviceMemoryGb: clientCaps.deviceMemoryGb,
+                prefersReducedMotion: clientCaps.prefersReducedMotion,
+                saveData: clientCaps.saveData,
+                measuredFps,
+                hostCpuPct: hostResources?.cpu_used_pct ?? null,
+                hostRamPct: hostResources?.ram_used_pct ?? null,
+                poseCircuitTripped,
+            }),
+        [motionFidelityMode, clientCaps, measuredFps, hostResources, poseCircuitTripped],
+    );
+
+    // Lazily extract real 17-joint pose in-browser from Protect event thumbnail ONLY when Tier 2 is healthy
+    useEffect(() => {
+        if (motionTierDecision.tier !== "skeleton_pose") return;
+        const candidate = rawViewportDetections.find(
+            (det) =>
+                (det.kind === "person" || det.kind === "doorbell") &&
+                Boolean(det.protectEventId) &&
+                getCachedEventPose(`${det.resourceId}:${det.protectEventId}`) === undefined,
+        );
+        if (!candidate || !candidate.protectEventId) return;
+
+        let cancelled = false;
+        const cacheKey = `${candidate.resourceId}:${candidate.protectEventId}`;
+        const thumbUrl = `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/events/${encodeURIComponent(candidate.protectEventId)}/thumbnail`;
+        void extractPoseFromEventThumbnail(cacheKey, thumbUrl).then((pose) => {
+            if (cancelled) return;
+            if (pose) {
+                setPoseByEventKey((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: pose }));
+            }
+            if (isPoseCircuitTripped()) {
+                setPoseCircuitTripped(true);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [motionTierDecision.tier, rawViewportDetections]);
+
+    const activeViewportDetections = useMemo(() => {
+        if (motionTierDecision.tier !== "skeleton_pose" || Object.keys(poseByEventKey).length === 0) {
+            return rawViewportDetections;
+        }
+        return rawViewportDetections.map((det) => {
+            if (!det.protectEventId) return det;
+            const pose = poseByEventKey[`${det.resourceId}:${det.protectEventId}`];
+            return pose ? { ...det, poseKeypoints: pose } : det;
+        });
+    }, [motionTierDecision.tier, poseByEventKey, rawViewportDetections]);
 
     const activeMotionTrails = useMemo(() => {
         if (!showPresence) return [];
@@ -2244,6 +2320,7 @@ export function HouseTwinPage() {
                 ambientLights={viewportAmbientLights}
                 liveDetections={activeViewportDetections}
                 motionTrails={activeMotionTrails}
+                motionRenderTier={motionTierDecision.tier}
                 liveFlights={liveFlights}
                 flightsFetchedAtMs={flightsFetchedAtMs}
                 roomClimates={roomClimates}
@@ -2296,6 +2373,7 @@ export function HouseTwinPage() {
                 onSelectPreset={handleSelectPreset}
                 onLoadProgress={(loaded, total) => setLoadProgress({ loaded, total })}
                 onViewSettled={handleViewSettled}
+                onMeasuredFps={setMeasuredFps}
             />
 
             {/* UNIFIED MINIMAL SPATIAL TOP HUD (Phone, Tablet & Desktop):
@@ -2958,6 +3036,66 @@ export function HouseTwinPage() {
                                     {userHiddenAssets.length === 1 ? "asset" : "assets"}
                                 </button>
                             )}
+                        </div>
+
+                        {/* Adaptive 3-Tier Motion Ghost Fidelity (Real Pose -> Wireframe Ghost -> Minimal Puck) */}
+                        <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
+                            <div className="flex items-center justify-between gap-2 px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                                <span className="inline-flex items-center gap-1">
+                                    <Radar className="h-3 w-3 text-cyan-400" />
+                                    Motion Ghosts
+                                </span>
+                                <span
+                                    className={
+                                        motionTierDecision.tier === "skeleton_pose"
+                                            ? "text-cyan-300"
+                                            : motionTierDecision.tier === "wireframe_ghost"
+                                              ? "text-emerald-300"
+                                              : "text-amber-300"
+                                    }
+                                >
+                                    {motionTierDecision.tier === "skeleton_pose"
+                                        ? "3D Pose"
+                                        : motionTierDecision.tier === "wireframe_ghost"
+                                          ? "Wireframe"
+                                          : "Minimal"}
+                                </span>
+                            </div>
+                            <div
+                                role="group"
+                                aria-label="Motion ghost fidelity tier"
+                                className="grid grid-cols-4 gap-1"
+                            >
+                                {(
+                                    [
+                                        { id: "auto", label: "Auto" },
+                                        { id: "skeleton_pose", label: "Pose" },
+                                        { id: "wireframe_ghost", label: "Ghost" },
+                                        { id: "minimal_indicator", label: "Minimal" },
+                                    ] as const
+                                ).map((opt) => {
+                                    const active = motionFidelityMode === opt.id;
+                                    return (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            aria-pressed={active}
+                                            onClick={() => setMotionFidelityMode(opt.id)}
+                                            className={`h-7 cursor-pointer rounded-lg text-[11px] font-semibold transition ${
+                                                active
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                    : "bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="truncate px-0.5 text-[10px] text-[var(--text-muted)]">
+                                {motionTierDecision.reason}
+                                {measuredFps !== null ? ` · ${measuredFps} FPS` : ""}
+                            </div>
                         </div>
 
                         {/* 3D House X-Ray: Emergency Shutoffs & Live Breaker Circuit Tracing */}

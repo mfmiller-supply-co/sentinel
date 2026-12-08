@@ -5,6 +5,12 @@ import {
     computeGhostHeadingYaw,
     type GhostPoseKeypoint,
 } from "../components/house/twinMotionGhosts";
+import {
+    evaluateMotionRenderTier,
+    mediaPipeLandmarksToGhostPose,
+    type MotionResourceSnapshot,
+    type RawPoseLandmark,
+} from "../components/house/twinPoseEngine";
 import { computeLiveAtmosphere, computeLunarState, lunarPhaseName } from "../components/house/twinAtmosphere";
 import {
     applyGroundHomography,
@@ -422,5 +428,95 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
 
         // Heading yaw from trail points (moving East +X -> atan2(1, 0) = PI/2)
         expect(computeGhostHeadingYaw([5, 0, 0], [4, 0, 0])).toBeCloseTo(Math.PI / 2, 3);
+    });
+
+    it("enforces the 3-tier resource-aware fallback ladder (Pose -> Wireframe Ghost -> Minimal Indicator)", () => {
+        const healthy: MotionResourceSnapshot = {
+            mode: "auto",
+            hardwareCores: 8,
+            deviceMemoryGb: 8,
+            prefersReducedMotion: false,
+            saveData: false,
+            measuredFps: 58,
+            hostCpuPct: 24,
+            hostRamPct: 45,
+            poseCircuitTripped: false,
+        };
+        expect(evaluateMotionRenderTier(healthy).tier).toBe("skeleton_pose");
+
+        // Tier 1 fallbacks (host busy, moderate FPS, mid-tier hardware, data saver, or circuit tripped)
+        expect(evaluateMotionRenderTier({ ...healthy, hostCpuPct: 90 }).tier).toBe("wireframe_ghost");
+        expect(evaluateMotionRenderTier({ ...healthy, hostRamPct: 92 }).tier).toBe("wireframe_ghost");
+        expect(evaluateMotionRenderTier({ ...healthy, measuredFps: 24 }).tier).toBe("wireframe_ghost");
+        expect(evaluateMotionRenderTier({ ...healthy, hardwareCores: 3 }).tier).toBe("wireframe_ghost");
+        expect(evaluateMotionRenderTier({ ...healthy, deviceMemoryGb: 3 }).tier).toBe("wireframe_ghost");
+        expect(evaluateMotionRenderTier({ ...healthy, saveData: true }).tier).toBe("wireframe_ghost");
+        expect(evaluateMotionRenderTier({ ...healthy, poseCircuitTripped: true }).tier).toBe(
+            "wireframe_ghost",
+        );
+
+        // Tier 0 fallbacks (very low FPS, weak client hardware, or reduced motion)
+        expect(evaluateMotionRenderTier({ ...healthy, measuredFps: 14 }).tier).toBe("minimal_indicator");
+        expect(evaluateMotionRenderTier({ ...healthy, hardwareCores: 2 }).tier).toBe("minimal_indicator");
+        expect(evaluateMotionRenderTier({ ...healthy, deviceMemoryGb: 1 }).tier).toBe("minimal_indicator");
+        expect(evaluateMotionRenderTier({ ...healthy, prefersReducedMotion: true }).tier).toBe(
+            "minimal_indicator",
+        );
+
+        // Manual overrides still honor safety circuit breaker & severe FPS floor
+        expect(evaluateMotionRenderTier({ ...healthy, mode: "minimal_indicator" }).tier).toBe(
+            "minimal_indicator",
+        );
+        expect(evaluateMotionRenderTier({ ...healthy, mode: "wireframe_ghost" }).tier).toBe(
+            "wireframe_ghost",
+        );
+        expect(
+            evaluateMotionRenderTier({ ...healthy, mode: "skeleton_pose", poseCircuitTripped: true }).tier,
+        ).toBe("wireframe_ghost");
+        expect(evaluateMotionRenderTier({ ...healthy, mode: "skeleton_pose", measuredFps: 12 }).tier).toBe(
+            "minimal_indicator",
+        );
+    });
+
+    it("normalizes MediaPipe 33 world & 2D landmarks into grounded COCO-17 poses and rejects low-confidence frames", () => {
+        // Build a synthetic standing MediaPipe 33-landmark array (Y-down in MediaPipe coords)
+        const standing33: RawPoseLandmark[] = Array.from({ length: 33 }, () => ({
+            x: 0,
+            y: 0,
+            z: 0,
+            visibility: 0.92,
+        }));
+        standing33[0] = { x: 0.0, y: -0.78, z: 0.05, visibility: 0.96 }; // nose
+        standing33[11] = { x: -0.2, y: -0.52, z: 0.0, visibility: 0.95 }; // left shoulder
+        standing33[12] = { x: 0.2, y: -0.52, z: 0.0, visibility: 0.95 }; // right shoulder
+        standing33[13] = { x: -0.26, y: -0.22, z: 0.06, visibility: 0.9 }; // left elbow
+        standing33[14] = { x: 0.26, y: -0.22, z: -0.06, visibility: 0.9 }; // right elbow
+        standing33[15] = { x: -0.28, y: 0.02, z: 0.14, visibility: 0.88 }; // left wrist
+        standing33[16] = { x: 0.28, y: 0.02, z: -0.1, visibility: 0.88 }; // right wrist
+        standing33[23] = { x: -0.11, y: 0.0, z: 0.0, visibility: 0.95 }; // left hip
+        standing33[24] = { x: 0.11, y: 0.0, z: 0.0, visibility: 0.95 }; // right hip
+        standing33[25] = { x: -0.12, y: 0.44, z: 0.08, visibility: 0.92 }; // left knee
+        standing33[26] = { x: 0.12, y: 0.44, z: -0.08, visibility: 0.92 }; // right knee
+        standing33[27] = { x: -0.12, y: 0.86, z: 0.12, visibility: 0.9 }; // left ankle
+        standing33[28] = { x: 0.12, y: 0.86, z: -0.12, visibility: 0.9 }; // right ankle
+
+        const cocoWorld = mediaPipeLandmarksToGhostPose(standing33, true);
+        expect(cocoWorld).not.toBeNull();
+        expect(cocoWorld).toHaveLength(17);
+        // Lowest ankle grounded near 0.04m, nose near 1.6m+ above ground
+        const minY = Math.min(...cocoWorld!.map((k) => k.y));
+        const noseY = cocoWorld![0]!.y;
+        expect(minY).toBeCloseTo(0.04, 2);
+        expect(noseY).toBeGreaterThan(1.45);
+        expect(noseY).toBeLessThan(1.95);
+
+        // Low-confidence frame should return null so engine cleanly falls back to Tier 1 wireframe ghost
+        const weak33: RawPoseLandmark[] = Array.from({ length: 33 }, () => ({
+            x: 0.5,
+            y: 0.5,
+            z: 0,
+            visibility: 0.1,
+        }));
+        expect(mediaPipeLandmarksToGhostPose(weak33, false)).toBeNull();
     });
 });

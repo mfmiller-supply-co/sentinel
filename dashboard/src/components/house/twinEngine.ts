@@ -8,6 +8,7 @@ import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPrese
 import { gltfToBuildingZUp, type TwinDevicePin, type TwinSeason } from "./twinDevices";
 import { TwinFlightsRig } from "./twinFlights";
 import { buildGhostSilhouette, computeGhostHeadingYaw } from "./twinMotionGhosts";
+import type { MotionRenderTier } from "./twinPoseEngine";
 import {
     buildBuiltinLibraryMesh,
     type TwinAssetSwap,
@@ -124,6 +125,7 @@ export interface TwinEngineViewState {
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
     liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
     motionTrails?: ReadonlyArray<TwinMotionTrail>;
+    motionRenderTier?: MotionRenderTier;
     liveFlights?: ReadonlyArray<TwinFlight>;
     flightsFetchedAtMs?: number;
     climateRoomTints?: ReadonlyMap<string, string>;
@@ -177,6 +179,7 @@ export interface TwinEngineCallbacks {
     onLoadProgress?: (loaded: number, total: number) => void;
     onFirstFrame?: () => void;
     onViewSettled?: () => void;
+    onMeasuredFps?: (fps: number) => void;
     onContextLost?: () => void;
 }
 
@@ -710,6 +713,8 @@ export class TwinEngine {
     private viewTransitionPending = false;
     private disposed = false;
     private rafId = 0;
+    private fpsSampleCount = 0;
+    private fpsWindowStartMs = 0;
 
     constructor(
         container: HTMLElement,
@@ -1031,6 +1036,7 @@ export class TwinEngine {
         const presenceChanged =
             next.liveDetections !== this.viewState.liveDetections ||
             next.motionTrails !== this.viewState.motionTrails ||
+            next.motionRenderTier !== this.viewState.motionRenderTier ||
             shadowVisibilityChanged;
         const floorsChanged =
             next.activeFloor !== this.viewState.activeFloor ||
@@ -2958,6 +2964,9 @@ export class TwinEngine {
         const trails = this.viewState.motionTrails ?? [];
         if (detections.length === 0 && trails.length === 0) return;
 
+        const renderTier: MotionRenderTier = this.viewState.motionRenderTier ?? "wireframe_ghost";
+        const isMinimal = renderTier === "minimal_indicator";
+
         // Track previous trail points so active ghosts face their true direction of travel
         const trailHeadingByKind = new Map<string, [number, number, number]>();
 
@@ -2991,26 +3000,29 @@ export class TwinEngine {
             this.presenceGroup.add(line);
 
             // Drop up to 3 receding translucent wireframe ghost breadcrumb echoes along earlier waypoints
-            const maxEchoes = 3;
-            const echoCount = Math.min(maxEchoes, Math.max(0, curvePts.length - 1));
-            const startIdx = Math.max(0, curvePts.length - 1 - echoCount);
-            for (let i = startIdx; i < curvePts.length - 1; i += 1) {
-                const pt = curvePts[i]!;
-                const nextPt = curvePts[i + 1]!;
-                const frac = (i - startIdx + 1) / (echoCount + 1);
-                const echoGhost = buildGhostSilhouette({
-                    kind: trail.kind,
-                    accentHex: trail.accentHex,
-                    opacity: 0.22 + frac * 0.26,
-                    isEcho: true,
-                });
-                echoGhost.group.position.set(pt.x, pt.y - 0.04, pt.z);
-                echoGhost.group.rotation.y = computeGhostHeadingYaw(
-                    [nextPt.x, nextPt.y, nextPt.z],
-                    [pt.x, pt.y, pt.z],
-                );
-                this.presenceGhostUniforms.push(...echoGhost.scanlineUniforms);
-                this.presenceGroup.add(echoGhost.group);
+            // (Skipped in Tier 0 minimal_indicator mode to keep GPU draw calls near zero)
+            if (!isMinimal) {
+                const maxEchoes = 3;
+                const echoCount = Math.min(maxEchoes, Math.max(0, curvePts.length - 1));
+                const startIdx = Math.max(0, curvePts.length - 1 - echoCount);
+                for (let i = startIdx; i < curvePts.length - 1; i += 1) {
+                    const pt = curvePts[i]!;
+                    const nextPt = curvePts[i + 1]!;
+                    const frac = (i - startIdx + 1) / (echoCount + 1);
+                    const echoGhost = buildGhostSilhouette({
+                        kind: trail.kind,
+                        accentHex: trail.accentHex,
+                        opacity: 0.22 + frac * 0.26,
+                        isEcho: true,
+                    });
+                    echoGhost.group.position.set(pt.x, pt.y - 0.04, pt.z);
+                    echoGhost.group.rotation.y = computeGhostHeadingYaw(
+                        [nextPt.x, nextPt.y, nextPt.z],
+                        [pt.x, pt.y, pt.z],
+                    );
+                    this.presenceGhostUniforms.push(...echoGhost.scanlineUniforms);
+                    this.presenceGroup.add(echoGhost.group);
+                }
             }
         }
 
@@ -3029,7 +3041,15 @@ export class TwinEngine {
             const isPackage = det.kind === "package";
             const halfW = isVehicle ? 0.96 : isPackage ? 0.28 : 0.38;
             const halfL = isVehicle ? 1.95 : isPackage ? 0.28 : 0.38;
-            const ghostHeight = isPerson ? 1.76 : isVehicle ? 1.44 : det.kind === "animal" ? 0.78 : 0.95;
+            const ghostHeight = isMinimal
+                ? 0.45
+                : isPerson
+                  ? 1.76
+                  : isVehicle
+                    ? 1.44
+                    : det.kind === "animal"
+                      ? 0.78
+                      : 0.95;
             const pulseRadius = isVehicle ? 1.25 : isPackage ? 0.36 : 0.48;
 
             // Lock the projected floating tag strictly above the wireframe ghost!
@@ -3135,30 +3155,32 @@ export class TwinEngine {
             brackets.renderOrder = 4;
             holder.add(brackets);
 
-            // 3. Expanding concentric radar pulse ring (subtle, architectural)
-            for (let rIdx = 0; rIdx < 2; rIdx += 1) {
-                const ringGeom = new THREE.RingGeometry(pulseRadius * 0.9, pulseRadius, 32);
-                ringGeom.rotateX(-Math.PI / 2);
-                const ringMat = new THREE.MeshBasicMaterial({
-                    color: det.accentHex,
-                    transparent: true,
-                    opacity: 0.58,
-                    side: THREE.DoubleSide,
-                    depthWrite: false,
-                    polygonOffset: true,
-                    polygonOffsetFactor: -3,
-                    polygonOffsetUnits: -3,
-                });
-                const ring = new THREE.Mesh(ringGeom, ringMat);
-                ring.position.y = 0.02;
-                ring.renderOrder = 4;
-                ring.userData.twinPinResourceId = det.resourceId;
-                holder.add(ring);
-                this.presenceRipples.push({
-                    ring,
-                    mat: ringMat,
-                    phaseOffset: (idx * 0.27 + rIdx * 0.5) % 1,
-                });
+            // 3. Expanding concentric radar pulse ring (skipped in Tier 0 minimal_indicator mode to allow 0% idle GPU)
+            if (!isMinimal) {
+                for (let rIdx = 0; rIdx < 2; rIdx += 1) {
+                    const ringGeom = new THREE.RingGeometry(pulseRadius * 0.9, pulseRadius, 32);
+                    ringGeom.rotateX(-Math.PI / 2);
+                    const ringMat = new THREE.MeshBasicMaterial({
+                        color: det.accentHex,
+                        transparent: true,
+                        opacity: 0.58,
+                        side: THREE.DoubleSide,
+                        depthWrite: false,
+                        polygonOffset: true,
+                        polygonOffsetFactor: -3,
+                        polygonOffsetUnits: -3,
+                    });
+                    const ring = new THREE.Mesh(ringGeom, ringMat);
+                    ring.position.y = 0.02;
+                    ring.renderOrder = 4;
+                    ring.userData.twinPinResourceId = det.resourceId;
+                    holder.add(ring);
+                    this.presenceRipples.push({
+                        ring,
+                        mat: ringMat,
+                        phaseOffset: (idx * 0.27 + rIdx * 0.5) % 1,
+                    });
+                }
             }
 
             // 4. Sleek machined low-profile ground puck + crisp core dot
@@ -3181,15 +3203,18 @@ export class TwinEngine {
             core.userData.twinPinResourceId = det.resourceId;
             holder.add(core);
 
-            // 5. Assassin's Creed–style holographic wireframe silhouette ghost (Person / Vehicle / Animal / Package / Motion)
-            const ghost = buildGhostSilhouette({
-                kind: det.kind,
-                accentHex: det.accentHex,
-                opacity: 0.95,
-                resourceId: det.resourceId,
-            });
-            this.presenceGhostUniforms.push(...ghost.scanlineUniforms);
-            holder.add(ghost.group);
+            // 5. Assassin's Creed–style holographic wireframe silhouette ghost (Tier 1 sculpted / Tier 2 skeletal pose)
+            if (!isMinimal) {
+                const ghost = buildGhostSilhouette({
+                    kind: det.kind,
+                    accentHex: det.accentHex,
+                    opacity: 0.95,
+                    resourceId: det.resourceId,
+                    poseKeypoints: renderTier === "skeleton_pose" ? det.poseKeypoints : undefined,
+                });
+                this.presenceGhostUniforms.push(...ghost.scanlineUniforms);
+                holder.add(ghost.group);
+            }
 
             this.presenceGroup.add(holder);
         });
@@ -4662,6 +4687,25 @@ export class TwinEngine {
             this.projectLabels(activeCam);
             this.needsRender = false;
             this.settleFrames = 0;
+
+            if (animating && this.callbacks.onMeasuredFps) {
+                if (this.fpsWindowStartMs === 0) {
+                    this.fpsWindowStartMs = now;
+                    this.fpsSampleCount = 1;
+                } else {
+                    this.fpsSampleCount += 1;
+                    const elapsed = now - this.fpsWindowStartMs;
+                    if (elapsed >= 2500) {
+                        const measured = Math.round((this.fpsSampleCount * 1000) / elapsed);
+                        this.fpsSampleCount = 0;
+                        this.fpsWindowStartMs = now;
+                        this.callbacks.onMeasuredFps(measured);
+                    }
+                }
+            } else {
+                this.fpsSampleCount = 0;
+                this.fpsWindowStartMs = 0;
+            }
 
             if (!this.firstFrameEmitted && this.meshesReady) {
                 this.firstFrameEmitted = true;

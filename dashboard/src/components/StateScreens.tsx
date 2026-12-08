@@ -180,6 +180,7 @@ export function ErrorSurface({
     kind = "surface",
     title,
     description,
+    retryLabel,
     error,
     fullScreen = false,
     onRetry,
@@ -188,6 +189,7 @@ export function ErrorSurface({
     kind?: "offline" | "surface" | "not_found";
     title?: string;
     description?: string;
+    retryLabel?: string;
     error?: unknown;
     fullScreen?: boolean;
     onRetry?: () => void;
@@ -293,7 +295,7 @@ export function ErrorSurface({
                             className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-[14.5px] font-semibold text-[var(--accent-fg)] shadow-sm transition-all active:scale-[0.98] hover:bg-[var(--accent-hover)]"
                         >
                             <RefreshCw className="h-4 w-4" />
-                            <span>Try Again</span>
+                            <span>{retryLabel ?? "Try Again"}</span>
                         </button>
                     )}
                     {onGoHome && (

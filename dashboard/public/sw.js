@@ -1,5 +1,5 @@
-const CACHE_NAME = "sentinel-shell-v187";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v109";
+const CACHE_NAME = "sentinel-shell-v188";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v110";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 const MAP_TILE_CACHE = "sentinel-map-tiles-v1";
 const RADAR_TILE_CACHE = "sentinel-radar-tiles-v1";
@@ -206,6 +206,13 @@ self.addEventListener("message", (event) => {
     if (event.data.type === "SKIP_WAITING") {
         // Wrap in waitUntil so iOS/iPadOS WebKit never suspends the waiting SW before skipWaiting finishes
         event.waitUntil(self.skipWaiting());
+    } else if (event.data.type === "PURGE_SHELL_CACHE") {
+        event.waitUntil(
+            caches
+                .open(CACHE_NAME)
+                .then((cache) => Promise.allSettled([cache.delete("/"), cache.delete("/index.html")]))
+                .catch(() => undefined),
+        );
     } else if (event.data.type === "CLEAR_BADGE") {
         unreadBadgeCount = 0;
         if (self.navigator && typeof self.navigator.clearAppBadge === "function") {
@@ -478,26 +485,45 @@ self.addEventListener("fetch", (event) => {
         return;
     }
 
-    // 1. HTML document navigations: Cache-first from the active SW's versioned shell cache
-    // so mobile/PWA launches ALWAYS render the cached version instantaneously at 0ms.
-    // Bypass cache when completing Zero Trust edge authentication (e.g. Cloudflare Access).
+    // 1. HTML document navigations:
+    // - Manual reloads (Cmd+R / location.reload / recovery) go network-first so a fresh deploy
+    //   NEVER serves a stale cached index.html referencing deleted hashed JS chunks.
+    // - Cold launches / PWA Home Screen opens stay 0ms cache-first AND silently revalidate `/`
+    //   via ETag in the background so the cache stays current across deploys.
+    // - Bypass cache when completing Zero Trust edge authentication (e.g. Cloudflare Access).
     if (req.mode === "navigate") {
         if (url.searchParams.has("cf_auth") || url.pathname.startsWith("/cdn-cgi/")) {
             return;
         }
+        const wantsFreshShell =
+            req.cache === "reload" || req.cache === "no-cache" || url.searchParams.has("_refresh");
         event.respondWith(
             caches.open(CACHE_NAME).then(async (cache) => {
                 const cachedShell = await cache.match("/");
-                if (cachedShell) {
-                    return cachedShell;
-                }
-                try {
-                    const resp = await fetch(req);
+                const fetchFreshShell = async () => {
+                    const resp = await fetch(new Request("/", { cache: "no-cache" }));
                     if (resp.ok && (resp.headers.get("content-type") || "").includes("text/html")) {
-                        void cache.put("/", resp.clone());
+                        await cache.put("/", resp.clone());
                     }
                     return resp;
+                };
+
+                if (cachedShell && !wantsFreshShell) {
+                    // Silent background ETag check (304 when unchanged; updates shell & checks SW when deployed)
+                    void fetchFreshShell()
+                        .then((resp) => {
+                            if (resp.ok) {
+                                void self.registration?.update?.().catch(() => undefined);
+                            }
+                        })
+                        .catch(() => undefined);
+                    return cachedShell;
+                }
+
+                try {
+                    return await fetchFreshShell();
                 } catch {
+                    if (cachedShell) return cachedShell;
                     const offlinePage = await caches.match("/offline.html");
                     return (
                         offlinePage ||
@@ -512,7 +538,9 @@ self.addEventListener("fetch", (event) => {
         return;
     }
 
-    // 2. Content-hashed build assets (/assets/*) and immutable uploaded media: Cache-first
+    // 2. Content-hashed build assets (/assets/*) and immutable uploaded media: Cache-first.
+    // If a hashed /assets/* file returns 404, a new build just landed: purge cached `/`
+    // immediately and trigger an SW update check so reload pulls the new index.html cleanly.
     if (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/api/v1/assets/")) {
         event.respondWith(
             caches.open(RUNTIME_ASSET_CACHE).then(async (cache) => {
@@ -520,7 +548,15 @@ self.addEventListener("fetch", (event) => {
                 if (cached) return cached;
                 const resp = await fetch(req);
                 const ct = (resp.headers.get("content-type") || "").toLowerCase();
-                if (resp.ok && !ct.includes("text/html")) {
+                if (resp.status === 404 && url.pathname.startsWith("/assets/")) {
+                    void caches
+                        .open(CACHE_NAME)
+                        .then((shellCache) =>
+                            Promise.allSettled([shellCache.delete("/"), shellCache.delete("/index.html")]),
+                        )
+                        .catch(() => undefined);
+                    void self.registration?.update?.().catch(() => undefined);
+                } else if (resp.ok && !ct.includes("text/html")) {
                     void cache.put(req, resp.clone());
                 }
                 return resp;

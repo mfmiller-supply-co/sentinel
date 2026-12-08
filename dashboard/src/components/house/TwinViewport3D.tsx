@@ -18,6 +18,7 @@ import {
 import * as THREE from "three";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
 import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
+import type { MotionRenderTier } from "./twinPoseEngine";
 import type { TwinSeason } from "./twinDevices";
 import {
     TwinEngine,
@@ -81,6 +82,7 @@ export interface TwinViewport3DProps {
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
     liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
     motionTrails?: ReadonlyArray<TwinMotionTrail>;
+    motionRenderTier?: MotionRenderTier;
     liveFlights?: ReadonlyArray<TwinFlight>;
     flightsFetchedAtMs?: number;
     roomClimates?: ReadonlyArray<TwinRoomClimateBadge>;
@@ -139,6 +141,7 @@ export interface TwinViewport3DProps {
     onSelectPreset: (preset: TwinCameraPreset) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
     onViewSettled?: () => void;
+    onMeasuredFps?: (fps: number) => void;
 }
 
 export function TwinViewport3D({
@@ -162,6 +165,7 @@ export function TwinViewport3D({
     ambientLights,
     liveDetections = [],
     motionTrails = [],
+    motionRenderTier = "wireframe_ghost",
     liveFlights = [],
     flightsFetchedAtMs,
     roomClimates = [],
@@ -207,6 +211,7 @@ export function TwinViewport3D({
     onSelectPreset,
     onLoadProgress,
     onViewSettled,
+    onMeasuredFps,
 }: TwinViewport3DProps) {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const labelsLayerRef = useRef<HTMLDivElement | null>(null);
@@ -433,6 +438,7 @@ export function TwinViewport3D({
             onLoadProgress,
             onFirstFrame: () => setCachedPoster(null),
             onViewSettled,
+            onMeasuredFps,
             onContextLost: () => {
                 window.setTimeout(() => setEngineEpoch((e) => e + 1), 350);
             },
@@ -454,6 +460,7 @@ export function TwinViewport3D({
         onCalibrationPickPoint,
         onLoadProgress,
         onViewSettled,
+        onMeasuredFps,
     ]);
 
     useEffect(() => {
@@ -484,6 +491,7 @@ export function TwinViewport3D({
             ambientLights,
             liveDetections,
             motionTrails,
+            motionRenderTier,
             liveFlights,
             flightsFetchedAtMs,
             climateRoomTints,
@@ -532,6 +540,7 @@ export function TwinViewport3D({
         ambientLights,
         liveDetections,
         motionTrails,
+        motionRenderTier,
         liveFlights,
         flightsFetchedAtMs,
         climateRoomTints,
