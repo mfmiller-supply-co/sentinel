@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+    getActiveSeasonForDate,
+    isSeasonalRuleActive,
+    representativeDateForSeason,
+} from "../components/house/twinDevices";
+import {
     computeFloorRfHeatmap,
     computePhysicalFixtureIntensity,
     evaluateRssiDbm,
@@ -104,5 +109,22 @@ describe("Digital Twin Physical RF & Photometric Engine", () => {
             4.0,
         );
         expect(bright).toBeGreaterThan(dim * 1.8);
+    });
+
+    it("resolves 4-season botanical dates and aligns seasonal decor rules", () => {
+        expect(getActiveSeasonForDate(new Date(2026, 3, 15))).toBe("spring");
+        expect(getActiveSeasonForDate(new Date(2026, 6, 15))).toBe("summer");
+        expect(getActiveSeasonForDate(new Date(2026, 9, 20))).toBe("autumn");
+        expect(getActiveSeasonForDate(new Date(2026, 11, 8))).toBe("winter");
+
+        expect(
+            isSeasonalRuleActive({ preset: "winter_holiday" }, representativeDateForSeason("winter")),
+        ).toBe(true);
+        expect(
+            isSeasonalRuleActive({ preset: "winter_holiday" }, representativeDateForSeason("autumn")),
+        ).toBe(false);
+        expect(
+            isSeasonalRuleActive({ preset: "fall_halloween" }, representativeDateForSeason("autumn")),
+        ).toBe(true);
     });
 });

@@ -75,17 +75,23 @@ import {
     describeResourceLiveState,
     deviceAccentHex,
     extractSmartLightState,
+    getActiveSeasonForDate,
     isCameraLikeResource,
     isLightResource,
     isSeasonalRuleActive,
     isWifiApResource,
     loadTwinDevicePins,
+    loadTwinHiddenAssetIds,
     loadTwinHouseAssetLinks,
     loadTwinSeasonalRules,
+    representativeDateForSeason,
     saveTwinDevicePins,
+    saveTwinHiddenAssetIds,
     saveTwinHouseAssetLinks,
     saveTwinSeasonalRules,
     type TwinDevicePin,
+    type TwinSeason,
+    type TwinSeasonMode,
     type TwinSeasonalRule,
 } from "../components/house/twinDevices";
 import {
@@ -338,6 +344,8 @@ export function HouseTwinPage() {
     const [seasonalRulesDraft, setSeasonalRulesDraft] = useState<Record<string, TwinSeasonalRule> | null>(
         null,
     );
+    const [hiddenAssetsDraft, setHiddenAssetsDraft] = useState<string[] | null>(null);
+    const [seasonMode, setSeasonMode] = useState<TwinSeasonMode>("auto");
     const [ambientDraft, setAmbientDraft] = useState<TwinAmbientLightingState | null>(null);
     const [showOffSeasonDecor, setShowOffSeasonDecor] = useState(initialPrefs.showOffSeasonDecor);
     const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
@@ -584,6 +592,12 @@ export function HouseTwinPage() {
         staleTime: 60_000,
     });
     const seasonalRules = seasonalRulesDraft ?? serverSeasonalRules;
+    const { data: serverHiddenAssets = [] } = useQuery({
+        queryKey: ["twin-hidden-assets"],
+        queryFn: loadTwinHiddenAssetIds,
+        staleTime: 60_000,
+    });
+    const userHiddenAssets = hiddenAssetsDraft ?? serverHiddenAssets;
     const { data: serverAmbientState = EMPTY_AMBIENT_LIGHTING_STATE } = useQuery({
         queryKey: ["twin-ambient-lighting"],
         queryFn: loadTwinAmbientLighting,
@@ -818,18 +832,56 @@ export function HouseTwinPage() {
         return { ...merged, ...seasonalRules };
     }, [scene, seasonalRules]);
 
+    const activeSeason: TwinSeason = useMemo(
+        () => (seasonMode === "auto" ? getActiveSeasonForDate(new Date(clockMinute * 60_000)) : seasonMode),
+        [seasonMode, clockMinute],
+    );
+
     const hiddenAssetIds = useMemo<ReadonlySet<string>>(() => {
-        if (showOffSeasonDecor) return new Set<string>();
-        const now = new Date(clockMinute * 60_000);
-        const hidden = new Set<string>();
-        for (const [assetId, rule] of Object.entries(effectiveSeasonalRules)) {
-            if (assetId === selectedAssetId || assetId === selectedPlacedAssetId) continue; // Keep visible while actively inspecting/editing
-            if (!isSeasonalRuleActive(rule, now)) {
-                hidden.add(assetId);
+        const hidden = new Set<string>(userHiddenAssets);
+        if (!showOffSeasonDecor) {
+            const evalDate =
+                seasonMode === "auto"
+                    ? new Date(clockMinute * 60_000)
+                    : representativeDateForSeason(seasonMode);
+            for (const [assetId, rule] of Object.entries(effectiveSeasonalRules)) {
+                if (assetId === selectedAssetId || assetId === selectedPlacedAssetId) continue; // Keep visible while actively inspecting/editing
+                if (!isSeasonalRuleActive(rule, evalDate)) {
+                    hidden.add(assetId);
+                }
             }
         }
         return hidden;
-    }, [effectiveSeasonalRules, showOffSeasonDecor, clockMinute, selectedAssetId, selectedPlacedAssetId]);
+    }, [
+        userHiddenAssets,
+        effectiveSeasonalRules,
+        showOffSeasonDecor,
+        seasonMode,
+        clockMinute,
+        selectedAssetId,
+        selectedPlacedAssetId,
+    ]);
+
+    const handleToggleHideAsset = useCallback(
+        (assetId: string) => {
+            const exists = userHiddenAssets.includes(assetId);
+            const next = exists
+                ? userHiddenAssets.filter((id) => id !== assetId)
+                : [...userHiddenAssets, assetId];
+            setHiddenAssetsDraft(next);
+            queryClient.setQueryData(["twin-hidden-assets"], next);
+            void saveTwinHiddenAssetIds(next).catch(() => {
+                toast.err("Could not save hidden asset preference");
+            });
+            if (!exists) {
+                setSelectedAssetId(null);
+                toast.ok("Asset hidden from 3D view (restore anytime in Layers)");
+            } else {
+                toast.ok("Asset restored to 3D view");
+            }
+        },
+        [userHiddenAssets, queryClient],
+    );
     const { data: localWeather, location: weatherLoc, configured: weatherConfigured } = useLocalWeather();
 
     const { data: flightsRes } = useQuery({
@@ -2202,6 +2254,7 @@ export function HouseTwinPage() {
                 stwinWires={stwinWires}
                 stwinWalls={stwinWalls}
                 stwinMaterials={stwinMaterials}
+                activeSeason={activeSeason}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 selectedFlightHex={selectedFlightHex}
@@ -2842,6 +2895,63 @@ export function HouseTwinPage() {
                             </button>
                         </div>
 
+                        {/* 4-Season Botanical Foliage & Seasonal Decor Preview */}
+                        <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
+                            <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                                <span>Season & Foliage</span>
+                                <span className="capitalize text-emerald-300">
+                                    {seasonMode === "auto" ? `Auto (${activeSeason})` : activeSeason}
+                                </span>
+                            </div>
+                            <div
+                                role="group"
+                                aria-label="3D Season & Foliage mode"
+                                className="grid grid-cols-5 gap-1"
+                            >
+                                {(
+                                    [
+                                        { id: "auto", label: "Auto" },
+                                        { id: "spring", label: "Spr" },
+                                        { id: "summer", label: "Sum" },
+                                        { id: "autumn", label: "Aut" },
+                                        { id: "winter", label: "Win" },
+                                    ] as const
+                                ).map((opt) => {
+                                    const active = seasonMode === opt.id;
+                                    return (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            aria-pressed={active}
+                                            onClick={() => setSeasonMode(opt.id)}
+                                            className={`h-7 cursor-pointer rounded-lg text-[11px] font-semibold transition ${
+                                                active
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                    : "bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            {userHiddenAssets.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setHiddenAssetsDraft([]);
+                                        queryClient.setQueryData(["twin-hidden-assets"], []);
+                                        void saveTwinHiddenAssetIds([]);
+                                        toast.ok("Restored all hidden trees & assets");
+                                    }}
+                                    className="w-full cursor-pointer rounded-lg border border-emerald-500/30 bg-emerald-500/10 py-1 text-[10.5px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                                >
+                                    Restore {userHiddenAssets.length} hidden{" "}
+                                    {userHiddenAssets.length === 1 ? "asset" : "assets"}
+                                </button>
+                            )}
+                        </div>
+
                         {/* 3D House X-Ray: Emergency Shutoffs & Live Breaker Circuit Tracing */}
                         <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
                             <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
@@ -3359,6 +3469,7 @@ export function HouseTwinPage() {
                     atmosphere={atmosphere}
                     libraryCatalog={libraryCatalog}
                     assetSwap={libraryState.swaps[selectedItem.asset.id] ?? null}
+                    isAssetHidden={userHiddenAssets.includes(selectedItem.asset.id)}
                     fullscreen={zenFullscreen}
                     onLinkResource={(resId) => handleLinkAssetToResource(selectedItem.asset.id, resId)}
                     onOpenLinkedResource={(resId) => handleSelectPin(resId)}
@@ -3366,6 +3477,7 @@ export function HouseTwinPage() {
                     onSetSeasonalRule={(rule) => handleSetSeasonalRule(selectedItem.asset.id, rule)}
                     onUpdateAmbientState={handleUpdateAmbientState}
                     onSetAssetSwap={(swap) => handleSetAssetSwap(selectedItem.asset.id, swap)}
+                    onToggleHideAsset={() => handleToggleHideAsset(selectedItem.asset.id)}
                     onFocus={() => handleFocusEquipment(selectedItem.asset.id)}
                     onSelectAssetId={(id) => {
                         handleSelectAsset(id, true);

@@ -18,6 +18,7 @@ import {
 import * as THREE from "three";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
 import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
+import type { TwinSeason } from "./twinDevices";
 import {
     TwinEngine,
     getCachedTwinPoster,
@@ -98,6 +99,7 @@ export interface TwinViewport3DProps {
     stwinWires?: ReadonlyArray<TwinWireRecord>;
     stwinWalls?: ReadonlyArray<TwinWallRecord>;
     stwinMaterials?: TwinMaterialsResponse | null;
+    activeSeason?: TwinSeason;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
@@ -178,6 +180,7 @@ export function TwinViewport3D({
     stwinWires = [],
     stwinWalls = [],
     stwinMaterials = null,
+    activeSeason = "summer",
     selectedAssetId,
     selectedPinResourceId,
     selectedFlightHex = null,
@@ -499,6 +502,7 @@ export function TwinViewport3D({
             stwinWires,
             stwinWalls,
             stwinMaterials,
+            activeSeason,
             labelMeta,
         });
     }, [
@@ -546,6 +550,7 @@ export function TwinViewport3D({
         stwinWires,
         stwinWalls,
         stwinMaterials,
+        activeSeason,
         labelMeta,
     ]);
 

@@ -82,6 +82,7 @@ export function TwinInspectorDrawer({
     atmosphere = null,
     libraryCatalog = [],
     assetSwap = null,
+    isAssetHidden = false,
     fullscreen = false,
     onLinkResource,
     onOpenLinkedResource,
@@ -89,6 +90,7 @@ export function TwinInspectorDrawer({
     onSetSeasonalRule,
     onUpdateAmbientState,
     onSetAssetSwap,
+    onToggleHideAsset,
     onFocus,
     onSelectAssetId,
     onClose,
@@ -104,6 +106,7 @@ export function TwinInspectorDrawer({
     atmosphere?: TwinAtmosphereState | null;
     libraryCatalog?: ReadonlyArray<TwinLibraryCatalogItem>;
     assetSwap?: TwinAssetSwap | null;
+    isAssetHidden?: boolean;
     fullscreen?: boolean;
     onLinkResource?: (resourceId: string | null) => void;
     onOpenLinkedResource?: (resourceId: string) => void;
@@ -111,6 +114,7 @@ export function TwinInspectorDrawer({
     onSetSeasonalRule?: (rule: TwinSeasonalRule | null) => void;
     onUpdateAmbientState?: (next: TwinAmbientLightingState) => void;
     onSetAssetSwap?: (swap: TwinAssetSwap | null) => void;
+    onToggleHideAsset?: () => void;
     onFocus: () => void;
     onSelectAssetId: (assetId: string) => void;
     onClose: () => void;
@@ -122,6 +126,10 @@ export function TwinInspectorDrawer({
             ? null
             : (linkedHouseAssetId ?? defaultRegistryLink?.primaryAssetId ?? null);
     const specs = parseSpecs(item, servicePage);
+    const isRemovableAsset =
+        specs.some(([k, v]) => k.toLowerCase() === "removable" && v.toLowerCase() === "true") ||
+        item.model.equipment_class === "landscape_tree";
+    const speciesLabel = specs.find(([k]) => k.toLowerCase() === "species")?.[1] ?? null;
     const upstream = servicePage?.upstream ?? [];
     const downstream = servicePage?.downstream ?? [];
     const parts = servicePage?.parts ?? [];
@@ -451,6 +459,30 @@ export function TwinInspectorDrawer({
                                 </label>
                             </div>
                         )}
+                    </div>
+                )}
+
+                {/* Removable Asset Toggle (e.g. Exterior Botanical Trees with `removable: true`) */}
+                {onToggleHideAsset && (isRemovableAsset || isAssetHidden) && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3 py-2.5">
+                        <div className="min-w-0">
+                            <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                                {item.model.equipment_class === "landscape_tree"
+                                    ? "Landscape Tree"
+                                    : "Removable Asset"}
+                            </div>
+                            <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                {speciesLabel ??
+                                    (isAssetHidden ? "Hidden in Sentinel overlay" : "Visible in 3D scene")}
+                            </div>
+                        </div>
+                        <Button
+                            size="sm"
+                            variant={isAssetHidden ? "primary" : "secondary"}
+                            onClick={onToggleHideAsset}
+                        >
+                            {isAssetHidden ? "Restore" : "Hide / Remove"}
+                        </Button>
                     </div>
                 )}
 

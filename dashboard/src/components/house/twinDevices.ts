@@ -6,6 +6,64 @@ import { buildingZUpToGltf } from "./twinTypes";
 export const TWIN_DEVICE_PINS_PREF_KEY = "twin_device_pins";
 export const TWIN_HOUSE_ASSET_LINKS_PREF_KEY = "twin_house_asset_links";
 export const TWIN_SEASONAL_TAGS_PREF_KEY = "twin_seasonal_tags";
+export const TWIN_HIDDEN_ASSETS_PREF_KEY = "twin_hidden_assets";
+
+export type TwinSeason = "spring" | "summer" | "autumn" | "winter";
+export type TwinSeasonMode = "auto" | TwinSeason;
+
+export const TWIN_SEASONS: ReadonlyArray<{ id: TwinSeason; label: string; shortLabel: string }> = [
+    { id: "spring", label: "Spring", shortLabel: "Spring" },
+    { id: "summer", label: "Summer", shortLabel: "Summer" },
+    { id: "autumn", label: "Autumn", shortLabel: "Autumn" },
+    { id: "winter", label: "Winter", shortLabel: "Winter" },
+];
+
+/** Resolves the Northern Hemisphere botanical season for a given date (Dec–Mar 19 = winter, etc.) */
+export function getActiveSeasonForDate(now: Date = new Date()): TwinSeason {
+    const m = now.getMonth() + 1;
+    const d = now.getDate();
+    const md = m * 100 + d;
+    if (md >= 320 && md <= 620) return "spring";
+    if (md >= 621 && md <= 921) return "summer";
+    if (md >= 922 && md <= 1130) return "autumn";
+    return "winter";
+}
+
+/** Returns a representative local date inside a previewed season so seasonal decor rules match */
+export function representativeDateForSeason(season: TwinSeason, year = new Date().getFullYear()): Date {
+    switch (season) {
+        case "spring":
+            return new Date(year, 4, 15, 12, 0, 0);
+        case "summer":
+            return new Date(year, 6, 15, 12, 0, 0);
+        case "autumn":
+            return new Date(year, 9, 20, 12, 0, 0);
+        case "winter":
+            return new Date(year, 11, 15, 12, 0, 0);
+    }
+}
+
+export async function loadTwinHiddenAssetIds(): Promise<string[]> {
+    try {
+        const res = await api.getPreference(TWIN_HIDDEN_ASSETS_PREF_KEY);
+        const val = (res as { value?: unknown })?.value;
+        if (Array.isArray(val)) {
+            return val.filter((x): x is string => typeof x === "string" && x.length > 0);
+        }
+        if (val && typeof val === "object" && Array.isArray((val as { ids?: unknown }).ids)) {
+            return (val as { ids: unknown[] }).ids.filter(
+                (x): x is string => typeof x === "string" && x.length > 0,
+            );
+        }
+    } catch {
+        // ignore missing preference
+    }
+    return [];
+}
+
+export async function saveTwinHiddenAssetIds(ids: ReadonlyArray<string>): Promise<void> {
+    await api.putPreference(TWIN_HIDDEN_ASSETS_PREF_KEY, { ids: Array.from(new Set(ids)) });
+}
 
 export type TwinSeasonalPreset =
     | "always"

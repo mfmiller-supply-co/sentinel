@@ -5,7 +5,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
 import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
-import { gltfToBuildingZUp, type TwinDevicePin } from "./twinDevices";
+import { gltfToBuildingZUp, type TwinDevicePin, type TwinSeason } from "./twinDevices";
 import { TwinFlightsRig } from "./twinFlights";
 import {
     buildBuiltinLibraryMesh,
@@ -141,6 +141,7 @@ export interface TwinEngineViewState {
     stwinWires?: ReadonlyArray<TwinWireRecord>;
     stwinWalls?: ReadonlyArray<TwinWallRecord>;
     stwinMaterials?: TwinMaterialsResponse | null;
+    activeSeason?: TwinSeason;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -220,6 +221,23 @@ export function getCachedTwinPoster(releaseId: string | undefined): string | nul
         return null;
     }
     return cachedFrameSnapshot.posterDataUrl;
+}
+
+interface SeasonalFoliageStateSpec {
+    visible?: boolean;
+    color_hex?: string;
+    opacity?: number;
+    scale?: number;
+}
+
+interface SeasonalFoliageRig {
+    states: Partial<Record<TwinSeason, SeasonalFoliageStateSpec>>;
+    foliageMeshes: Array<{
+        mesh: THREE.Mesh;
+        baseScale: THREE.Vector3;
+        variant: "outer" | "inner" | "accent" | "default";
+        mats: THREE.MeshStandardMaterial[];
+    }>;
 }
 
 interface FloorBucket {
@@ -541,6 +559,7 @@ export class TwinEngine {
         origEmissiveIntensity?: number;
     }> = [];
     private readonly equipmentRoots = new Map<string, { group: THREE.Object3D; floorId: string }>();
+    private readonly seasonalFoliageRigs = new Map<string, SeasonalFoliageRig>();
     private readonly roomShellRoots = new Map<string, THREE.Object3D>();
     private readonly catalogPrefabCache = new Map<string, THREE.Object3D | "loading" | "error">();
     private readonly placedLibraryGroup = new THREE.Group();
@@ -1036,6 +1055,7 @@ export class TwinEngine {
             next.stwinWalls !== this.viewState.stwinWalls ||
             next.activeFloor !== this.viewState.activeFloor ||
             next.wallsCutaway !== this.viewState.wallsCutaway;
+        const seasonChanged = next.activeSeason !== this.viewState.activeSeason;
         const gizmoChanged =
             selChanged || libraryChanged || modeChanged || next.gizmoMode !== this.viewState.gizmoMode;
         const xrayChanged =
@@ -1091,6 +1111,9 @@ export class TwinEngine {
         }
         if (wifiHeatmapChanged) {
             this.syncWifiRfHeatmap();
+        }
+        if (seasonChanged) {
+            this.syncSeasonalFoliage();
         }
         if (climateChanged) {
             this.applyClimateRoomTints();
@@ -1644,6 +1667,52 @@ export class TwinEngine {
                 this.catalogPrefabCache.set(key, "error");
             });
         return null;
+    }
+
+    private applySeasonalFoliageToRig(rig: SeasonalFoliageRig, season: TwinSeason): void {
+        const st = rig.states[season] ?? rig.states.summer;
+        if (!st) return;
+        const opacity = typeof st.opacity === "number" ? Math.max(0, Math.min(1, st.opacity)) : 1;
+        const scale = typeof st.scale === "number" ? Math.max(0, st.scale) : 1;
+        const isVisible = st.visible !== false && opacity > 0.01 && scale > 0.01;
+        const baseColor =
+            typeof st.color_hex === "string" && /^#[0-9a-f]{6}$/i.test(st.color_hex)
+                ? new THREE.Color(st.color_hex)
+                : null;
+
+        for (const entry of rig.foliageMeshes) {
+            entry.mesh.visible = isVisible;
+            if (!isVisible) continue;
+
+            entry.mesh.scale.copy(entry.baseScale).multiplyScalar(scale);
+            entry.mesh.updateMatrix();
+
+            for (const mat of entry.mats) {
+                if (baseColor) {
+                    const tinted = baseColor.clone();
+                    if (entry.variant === "inner") {
+                        tinted.multiplyScalar(0.78);
+                    } else if (entry.variant === "accent") {
+                        tinted.offsetHSL(0.012, 0.04, 0.045);
+                    }
+                    mat.color.copy(tinted);
+                }
+                const wantTransparent = opacity < 0.99;
+                if (mat.transparent !== wantTransparent || Math.abs(mat.opacity - opacity) > 0.005) {
+                    mat.transparent = wantTransparent;
+                    mat.opacity = opacity;
+                    mat.depthWrite = !wantTransparent;
+                    mat.needsUpdate = true;
+                }
+            }
+        }
+    }
+
+    private syncSeasonalFoliage(): void {
+        const season = this.viewState.activeSeason ?? "summer";
+        for (const rig of this.seasonalFoliageRigs.values()) {
+            this.applySeasonalFoliageToRig(rig, season);
+        }
     }
 
     private syncWifiRfHeatmap(): void {
@@ -2680,11 +2749,17 @@ export class TwinEngine {
                 const id = eq.asset.id;
                 if (handledLightAssetIds.has(id)) continue;
                 if (this.viewState.hiddenAssetIds?.has(id)) continue;
+                // Never mistake botanical exterior landscape trees for lit holiday Christmas trees!
+                if (eq.model.equipment_class === "landscape_tree") continue;
                 let hasEmissiveBulbRig = false;
+                let isFoliageRig = false;
                 let defaultRigColorHex = "#ffbe63";
                 if (eq.asset.specs_json) {
                     try {
                         const specs = JSON.parse(eq.asset.specs_json) as Record<string, unknown>;
+                        if (specs.rig_target === "seasonal_foliage") {
+                            isFoliageRig = true;
+                        }
                         if (
                             specs.rig_target === "emissive_bulbs" ||
                             typeof specs.bulb_mesh_prefix === "string" ||
@@ -2702,9 +2777,10 @@ export class TwinEngine {
                         // ignore non-JSON specs
                     }
                 }
+                if (isFoliageRig) continue;
                 const isHolidayLight =
                     hasEmissiveBulbRig ||
-                    /holiday|xmas|christmas|gutter_light|door_light|bay_light|rail_light|string|tree|wreath|garland|menorah|seas_/i.test(
+                    /holiday|xmas|christmas|gutter_light|door_light|bay_light|rail_light|string|wreath|garland|menorah|seas_/i.test(
                         `${id} ${eq.asset.name}`,
                     );
                 if (!isHolidayLight) continue;
@@ -3522,6 +3598,83 @@ export class TwinEngine {
                         obj.matrixAutoUpdate = false;
                     });
                     holder.add(gltf.scene);
+
+                    // Register `.stwin` 4-season botanical tree rig (`rig_target: "seasonal_foliage"`)
+                    if (eq.asset.specs_json) {
+                        try {
+                            const specs = JSON.parse(eq.asset.specs_json) as Record<string, unknown>;
+                            if (
+                                specs.rig_target === "seasonal_foliage" &&
+                                specs.seasonal_states &&
+                                typeof specs.seasonal_states === "object"
+                            ) {
+                                const prefix =
+                                    typeof specs.foliage_mesh_prefix === "string" && specs.foliage_mesh_prefix
+                                        ? specs.foliage_mesh_prefix
+                                        : "TreeFoliage";
+                                const trunkName =
+                                    typeof specs.trunk_mesh === "string" && specs.trunk_mesh
+                                        ? specs.trunk_mesh
+                                        : "TreeTrunk";
+                                const foliageMeshes: SeasonalFoliageRig["foliageMeshes"] = [];
+                                gltf.scene.traverse((obj) => {
+                                    if (!(obj instanceof THREE.Mesh)) return;
+                                    if (obj.name === trunkName || !obj.name.startsWith(prefix)) return;
+                                    const rawMats = Array.isArray(obj.material)
+                                        ? obj.material
+                                        : [obj.material];
+                                    const clonedMats: THREE.MeshStandardMaterial[] = [];
+                                    const nextMats = rawMats.map((m) => {
+                                        if (m instanceof THREE.MeshStandardMaterial) {
+                                            const c = m.clone();
+                                            if (isExteriorEq) {
+                                                attachExteriorWeatherShader(
+                                                    c,
+                                                    this.weatherRig.surfaceUniforms,
+                                                );
+                                            }
+                                            clonedMats.push(c);
+                                            return c;
+                                        }
+                                        return m;
+                                    });
+                                    obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0]!;
+                                    const lower = obj.name.toLowerCase();
+                                    const variant: "outer" | "inner" | "accent" | "default" = lower.includes(
+                                        "inner",
+                                    )
+                                        ? "inner"
+                                        : lower.includes("accent")
+                                          ? "accent"
+                                          : lower.includes("outer")
+                                            ? "outer"
+                                            : "default";
+                                    foliageMeshes.push({
+                                        mesh: obj,
+                                        baseScale: obj.scale.clone(),
+                                        variant,
+                                        mats: clonedMats,
+                                    });
+                                });
+                                if (foliageMeshes.length > 0) {
+                                    const rig: SeasonalFoliageRig = {
+                                        states: specs.seasonal_states as Partial<
+                                            Record<TwinSeason, SeasonalFoliageStateSpec>
+                                        >,
+                                        foliageMeshes,
+                                    };
+                                    this.seasonalFoliageRigs.set(eq.asset.id, rig);
+                                    this.applySeasonalFoliageToRig(
+                                        rig,
+                                        this.viewState.activeSeason ?? "summer",
+                                    );
+                                }
+                            }
+                        } catch {
+                            // ignore non-JSON specs
+                        }
+                    }
+
                     if (this.viewState.selectedAssetId === eq.asset.id) {
                         this.applySelectionHighlight(
                             eq.asset.id,
