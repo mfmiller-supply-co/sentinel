@@ -74,6 +74,7 @@ function canConfigureLight(light: Resource): boolean {
 }
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
+import { recordTouchTapStart, shouldSuppressTouchClick, trackTouchTapMove } from "../lib/touchScrollGuard";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 
@@ -210,7 +211,12 @@ function LampTile({
                     <button
                         type="button"
                         disabled={!reachable}
-                        onClick={() => handleToggle(!effectiveOn)}
+                        onPointerDown={recordTouchTapStart}
+                        onPointerMove={trackTouchTapMove}
+                        onClick={(e) => {
+                            if (shouldSuppressTouchClick(e)) return;
+                            handleToggle(!effectiveOn);
+                        }}
                         aria-label={effectiveOn ? `Turn off ${light.name}` : `Turn on ${light.name}`}
                         className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95 disabled:cursor-default"
                         style={
@@ -240,6 +246,13 @@ function LampTile({
                     <Link
                         to="/resources/$resourceId"
                         params={{ resourceId: light.id }}
+                        onPointerDown={recordTouchTapStart}
+                        onPointerMove={trackTouchTapMove}
+                        onClick={(e) => {
+                            if (shouldSuppressTouchClick(e)) {
+                                e.preventDefault();
+                            }
+                        }}
                         className="group/link min-w-0 flex-1 focus:outline-none"
                     >
                         <div className="flex min-w-0 items-center gap-1">
@@ -572,7 +585,12 @@ function RoomContainerCard({
                     <button
                         type="button"
                         disabled={allMembersOffline || reorderMode}
-                        onClick={() => handleRoomToggle(!effectiveRoomOn)}
+                        onPointerDown={recordTouchTapStart}
+                        onPointerMove={trackTouchTapMove}
+                        onClick={(e) => {
+                            if (shouldSuppressTouchClick(e)) return;
+                            handleRoomToggle(!effectiveRoomOn);
+                        }}
                         aria-label={effectiveRoomOn ? `Turn off ${unified.name}` : `Turn on ${unified.name}`}
                         className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95 disabled:cursor-default"
                         style={
@@ -596,6 +614,13 @@ function RoomContainerCard({
                     <Link
                         to="/resources/$resourceId"
                         params={{ resourceId: room.id }}
+                        onPointerDown={recordTouchTapStart}
+                        onPointerMove={trackTouchTapMove}
+                        onClick={(e) => {
+                            if (shouldSuppressTouchClick(e)) {
+                                e.preventDefault();
+                            }
+                        }}
                         className={`group/room min-w-0 flex-1 focus:outline-none ${
                             reorderMode ? "pointer-events-none" : ""
                         }`}

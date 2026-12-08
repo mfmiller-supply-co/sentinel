@@ -2,6 +2,7 @@ import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { Palette, SunDim } from "lucide-react";
 import type { Resource } from "../api/client";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
+import { getScrollOffsetSum, wasRecentlyScrolling } from "../lib/touchScrollGuard";
 import { hapticTap } from "../pwa/nativeCapabilities";
 
 export interface HueScene {
@@ -362,6 +363,9 @@ export function LuminousBrightnessBar({
         pointerId: number;
         startX: number;
         startY: number;
+        startTime: number;
+        startScroll: number;
+        startedAfterScroll: boolean;
         engaged: boolean;
         aborted: boolean;
         lastDetent: number;
@@ -369,8 +373,20 @@ export function LuminousBrightnessBar({
     const [dragPct, setDragPct] = useState<number | null>(null);
 
     const effective = isOn ? (value > 0 ? Math.min(100, Math.round(value)) : 100) : 0;
-    const [optShown, setOptShown] = useOptimisticValue<number>(effective, 2200);
-    const shown = dragPct ?? optShown;
+    const [optShown, setOptShown] = useOptimisticValue<number>(effective, 2200, 900);
+    const [optCommitCount, setOptCommitCount] = useState(0);
+    const [suppressedCommitCount, setSuppressedCommitCount] = useState(0);
+    const [prevIsOn, setPrevIsOn] = useState<boolean>(isOn);
+    if (prevIsOn !== isOn) {
+        setPrevIsOn(isOn);
+        // When a light/room is toggled OFF externally, immediately ignore any lingering
+        // brightness-slider optimistic override so the bar glides cleanly to 0% with zero glitch.
+        if (!isOn) {
+            setSuppressedCommitCount(optCommitCount);
+        }
+    }
+    const effectiveOpt = suppressedCommitCount === optCommitCount ? effective : optShown;
+    const shown = dragPct ?? effectiveOpt;
     const [r, g, b] = rgb;
     const fillBg = `linear-gradient(90deg, rgba(${r},${g},${b},0.28) 0%, rgba(${r},${g},${b},0.72) 100%)`;
 
@@ -395,6 +411,9 @@ export function LuminousBrightnessBar({
             pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
+            startTime: performance.now(),
+            startScroll: isTouch ? getScrollOffsetSum(el) : 0,
+            startedAfterScroll: isTouch && wasRecentlyScrolling(220),
             engaged: !isTouch,
             aborted: false,
             lastDetent: detentBucket(effective),
@@ -415,13 +434,16 @@ export function LuminousBrightnessBar({
         if (!gest.engaged) {
             const dx = e.clientX - gest.startX;
             const dy = e.clientY - gest.startY;
-            if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+            const scrollMoved = Math.abs(getScrollOffsetSum(trackRef.current) - gest.startScroll) >= 2;
+            // Vertical scroll or diagonal thumb arc: yield immediately to page scroll
+            if (scrollMoved || (Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx))) {
                 gest.aborted = true;
                 rectRef.current = null;
                 setDragPct(null);
                 return;
             }
-            if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.15) return;
+            // Require deliberate horizontal swipe before engaging touch scrubbing
+            if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.8 || Math.abs(dy) >= 12) return;
             gest.engaged = true;
             try {
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -449,16 +471,20 @@ export function LuminousBrightnessBar({
             rectRef.current = null;
             return;
         }
+        const isTouch = e.pointerType === "touch";
         const totalMove = Math.hypot(e.clientX - gest.startX, e.clientY - gest.startY);
+        const scrollMoved = isTouch && Math.abs(getScrollOffsetSum(trackRef.current) - gest.startScroll) >= 2;
+        const elapsed = performance.now() - gest.startTime;
         const finalVal = gest.engaged
             ? (dragPct ?? calcPct(e.clientX))
-            : totalMove < 8
+            : !gest.startedAfterScroll && !scrollMoved && totalMove < 6 && elapsed < 260
               ? calcPct(e.clientX)
               : null;
         setDragPct(null);
         rectRef.current = null;
         if (finalVal === null) return;
         hapticTap("light");
+        setOptCommitCount((c) => c + 1);
         setOptShown(finalVal);
         onCommit(finalVal);
     };
@@ -476,6 +502,7 @@ export function LuminousBrightnessBar({
             onPointerMove={onMove}
             onPointerUp={onUp}
             onPointerCancel={onCancel}
+            onClick={(e) => e.stopPropagation()}
             role="slider"
             aria-label={`${label} brightness`}
             aria-valuemin={0}
@@ -488,21 +515,24 @@ export function LuminousBrightnessBar({
         >
             <div
                 className={`h-full w-full origin-left will-change-transform ${
-                    dragPct !== null ? "" : "transition-transform duration-150 ease-out"
+                    dragPct !== null ? "" : "transition-[transform,opacity] duration-200 ease-out"
                 }`}
                 style={{
                     transform: `scaleX(${shown / 100})`,
-                    background: shown > 0 ? fillBg : "transparent",
+                    opacity: shown > 0 ? 1 : 0,
+                    background: fillBg,
                 }}
             />
-            {shown >= 6 && (
-                <div
-                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full bg-white/90 shadow-sm ${
-                        compact ? "h-4.5 w-1" : "h-5.5 w-1.5"
-                    } ${dragPct !== null ? "" : "transition-[left] duration-150 ease-out"}`}
-                    style={{ left: `calc(${shown}% - ${compact ? 10 : 12}px)` }}
-                />
-            )}
+            <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full bg-white/90 shadow-sm ${
+                    compact ? "h-4.5 w-1" : "h-5.5 w-1.5"
+                } ${dragPct !== null ? "" : "transition-[left,opacity] duration-200 ease-out"}`}
+                style={{
+                    left: `calc(${Math.max(6, shown)}% - ${compact ? 10 : 12}px)`,
+                    opacity: shown >= 6 ? 1 : 0,
+                }}
+            />
             <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-3.5 text-xs font-semibold">
                 <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)] drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
                     <SunDim
@@ -665,6 +695,9 @@ export function SpectrumColorBar({
         pointerId: number;
         startX: number;
         startY: number;
+        startTime: number;
+        startScroll: number;
+        startedAfterScroll: boolean;
         engaged: boolean;
         aborted: boolean;
     } | null>(null);
@@ -689,6 +722,9 @@ export function SpectrumColorBar({
             pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
+            startTime: performance.now(),
+            startScroll: isTouch ? getScrollOffsetSum(el) : 0,
+            startedAfterScroll: isTouch && wasRecentlyScrolling(220),
             engaged: !isTouch,
             aborted: false,
         };
@@ -710,14 +746,15 @@ export function SpectrumColorBar({
         if (!g.engaged) {
             const dx = e.clientX - g.startX;
             const dy = e.clientY - g.startY;
-            if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+            const scrollMoved = Math.abs(getScrollOffsetSum(barRef.current) - g.startScroll) >= 2;
+            if (scrollMoved || (Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx))) {
                 g.aborted = true;
                 dragHueRef.current = null;
                 rectRef.current = null;
                 setDragHue(null);
                 return;
             }
-            if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.15) return;
+            if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.8 || Math.abs(dy) >= 12) return;
             g.engaged = true;
             try {
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -742,10 +779,13 @@ export function SpectrumColorBar({
             setDragHue(null);
             return;
         }
+        const isTouch = e.pointerType === "touch";
         const totalMove = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+        const scrollMoved = isTouch && Math.abs(getScrollOffsetSum(barRef.current) - g.startScroll) >= 2;
+        const elapsed = performance.now() - g.startTime;
         const h = g.engaged
             ? (dragHueRef.current ?? calcHue(e.clientX))
-            : totalMove < 8
+            : !g.startedAfterScroll && !scrollMoved && totalMove < 6 && elapsed < 260
               ? calcHue(e.clientX)
               : null;
         dragHueRef.current = null;
@@ -821,6 +861,9 @@ export function KelvinTempBar({
         pointerId: number;
         startX: number;
         startY: number;
+        startTime: number;
+        startScroll: number;
+        startedAfterScroll: boolean;
         engaged: boolean;
         aborted: boolean;
     } | null>(null);
@@ -846,6 +889,9 @@ export function KelvinTempBar({
             pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
+            startTime: performance.now(),
+            startScroll: isTouch ? getScrollOffsetSum(el) : 0,
+            startedAfterScroll: isTouch && wasRecentlyScrolling(220),
             engaged: !isTouch,
             aborted: false,
         };
@@ -867,14 +913,15 @@ export function KelvinTempBar({
         if (!g.engaged) {
             const dx = e.clientX - g.startX;
             const dy = e.clientY - g.startY;
-            if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+            const scrollMoved = Math.abs(getScrollOffsetSum(barRef.current) - g.startScroll) >= 2;
+            if (scrollMoved || (Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx))) {
                 g.aborted = true;
                 dragKRef.current = null;
                 rectRef.current = null;
                 setDragK(null);
                 return;
             }
-            if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.15) return;
+            if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.8 || Math.abs(dy) >= 12) return;
             g.engaged = true;
             try {
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -899,10 +946,13 @@ export function KelvinTempBar({
             setDragK(null);
             return;
         }
+        const isTouch = e.pointerType === "touch";
         const totalMove = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+        const scrollMoved = isTouch && Math.abs(getScrollOffsetSum(barRef.current) - g.startScroll) >= 2;
+        const elapsed = performance.now() - g.startTime;
         const k = g.engaged
             ? (dragKRef.current ?? calcK(e.clientX))
-            : totalMove < 8
+            : !g.startedAfterScroll && !scrollMoved && totalMove < 6 && elapsed < 260
               ? calcK(e.clientX)
               : null;
         dragKRef.current = null;

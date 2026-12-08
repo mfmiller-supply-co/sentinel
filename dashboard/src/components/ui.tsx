@@ -1,6 +1,7 @@
-import { useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronLeft } from "lucide-react";
+import { getScrollOffsetSum, wasRecentlyScrolling } from "../lib/touchScrollGuard";
 import { useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap, isLikelyIosTouchDevice } from "../pwa/nativeCapabilities";
 
@@ -59,9 +60,25 @@ export function IosSwitch({
     const dragRef = useRef<{
         pointerId: number;
         startX: number;
+        startY: number;
+        startScroll: number;
+        startedAfterScroll: boolean;
+        engaged: boolean;
+        aborted: boolean;
         slid: boolean;
         lastChecked: boolean;
     } | null>(null);
+    const nativeTouchRef = useRef<{
+        startX: number;
+        startY: number;
+        startScroll: number;
+        startedAfterScroll: boolean;
+        movedVertically: boolean;
+    } | null>(null);
+
+    const switchInputRef = useCallback((el: HTMLInputElement | null) => {
+        if (el) el.setAttribute("switch", "");
+    }, []);
 
     const trackW = size === "sm" ? 48 : 54;
     const trackH = size === "sm" ? 28 : 32;
@@ -70,7 +87,7 @@ export function IosSwitch({
     const pad = 3;
 
     const thumbW = pressed ? stretchedThumb : baseThumb;
-    const thumbLeft = checked ? trackW - pad - thumbW : pad;
+    const thumbX = checked ? trackW - pad - thumbW : pad;
     const mobilePrefs = useMobilePrefs();
     const useNativeIosSwitch = mobilePrefs.hapticsEnabled && isLikelyIosTouchDevice();
 
@@ -80,8 +97,8 @@ export function IosSwitch({
         return (
             <label
                 data-checked={checked ? "true" : "false"}
-                data-pressed={pressed ? "true" : "false"}
-                style={{ width: `${trackW}px`, height: `${trackH}px` }}
+                data-pressed="false"
+                style={{ width: `${trackW}px`, height: `${trackH}px`, touchAction: "pan-y" }}
                 onClick={(e) => e.stopPropagation()}
                 className={`sentinel-switch relative inline-flex shrink-0 ${
                     disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer"
@@ -92,18 +109,44 @@ export function IosSwitch({
                     checked={checked}
                     disabled={disabled}
                     aria-label={ariaLabel}
-                    ref={(el) => {
-                        if (el) el.setAttribute("switch", "");
-                    }}
+                    ref={switchInputRef}
                     onPointerDown={(e) => {
                         if (disabled) return;
                         e.stopPropagation();
-                        setPressed(true);
+                        nativeTouchRef.current = {
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            startScroll: getScrollOffsetSum(e.currentTarget),
+                            startedAfterScroll: wasRecentlyScrolling(200),
+                            movedVertically: false,
+                        };
                     }}
-                    onPointerUp={() => setPressed(false)}
-                    onPointerCancel={() => setPressed(false)}
+                    onPointerMove={(e) => {
+                        const nt = nativeTouchRef.current;
+                        if (!nt) return;
+                        const dy = Math.abs(e.clientY - nt.startY);
+                        const dx = Math.abs(e.clientX - nt.startX);
+                        if (dy > 6 && dy >= dx) {
+                            nt.movedVertically = true;
+                        }
+                    }}
+                    onPointerCancel={() => {
+                        nativeTouchRef.current = null;
+                    }}
                     onChange={(e) => {
                         e.stopPropagation();
+                        const nt = nativeTouchRef.current;
+                        nativeTouchRef.current = null;
+                        if (nt) {
+                            const scrollDelta = Math.abs(
+                                getScrollOffsetSum(e.currentTarget) - nt.startScroll,
+                            );
+                            if (nt.startedAfterScroll || nt.movedVertically || scrollDelta >= 2) {
+                                return;
+                            }
+                        } else if (wasRecentlyScrolling(160)) {
+                            return;
+                        }
                         onChange(e.target.checked);
                     }}
                     style={{
@@ -115,6 +158,7 @@ export function IosSwitch({
                         padding: 0,
                         opacity: 0.001,
                         appearance: "auto",
+                        touchAction: "pan-y",
                         cursor: disabled ? "not-allowed" : "pointer",
                         WebkitTapHighlightColor: "transparent",
                         zIndex: 2,
@@ -123,9 +167,9 @@ export function IosSwitch({
                 <span
                     aria-hidden="true"
                     style={{
-                        width: `${thumbW}px`,
+                        width: `${baseThumb}px`,
                         height: `${baseThumb}px`,
-                        left: `${thumbLeft}px`,
+                        transform: `translate3d(${checked ? trackW - pad - baseThumb : pad}px, 0, 0)`,
                     }}
                     className="sentinel-switch-thumb pointer-events-none"
                 />
@@ -142,30 +186,47 @@ export function IosSwitch({
             disabled={disabled}
             data-checked={checked ? "true" : "false"}
             data-pressed={pressed ? "true" : "false"}
-            style={{ width: `${trackW}px`, height: `${trackH}px` }}
+            style={{ width: `${trackW}px`, height: `${trackH}px`, touchAction: "pan-y" }}
             onPointerDown={(e) => {
                 if (disabled) return;
                 e.stopPropagation();
-                setPressed(true);
                 if (e.pointerType === "touch") {
+                    dragRef.current = {
+                        pointerId: e.pointerId,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        startScroll: getScrollOffsetSum(e.currentTarget),
+                        startedAfterScroll: wasRecentlyScrolling(200),
+                        engaged: false,
+                        aborted: false,
+                        slid: false,
+                        lastChecked: checked,
+                    };
+                } else {
+                    setPressed(true);
+                }
+            }}
+            onPointerMove={(e) => {
+                const drag = dragRef.current;
+                if (!drag || drag.aborted || e.pointerId !== drag.pointerId) return;
+                const dx = e.clientX - drag.startX;
+                const dy = e.clientY - drag.startY;
+                const scrollMoved = Math.abs(getScrollOffsetSum(e.currentTarget) - drag.startScroll) >= 2;
+                if (!drag.engaged) {
+                    if (scrollMoved || (Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx))) {
+                        drag.aborted = true;
+                        setPressed(false);
+                        return;
+                    }
+                    if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+                    drag.engaged = true;
+                    setPressed(true);
                     try {
                         e.currentTarget.setPointerCapture(e.pointerId);
                     } catch {
                         // ignore synthetic capture failure
                     }
-                    dragRef.current = {
-                        pointerId: e.pointerId,
-                        startX: e.clientX,
-                        slid: false,
-                        lastChecked: checked,
-                    };
                 }
-            }}
-            onPointerMove={(e) => {
-                const drag = dragRef.current;
-                if (!drag || e.pointerId !== drag.pointerId) return;
-                const dx = e.clientX - drag.startX;
-                if (Math.abs(dx) < 8) return;
                 const target = dx > 0;
                 if (target !== drag.lastChecked) {
                     drag.slid = true;
@@ -177,16 +238,27 @@ export function IosSwitch({
             onPointerUp={(e) => {
                 setPressed(false);
                 if (dragRef.current && e.pointerId === dragRef.current.pointerId) {
-                    if (dragRef.current.slid) {
-                        // Suppress trailing synthetic click after touch-drag flip
-                        const reset = dragRef.current;
+                    const snap = dragRef.current;
+                    if (snap.slid || snap.aborted) {
+                        // Suppress trailing synthetic click after touch-drag flip or aborted vertical scroll
                         window.setTimeout(() => {
-                            if (dragRef.current === reset) {
+                            if (dragRef.current === snap) {
                                 dragRef.current = null;
                             }
-                        }, 60);
+                        }, 80);
                     } else {
-                        dragRef.current = null;
+                        const scrollMoved =
+                            Math.abs(getScrollOffsetSum(e.currentTarget) - snap.startScroll) >= 2;
+                        if (snap.startedAfterScroll || scrollMoved) {
+                            snap.aborted = true;
+                            window.setTimeout(() => {
+                                if (dragRef.current === snap) {
+                                    dragRef.current = null;
+                                }
+                            }, 80);
+                        } else {
+                            dragRef.current = null;
+                        }
                     }
                 }
             }}
@@ -201,10 +273,14 @@ export function IosSwitch({
             }}
             onClick={(e) => {
                 e.stopPropagation();
-                if (dragRef.current?.slid) {
+                if (dragRef.current?.slid || dragRef.current?.aborted) {
                     dragRef.current = null;
                     return;
                 }
+                if (wasRecentlyScrolling(160)) {
+                    return;
+                }
+                setPressed(false);
                 hapticTap();
                 onChange(!checked);
             }}
@@ -215,7 +291,7 @@ export function IosSwitch({
                 style={{
                     width: `${thumbW}px`,
                     height: `${baseThumb}px`,
-                    left: `${thumbLeft}px`,
+                    transform: `translate3d(${thumbX}px, 0, 0)`,
                 }}
                 className="sentinel-switch-thumb"
             />

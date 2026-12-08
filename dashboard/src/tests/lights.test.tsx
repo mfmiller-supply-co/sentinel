@@ -1,13 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { LiveResourceState, Resource } from "../api/client";
 import { mergeLiveStateIntoResource } from "../api/wsClient";
 import {
+    LuminousBrightnessBar,
     applyOptimisticLightCommand,
     hsvToRgb,
     resolveLightRgb,
     rgbToHsv,
 } from "../components/LightControls";
+import { IosSwitch } from "../components/ui";
 import { extractSmartLightState } from "../components/house/twinDevices";
+import { useOptimisticValue } from "../hooks/useOptimisticValue";
 
 function makeResource(overrides: Partial<Resource>): Resource {
     return {
@@ -30,6 +34,22 @@ function makeResource(overrides: Partial<Resource>): Resource {
         updated_at: "2026-12-05T00:00:00Z",
         ...overrides,
     };
+}
+
+function dispatchPointer(
+    el: Element,
+    type: "pointerdown" | "pointermove" | "pointerup",
+    init: { pointerId: number; pointerType: string; clientX: number; clientY: number },
+) {
+    const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: init.clientX,
+        clientY: init.clientY,
+    });
+    Object.defineProperty(ev, "pointerId", { value: init.pointerId });
+    Object.defineProperty(ev, "pointerType", { value: init.pointerType });
+    fireEvent(el, ev);
 }
 
 describe("LightControls color & optimistic state robustness", () => {
@@ -183,5 +203,136 @@ describe("LightControls color & optimistic state robustness", () => {
             lifx_ip: "192.168.20.227",
         });
         expect(merged.last_seen_at).toBe("2026-12-05T23:30:00Z");
+    });
+
+    it("immediately resets LuminousBrightnessBar to 0% when toggled off and ignores vertical mobile scrolls", () => {
+        const onCommit = vi.fn();
+        const { rerender } = render(
+            <LuminousBrightnessBar
+                value={80}
+                isOn={true}
+                label="Kitchen"
+                rgb={[255, 200, 120]}
+                onCommit={onCommit}
+            />,
+        );
+        const slider = screen.getByRole("slider", { name: "Kitchen brightness" });
+        vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 48,
+            width: 200,
+            height: 48,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        });
+
+        // 1. Diagonal vertical touch scroll must NOT trigger onCommit
+        dispatchPointer(slider, "pointerdown", {
+            pointerId: 1,
+            pointerType: "touch",
+            clientX: 100,
+            clientY: 20,
+        });
+        dispatchPointer(slider, "pointermove", {
+            pointerId: 1,
+            pointerType: "touch",
+            clientX: 112,
+            clientY: 42,
+        });
+        dispatchPointer(slider, "pointerup", {
+            pointerId: 1,
+            pointerType: "touch",
+            clientX: 112,
+            clientY: 42,
+        });
+        expect(onCommit).not.toHaveBeenCalled();
+
+        // 2. Deliberate horizontal mouse drag commits 65%, then toggling light OFF immediately resets slider to 0%
+        dispatchPointer(slider, "pointerdown", {
+            pointerId: 2,
+            pointerType: "mouse",
+            clientX: 130,
+            clientY: 24,
+        });
+        dispatchPointer(slider, "pointerup", {
+            pointerId: 2,
+            pointerType: "mouse",
+            clientX: 130,
+            clientY: 24,
+        });
+        expect(onCommit).toHaveBeenCalledWith(65);
+        expect(slider.getAttribute("aria-valuenow")).toBe("65");
+
+        rerender(
+            <LuminousBrightnessBar
+                value={65}
+                isOn={false}
+                label="Kitchen"
+                rgb={[255, 200, 120]}
+                onCommit={onCommit}
+            />,
+        );
+        expect(slider.getAttribute("aria-valuenow")).toBe("0");
+    });
+
+    it("prevents vertical mobile scroll swipes on IosSwitch from flipping light state", () => {
+        const onChange = vi.fn();
+        render(<IosSwitch checked={true} ariaLabel="Toggle Living Room" onChange={onChange} />);
+        const sw = screen.getByRole("switch", { name: "Toggle Living Room" });
+
+        dispatchPointer(sw, "pointerdown", {
+            pointerId: 1,
+            pointerType: "touch",
+            clientX: 100,
+            clientY: 100,
+        });
+        dispatchPointer(sw, "pointermove", {
+            pointerId: 1,
+            pointerType: "touch",
+            clientX: 109,
+            clientY: 120,
+        });
+        dispatchPointer(sw, "pointerup", { pointerId: 1, pointerType: "touch", clientX: 109, clientY: 120 });
+        fireEvent.click(sw);
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("keeps useOptimisticValue anti-bounce lock intact across immediate onMutate echo and stale WS bounce", () => {
+        vi.useFakeTimers();
+        try {
+            let setOptFn: ((v: boolean) => void) | null = null;
+            function Harness({ serverOn }: { serverOn: boolean }) {
+                const [val, setOpt] = useOptimisticValue<boolean>(serverOn, 2200, 900);
+                setOptFn = setOpt;
+                return <div data-testid="val">{String(val)}</div>;
+            }
+            const { rerender } = render(<Harness serverOn={true} />);
+            expect(screen.getByTestId("val").textContent).toBe("true");
+
+            // User toggles OFF; onMutate immediately writes false to cache
+            act(() => {
+                setOptFn?.(false);
+            });
+            rerender(<Harness serverOn={false} />);
+            expect(screen.getByTestId("val").textContent).toBe("false");
+
+            // 200ms later a stale WebSocket echo reports true — must stay locked OFF!
+            act(() => {
+                vi.advanceTimersByTime(200);
+            });
+            rerender(<Harness serverOn={true} />);
+            expect(screen.getByTestId("val").textContent).toBe("false");
+
+            // After TTL expires without confirmation, reconciles back to hardware truth
+            act(() => {
+                vi.advanceTimersByTime(2100);
+            });
+            expect(screen.getByTestId("val").textContent).toBe("true");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

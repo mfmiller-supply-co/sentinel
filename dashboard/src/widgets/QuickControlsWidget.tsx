@@ -23,6 +23,7 @@ import {
     X,
 } from "lucide-react";
 import { api, sentinelQueries, type Resource, type WidgetInstance } from "../api/client";
+import { recordTouchTapStart, shouldSuppressTouchClick, trackTouchTapMove } from "../lib/touchScrollGuard";
 import {
     LuminousBrightnessBar,
     applyOptimisticLightCommand,
@@ -518,7 +519,12 @@ export function QuickControlsWidget({
                     <button
                         type="button"
                         disabled={!switchable || !reachable}
-                        onClick={() => switchable && sendSwitch(r, !isOn)}
+                        onPointerDown={recordTouchTapStart}
+                        onPointerMove={trackTouchTapMove}
+                        onClick={(e) => {
+                            if (shouldSuppressTouchClick(e)) return;
+                            if (switchable) sendSwitch(r, !isOn);
+                        }}
                         className={`flex min-w-0 flex-1 items-center gap-2.5 text-left ${
                             switchable && reachable ? "cursor-pointer" : "cursor-default"
                         }`}

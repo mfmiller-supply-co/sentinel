@@ -11,6 +11,7 @@ import {
     resolveLightRgb,
 } from "../components/LightControls";
 import { Badge, Button, IosSwitch, StatusDot } from "../components/ui";
+import { recordTouchTapStart, shouldSuppressTouchClick, trackTouchTapMove } from "../lib/touchScrollGuard";
 import { RollingNumber } from "../components/RollingNumber";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 
@@ -404,7 +405,12 @@ export function LightsControlWidget() {
                                 <button
                                     type="button"
                                     disabled={!reachable}
-                                    onClick={() => setExpandedId((cur) => (cur === item.id ? null : item.id))}
+                                    onPointerDown={recordTouchTapStart}
+                                    onPointerMove={trackTouchTapMove}
+                                    onClick={(e) => {
+                                        if (shouldSuppressTouchClick(e)) return;
+                                        setExpandedId((cur) => (cur === item.id ? null : item.id));
+                                    }}
                                     className="group/item flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left disabled:cursor-default"
                                 >
                                     <span
