@@ -140,6 +140,7 @@ export interface TwinViewport3DProps {
     onCalibrationPickPoint?: (positionZUp: [number, number, number]) => void;
     onSelectPreset: (preset: TwinCameraPreset) => void;
     onLoadProgress?: (loaded: number, total: number) => void;
+    onFirstFrame?: () => void;
     onViewSettled?: () => void;
     onMeasuredFps?: (fps: number) => void;
 }
@@ -210,6 +211,7 @@ export function TwinViewport3D({
     onCalibrationPickPoint,
     onSelectPreset,
     onLoadProgress,
+    onFirstFrame,
     onViewSettled,
     onMeasuredFps,
 }: TwinViewport3DProps) {
@@ -436,7 +438,10 @@ export function TwinViewport3D({
             onPlaceAtPoint,
             onCalibrationPickPoint,
             onLoadProgress,
-            onFirstFrame: () => setCachedPoster(null),
+            onFirstFrame: () => {
+                setCachedPoster(null);
+                onFirstFrame?.();
+            },
             onViewSettled,
             onMeasuredFps,
             onContextLost: () => {
@@ -459,6 +464,7 @@ export function TwinViewport3D({
         onPlaceAtPoint,
         onCalibrationPickPoint,
         onLoadProgress,
+        onFirstFrame,
         onViewSettled,
         onMeasuredFps,
     ]);

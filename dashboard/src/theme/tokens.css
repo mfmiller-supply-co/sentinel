@@ -892,6 +892,66 @@ select:focus-visible {
     animation: sentinel-progress 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* Themed 3D Digital Twin isometric wireframe house splash animations */
+@keyframes twin-splash-orbit-3d {
+    0% {
+        transform: rotateX(60deg) rotateZ(-38deg);
+    }
+    100% {
+        transform: rotateX(60deg) rotateZ(322deg);
+    }
+}
+
+@keyframes twin-splash-scan {
+    0%,
+    100% {
+        transform: translateZ(2px);
+        opacity: 0.25;
+    }
+    50% {
+        transform: translateZ(66px);
+        opacity: 0.92;
+    }
+}
+
+@keyframes twin-splash-float {
+    0%,
+    100% {
+        transform: translateY(0px);
+    }
+    50% {
+        transform: translateY(-5px);
+    }
+}
+
+.twin-splash-stage {
+    perspective: 760px;
+}
+
+.twin-splash-float {
+    animation: twin-splash-float 4.2s ease-in-out infinite;
+}
+
+.twin-splash-diorama {
+    transform-style: preserve-3d;
+    animation: twin-splash-orbit-3d 18s linear infinite;
+}
+
+.twin-splash-scan-plane {
+    animation: twin-splash-scan 3.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .twin-splash-float,
+    .twin-splash-scan-plane {
+        animation: none;
+    }
+    .twin-splash-diorama {
+        animation: none;
+        transform: rotateX(60deg) rotateZ(-38deg);
+    }
+}
+
 /* Liquid-Glass camera loading veil specular sweep */
 @keyframes sentinel-glass-sheen {
     0% {

@@ -3784,8 +3784,21 @@ export class TwinEngine {
                 void this.loadFloorBucket(floorId, 6, true);
             }
         }
-        if (!startedAny && this.visibleLoadTotal > 0 && this.visibleLoadDone >= this.visibleLoadTotal) {
-            this.scheduleIdleFloorPrewarm();
+        if (!startedAny) {
+            const allImmediateDone = wanted.every(
+                (f) => !this.floorLoadTasks.has(f) || this.floorLoadState.get(f) === "done",
+            );
+            if (allImmediateDone && !this.meshesReady) {
+                this.meshesReady = true;
+                this.callbacks.onLoadProgress?.(
+                    Math.max(1, this.visibleLoadDone),
+                    Math.max(1, this.visibleLoadTotal),
+                );
+                this.scheduleRender(true);
+            }
+            if (this.visibleLoadTotal > 0 && this.visibleLoadDone >= this.visibleLoadTotal) {
+                this.scheduleIdleFloorPrewarm();
+            }
         }
     }
 
@@ -3828,7 +3841,13 @@ export class TwinEngine {
                         this.callbacks.onLoadProgress?.(this.visibleLoadDone, this.visibleLoadTotal);
                     }
                 }
-                if (!this.disposed && (completedInBucket === 1 || completedInBucket % 8 === 0)) {
+                // Only render intermediate streaming frames AFTER the initial splash has cleared;
+                // during initial load, hold rendering so GLBs parse faster and the first frame is complete.
+                if (
+                    !this.disposed &&
+                    this.meshesReady &&
+                    (completedInBucket === 1 || completedInBucket % 8 === 0)
+                ) {
                     this.scheduleRender(false);
                 }
             }

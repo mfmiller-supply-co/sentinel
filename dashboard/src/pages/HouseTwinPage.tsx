@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+    Armchair,
     ArrowLeft,
     Box,
     Cable,
@@ -19,13 +20,16 @@ import {
     Plane,
     Plug,
     Radar,
+    Refrigerator,
     RotateCcw,
     Scissors,
     ShieldAlert,
     SlidersHorizontal,
+    Sparkles,
     Sun,
     Target,
     Thermometer,
+    Trees,
     Video,
     Wifi,
     X,
@@ -35,6 +39,7 @@ import { api, sentinelQueries } from "../api/client";
 import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspectorCard";
 import { TwinDevicesDrawer } from "../components/house/TwinDevicesDrawer";
 import { TwinInspectorDrawer } from "../components/house/TwinInspectorDrawer";
+import { TwinLoadingSplash } from "../components/house/TwinLoadingSplash";
 import { TwinPlacedAssetCard } from "../components/house/TwinPlacedAssetCard";
 import { TwinWallWiringPanel } from "../components/house/TwinWallWiringPanel";
 import {
@@ -163,6 +168,34 @@ const DEFAULT_WIRE_DOMAINS: Record<TwinWireDomain, boolean> = {
 const TWIN_VIEW_PREFS_STORAGE_KEY = "sentinel.twin.view_prefs.v1";
 const TWIN_VIEW_PREFS_API_KEY = "twin_view_prefs";
 
+const TREE_EQUIPMENT_CLASSES = new Set(["landscape_tree"]);
+const DECOR_EQUIPMENT_CLASSES = new Set(["seasonal_decor", "seasonal_light"]);
+const FURNITURE_EQUIPMENT_CLASSES = new Set([
+    "furniture",
+    "chair",
+    "table",
+    "bed",
+    "sofa",
+    "rug",
+    "cabinet",
+    "smart_tv",
+    "speaker",
+    "av_receiver",
+    "subwoofer",
+    "pc_workstation",
+]);
+const APPLIANCE_EQUIPMENT_CLASSES = new Set([
+    "refrigerator",
+    "dishwasher",
+    "kitchen_range",
+    "range_hood",
+    "washer",
+    "dryer",
+    "microwave",
+    "wine_fridge",
+    "dehumidifier",
+]);
+
 interface TwinViewPrefs {
     wallsCutaway: boolean;
     wiresEnabled: boolean;
@@ -175,6 +208,10 @@ interface TwinViewPrefs {
     showClimate: boolean;
     liveSkyEnabled: boolean;
     showOffSeasonDecor: boolean;
+    showTrees: boolean;
+    showDecor: boolean;
+    showFurniture: boolean;
+    showAppliances: boolean;
 }
 
 const DEFAULT_TWIN_VIEW_PREFS: TwinViewPrefs = {
@@ -189,6 +226,10 @@ const DEFAULT_TWIN_VIEW_PREFS: TwinViewPrefs = {
     showClimate: false,
     liveSkyEnabled: true,
     showOffSeasonDecor: false,
+    showTrees: true,
+    showDecor: true,
+    showFurniture: true,
+    showAppliances: true,
 };
 
 function sanitizeViewPrefs(raw: unknown): TwinViewPrefs {
@@ -259,6 +300,22 @@ function sanitizeViewPrefs(raw: unknown): TwinViewPrefs {
             typeof container.showOffSeasonDecor === "boolean"
                 ? container.showOffSeasonDecor
                 : DEFAULT_TWIN_VIEW_PREFS.showOffSeasonDecor,
+        showTrees:
+            typeof container.showTrees === "boolean"
+                ? container.showTrees
+                : DEFAULT_TWIN_VIEW_PREFS.showTrees,
+        showDecor:
+            typeof container.showDecor === "boolean"
+                ? container.showDecor
+                : DEFAULT_TWIN_VIEW_PREFS.showDecor,
+        showFurniture:
+            typeof container.showFurniture === "boolean"
+                ? container.showFurniture
+                : DEFAULT_TWIN_VIEW_PREFS.showFurniture,
+        showAppliances:
+            typeof container.showAppliances === "boolean"
+                ? container.showAppliances
+                : DEFAULT_TWIN_VIEW_PREFS.showAppliances,
     };
 }
 
@@ -362,7 +419,12 @@ export function HouseTwinPage() {
     const [clientCaps] = useState(() => readClientHardwareCapabilities());
     const [ambientDraft, setAmbientDraft] = useState<TwinAmbientLightingState | null>(null);
     const [showOffSeasonDecor, setShowOffSeasonDecor] = useState(initialPrefs.showOffSeasonDecor);
+    const [showTrees, setShowTrees] = useState(initialPrefs.showTrees);
+    const [showDecor, setShowDecor] = useState(initialPrefs.showDecor);
+    const [showFurniture, setShowFurniture] = useState(initialPrefs.showFurniture);
+    const [showAppliances, setShowAppliances] = useState(initialPrefs.showAppliances);
     const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
+    const [initialSceneReady, setInitialSceneReady] = useState(false);
     const [viewLoadingLabel, setViewLoadingLabel] = useState<string | null>(null);
     const [cameraCommand, setCameraCommand] = useState<CameraFlyCommand | null>(null);
     const seqRef = useRef(0);
@@ -459,6 +521,10 @@ export function HouseTwinPage() {
             showClimate,
             liveSkyEnabled,
             showOffSeasonDecor,
+            showTrees,
+            showDecor,
+            showFurniture,
+            showAppliances,
         };
         try {
             window.localStorage.setItem(TWIN_VIEW_PREFS_STORAGE_KEY, JSON.stringify(next));
@@ -487,6 +553,10 @@ export function HouseTwinPage() {
         showClimate,
         liveSkyEnabled,
         showOffSeasonDecor,
+        showTrees,
+        showDecor,
+        showFurniture,
+        showAppliances,
     ]);
 
     const {
@@ -807,6 +877,10 @@ export function HouseTwinPage() {
                 setShowClimate(p.showClimate);
                 setLiveSkyEnabled(p.liveSkyEnabled);
                 setShowOffSeasonDecor(p.showOffSeasonDecor);
+                setShowTrees(p.showTrees);
+                setShowDecor(p.showDecor);
+                setShowFurniture(p.showFurniture);
+                setShowAppliances(p.showAppliances);
             })
             .catch(() => undefined);
         return () => {
@@ -866,8 +940,60 @@ export function HouseTwinPage() {
         [seasonMode, clockMinute],
     );
 
+    const sceneLayerCounts = useMemo(() => {
+        let trees = 0;
+        let decor = 0;
+        let furniture = 0;
+        let appliances = 0;
+        for (const eq of scene?.equipment ?? []) {
+            const cls = eq.model.equipment_class ?? "";
+            if (TREE_EQUIPMENT_CLASSES.has(cls)) trees += 1;
+            else if (DECOR_EQUIPMENT_CLASSES.has(cls)) decor += 1;
+            else if (FURNITURE_EQUIPMENT_CLASSES.has(cls)) furniture += 1;
+            else if (APPLIANCE_EQUIPMENT_CLASSES.has(cls)) appliances += 1;
+        }
+        for (const placed of libraryState.placed) {
+            const cat = libraryCatalogById.get(placed.libraryAssetId)?.category;
+            const isTree =
+                placed.libraryAssetId.includes("tree") ||
+                (cat === "yard" && /tree|pine|oak|maple|spruce|redbud|locust|dogwood/i.test(placed.name));
+            if (isTree) trees += 1;
+            else if (cat === "seasonal" || cat === "decor") decor += 1;
+            else if (cat === "furniture" || cat === "yard") furniture += 1;
+            else if (cat === "appliance") appliances += 1;
+        }
+        return { trees, decor, furniture, appliances };
+    }, [scene, libraryState.placed, libraryCatalogById]);
+
     const hiddenAssetIds = useMemo<ReadonlySet<string>>(() => {
         const hidden = new Set<string>(userHiddenAssets);
+        if (!showTrees || !showDecor || !showFurniture || !showAppliances) {
+            for (const eq of scene?.equipment ?? []) {
+                const cls = eq.model.equipment_class ?? "";
+                if (
+                    (!showTrees && TREE_EQUIPMENT_CLASSES.has(cls)) ||
+                    (!showDecor && DECOR_EQUIPMENT_CLASSES.has(cls)) ||
+                    (!showFurniture && FURNITURE_EQUIPMENT_CLASSES.has(cls)) ||
+                    (!showAppliances && APPLIANCE_EQUIPMENT_CLASSES.has(cls))
+                ) {
+                    hidden.add(eq.asset.id);
+                }
+            }
+            for (const placed of libraryState.placed) {
+                const cat = libraryCatalogById.get(placed.libraryAssetId)?.category;
+                const isTree =
+                    placed.libraryAssetId.includes("tree") ||
+                    (cat === "yard" && /tree|pine|oak|maple|spruce|redbud|locust|dogwood/i.test(placed.name));
+                if (
+                    (!showTrees && isTree) ||
+                    (!showDecor && (cat === "seasonal" || cat === "decor")) ||
+                    (!showFurniture && !isTree && (cat === "furniture" || cat === "yard")) ||
+                    (!showAppliances && cat === "appliance")
+                ) {
+                    hidden.add(placed.id);
+                }
+            }
+        }
         if (!showOffSeasonDecor) {
             const evalDate =
                 seasonMode === "auto"
@@ -883,6 +1009,13 @@ export function HouseTwinPage() {
         return hidden;
     }, [
         userHiddenAssets,
+        showTrees,
+        showDecor,
+        showFurniture,
+        showAppliances,
+        scene,
+        libraryState.placed,
+        libraryCatalogById,
         effectiveSeasonalRules,
         showOffSeasonDecor,
         seasonMode,
@@ -2260,13 +2393,22 @@ export function HouseTwinPage() {
     const isLoading = manifestLoading || (Boolean(manifest) && sceneLoading);
     const streamingDone = !loadProgress || loadProgress.loaded >= loadProgress.total;
 
+    const handleFirstFrame = useCallback(() => {
+        setInitialSceneReady(true);
+    }, []);
+
+    // Safety fallback so the 3D splash can never stall if streaming finished before onFirstFrame fired
+    useEffect(() => {
+        if (initialSceneReady || !scene || !loadProgress || loadProgress.total <= 0) return;
+        if (loadProgress.loaded < loadProgress.total) return;
+        const timer = window.setTimeout(() => setInitialSceneReady(true), 1200);
+        return () => window.clearTimeout(timer);
+    }, [initialSceneReady, scene, loadProgress]);
+
     if (isLoading) {
         return (
-            <div className="flex h-full min-h-[60vh] w-full items-center justify-center p-6">
-                <div className="sentinel-glass-bar flex items-center gap-2.5 rounded-full px-4 py-2 text-xs font-medium text-[var(--text-primary)]">
-                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
-                    <span>Loading 3D Digital Twin…</span>
-                </div>
+            <div className="relative isolate flex h-full min-h-[60vh] w-full flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+                <TwinLoadingSplash ready={false} progress={null} />
             </div>
         );
     }
@@ -2372,9 +2514,13 @@ export function HouseTwinPage() {
                 onCalibrationPickPoint={handleCalibrationPickPoint}
                 onSelectPreset={handleSelectPreset}
                 onLoadProgress={(loaded, total) => setLoadProgress({ loaded, total })}
+                onFirstFrame={handleFirstFrame}
                 onViewSettled={handleViewSettled}
                 onMeasuredFps={setMeasuredFps}
             />
+
+            {/* Themed 3D Splash: stays up until initial meshes finish loading & first full frame paints */}
+            <TwinLoadingSplash ready={initialSceneReady} progress={loadProgress} />
 
             {/* UNIFIED MINIMAL SPATIAL TOP HUD (Phone, Tablet & Desktop):
                 - Left: Single floating glass Floor Pill (All · Site · Frame · Lower · 1st · Ext)
@@ -2511,7 +2657,14 @@ export function HouseTwinPage() {
                         }}
                         aria-label="Map layers and controls"
                         className={`sentinel-glass-bar pointer-events-auto relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl shadow-md transition active:scale-95 md:w-auto md:px-3 ${
-                            mobileControlsOpen || wallsCutaway || wiresEnabled || viewMode === "2d"
+                            mobileControlsOpen ||
+                            wallsCutaway ||
+                            wiresEnabled ||
+                            viewMode === "2d" ||
+                            !showTrees ||
+                            !showDecor ||
+                            !showFurniture ||
+                            !showAppliances
                                 ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
                                 : "text-[var(--text-primary)]"
                         }`}
@@ -2608,8 +2761,8 @@ export function HouseTwinPage() {
                 </div>
             )}
 
-            {/* Smooth View-Transition & 3D Mesh Streaming Loading Pill */}
-            {(Boolean(viewLoadingLabel) || (!streamingDone && loadProgress)) && (
+            {/* Smooth View-Transition & Floor-Switch Streaming Pill (hidden while initial 3D splash is up) */}
+            {initialSceneReady && (Boolean(viewLoadingLabel) || (!streamingDone && loadProgress)) && (
                 <div
                     role="status"
                     aria-live="polite"
@@ -2979,6 +3132,128 @@ export function HouseTwinPage() {
                                     </div>
                                 </div>
                             </button>
+                        </div>
+
+                        {/* Scene Object Visibility Toggles (Trees, Seasonal Decor, Furniture, Appliances) */}
+                        <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
+                            <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                                <span>Scene Objects</span>
+                                {(!showTrees || !showDecor || !showFurniture || !showAppliances) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setShowTrees(true);
+                                            setShowDecor(true);
+                                            setShowFurniture(true);
+                                            setShowAppliances(true);
+                                        }}
+                                        className="cursor-pointer text-[10.5px] font-medium text-[var(--accent)] hover:underline"
+                                    >
+                                        Show all
+                                    </button>
+                                )}
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                    type="button"
+                                    aria-pressed={showTrees}
+                                    onClick={() => setShowTrees((v) => !v)}
+                                    className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
+                                        showTrees
+                                            ? "border-emerald-400/50 bg-emerald-500/12 text-[var(--text-primary)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
+                                    }`}
+                                >
+                                    <Trees
+                                        className={`h-3.5 w-3.5 shrink-0 ${showTrees ? "text-emerald-400" : ""}`}
+                                    />
+                                    <div className="min-w-0">
+                                        <div className="truncate text-[11px] font-semibold">Trees</div>
+                                        <div className="text-[9.5px] opacity-75">
+                                            {showTrees
+                                                ? sceneLayerCounts.trees > 0
+                                                    ? `${sceneLayerCounts.trees} shown`
+                                                    : "Visible"
+                                                : "Hidden"}
+                                        </div>
+                                    </div>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    aria-pressed={showDecor}
+                                    onClick={() => setShowDecor((v) => !v)}
+                                    className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
+                                        showDecor
+                                            ? "border-amber-400/50 bg-amber-500/12 text-[var(--text-primary)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
+                                    }`}
+                                >
+                                    <Sparkles
+                                        className={`h-3.5 w-3.5 shrink-0 ${showDecor ? "text-amber-400" : ""}`}
+                                    />
+                                    <div className="min-w-0">
+                                        <div className="truncate text-[11px] font-semibold">Decor</div>
+                                        <div className="text-[9.5px] opacity-75">
+                                            {showDecor
+                                                ? sceneLayerCounts.decor > 0
+                                                    ? `${sceneLayerCounts.decor} shown`
+                                                    : "Visible"
+                                                : "Hidden"}
+                                        </div>
+                                    </div>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    aria-pressed={showFurniture}
+                                    onClick={() => setShowFurniture((v) => !v)}
+                                    className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
+                                        showFurniture
+                                            ? "border-sky-400/50 bg-sky-500/12 text-[var(--text-primary)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
+                                    }`}
+                                >
+                                    <Armchair
+                                        className={`h-3.5 w-3.5 shrink-0 ${showFurniture ? "text-sky-400" : ""}`}
+                                    />
+                                    <div className="min-w-0">
+                                        <div className="truncate text-[11px] font-semibold">Furniture</div>
+                                        <div className="text-[9.5px] opacity-75">
+                                            {showFurniture
+                                                ? sceneLayerCounts.furniture > 0
+                                                    ? `${sceneLayerCounts.furniture} shown`
+                                                    : "Visible"
+                                                : "Hidden"}
+                                        </div>
+                                    </div>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    aria-pressed={showAppliances}
+                                    onClick={() => setShowAppliances((v) => !v)}
+                                    className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
+                                        showAppliances
+                                            ? "border-violet-400/50 bg-violet-500/12 text-[var(--text-primary)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
+                                    }`}
+                                >
+                                    <Refrigerator
+                                        className={`h-3.5 w-3.5 shrink-0 ${showAppliances ? "text-violet-400" : ""}`}
+                                    />
+                                    <div className="min-w-0">
+                                        <div className="truncate text-[11px] font-semibold">Appliances</div>
+                                        <div className="text-[9.5px] opacity-75">
+                                            {showAppliances
+                                                ? sceneLayerCounts.appliances > 0
+                                                    ? `${sceneLayerCounts.appliances} shown`
+                                                    : "Visible"
+                                                : "Hidden"}
+                                        </div>
+                                    </div>
+                                </button>
+                            </div>
                         </div>
 
                         {/* 4-Season Botanical Foliage & Seasonal Decor Preview */}

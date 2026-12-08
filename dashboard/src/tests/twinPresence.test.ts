@@ -11,6 +11,7 @@ import {
     type MotionResourceSnapshot,
     type RawPoseLandmark,
 } from "../components/house/twinPoseEngine";
+import { describeTwinLoadStage } from "../components/house/TwinLoadingSplash";
 import { computeLiveAtmosphere, computeLunarState, lunarPhaseName } from "../components/house/twinAtmosphere";
 import {
     applyGroundHomography,
@@ -518,5 +519,19 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
             visibility: 0.1,
         }));
         expect(mediaPipeLandmarksToGhostPose(weak33, false)).toBeNull();
+    });
+
+    it("reports themed 3D splash loading stages smoothly from blueprint fetch through ready", () => {
+        expect(describeTwinLoadStage(null, false)).toEqual({
+            pct: null,
+            label: "Loading house blueprint…",
+        });
+        expect(describeTwinLoadStage({ loaded: 10, total: 100 }, false).pct).toBe(10);
+        expect(describeTwinLoadStage({ loaded: 50, total: 100 }, false).label).toContain("Assembling");
+        expect(describeTwinLoadStage({ loaded: 98, total: 100 }, false).label).toContain("Finalizing");
+        expect(describeTwinLoadStage({ loaded: 100, total: 100 }, true)).toEqual({
+            pct: 100,
+            label: "3D Digital Twin ready",
+        });
     });
 });
