@@ -6,7 +6,7 @@ import { toast } from "../store/toastStore";
 import { Badge, Button, Section } from "./ui";
 
 const SETUP_CMD =
-    "curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/setup-auto-update.sh | bash";
+    "curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/setup-auto-update.sh | bash";
 
 function formatShortTime(iso?: string | null): string {
     if (!iso) return "";

@@ -335,7 +335,7 @@ pub(crate) async fn put_preference(
     Ok(Json(json!({"key": key, "value": req.value})))
 }
 
-const DEFAULT_UPDATE_REPO: &str = "thesandybridge/sentinel";
+const DEFAULT_UPDATE_REPO: &str = "mfmiller-supply-co/sentinel";
 const DEFAULT_UPDATE_CHANNEL: &str = "rolling-main";
 
 fn find_updater_binary() -> Option<std::path::PathBuf> {

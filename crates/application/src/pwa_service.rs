@@ -443,7 +443,7 @@ pub async fn dispatch_web_push(
                 && !s.contains("localhost")
                 && !s.ends_with(".invalid")
         })
-        .unwrap_or_else(|| "https://github.com/thesandybridge/sentinel".to_string());
+        .unwrap_or_else(|| "https://github.com/mfmiller-supply-co/sentinel".to_string());
 
     for sub in subs {
         let Ok(auth_header) = build_vapid_auth_header(

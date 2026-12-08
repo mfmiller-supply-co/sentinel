@@ -8,7 +8,7 @@ Sentinel is a private, single-binary household control plane that runs on your o
 
 If you use Claude Code, Antigravity, Cursor, Codex, or Gemini CLI, you can just paste:
 
-> *"Clone https://github.com/thesandybridge/sentinel and set it up on my machine following AGENT_SETUP.md. Use port 9000 (or another free port) and verify it's running."*
+> *"Clone https://github.com/mfmiller-supply-co/sentinel and set it up on my machine following AGENT_SETUP.md. Use port 9000 (or another free port) and verify it's running."*
 
 See **[AGENT_SETUP.md](../AGENT_SETUP.md)** for the full agent playbook.
 
@@ -19,7 +19,7 @@ See **[AGENT_SETUP.md](../AGENT_SETUP.md)** for the full agent playbook.
 Works on any Linux server, Raspberry Pi, Proxmox VM, or Synology NAS with Docker installed.
 
 ```bash
-git clone https://github.com/thesandybridge/sentinel.git
+git clone https://github.com/mfmiller-supply-co/sentinel.git
 cd sentinel
 
 # Optional: set a custom port (e.g. SENTINEL_PORT=9000) and timezone
@@ -44,7 +44,7 @@ Ideal for Debian, Ubuntu, Arch, Raspberry Pi OS, or a lightweight Proxmox LXC co
 
 ```bash
 # Default port 8443 (or set SENTINEL_PORT=9000 for a custom port)
-SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo -E bash
+SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install.sh | sudo -E bash
 ```
 
 Install `ffmpeg` so live camera streams and doorbell two-way audio work:

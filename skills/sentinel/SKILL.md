@@ -25,7 +25,7 @@ CLI="$(command -v sentinel-cli || command -v sentinel || true)"
 If neither is installed and the user is on macOS or Linux, you can install the lightweight standalone remote client (`~3 MB`, no sudo, no server components) in one command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install-cli.sh | bash
 ```
 
 Authenticate once against the remote Sentinel server (LAN IP like `http://192.168.1.20:8443` or Tailscale HTTPS like `https://sentinel.my-tailnet.ts.net`):
@@ -104,7 +104,7 @@ sentinel-cli events list --limit 25
 sentinel-cli house overview
 sentinel-cli house search "water heater"
 sentinel-cli skins list
-sentinel-cli skins install https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json
+sentinel-cli skins install https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/skins/index.json
 ```
 
 ### Any Canonical Command or Raw API Endpoint

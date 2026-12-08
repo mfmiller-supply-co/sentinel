@@ -1,7 +1,7 @@
 services:
   sentinel:
     # Pull prebuilt multi-arch image from GHCR, OR run `docker compose up -d --build` to build locally.
-    image: ghcr.io/thesandybridge/sentinel:latest
+    image: ghcr.io/mfmiller-supply-co/sentinel:latest
     build:
       context: .
       dockerfile: Dockerfile

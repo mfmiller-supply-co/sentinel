@@ -4,7 +4,7 @@ set -euo pipefail
 # Sentinel Linux Installer (Debian, Ubuntu, Arch, Fedora, Raspberry Pi OS, Proxmox LXC)
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install.sh | sudo bash
 #
 # Optional environment overrides:
 #   SENTINEL_PORT=9000             (defaults to 8443)
@@ -14,7 +14,7 @@ set -euo pipefail
 #   SENTINEL_VERSION=v0.1.0        (defaults to latest GitHub release)
 #   SENTINEL_DATA_DIR=/var/lib/sentinel
 
-REPO="${SENTINEL_REPO:-thesandybridge/sentinel}"
+REPO="${SENTINEL_REPO:-mfmiller-supply-co/sentinel}"
 VERSION="${SENTINEL_VERSION:-latest}"
 BIND_HOST="${SENTINEL_BIND_HOST:-0.0.0.0}"
 PORT="${SENTINEL_PORT:-8443}"

@@ -16,7 +16,7 @@ If the user already has Sentinel running at `<SENTINEL_URL>` (e.g. `http://192.1
 2. Choose the best transport for this machine:
    - **Option 1 — Lightweight Remote CLI + Agent Skill (macOS / Linux, ~3 MB, no sudo)**:
      ```bash
-     curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | \
+     curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install-cli.sh | \
        bash -s -- --url "<SENTINEL_URL>" --token "<TOKEN>"
      ```
      This installs `sentinel-cli`, installs `SKILL.md` into `~/.agents/skills/sentinel` (plus Claude/Cursor if present), saves credentials to `~/.config/sentinel/cli.toml` (`0600`), and verifies connectivity.
@@ -83,7 +83,7 @@ If the user has not already specified them, ask concisely (in one short message)
 3. **macOS / Windows Docker Desktop check**:
    - `compose.yaml` defaults to `network_mode: host` (ideal for Linux/Proxmox/Pi/Synology so mDNS LAN discovery and Apple HomeKit work).
    - If `uname -s` is `Darwin` (macOS) or Docker Desktop on Windows, comment out `network_mode: host` in `compose.yaml` (or create a `compose.override.yaml`) and expose `"${SENTINEL_PORT:-8443}:${SENTINEL_PORT:-8443}"` and `"${SENTINEL_HOMEKIT_PORT:-51827}:${SENTINEL_HOMEKIT_PORT:-51827}"`.
-4. Start Sentinel (pulls prebuilt multi-arch `ghcr.io/thesandybridge/sentinel:latest`, or falls back to local build):
+4. Start Sentinel (pulls prebuilt multi-arch `ghcr.io/mfmiller-supply-co/sentinel:latest`, or falls back to local build):
    ```bash
    docker compose pull || true
    docker compose up -d
@@ -100,7 +100,7 @@ If the user has not already specified them, ask concisely (in one short message)
    SENTINEL_HOMEKIT_PORT=51827 \
    sudo -E bash scripts/install.sh
    ```
-   *(Or remotely: `SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo -E bash`)*
+   *(Or remotely: `SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install.sh | sudo -E bash`)*
 2. If `ffmpeg` is missing and the user plans to connect cameras/doorbells, install it (with user approval):
    - Debian / Ubuntu / Raspberry Pi OS: `sudo apt-get update && sudo apt-get install -y ffmpeg`
    - Arch Linux: `sudo pacman -S --noconfirm ffmpeg`
@@ -166,7 +166,7 @@ Find the host's LAN IP (`hostname -I | awk '{print $1}'` on Linux, `ipconfig get
   sentinel skill install
 
   # Or install directly from GitHub via the standard Skills CLI:
-  npx skills add thesandybridge/sentinel
+  npx skills add mfmiller-supply-co/sentinel
   ```
 - **Authenticate the CLI once for agent & terminal use**:
   ```bash

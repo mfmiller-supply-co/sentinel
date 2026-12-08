@@ -86,14 +86,14 @@ sentinel (single Rust binary, embedded React 19 + Tailwind v4 SPA)
 
 Clone or point Claude Code, Antigravity, Cursor, Codex, or Gemini CLI at this repo and say:
 
-> *"Set up Sentinel from https://github.com/thesandybridge/sentinel on my machine following AGENT_SETUP.md — run it on port 9000 (or any free port) and verify it's healthy."*
+> *"Set up Sentinel from https://github.com/mfmiller-supply-co/sentinel on my machine following AGENT_SETUP.md — run it on port 9000 (or any free port) and verify it's healthy."*
 
 Agents automatically follow **[AGENT_SETUP.md](AGENT_SETUP.md)** to detect your OS, check port conflicts, configure `.env` or `sentinel.toml`, start Sentinel, and verify `/api/v1/ready`.
 
 ### Option B: Docker Compose (Recommended)
 
 ```bash
-git clone https://github.com/thesandybridge/sentinel.git
+git clone https://github.com/mfmiller-supply-co/sentinel.git
 cd sentinel
 
 # Optional: customize port (default 8443), timezone, or HomeKit bridge name
@@ -108,7 +108,7 @@ Open `http://<your-server-ip>:<SENTINEL_PORT>` (default `8443`) — Sentinel wal
 
 ```bash
 # Optional: pass SENTINEL_PORT=9000 to use a custom port
-SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install.sh | sudo -E bash
+SENTINEL_PORT=8443 curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install.sh | sudo -E bash
 ```
 
 ### Option D: Local Development (with Dev Seed)
@@ -163,11 +163,11 @@ Your AI agent does **not** need to run on the same box as Sentinel. Connect from
 1. **Lightweight Standalone Remote CLI (`sentinel-cli`, ~3 MB, no sudo)** — macOS Apple Silicon/Intel, Linux `x86_64`/`aarch64`, and Windows `x86_64`:
    ```bash
    # One-line install + Agent Skill + remote server pairing on your laptop:
-   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | \
+   curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install-cli.sh | \
      bash -s -- --url https://<your-sentinel> --token snt_tok_...
 
    # Or install skill directly from GitHub via the standard Skills CLI:
-   npx skills add thesandybridge/sentinel
+   npx skills add mfmiller-supply-co/sentinel
    ```
 2. **Remote Streamable HTTP MCP (Zero Binary Needed)** — point Claude Code, Cursor, Antigravity, or Windsurf directly at `https://<your-sentinel>/mcp` with `Authorization: Bearer <snt_tok_...>`.
 3. **Self-Hosted Skill Endpoint (`/skill.md`)** — every Sentinel server serves its own `https://<your-sentinel>/skill.md` and provides 1-click copyable setup snippets under **AI & API** in the web UI.
@@ -181,7 +181,7 @@ sentinel-cli cameras snapshot "Front Door" --out front.jpg
 sentinel-cli cameras lcd "Front Door" --text "Leave packages at door" --duration-minutes 30
 sentinel-cli cameras speak "Front Door" "Delivery welcome, thank you!" --volume 80
 sentinel-cli house search "water heater"
-sentinel-cli skins install https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json
+sentinel-cli skins install https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/skins/index.json
 
 # Execute any canonical command or raw API endpoint
 sentinel-cli commands list

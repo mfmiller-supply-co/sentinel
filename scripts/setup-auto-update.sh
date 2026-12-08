@@ -4,14 +4,14 @@ set -euo pipefail
 # One-time setup for Sentinel hands-free rolling auto-updates on Linux (user systemd).
 #
 # Run once on your Sentinel host:
-#   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/setup-auto-update.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/setup-auto-update.sh | bash
 #
 # What it installs:
 #   - ~/.local/bin/sentinel-update
 #   - ~/.config/systemd/user/sentinel-update.service
 #   - ~/.config/systemd/user/sentinel-update.timer (checks every 3 minutes)
 
-REPO="${SENTINEL_REPO:-thesandybridge/sentinel}"
+REPO="${SENTINEL_REPO:-mfmiller-supply-co/sentinel}"
 INTERVAL="${SENTINEL_UPDATE_INTERVAL:-3min}"
 BIN_DIR="${HOME}/.local/bin"
 UNIT_DIR="${HOME}/.config/systemd/user"

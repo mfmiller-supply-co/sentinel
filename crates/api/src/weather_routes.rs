@@ -34,7 +34,7 @@ use sentinel_core::ResourceKind;
 
 use crate::{ApiError, ApiState, authenticate};
 
-const USER_AGENT: &str = "SentinelHomeHub/1.0 (https://github.com/thesandybridge/sentinel)";
+const USER_AGENT: &str = "SentinelHomeHub/1.0 (https://github.com/mfmiller-supply-co/sentinel)";
 const RAINVIEWER_API_URL: &str = "https://api.rainviewer.com/public/weather-maps.json";
 const LOCAL_STATION_PREF_KEY: &str = "weather.local_station_latest_v1";
 

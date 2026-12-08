@@ -68,7 +68,7 @@ const WIDTH_OPTIONS: Array<{ id: SkinContentWidth; label: string }> = [
 ];
 
 const DEFAULT_COMMUNITY_CATALOG_URL =
-    "https://raw.githubusercontent.com/thesandybridge/sentinel/main/skins/index.json";
+    "https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/skins/index.json";
 
 function SkinLayoutWireframe({
     skin,

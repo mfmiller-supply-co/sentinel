@@ -21,7 +21,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 authors = ["Sentinel Contributors"]
-repository = "https://github.com/thesandybridge/sentinel"
+repository = "https://github.com/mfmiller-supply-co/sentinel"
 
 [workspace.dependencies]
 # Internal crates

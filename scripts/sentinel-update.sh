@@ -10,14 +10,14 @@ set -euo pipefail
 #   sentinel-update [--force] [--check]
 #
 # Environment overrides:
-#   SENTINEL_REPO           (default: thesandybridge/sentinel)
+#   SENTINEL_REPO           (default: mfmiller-supply-co/sentinel)
 #   SENTINEL_CHANNEL        (default: rolling-main)
 #   SENTINEL_BIN            (auto-detected: ~/.local/bin/sentinel or /usr/local/bin/sentinel)
 #   SENTINEL_SERVICE        (default: sentinel)
 #   SENTINEL_SYSTEMD_SCOPE  (auto-detected: user or system)
 #   SENTINEL_HEALTH_URL     (default: http://127.0.0.1:8443/api/v1/health)
 
-REPO="${SENTINEL_REPO:-thesandybridge/sentinel}"
+REPO="${SENTINEL_REPO:-mfmiller-supply-co/sentinel}"
 CHANNEL="${SENTINEL_CHANNEL:-rolling-main}"
 SERVICE="${SENTINEL_SERVICE:-sentinel}"
 HEALTH_URL="${SENTINEL_HEALTH_URL:-http://127.0.0.1:8443/api/v1/health}"

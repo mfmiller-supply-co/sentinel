@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
-use sentinel_integrations::{CameraTimelineEvent, DetectedObjectBox, IntegrationError, IntegrationResult};
+use sentinel_integrations::{
+    CameraTimelineEvent, DetectedObjectBox, IntegrationError, IntegrationResult,
+};
 use serde_json::{Value, json};
 
 use crate::models::{

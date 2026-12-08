@@ -1,6 +1,6 @@
 [Unit]
 Description=Sentinel Household Control Plane
-Documentation=https://github.com/thesandybridge/sentinel
+Documentation=https://github.com/mfmiller-supply-co/sentinel
 After=network-online.target
 Wants=network-online.target
 

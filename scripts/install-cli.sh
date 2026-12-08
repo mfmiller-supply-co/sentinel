@@ -5,13 +5,13 @@ set -euo pipefail
 # Runs on your laptop/desktop — does NOT require Sentinel server to be on this machine, and needs NO sudo!
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install-cli.sh | bash
 #
 # Optional: pair immediately with your remote Sentinel server in the same command:
-#   curl -fsSL https://raw.githubusercontent.com/thesandybridge/sentinel/main/scripts/install-cli.sh | \
+#   curl -fsSL https://raw.githubusercontent.com/mfmiller-supply-co/sentinel/main/scripts/install-cli.sh | \
 #     bash -s -- --url https://sentinel.my-tailnet.ts.net --token snt_tok_...
 
-REPO="${SENTINEL_REPO:-thesandybridge/sentinel}"
+REPO="${SENTINEL_REPO:-mfmiller-supply-co/sentinel}"
 VERSION="${SENTINEL_VERSION:-latest}"
 INSTALL_DIR="${SENTINEL_CLI_DIR:-$HOME/.local/bin}"
 PAIR_URL=""
