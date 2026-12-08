@@ -683,11 +683,11 @@ export function TwinViewport3D({
                         data-twin-label={`pres:${det.id}`}
                         type="button"
                         onClick={() => onSelectPin(det.resourceId)}
-                        style={{ display: "none", borderColor: `${det.accentHex}aa` }}
-                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/90 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg backdrop-blur-md transition hover:scale-105"
+                        style={{ display: "none", borderColor: `${det.accentHex}cc` }}
+                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/92 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg backdrop-blur-md transition-colors hover:bg-zinc-900"
                     >
                         <span
-                            className="h-2 w-2 shrink-0 animate-pulse rounded-full"
+                            className="h-2 w-2 shrink-0 rounded-full"
                             style={{ backgroundColor: det.accentHex }}
                         />
                         {det.kind === "person" ? (
@@ -704,7 +704,11 @@ export function TwinViewport3D({
                             <Radar className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
                         )}
                         <span>{det.label}</span>
-                        <span className="text-[10px] font-normal text-zinc-300">· {det.cameraName}</span>
+                        <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute -bottom-1.5 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-r border-b bg-zinc-950/92"
+                            style={{ borderColor: `${det.accentHex}cc` }}
+                        />
                     </button>
                 ))}
 
@@ -795,6 +799,46 @@ export function TwinViewport3D({
                     );
                 })}
             </div>
+            {/* Stationary Clickable Live Motion Strip (rock-steady click target even while orbiting) */}
+            {liveDetections.length > 0 && !wallWiringMode && (
+                <div
+                    role="region"
+                    aria-label="Live Motion Events"
+                    className="pointer-events-none absolute top-[62px] left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 md:top-[64px] md:left-4 md:max-w-[420px]"
+                >
+                    {liveDetections.slice(0, 4).map((det) => (
+                        <button
+                            key={`dock-pres:${det.id}`}
+                            type="button"
+                            onClick={() => onSelectPin(det.resourceId)}
+                            style={{ borderColor: `${det.accentHex}99` }}
+                            className="pointer-events-auto inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/88 px-2.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg backdrop-blur-md transition-colors hover:bg-zinc-900"
+                        >
+                            <span
+                                className="h-2 w-2 shrink-0 animate-pulse rounded-full"
+                                style={{ backgroundColor: det.accentHex }}
+                            />
+                            {det.kind === "person" ? (
+                                <Footprints className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                            ) : det.kind === "vehicle" ? (
+                                <Car className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                            ) : det.kind === "animal" ? (
+                                <PawPrint className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                            ) : det.kind === "package" ? (
+                                <Package className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                            ) : det.kind === "doorbell" ? (
+                                <Bell className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                            ) : (
+                                <Radar className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
+                            )}
+                            <span>{det.label}</span>
+                            <span className="max-w-[120px] truncate text-[10px] font-normal text-zinc-300">
+                                · {det.cameraName}
+                            </span>
+                        </button>
+                    ))}
+                </div>
+            )}
         </div>
     );
 }

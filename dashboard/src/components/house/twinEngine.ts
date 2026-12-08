@@ -683,8 +683,10 @@ export class TwinEngine {
     private readonly floorLoadTasks = new Map<string, Array<() => Promise<void>>>();
     private readonly floorLoadState = new Map<string, "idle" | "loading" | "done">();
     private readonly groundYCache = new Map<string, number>();
+    private readonly presenceAnchorPos = new Map<string, THREE.Vector3>();
     private readonly labelVisibleCache = new Map<string, boolean>();
     private readonly labelTransformCache = new Map<string, string>();
+    private readonly labelScreenPosCache = new Map<string, { x: number; y: number }>();
     private presenceGlowTex: THREE.CanvasTexture | null = null;
     private lightHaloTex: THREE.CanvasTexture | null = null;
     private wiresBuilt = false;
@@ -2858,33 +2860,43 @@ export class TwinEngine {
         }
     }
 
-    private snapGroundY(gx: number, gz: number, fallbackY: number): number {
-        const key = `${Math.round(gx * 4)}:${Math.round(gz * 4)}:${this.viewState.activeFloor}`;
+    private snapGroundY(gx: number, gz: number, fallbackY: number, floorId?: string): number {
+        const isExterior = !floorId || floorId === "fl_site" || floorId === "fl_exterior";
+        const key = `${Math.round(gx * 4)}:${Math.round(gz * 4)}:${isExterior ? "ext" : floorId}:${this.viewState.activeFloor}`;
         const cached = this.groundYCache.get(key);
         if (cached !== undefined) return cached;
 
         const groundSurfaces: THREE.Object3D[] = [];
         const siteBucket = this.floorBuckets.get("fl_site");
-        if (siteBucket) groundSurfaces.push(siteBucket.roomsGroup);
-        if (this.viewState.activeFloor !== "all" && this.viewState.activeFloor !== "fl_site") {
-            const activeBucket = this.floorBuckets.get(this.viewState.activeFloor);
-            if (activeBucket) groundSurfaces.push(activeBucket.roomsGroup);
+        if (isExterior) {
+            if (siteBucket) groundSurfaces.push(siteBucket.roomsGroup);
+        } else {
+            const targetBucket = this.floorBuckets.get(floorId);
+            if (targetBucket) groundSurfaces.push(targetBucket.roomsGroup);
+            if (siteBucket) groundSurfaces.push(siteBucket.roomsGroup);
         }
-        if (groundSurfaces.length === 0) return fallbackY;
-        this.raycaster.set(new THREE.Vector3(gx, 24, gz), new THREE.Vector3(0, -1, 0));
+
+        const safeFallback = isExterior ? Math.max(-1.2, Math.min(1.5, fallbackY)) : fallbackY;
+        if (groundSurfaces.length === 0) return safeFallback;
+
+        this.raycaster.set(new THREE.Vector3(gx, 32, gz), new THREE.Vector3(0, -1, 0));
         const hits = this.raycaster.intersectObjects(groundSurfaces, true);
-        let bestY = fallbackY;
+
+        let bestY: number | null = null;
         let bestDiff = Number.POSITIVE_INFINITY;
         for (const h of hits) {
-            const diff = Math.abs(h.point.y - fallbackY);
-            if (diff < 4.5 && diff < bestDiff) {
+            // Skip stray non-ground geometry way above/below realistic ground elevation
+            if (isExterior && (h.point.y < -6.0 || h.point.y > 6.5)) continue;
+            const diff = Math.abs(h.point.y - safeFallback);
+            if ((isExterior || diff < 4.5) && diff < bestDiff) {
                 bestDiff = diff;
                 bestY = h.point.y;
             }
         }
+        const resolvedY = bestY ?? safeFallback;
         if (this.groundYCache.size > 256) this.groundYCache.clear();
-        this.groundYCache.set(key, bestY);
-        return bestY;
+        this.groundYCache.set(key, resolvedY);
+        return resolvedY;
     }
 
     private getPresenceGlowTexture(): THREE.CanvasTexture {
@@ -2937,6 +2949,7 @@ export class TwinEngine {
             disposeObject3D(child);
         }
         this.presenceRipples = [];
+        this.presenceAnchorPos.clear();
 
         const detections = this.viewState.liveDetections ?? [];
         const trails = this.viewState.motionTrails ?? [];
@@ -2948,7 +2961,7 @@ export class TwinEngine {
             const curvePts: THREE.Vector3[] = [];
             for (const pt of trail.pointsZUp) {
                 const [gx, gyRaw, gz] = buildingZUpToGltf(pt[0], pt[1], pt[2]);
-                const gy = this.snapGroundY(gx, gz, gyRaw) + 0.08;
+                const gy = this.snapGroundY(gx, gz, gyRaw, "fl_site") + 0.08;
                 curvePts.push(new THREE.Vector3(gx, gy, gz));
             }
             const curve = new THREE.CatmullRomCurve3(curvePts, false, "catmullrom", 0.35);
@@ -2984,7 +2997,7 @@ export class TwinEngine {
         detections.forEach((det, idx) => {
             const holder = new THREE.Group();
             const [gx, gyRaw, gz] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
-            const groundY = this.snapGroundY(gx, gz, gyRaw);
+            const groundY = this.snapGroundY(gx, gz, gyRaw, det.floorId);
             holder.position.set(gx, groundY + 0.04, gz);
             holder.userData.twinPinResourceId = det.resourceId;
 
@@ -2995,6 +3008,12 @@ export class TwinEngine {
             const halfL = isVehicle ? 1.95 : isPackage ? 0.28 : 0.38;
             const beamHeight = isPerson ? 1.48 : isVehicle ? 1.22 : 0.92;
             const pulseRadius = isVehicle ? 1.25 : isPackage ? 0.36 : 0.48;
+
+            // Lock the projected floating tag strictly to the terrain-snapped 3D beacon top!
+            this.presenceAnchorPos.set(
+                `pres:${det.id}`,
+                new THREE.Vector3(gx, groundY + beamHeight + 0.26, gz),
+            );
 
             // 1. Soft feathered radial ground spotlight (no harsh neon circle)
             const glowSize = Math.max(halfW, halfL) * 3.1;
@@ -3192,6 +3211,7 @@ export class TwinEngine {
         this.labelEls.clear();
         this.labelVisibleCache.clear();
         this.labelTransformCache.clear();
+        this.labelScreenPosCache.clear();
         if (!this.labelsContainer) return;
         const nodes = this.labelsContainer.querySelectorAll<HTMLElement>("[data-twin-label]");
         for (const el of nodes) {
@@ -4768,7 +4788,11 @@ export class TwinEngine {
                 continue;
             }
 
-            this.projVec.copy(entry.worldPos).project(activeCam);
+            const anchorWorldPos =
+                entry.kind === "presence"
+                    ? (this.presenceAnchorPos.get(entry.id) ?? entry.worldPos)
+                    : entry.worldPos;
+            this.projVec.copy(anchorWorldPos).project(activeCam);
             if (this.projVec.z < -1 || this.projVec.z > 1) {
                 hideEl(entry.id, el);
                 continue;
@@ -4792,11 +4816,18 @@ export class TwinEngine {
         const occupied: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
 
         for (const c of candidates) {
-            const x1 = c.x - c.w / 2;
-            const y1 = c.y - c.h / 2;
-            const x2 = c.x + c.w / 2;
-            const y2 = c.y + c.h / 2;
-            const overlaps = occupied.some((b) => x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1);
+            const isHovered = c.el.matches(":hover");
+            const prevPos = this.labelScreenPosCache.get(c.id);
+            // Keep hovered tags locked under the pointer so they never dodge a click!
+            const targetX = isHovered && prevPos ? prevPos.x : Math.round(c.x);
+            const targetY = isHovered && prevPos ? prevPos.y : Math.round(c.y);
+
+            const x1 = targetX - c.w / 2;
+            const y1 = targetY - c.h / 2;
+            const x2 = targetX + c.w / 2;
+            const y2 = targetY + c.h / 2;
+            const overlaps =
+                !isHovered && occupied.some((b) => x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1);
             if (overlaps) {
                 hideEl(c.id, c.el);
             } else {
@@ -4805,10 +4836,21 @@ export class TwinEngine {
                     c.el.style.display = "inline-flex";
                     this.labelVisibleCache.set(c.id, true);
                 }
-                const nextTransform = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
-                if (this.labelTransformCache.get(c.id) !== nextTransform) {
-                    c.el.style.transform = nextTransform;
-                    this.labelTransformCache.set(c.id, nextTransform);
+                const deadzone = c.id.startsWith("pres:") ? 2 : 0;
+                const movedEnough =
+                    !prevPos ||
+                    Math.abs(targetX - prevPos.x) >= deadzone ||
+                    Math.abs(targetY - prevPos.y) >= deadzone;
+                if (movedEnough) {
+                    const anchorOffset = c.id.startsWith("pres:")
+                        ? "translate(-50%, -100%)"
+                        : "translate(-50%, -50%)";
+                    const nextTransform = `translate3d(${targetX}px, ${targetY}px, 0) ${anchorOffset}`;
+                    if (this.labelTransformCache.get(c.id) !== nextTransform) {
+                        c.el.style.transform = nextTransform;
+                        this.labelTransformCache.set(c.id, nextTransform);
+                    }
+                    this.labelScreenPosCache.set(c.id, { x: targetX, y: targetY });
                 }
             }
         }

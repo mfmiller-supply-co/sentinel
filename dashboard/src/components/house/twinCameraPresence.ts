@@ -117,11 +117,24 @@ export function applyGroundHomography(
 ): [number, number] | null {
     if (homography.length !== 9) return null;
     const w = homography[6]! * u + homography[7]! * v + homography[8]!;
-    if (Math.abs(w) < 1e-6) return null;
+    // Require positive projective depth so above-horizon pixels never flip behind the camera or shoot to infinity
+    if (!Number.isFinite(w) || w <= 0.05) return null;
     const x = (homography[0]! * u + homography[1]! * v + homography[2]!) / w;
     const y = (homography[3]! * u + homography[4]! * v + homography[5]!) / w;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     return [x, y];
+}
+
+function estimateGroundZForPin(pin: TwinDevicePin): number {
+    const camZ = pin.positionZUp[2];
+    if (pin.floorId === "fl_exterior" || pin.floorId === "fl_site" || pin.floorId === "fl_lower") {
+        // Exterior & lower-level ground sits near z = 0m regardless of soffit/gable camera mounting height!
+        return Math.max(-1.0, Math.min(0.6, camZ < 1.2 ? camZ - 0.8 : 0.0));
+    }
+    if (pin.floorId === "fl_main") {
+        return Math.max(2.9, Math.min(3.3, camZ - 2.3));
+    }
+    return Math.max(0, camZ - 2.6);
 }
 
 /**
@@ -134,21 +147,30 @@ export function projectDetectionToGroundZUp(
     vBottom = 0.72,
 ): { worldZUp: [number, number, number]; calibrated: boolean } {
     const [camX, camY, camZ] = pin.positionZUp;
+    // Clamp normalized image coordinates so sky/tree-canopy detections near the top of frame never project into the sky
+    const safeU = Math.max(0.05, Math.min(0.95, Number.isFinite(u) ? u : 0.5));
+    const safeV = Math.max(0.42, Math.min(0.98, Number.isFinite(vBottom) ? vBottom : 0.74));
+    const estGroundZ = estimateGroundZForPin(pin);
+
     const cal = pin.groundCalibration;
     if (cal && cal.homography.length === 9 && cal.pairs.length >= 4) {
-        const projected = applyGroundHomography(cal.homography, u, vBottom);
+        const projected = applyGroundHomography(cal.homography, safeU, safeV);
         if (projected) {
             const avgZ = cal.pairs.reduce((acc, p) => acc + p.worldZUp[2], 0) / Math.max(1, cal.pairs.length);
-            // Sanity-clamp within 45m of the camera so extreme horizon pixels don't shoot to infinity
+            const clampedAvgZ =
+                pin.floorId === "fl_exterior" || pin.floorId === "fl_site"
+                    ? Math.max(-2.5, Math.min(2.5, avgZ))
+                    : avgZ;
+            // Sanity-clamp within 28m of the camera so extreme horizon pixels don't shoot into empty sky
             const dx = projected[0] - camX;
             const dy = projected[1] - camY;
             const dist = Math.hypot(dx, dy);
-            if (dist <= 45) {
+            if (dist >= 0.4 && dist <= 28) {
                 return {
                     worldZUp: [
                         Number(projected[0].toFixed(3)),
                         Number(projected[1].toFixed(3)),
-                        Number(avgZ.toFixed(3)),
+                        Number(clampedAvgZ.toFixed(3)),
                     ],
                     calibrated: true,
                 };
@@ -159,8 +181,8 @@ export function projectDetectionToGroundZUp(
     // Fallback: project through camera's 3D pose & lens intrinsics onto the ground plane
     const hfovRad = (Math.max(25, Math.min(168, pin.hfovDeg || 105)) * Math.PI) / 180;
     const vfovRad = (Math.max(18, Math.min(130, pin.vfovDeg || 58)) * Math.PI) / 180;
-    const nx = (u - 0.5) * 2; // -1 left .. +1 right
-    const ny = (0.5 - vBottom) * 2; // +1 top .. -1 bottom
+    const nx = (safeU - 0.5) * 2; // -1 left .. +1 right
+    const ny = (0.5 - safeV) * 2; // +1 top .. -1 bottom
 
     // Local camera space: forward = -Z, right = +X, up = +Y (matches buildCameraFovFrustum!)
     const lx = nx * Math.tan(hfovRad / 2);
@@ -192,20 +214,21 @@ export function projectDetectionToGroundZUp(
     const dirY = -wzGltf;
     const dirZ = wyGltf;
 
-    const estGroundZ = Math.max(0, camZ - 2.6);
-    const maxDist = Math.max(3.5, Math.min(24, (pin.rangeM || 11) * 0.85));
-    let t = maxDist * 0.52;
-    if (dirZ < -0.05) {
-        const hitT = (estGroundZ - camZ) / dirZ;
-        t = Math.max(1.6, Math.min(maxDist, hitT));
+    // Guarantee downward intersection onto ground even if camera is mounted level or target is near horizon
+    const maxDist = Math.max(3.5, Math.min(20, (pin.rangeM || 11) * 0.8));
+    const horizLen = Math.hypot(dirX, dirY) || 1;
+    const effDirZ = camZ > estGroundZ + 0.4 ? Math.min(dirZ, -0.16) : dirZ;
+    let t = maxDist * 0.48;
+    if (effDirZ < -0.05) {
+        const hitT = (estGroundZ - camZ) / effDirZ;
+        t = Math.max(1.5, Math.min(maxDist, hitT));
     }
+    const horizDist = Math.min(maxDist, t * horizLen);
+    const groundX = camX + (dirX / horizLen) * horizDist;
+    const groundY = camY + (dirY / horizLen) * horizDist;
 
     return {
-        worldZUp: [
-            Number((camX + dirX * t).toFixed(3)),
-            Number((camY + dirY * t).toFixed(3)),
-            Number(estGroundZ.toFixed(3)),
-        ],
+        worldZUp: [Number(groundX.toFixed(3)), Number(groundY.toFixed(3)), Number(estGroundZ.toFixed(3))],
         calibrated: false,
     };
 }

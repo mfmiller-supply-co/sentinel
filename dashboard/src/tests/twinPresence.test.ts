@@ -368,4 +368,29 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
             expect(mesh.children.length).toBeGreaterThan(0);
         }
     });
+
+    it("grounds high-eave exterior camera detections and clamps sky/horizon pixels instead of floating in the sky", () => {
+        const highEaveCam: TwinDevicePin = {
+            resourceId: "cam-eave-high",
+            positionZUp: [14.0, 0.2, 5.8],
+            floorId: "fl_exterior",
+            yawDeg: 180,
+            pitchDeg: -4,
+            hfovDeg: 105,
+            vfovDeg: 58,
+            rangeM: 14,
+            showFov: true,
+        };
+        // Even with a high 5.8m soffit mount and a sky-top detection box (vBottom = 0.08),
+        // the projected coordinate must stay on ground level (~0m), never floating at 3m+ in the sky!
+        const proj = projectDetectionToGroundZUp(highEaveCam, 0.5, 0.08);
+        expect(proj.worldZUp[2]).toBeLessThanOrEqual(0.6);
+        expect(proj.worldZUp[2]).toBeGreaterThanOrEqual(-1.0);
+        const horizDist = Math.hypot(
+            proj.worldZUp[0] - highEaveCam.positionZUp[0],
+            proj.worldZUp[1] - highEaveCam.positionZUp[1],
+        );
+        expect(horizDist).toBeGreaterThanOrEqual(1.5);
+        expect(horizDist).toBeLessThanOrEqual(20);
+    });
 });
