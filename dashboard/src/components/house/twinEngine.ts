@@ -624,6 +624,7 @@ export class TwinEngine {
     }> = [];
     private presenceGhostUniforms: Array<{ uTime: { value: number } }> = [];
     private presenceGhostAnimators: Array<{
+        detId: string;
         update: (timeSec: number, ageSec: number) => void;
         spawnedAtMs: number;
     }> = [];
@@ -3003,7 +3004,6 @@ export class TwinEngine {
             return;
         }
 
-        const nowMs = performance.now();
         const activeIds = new Set(detections.map((d) => d.id));
         for (const existingId of this.presenceSpawnedAtMs.keys()) {
             if (!activeIds.has(existingId)) {
@@ -3250,11 +3250,7 @@ export class TwinEngine {
 
             // 5. Assassin's Creed–style holographic wireframe silhouette ghost (Tier 1 sculpted / Tier 2 skeletal pose)
             if (!isMinimal) {
-                let spawnedAtMs = this.presenceSpawnedAtMs.get(det.id);
-                if (spawnedAtMs === undefined) {
-                    spawnedAtMs = nowMs;
-                    this.presenceSpawnedAtMs.set(det.id, spawnedAtMs);
-                }
+                const existingSpawn = this.presenceSpawnedAtMs.get(det.id);
                 const ghost = buildGhostSilhouette({
                     kind: det.kind,
                     accentHex: det.accentHex,
@@ -3263,7 +3259,11 @@ export class TwinEngine {
                     poseKeypoints: renderTier === "skeleton_pose" ? det.poseKeypoints : undefined,
                 });
                 this.presenceGhostUniforms.push(...ghost.scanlineUniforms);
-                this.presenceGhostAnimators.push({ update: ghost.update, spawnedAtMs });
+                this.presenceGhostAnimators.push({
+                    detId: det.id,
+                    update: ghost.update,
+                    spawnedAtMs: existingSpawn ?? 0,
+                });
                 holder.add(ghost.group);
             }
 
@@ -4712,7 +4712,11 @@ export class TwinEngine {
                 g.uTime.value = timeSec;
             }
             for (const anim of this.presenceGhostAnimators) {
-                anim.update(timeSec, (now - anim.spawnedAtMs) * 0.001);
+                if (anim.spawnedAtMs === 0) {
+                    anim.spawnedAtMs = now;
+                    this.presenceSpawnedAtMs.set(anim.detId, now);
+                }
+                anim.update(timeSec, Math.max(0, (now - anim.spawnedAtMs) * 0.001));
             }
             for (const r of this.presenceRipples) {
                 const phase = (now / cycleMs + r.phaseOffset) % 1;

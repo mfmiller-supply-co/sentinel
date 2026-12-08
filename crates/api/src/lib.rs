@@ -619,7 +619,7 @@ pub fn build_router_with_guest_info(
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; child-src 'self' blob:; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' blob: data: ws: wss: https://api.open-meteo.com https://geocoding-api.open-meteo.com https://tiles.openfreemap.org; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+                "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' https://cdn.jsdelivr.net; worker-src 'self' blob:; child-src 'self' blob:; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' blob: data: ws: wss: https://api.open-meteo.com https://geocoding-api.open-meteo.com https://tiles.openfreemap.org https://cdn.jsdelivr.net https://storage.googleapis.com; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
             ),
         ))
         .layer(TraceLayer::new_for_http())

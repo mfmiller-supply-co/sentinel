@@ -60,10 +60,10 @@ function createHologramShellMaterial(
             varying vec3 vViewDir;
             varying float vLocalY;
             void main() {
-                float fresnel = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 1.75);
+                float fresnel = pow(max(0.0, 1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir)))), 1.75);
                 float scan = 0.5 + 0.5 * sin(vLocalY * 30.0 - uTime * 5.6);
                 float sweep = smoothstep(0.76, 1.0, 0.5 + 0.5 * sin(vLocalY * 2.6 - uTime * 2.4));
-                float alpha = clamp((0.26 + fresnel * 0.48 + scan * 0.12 + sweep * 0.28) * uOpacity, 0.0, 0.92);
+                float alpha = clamp((0.30 + fresnel * 0.48 + scan * 0.12 + sweep * 0.28) * uOpacity, 0.0, 0.92);
                 if (alpha < 0.01) discard;
                 vec3 bright = mix(uColor, vec3(1.0), sweep * 0.45 + fresnel * 0.25);
                 gl_FragColor = vec4(bright, alpha);
@@ -520,30 +520,52 @@ export function buildGhostSilhouette(opts: {
             });
         }
     } else {
-        // Generic motion: hovering holographic wireframe octahedron + outer gyro ring
-        const prism = addWirePart(
+        // Generic motion: tall animated holographic radar column + dual counter-rotating gyro rings + hovering prism
+        const column = addWirePart(
             group,
-            new THREE.OctahedronGeometry(0.26, 0),
+            new THREE.CylinderGeometry(0.16, 0.24, 1.15, 6, 1, true),
             shellMat,
             wireMat,
-            [0, 0.68, 0],
+            [0, 0.6, 0],
+            [0, 0, 0],
+            resourceId,
+            12,
+        );
+        const prism = addWirePart(
+            group,
+            new THREE.OctahedronGeometry(0.28, 0),
+            shellMat,
+            wireMat,
+            [0, 0.92, 0],
             [0, 0.4, 0],
             resourceId,
             8,
         );
-        const gyro = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.012, 6, 24), jointMat);
-        gyro.position.y = 0.68;
-        gyro.rotation.x = Math.PI / 2.6;
-        gyro.renderOrder = 6;
-        if (resourceId) gyro.userData.twinPinResourceId = resourceId;
-        group.add(gyro);
+        const gyroA = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.016, 6, 28), jointMat);
+        gyroA.position.y = 0.92;
+        gyroA.rotation.x = Math.PI / 2.6;
+        gyroA.renderOrder = 6;
+        if (resourceId) gyroA.userData.twinPinResourceId = resourceId;
+        group.add(gyroA);
+
+        const gyroB = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.014, 6, 24), jointMat);
+        gyroB.position.y = 0.92;
+        gyroB.rotation.y = Math.PI / 3;
+        gyroB.renderOrder = 6;
+        if (resourceId) gyroB.userData.twinPinResourceId = resourceId;
+        group.add(gyroB);
+
         if (!isEcho) {
             animators.push((t) => {
-                prism.position.y = 0.68 + Math.sin(t * 2.6) * 0.045;
-                prism.rotation.y = t * 1.4;
-                gyro.position.y = prism.position.y;
-                gyro.rotation.z = -t * 1.8;
-                gyro.rotation.x = Math.PI / 2.6 + Math.sin(t * 1.2) * 0.25;
+                column.rotation.y = t * 0.65;
+                prism.position.y = 0.92 + Math.sin(t * 2.8) * 0.07;
+                prism.rotation.y = t * 1.6;
+                gyroA.position.y = prism.position.y;
+                gyroA.rotation.z = -t * 1.9;
+                gyroA.rotation.x = Math.PI / 2.6 + Math.sin(t * 1.4) * 0.35;
+                gyroB.position.y = prism.position.y;
+                gyroB.rotation.x = t * 1.7;
+                gyroB.rotation.z = Math.cos(t * 1.3) * 0.4;
             });
         }
     }

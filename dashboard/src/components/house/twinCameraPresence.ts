@@ -248,6 +248,35 @@ function normalizeDetectionKind(raw: string): TwinDetectionKind {
     return "motion";
 }
 
+function extractSmartKindFromPayload(payload: Record<string, unknown>): TwinDetectionKind {
+    const rawObj =
+        payload.raw && typeof payload.raw === "object" && !Array.isArray(payload.raw)
+            ? (payload.raw as Record<string, unknown>)
+            : null;
+    const candidates: string[] = [];
+    for (const src of [payload, rawObj]) {
+        if (!src) continue;
+        if (typeof src.smart_type === "string" && src.smart_type.trim()) {
+            candidates.push(src.smart_type.trim());
+        }
+        if (Array.isArray(src.smart_detect_types)) {
+            for (const entry of src.smart_detect_types) {
+                if (typeof entry === "string" && entry.trim()) {
+                    candidates.push(entry.trim());
+                }
+            }
+        }
+        if (typeof src.object_type === "string" && src.object_type.trim()) {
+            candidates.push(src.object_type.trim());
+        }
+    }
+    for (const c of candidates) {
+        const norm = normalizeDetectionKind(c);
+        if (norm !== "motion") return norm;
+    }
+    return "person";
+}
+
 interface RawDetectedBox {
     object_type?: string;
     u?: number;
@@ -362,15 +391,7 @@ export function extractLiveCameraDetections(opts: {
             ev.event_type === "doorbell.ring"
                 ? "doorbell"
                 : ev.event_type === "smart.detected"
-                  ? normalizeDetectionKind(
-                        String(
-                            payload.smart_type ??
-                                (Array.isArray(payload.smart_detect_types)
-                                    ? payload.smart_detect_types[0]
-                                    : "") ??
-                                "person",
-                        ),
-                    )
+                  ? extractSmartKindFromPayload(payload)
                   : "motion";
 
         // Skip generic motion if we already have a richer smart detection on this camera
@@ -537,15 +558,7 @@ export function extractReplayDetectionTimeline(opts: {
             ev.event_type === "doorbell.ring"
                 ? "doorbell"
                 : ev.event_type === "smart.detected"
-                  ? normalizeDetectionKind(
-                        String(
-                            payload.smart_type ??
-                                (Array.isArray(payload.smart_detect_types)
-                                    ? payload.smart_detect_types[0]
-                                    : "") ??
-                                "person",
-                        ),
-                    )
+                  ? extractSmartKindFromPayload(payload)
                   : "motion";
 
         const defaultUv: [number, number] =
@@ -583,6 +596,7 @@ export function getDetectionsAtReplayTime(
 ): TwinLiveCameraDetection[] {
     const out: TwinLiveCameraDetection[] = [];
     const seenCamKind = new Set<string>();
+    const smartCams = new Set<string>();
     // Walk newest-first within [cursorMs - holdMs, cursorMs + 4_000]
     for (let i = timeline.length - 1; i >= 0; i -= 1) {
         const item = timeline[i]!;
@@ -591,9 +605,11 @@ export function getDetectionsAtReplayTime(
         const key = `${item.resourceId}:${item.kind}`;
         if (seenCamKind.has(key)) continue;
         seenCamKind.add(key);
+        if (item.kind !== "motion") smartCams.add(item.resourceId);
         out.push(item);
     }
-    return out;
+    // Suppress generic "motion" on cameras that already have a richer smart detection active in the same window
+    return out.filter((d) => d.kind !== "motion" || !smartCams.has(d.resourceId));
 }
 
 /**

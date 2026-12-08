@@ -221,22 +221,28 @@ async function getOrInitLandmarker(): Promise<MinimalPoseLandmarker | null> {
         try {
             const vision = await import("@mediapipe/tasks-vision");
             const fileset = await vision.FilesetResolver.forVisionTasks(
-                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm",
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm",
             );
-            const lm = await vision.PoseLandmarker.createFromOptions(fileset, {
-                baseOptions: {
-                    modelAssetPath:
-                        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
-                    delegate: "GPU",
-                },
-                runningMode: "IMAGE",
-                numPoses: 1,
-                minPoseDetectionConfidence: 0.45,
-                minPosePresenceConfidence: 0.45,
-            });
-            return lm as unknown as MinimalPoseLandmarker;
+            const modelAssetPath =
+                "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+            const createWithDelegate = (delegate: "GPU" | "CPU") =>
+                vision.PoseLandmarker.createFromOptions(fileset, {
+                    baseOptions: { modelAssetPath, delegate },
+                    runningMode: "IMAGE",
+                    numPoses: 1,
+                    minPoseDetectionConfidence: 0.4,
+                    minPosePresenceConfidence: 0.4,
+                });
+            let lm: unknown;
+            try {
+                lm = await createWithDelegate("GPU");
+            } catch {
+                // Safari / WebKit / integrated GPUs sometimes reject the WebGL delegate -> fall back cleanly to WASM CPU!
+                lm = await createWithDelegate("CPU");
+            }
+            return lm as MinimalPoseLandmarker;
         } catch {
-            // Offline / blocked CDN / unsupported WebGL delegate -> silently trip circuit to Tier 1 ghost!
+            // Offline / blocked CDN / unsupported WASM -> silently trip circuit to Tier 1 ghost!
             circuitTripped = true;
             return null;
         }
