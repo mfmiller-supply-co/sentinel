@@ -17,6 +17,21 @@ import { TwinSkyRig } from "./twinSky";
 import { attachExteriorWeatherShader, TwinWeatherRig } from "./twinWeather";
 import type { TwinGizmoMode, TwinRoomLightGlow, TwinXrayMode, TwinXrayOverlayData } from "./twinXray";
 import {
+    FINE_GRID_M,
+    NEC_HEIGHT_PRESETS,
+    STUD_SPACING_M,
+    WALL_FIXTURE_META,
+    necRomexColorForAmps,
+    pickWallFromClick,
+    snapToWallGrid,
+    wallUvToWorldZUp,
+    worldZUpToWallUv,
+    type TwinCustomWireRun,
+    type TwinWallFixture,
+    type WallGridMode,
+    type WallPlaneSpec,
+} from "./twinWallWiring";
+import {
     WIRE_DOMAIN_META,
     buildingZUpToGltf,
     normalizeWireDomain,
@@ -103,6 +118,13 @@ export interface TwinEngineViewState {
     gizmoMode?: TwinGizmoMode;
     xrayMode?: TwinXrayMode;
     xrayOverlay?: TwinXrayOverlayData | null;
+    wallWiringMode?: boolean;
+    selectedWall?: WallPlaneSpec | null;
+    wallGridMode?: WallGridMode;
+    wallFixtures?: ReadonlyArray<TwinWallFixture>;
+    customWireRuns?: ReadonlyArray<TwinCustomWireRun>;
+    selectedWallFixtureId?: string | null;
+    allInteriorWalls?: ReadonlyArray<WallPlaneSpec>;
     labelMeta: TwinLabelMeta[];
 }
 
@@ -121,6 +143,11 @@ export interface TwinEngineCallbacks {
         },
     ) => void;
     onSelectXrayMarker?: (markerId: string) => void;
+    onSelectWall?: (wall: WallPlaneSpec) => void;
+    onDropWallFixture?: (wall: WallPlaneSpec, uM: number, vM: number) => void;
+    onSelectWallFixture?: (fixtureId: string | null) => void;
+    onMoveWallFixture?: (fixtureId: string, uM: number, vM: number) => void;
+    onMoveWireWaypoint?: (wireRunId: string, waypointIndex: number, uM: number, vM: number) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint?: (
         positionZUp: [number, number, number],
@@ -515,6 +542,30 @@ export class TwinEngine {
     private readonly presenceGroup = new THREE.Group();
     private readonly windowSpillGroup = new THREE.Group();
     private readonly xrayGroup = new THREE.Group();
+    private readonly wallGridGroup = new THREE.Group();
+    private readonly wallFixturesGroup = new THREE.Group();
+    private readonly customWiresGroup = new THREE.Group();
+    private wallDragState:
+        | {
+              kind: "fixture";
+              fixtureId: string;
+              object: THREE.Object3D;
+              wall: WallPlaneSpec;
+              lastU: number;
+              lastV: number;
+              moved: boolean;
+          }
+        | {
+              kind: "waypoint";
+              wireRunId: string;
+              waypointIndex: number;
+              object: THREE.Object3D;
+              wall: WallPlaneSpec;
+              lastU: number;
+              lastV: number;
+              moved: boolean;
+          }
+        | null = null;
     private readonly transformControls: TransformControls;
     private gizmoDragging = false;
     private gizmoJustReleasedAt = 0;
@@ -822,6 +873,12 @@ export class TwinEngine {
         this.scene.add(this.windowSpillGroup);
         this.xrayGroup.name = "twin:xray_overlay";
         this.scene.add(this.xrayGroup);
+        this.wallGridGroup.name = "twin:wall_grid";
+        this.scene.add(this.wallGridGroup);
+        this.wallFixturesGroup.name = "twin:wall_fixtures";
+        this.scene.add(this.wallFixturesGroup);
+        this.customWiresGroup.name = "twin:custom_wires";
+        this.scene.add(this.customWiresGroup);
         this.placedLibraryGroup.name = "twin:placed_library";
         this.scene.add(this.placedLibraryGroup);
         this.swappedLibraryGroup.name = "twin:swapped_library";
@@ -881,6 +938,7 @@ export class TwinEngine {
         });
 
         renderer.domElement.addEventListener("pointerdown", this.handlePointerDown);
+        renderer.domElement.addEventListener("pointermove", this.handlePointerMove);
         renderer.domElement.addEventListener("pointerup", this.handlePointerUp);
         renderer.domElement.addEventListener("wheel", this.handleWakeInteraction, { passive: true });
         renderer.domElement.addEventListener("touchstart", this.handleWakeInteraction, { passive: true });
@@ -955,9 +1013,19 @@ export class TwinEngine {
             next.xrayMode !== this.viewState.xrayMode ||
             next.xrayOverlay !== this.viewState.xrayOverlay ||
             shadowVisibilityChanged;
+        const wallWiringChanged =
+            next.wallWiringMode !== this.viewState.wallWiringMode ||
+            next.selectedWall !== this.viewState.selectedWall ||
+            next.wallGridMode !== this.viewState.wallGridMode ||
+            next.wallFixtures !== this.viewState.wallFixtures ||
+            next.customWireRuns !== this.viewState.customWireRuns ||
+            next.selectedWallFixtureId !== this.viewState.selectedWallFixtureId ||
+            next.allInteriorWalls !== this.viewState.allInteriorWalls ||
+            next.wiresEnabled !== this.viewState.wiresEnabled ||
+            shadowVisibilityChanged;
         this.viewState = next;
         this.renderer.domElement.style.cursor =
-            next.placementMode || next.calibrationPickMode ? "crosshair" : "grab";
+            next.placementMode || next.calibrationPickMode || next.wallWiringMode ? "crosshair" : "grab";
         this.refreshLabelElements();
         if (next.wiresEnabled && !this.wiresBuilt) {
             this.buildWires(this.sceneData);
@@ -986,6 +1054,9 @@ export class TwinEngine {
         }
         if (xrayChanged) {
             this.syncXrayOverlay();
+        }
+        if (wallWiringChanged) {
+            this.syncWallWiring();
         }
         if (climateChanged) {
             this.applyClimateRoomTints();
@@ -1485,6 +1556,289 @@ export class TwinEngine {
 
             this.xrayGroup.add(holder);
         });
+    }
+
+    private syncWallWiring(): void {
+        const clearGroup = (g: THREE.Group) => {
+            while (g.children.length > 0) {
+                const c = g.children[0];
+                if (!c) break;
+                g.remove(c);
+                disposeObject3D(c);
+            }
+        };
+        clearGroup(this.wallGridGroup);
+        clearGroup(this.wallFixturesGroup);
+        clearGroup(this.customWiresGroup);
+
+        const st = this.viewState;
+        const wallsById = new Map<string, WallPlaneSpec>();
+        for (const w of st.allInteriorWalls ?? []) {
+            wallsById.set(w.id, w);
+        }
+        if (st.selectedWall) {
+            wallsById.set(st.selectedWall.id, st.selectedWall);
+        }
+
+        // 1. Render crisp architectural 16" stud + 4" uniform grid & NEC height guide lines on selected wall
+        if (st.wallWiringMode && st.selectedWall) {
+            const wall = st.selectedWall;
+            const gridMode = st.wallGridMode ?? "stud_16in";
+
+            // Subtle blueprint tint plane on the wall face
+            const cPos = wallUvToWorldZUp(wall, wall.widthM * 0.5, wall.heightM * 0.5, 0.012);
+            const [cx, cy, cz] = buildingZUpToGltf(cPos[0], cPos[1], cPos[2]);
+            const [nx, , nz] = buildingZUpToGltf(wall.normalZUp[0], wall.normalZUp[1], wall.normalZUp[2]);
+            const wallYaw = Math.atan2(nx, nz);
+
+            const bgGeom = new THREE.PlaneGeometry(wall.widthM, wall.heightM);
+            const bgMat = new THREE.MeshBasicMaterial({
+                color: 0x0ea5e9,
+                transparent: true,
+                opacity: 0.08,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+            });
+            const bgMesh = new THREE.Mesh(bgGeom, bgMat);
+            bgMesh.position.set(cx, cy, cz);
+            bgMesh.rotation.y = wallYaw;
+            bgMesh.renderOrder = 6;
+            this.wallGridGroup.add(bgMesh);
+
+            const addLine = (
+                u1: number,
+                v1: number,
+                u2: number,
+                v2: number,
+                colorHex: string,
+                opacity: number,
+            ) => {
+                const p1 = wallUvToWorldZUp(wall, u1, v1, 0.018);
+                const p2 = wallUvToWorldZUp(wall, u2, v2, 0.018);
+                const g1 = buildingZUpToGltf(p1[0], p1[1], p1[2]);
+                const g2 = buildingZUpToGltf(p2[0], p2[1], p2[2]);
+                const geom = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(...g1),
+                    new THREE.Vector3(...g2),
+                ]);
+                const mat = new THREE.LineBasicMaterial({
+                    color: colorHex,
+                    transparent: true,
+                    opacity,
+                    depthWrite: false,
+                });
+                const line = new THREE.Line(geom, mat);
+                line.renderOrder = 7;
+                this.wallGridGroup.add(line);
+            };
+
+            // Outer frame border
+            addLine(0, 0, wall.widthM, 0, "#38bdf8", 0.72);
+            addLine(0, wall.heightM, wall.widthM, wall.heightM, "#38bdf8", 0.72);
+            addLine(0, 0, 0, wall.heightM, "#38bdf8", 0.72);
+            addLine(wall.widthM, 0, wall.widthM, wall.heightM, "#38bdf8", 0.72);
+
+            // Vertical 16" stud lines (and optional 4" fine subdivisions)
+            const vStep = gridMode === "fine_4in" ? FINE_GRID_M : STUD_SPACING_M;
+            for (let u = vStep; u < wall.widthM - 0.02; u += vStep) {
+                const isStud = Math.abs(u / STUD_SPACING_M - Math.round(u / STUD_SPACING_M)) < 0.06;
+                addLine(u, 0, u, wall.heightM, isStud ? "#f59e0b" : "#38bdf8", isStud ? 0.55 : 0.22);
+            }
+
+            // Horizontal 4" fine lines (only in fine mode)
+            if (gridMode === "fine_4in") {
+                for (let v = FINE_GRID_M; v < wall.heightM - 0.02; v += FINE_GRID_M) {
+                    addLine(0, v, wall.widthM, v, "#38bdf8", 0.16);
+                }
+            }
+
+            // NEC Standard Height Reference Guides (15" Outlet, 44" Counter, 48" Switch, 60" TV)
+            for (const preset of NEC_HEIGHT_PRESETS) {
+                if (preset.heightM >= wall.heightM - 0.1) continue;
+                const guideColor =
+                    preset.id === "std_outlet"
+                        ? "#34d399"
+                        : preset.id === "counter"
+                          ? "#38bdf8"
+                          : preset.id === "switch"
+                            ? "#fbbf24"
+                            : "#a78bfa";
+                addLine(0, preset.heightM, wall.widthM, preset.heightM, guideColor, 0.75);
+            }
+        }
+
+        // 2. Render procedural 3D Decora Outlets & Switches flush on their walls
+        for (const fx of st.wallFixtures ?? []) {
+            const wall = wallsById.get(fx.wallId);
+            if (!wall) continue;
+            const visible = st.wallWiringMode || isFloorVisible(fx.floorId, st.activeFloor, st.wallsCutaway);
+            if (!visible) continue;
+
+            const meta = WALL_FIXTURE_META[fx.kind];
+            const isSelected = st.selectedWallFixtureId === fx.id;
+            const posZUp = wallUvToWorldZUp(wall, fx.uM, fx.vM, 0.02);
+            const [gx, gy, gz] = buildingZUpToGltf(posZUp[0], posZUp[1], posZUp[2]);
+            const [nx, , nz] = buildingZUpToGltf(wall.normalZUp[0], wall.normalZUp[1], wall.normalZUp[2]);
+            const yaw = Math.atan2(nx, nz);
+
+            const holder = new THREE.Group();
+            holder.position.set(gx, gy, gz);
+            holder.rotation.y = yaw;
+            holder.userData.twinWallFixtureId = fx.id;
+            holder.userData.twinWallId = fx.wallId;
+
+            const isDouble = fx.kind === "switch_2g" || fx.kind === "outlet_240v";
+            const plateW = isDouble ? 0.125 : 0.082;
+            const plateH = 0.124;
+
+            // Decora wallplate
+            const plateMat = new THREE.MeshStandardMaterial({
+                color: isSelected ? "#fffbeb" : "#f4f4f5",
+                roughness: 0.35,
+                metalness: 0.08,
+                emissive: new THREE.Color(isSelected ? "#f59e0b" : meta.accentHex),
+                emissiveIntensity: isSelected ? 0.45 : st.wallWiringMode ? 0.14 : 0.04,
+            });
+            const plate = new THREE.Mesh(new THREE.BoxGeometry(plateW, plateH, 0.012), plateMat);
+            plate.userData.twinWallFixtureId = fx.id;
+            holder.add(plate);
+
+            // Recessed face detail (receptacle sockets vs rocker switch)
+            const faceMat = new THREE.MeshStandardMaterial({
+                color: meta.isSwitch ? "#e4e4e7" : "#27272a",
+                roughness: 0.45,
+                metalness: 0.12,
+            });
+            if (meta.isSwitch) {
+                const rocker = new THREE.Mesh(
+                    new THREE.BoxGeometry(isDouble ? 0.078 : 0.036, 0.068, 0.016),
+                    faceMat,
+                );
+                rocker.position.z = 0.005;
+                rocker.userData.twinWallFixtureId = fx.id;
+                holder.add(rocker);
+            } else {
+                const topSlot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.024, 0.008), faceMat);
+                topSlot.position.set(0, 0.022, 0.005);
+                topSlot.userData.twinWallFixtureId = fx.id;
+                holder.add(topSlot);
+                const botSlot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.024, 0.008), faceMat);
+                botSlot.position.set(0, -0.022, 0.005);
+                botSlot.userData.twinWallFixtureId = fx.id;
+                holder.add(botSlot);
+            }
+
+            // Tiny NEC amperage / kind LED indicator dot at bottom of wallplate
+            const dotMat = new THREE.MeshBasicMaterial({
+                color: necRomexColorForAmps(fx.amperes ?? meta.defaultAmps),
+                toneMapped: false,
+            });
+            const dot = new THREE.Mesh(new THREE.CircleGeometry(0.01, 12), dotMat);
+            dot.position.set(0, -plateH * 0.4, 0.008);
+            dot.userData.twinWallFixtureId = fx.id;
+            holder.add(dot);
+
+            // Selection ring when selected in Wall Wiring Studio
+            if (isSelected) {
+                const ring = new THREE.Mesh(
+                    new THREE.RingGeometry(0.085, 0.1, 24),
+                    new THREE.MeshBasicMaterial({
+                        color: "#f59e0b",
+                        side: THREE.DoubleSide,
+                        depthTest: false,
+                        toneMapped: false,
+                    }),
+                );
+                ring.position.z = 0.012;
+                ring.renderOrder = 14;
+                holder.add(ring);
+            }
+
+            this.wallFixturesGroup.add(holder);
+        }
+
+        // 3. Render custom wall wire runs + draggable waypoint handles when in Wall Wiring mode
+        const showWires =
+            Boolean(st.wallWiringMode) || Boolean(st.wiresEnabled) || st.xrayMode === "circuits";
+        if (showWires) {
+            for (const run of st.customWireRuns ?? []) {
+                const wall = wallsById.get(run.wallId);
+                if (!wall || run.waypointsUv.length < 2) continue;
+                const isActiveWall = Boolean(st.wallWiringMode && st.selectedWall?.id === wall.id);
+                const visible = isActiveWall || isFloorVisible(run.floorId, st.activeFloor, st.wallsCutaway);
+                if (!visible) continue;
+
+                const colorHex = necRomexColorForAmps(run.amperes);
+                const pts: THREE.Vector3[] = [];
+                for (const [u, v] of run.waypointsUv) {
+                    const p = wallUvToWorldZUp(wall, u, v, 0.022);
+                    const [gx, gy, gz] = buildingZUpToGltf(p[0], p[1], p[2]);
+                    const vec = new THREE.Vector3(gx, gy, gz);
+                    const prev = pts[pts.length - 1];
+                    if (!prev || prev.distanceToSquared(vec) > 1e-5) {
+                        pts.push(vec);
+                    }
+                }
+                if (pts.length >= 2) {
+                    const curve = new THREE.CatmullRomCurve3(pts, false, "catmullrom", 0.03);
+                    const segs = Math.min(64, Math.max(12, pts.length * 8));
+                    const tubeGeom = new THREE.TubeGeometry(curve, segs, 0.014, 8, false);
+                    const isEstimated = run.verificationTier !== "verified";
+                    const tubeMat = new THREE.MeshBasicMaterial({
+                        color: colorHex,
+                        transparent: isEstimated,
+                        opacity: isEstimated ? 0.72 : 1.0,
+                        depthTest: !isActiveWall,
+                        toneMapped: false,
+                    });
+                    const tube = new THREE.Mesh(tubeGeom, tubeMat);
+                    tube.renderOrder = 11;
+                    this.customWiresGroup.add(tube);
+                }
+
+                // Draggable glowing junction handles along the wire run on the active wall!
+                if (isActiveWall) {
+                    run.waypointsUv.forEach(([u, v], idx) => {
+                        const p = wallUvToWorldZUp(wall, u, v, 0.03);
+                        const [gx, gy, gz] = buildingZUpToGltf(p[0], p[1], p[2]);
+                        const knob = new THREE.Mesh(
+                            new THREE.SphereGeometry(0.036, 14, 12),
+                            new THREE.MeshBasicMaterial({
+                                color: colorHex,
+                                depthTest: false,
+                                toneMapped: false,
+                            }),
+                        );
+                        knob.position.set(gx, gy, gz);
+                        knob.renderOrder = 15;
+                        knob.userData.twinWireRunId = run.id;
+                        knob.userData.twinWireWaypointIdx = idx;
+                        this.customWiresGroup.add(knob);
+                    });
+                }
+            }
+        }
+    }
+
+    private raycastWallPlane(clientX: number, clientY: number, wall: WallPlaneSpec): [number, number] | null {
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+            ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+            -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+        );
+        const activeCam = this.viewState.viewMode === "2d" ? this.orthoCam : this.perspCam;
+        this.raycaster.setFromCamera(ndc, activeCam);
+
+        const p0 = buildingZUpToGltf(wall.originZUp[0], wall.originZUp[1], wall.originZUp[2]);
+        const n0 = buildingZUpToGltf(wall.normalZUp[0], wall.normalZUp[1], wall.normalZUp[2]);
+        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+            new THREE.Vector3(...n0).normalize(),
+            new THREE.Vector3(...p0),
+        );
+        const hit = new THREE.Vector3();
+        if (!this.raycaster.ray.intersectPlane(plane, hit)) return null;
+        const zUp = gltfToBuildingZUp(hit.x, hit.y, hit.z);
+        return worldZUpToWallUv(wall, zUp);
     }
 
     private rebuildDevicePins(): void {
@@ -2486,6 +2840,7 @@ export class TwinEngine {
         this.controls.removeEventListener("change", this.handleControlChange);
         this.controls.removeEventListener("end", this.handleControlEnd);
         this.renderer.domElement.removeEventListener("pointerdown", this.handlePointerDown);
+        this.renderer.domElement.removeEventListener("pointermove", this.handlePointerMove);
         this.renderer.domElement.removeEventListener("pointerup", this.handlePointerUp);
         this.renderer.domElement.removeEventListener("wheel", this.handleWakeInteraction);
         this.renderer.domElement.removeEventListener("touchstart", this.handleWakeInteraction);
@@ -3359,10 +3714,122 @@ export class TwinEngine {
 
     private readonly handlePointerDown = (e: PointerEvent) => {
         this.pointerDown = { x: e.clientX, y: e.clientY, active: true };
+
+        // Wall Wiring Studio: grab an existing outlet/switch or wire waypoint to drag smoothly along the wall grid!
+        if (this.viewState.wallWiringMode && this.viewState.selectedWall) {
+            const wall = this.viewState.selectedWall;
+            const rect = this.renderer.domElement.getBoundingClientRect();
+            const ndc = new THREE.Vector2(
+                ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+                -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+            );
+            const activeCam = this.viewState.viewMode === "2d" ? this.orthoCam : this.perspCam;
+            this.raycaster.setFromCamera(ndc, activeCam);
+
+            // 1. Check draggable wire waypoint handles first
+            const wpHits = this.raycaster.intersectObjects([this.customWiresGroup], true);
+            for (const hit of wpHits) {
+                const runId = hit.object.userData.twinWireRunId;
+                const wpIdx = hit.object.userData.twinWireWaypointIdx;
+                if (typeof runId === "string" && typeof wpIdx === "number") {
+                    const uv = this.raycastWallPlane(e.clientX, e.clientY, wall);
+                    if (uv) {
+                        this.wallDragState = {
+                            kind: "waypoint",
+                            wireRunId: runId,
+                            waypointIndex: wpIdx,
+                            object: hit.object,
+                            wall,
+                            lastU: uv[0],
+                            lastV: uv[1],
+                            moved: false,
+                        };
+                        this.controls.enabled = false;
+                        this.scheduleRender();
+                        return;
+                    }
+                }
+            }
+
+            // 2. Check outlets & switches on the active wall
+            const fxHits = this.raycaster.intersectObjects([this.wallFixturesGroup], true);
+            for (const hit of fxHits) {
+                let cur: THREE.Object3D | null = hit.object;
+                while (cur) {
+                    if (
+                        typeof cur.userData.twinWallFixtureId === "string" &&
+                        cur.userData.twinWallId === wall.id
+                    ) {
+                        const uv = this.raycastWallPlane(e.clientX, e.clientY, wall);
+                        if (uv) {
+                            this.wallDragState = {
+                                kind: "fixture",
+                                fixtureId: cur.userData.twinWallFixtureId,
+                                object: cur,
+                                wall,
+                                lastU: uv[0],
+                                lastV: uv[1],
+                                moved: false,
+                            };
+                            this.controls.enabled = false;
+                            this.scheduleRender();
+                            return;
+                        }
+                    }
+                    cur = cur.parent;
+                }
+            }
+        }
+
         this.scheduleRender();
     };
 
+    private readonly handlePointerMove = (e: PointerEvent) => {
+        if (!this.wallDragState) return;
+        const drag = this.wallDragState;
+        const uv = this.raycastWallPlane(e.clientX, e.clientY, drag.wall);
+        if (!uv) return;
+        const gridMode = this.viewState.wallGridMode ?? "stud_16in";
+        const snapped = snapToWallGrid(uv[0], uv[1], drag.wall, gridMode, drag.kind === "fixture");
+        if (Math.abs(snapped.uM - drag.lastU) > 0.005 || Math.abs(snapped.vM - drag.lastV) > 0.005) {
+            drag.moved = true;
+            drag.lastU = snapped.uM;
+            drag.lastV = snapped.vM;
+            const worldZUp = wallUvToWorldZUp(
+                drag.wall,
+                snapped.uM,
+                snapped.vM,
+                drag.kind === "waypoint" ? 0.03 : 0.02,
+            );
+            const [gx, gy, gz] = buildingZUpToGltf(worldZUp[0], worldZUp[1], worldZUp[2]);
+            drag.object.position.set(gx, gy, gz);
+            this.scheduleRender();
+        }
+    };
+
     private readonly handlePointerUp = (e: PointerEvent) => {
+        if (this.wallDragState) {
+            const drag = this.wallDragState;
+            this.wallDragState = null;
+            this.pointerDown.active = false;
+            this.controls.enabled = true;
+            if (drag.kind === "fixture") {
+                this.callbacks.onSelectWallFixture?.(drag.fixtureId);
+                if (drag.moved) {
+                    this.callbacks.onMoveWallFixture?.(drag.fixtureId, drag.lastU, drag.lastV);
+                }
+            } else if (drag.kind === "waypoint" && drag.moved) {
+                this.callbacks.onMoveWireWaypoint?.(
+                    drag.wireRunId,
+                    drag.waypointIndex,
+                    drag.lastU,
+                    drag.lastV,
+                );
+            }
+            this.scheduleRender();
+            return;
+        }
+
         if (!this.pointerDown.active) return;
         this.pointerDown.active = false;
         if (this.gizmoDragging || performance.now() - this.gizmoJustReleasedAt < 180) return;
@@ -3377,6 +3844,66 @@ export class TwinEngine {
         );
         const activeCam = this.viewState.viewMode === "2d" ? this.orthoCam : this.perspCam;
         this.raycaster.setFromCamera(ndc, activeCam);
+
+        // Wall Wiring Studio click handling: drop a new outlet/switch on the active wall grid, or pick a wall!
+        if (this.viewState.wallWiringMode) {
+            if (this.viewState.selectedWall && this.callbacks.onDropWallFixture) {
+                const wall = this.viewState.selectedWall;
+                const uv = this.raycastWallPlane(e.clientX, e.clientY, wall);
+                if (
+                    uv &&
+                    uv[0] >= -0.05 &&
+                    uv[0] <= wall.widthM + 0.05 &&
+                    uv[1] >= -0.05 &&
+                    uv[1] <= wall.heightM + 0.05
+                ) {
+                    const snapped = snapToWallGrid(
+                        uv[0],
+                        uv[1],
+                        wall,
+                        this.viewState.wallGridMode ?? "stud_16in",
+                        true,
+                    );
+                    this.callbacks.onDropWallFixture(wall, snapped.uM, snapped.vM);
+                    return;
+                }
+            }
+            if (this.callbacks.onSelectWall && this.viewState.allInteriorWalls?.length) {
+                const surfaces: THREE.Object3D[] = [];
+                for (const [floorId, bucket] of this.floorBuckets) {
+                    if (
+                        floorId !== "fl_site" &&
+                        floorId !== "fl_exterior" &&
+                        floorId !== "fl_framing" &&
+                        isFloorVisible(floorId, this.viewState.activeFloor, this.viewState.wallsCutaway)
+                    ) {
+                        surfaces.push(bucket.roomsGroup);
+                    }
+                }
+                const hits = this.raycaster.intersectObjects(surfaces, true);
+                const firstHit = hits[0];
+                if (firstHit) {
+                    const ptZUp = gltfToBuildingZUp(firstHit.point.x, firstHit.point.y, firstHit.point.z);
+                    let normalZUp: [number, number, number] | null = null;
+                    if (firstHit.face) {
+                        const nm = new THREE.Matrix3().getNormalMatrix(firstHit.object.matrixWorld);
+                        const wn = firstHit.face.normal.clone().applyMatrix3(nm).normalize();
+                        normalZUp = gltfToBuildingZUp(wn.x, wn.y, wn.z);
+                    }
+                    const picked = pickWallFromClick(
+                        ptZUp,
+                        normalZUp,
+                        this.viewState.allInteriorWalls,
+                        this.viewState.activeFloor,
+                    );
+                    if (picked) {
+                        this.callbacks.onSelectWall(picked);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
 
         // Ground calibration landmark pick mode (4-point visual calibration, no AprilTags!)
         if (this.viewState.calibrationPickMode && this.callbacks.onCalibrationPickPoint) {

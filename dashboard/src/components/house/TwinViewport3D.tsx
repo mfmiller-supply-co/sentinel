@@ -29,6 +29,7 @@ import {
 import { projectFlightToGltf } from "./twinFlights";
 import type { TwinAssetSwap, TwinLibraryCatalogItem, TwinPlacedLibraryAsset } from "./twinLibrary";
 import type { TwinGizmoMode, TwinRoomLightGlow, TwinXrayMode, TwinXrayOverlayData } from "./twinXray";
+import type { TwinCustomWireRun, TwinWallFixture, WallGridMode, WallPlaneSpec } from "./twinWallWiring";
 import {
     buildingZUpToGltf,
     getRoomCenterGltf,
@@ -82,6 +83,13 @@ export interface TwinViewport3DProps {
     gizmoMode?: TwinGizmoMode;
     xrayMode?: TwinXrayMode;
     xrayOverlay?: TwinXrayOverlayData | null;
+    wallWiringMode?: boolean;
+    selectedWall?: WallPlaneSpec | null;
+    wallGridMode?: WallGridMode;
+    wallFixtures?: ReadonlyArray<TwinWallFixture>;
+    customWireRuns?: ReadonlyArray<TwinCustomWireRun>;
+    selectedWallFixtureId?: string | null;
+    allInteriorWalls?: ReadonlyArray<WallPlaneSpec>;
     selectedAssetId: string | null;
     selectedPinResourceId: string | null;
     selectedFlightHex?: string | null;
@@ -105,6 +113,11 @@ export interface TwinViewport3DProps {
         },
     ) => void;
     onSelectXrayMarker?: (markerId: string) => void;
+    onSelectWall?: (wall: WallPlaneSpec) => void;
+    onDropWallFixture?: (wall: WallPlaneSpec, uM: number, vM: number) => void;
+    onSelectWallFixture?: (fixtureId: string | null) => void;
+    onMoveWallFixture?: (fixtureId: string, uM: number, vM: number) => void;
+    onMoveWireWaypoint?: (wireRunId: string, waypointIndex: number, uM: number, vM: number) => void;
     onSelectRoom?: (roomId: string) => void;
     onPlaceAtPoint: (
         positionZUp: [number, number, number],
@@ -146,6 +159,13 @@ export function TwinViewport3D({
     gizmoMode = null,
     xrayMode = "off",
     xrayOverlay = null,
+    wallWiringMode = false,
+    selectedWall = null,
+    wallGridMode = "stud_16in",
+    wallFixtures = [],
+    customWireRuns = [],
+    selectedWallFixtureId = null,
+    allInteriorWalls = [],
     selectedAssetId,
     selectedPinResourceId,
     selectedFlightHex = null,
@@ -161,6 +181,11 @@ export function TwinViewport3D({
     onSelectPlacedAsset,
     onTransformPlacedAsset,
     onSelectXrayMarker,
+    onSelectWall,
+    onDropWallFixture,
+    onSelectWallFixture,
+    onMoveWallFixture,
+    onMoveWireWaypoint,
     onSelectRoom,
     onPlaceAtPoint,
     onCalibrationPickPoint,
@@ -382,6 +407,11 @@ export function TwinViewport3D({
             onSelectPlacedAsset,
             onTransformPlacedAsset,
             onSelectXrayMarker,
+            onSelectWall,
+            onDropWallFixture,
+            onSelectWallFixture,
+            onMoveWallFixture,
+            onMoveWireWaypoint,
             onSelectRoom,
             onPlaceAtPoint,
             onCalibrationPickPoint,
@@ -399,6 +429,11 @@ export function TwinViewport3D({
         onSelectPlacedAsset,
         onTransformPlacedAsset,
         onSelectXrayMarker,
+        onSelectWall,
+        onDropWallFixture,
+        onSelectWallFixture,
+        onMoveWallFixture,
+        onMoveWireWaypoint,
         onSelectRoom,
         onPlaceAtPoint,
         onCalibrationPickPoint,
@@ -441,6 +476,13 @@ export function TwinViewport3D({
             gizmoMode,
             xrayMode,
             xrayOverlay,
+            wallWiringMode,
+            selectedWall,
+            wallGridMode,
+            wallFixtures,
+            customWireRuns,
+            selectedWallFixtureId,
+            allInteriorWalls,
             labelMeta,
         });
     }, [
@@ -477,6 +519,13 @@ export function TwinViewport3D({
         gizmoMode,
         xrayMode,
         xrayOverlay,
+        wallWiringMode,
+        selectedWall,
+        wallGridMode,
+        wallFixtures,
+        customWireRuns,
+        selectedWallFixtureId,
+        allInteriorWalls,
         labelMeta,
     ]);
 

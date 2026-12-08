@@ -17,6 +17,7 @@ import {
     Minimize2,
     Moon,
     Plane,
+    Plug,
     Radar,
     RotateCcw,
     Scissors,
@@ -35,6 +36,7 @@ import { TwinDeviceInspectorCard } from "../components/house/TwinDeviceInspector
 import { TwinDevicesDrawer } from "../components/house/TwinDevicesDrawer";
 import { TwinInspectorDrawer } from "../components/house/TwinInspectorDrawer";
 import { TwinPlacedAssetCard } from "../components/house/TwinPlacedAssetCard";
+import { TwinWallWiringPanel } from "../components/house/TwinWallWiringPanel";
 import {
     TwinPlaybackBar,
     type TwinReplayRangeHours,
@@ -103,6 +105,21 @@ import {
     type TwinGizmoMode,
     type TwinXrayMode,
 } from "../components/house/twinXray";
+import {
+    EMPTY_WALL_WIRING_STATE,
+    WALL_FIXTURE_META,
+    buildAutoWallWireRun,
+    extractAllInteriorWalls,
+    loadTwinWallWiringState,
+    saveTwinWallWiringState,
+    wallUvToWorldZUp,
+    type TwinWallFixture,
+    type TwinWallWiringState,
+    type WallChaseLevel,
+    type WallFixtureKind,
+    type WallGridMode,
+    type WallPlaneSpec,
+} from "../components/house/twinWallWiring";
 import { useLocalWeather } from "../hooks/useLocalWeather";
 import {
     CURATED_CAMERA_PRESETS,
@@ -286,6 +303,14 @@ export function HouseTwinPage() {
         if (typeof window === "undefined") return null;
         return new URLSearchParams(window.location.search).get("circuit");
     });
+    const [wallWiringMode, setWallWiringMode] = useState(false);
+    const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
+    const [wallGridMode, setWallGridMode] = useState<WallGridMode>("stud_16in");
+    const [wallFixtureKind, setWallFixtureKind] = useState<WallFixtureKind>("outlet_15a");
+    const [wallChaseLevel, setWallChaseLevel] = useState<WallChaseLevel>("ceiling");
+    const [selectedWallFixtureId, setSelectedWallFixtureId] = useState<string | null>(null);
+    const [wallWiringDraft, setWallWiringDraft] = useState<TwinWallWiringState | null>(null);
+    const wallWiringSaveTimerRef = useRef<number | null>(null);
     const [placingResourceId, setPlacingResourceId] = useState<string | null>(null);
     const [placingLibraryAssetId, setPlacingLibraryAssetId] = useState<string | null>(null);
     const [movingPlacedAssetId, setMovingPlacedAssetId] = useState<string | null>(null);
@@ -489,10 +514,16 @@ export function HouseTwinPage() {
     const { data: houseCircuits = [] } = useQuery({
         queryKey: ["house-circuits"],
         queryFn: () => api.houseListCircuits(),
-        enabled: xrayMode === "circuits",
+        enabled: xrayMode === "circuits" || wallWiringMode,
         staleTime: 60_000,
         retry: false,
     });
+    const { data: serverWallWiring = EMPTY_WALL_WIRING_STATE } = useQuery({
+        queryKey: ["twin-wall-wiring"],
+        queryFn: loadTwinWallWiringState,
+        staleTime: 60_000,
+    });
+    const wallWiringState = wallWiringDraft ?? serverWallWiring;
     const { data: houseRelationships = [] } = useQuery({
         queryKey: ["house-relationships"],
         queryFn: () => api.houseListRelationships(),
@@ -1837,6 +1868,152 @@ export function HouseTwinPage() {
         },
         [xrayOverlay],
     );
+
+    // ── Wall Wiring Studio (Grid-Locked Outlets, Switches & Draggable Wire Waypoints) ──
+    const allInteriorWalls = useMemo(() => (scene ? extractAllInteriorWalls(scene) : []), [scene]);
+    const selectedWall = useMemo(
+        () => (selectedWallId ? (allInteriorWalls.find((w) => w.id === selectedWallId) ?? null) : null),
+        [allInteriorWalls, selectedWallId],
+    );
+
+    const persistWallWiring = useCallback(
+        (updater: (prev: TwinWallWiringState) => TwinWallWiringState) => {
+            setWallWiringDraft((prev) => {
+                const next = updater(prev ?? serverWallWiring);
+                if (wallWiringSaveTimerRef.current !== null) {
+                    window.clearTimeout(wallWiringSaveTimerRef.current);
+                }
+                wallWiringSaveTimerRef.current = window.setTimeout(() => {
+                    void saveTwinWallWiringState(next).then(() => {
+                        queryClient.setQueryData(["twin-wall-wiring"], next);
+                    });
+                }, 350);
+                return next;
+            });
+        },
+        [queryClient, serverWallWiring],
+    );
+
+    const handleSelectWallForWiring = useCallback((wall: WallPlaneSpec) => {
+        setWallWiringMode(true);
+        setSelectedWallId(wall.id);
+        setSelectedWallFixtureId(null);
+        setXrayMode("off");
+        setSelectedAssetId(null);
+        setSelectedPinResourceId(null);
+        setSelectedPlacedAssetId(null);
+        setActiveFloor(wall.floorId);
+        setWallsCutaway(true);
+        setMobileControlsOpen(false);
+
+        // Fly camera smoothly dead-on facing the selected wall elevation!
+        const centerZUp = wallUvToWorldZUp(wall, wall.widthM * 0.5, wall.heightM * 0.52, 0);
+        const standDist = Math.max(3.2, Math.min(6.4, wall.widthM * 0.85));
+        const camZUp: [number, number, number] = [
+            centerZUp[0] + wall.normalZUp[0] * standDist,
+            centerZUp[1] + wall.normalZUp[1] * standDist,
+            centerZUp[2] + 0.55,
+        ];
+        const targetGltf = buildingZUpToGltf(centerZUp[0], centerZUp[1], centerZUp[2]);
+        const camGltf = buildingZUpToGltf(camZUp[0], camZUp[1], camZUp[2]);
+        setCameraCommand({
+            seq: ++seqRef.current,
+            target: targetGltf,
+            position: camGltf,
+            preserveAzimuth: false,
+        });
+    }, []);
+
+    const handleDropWallFixture = useCallback(
+        (wall: WallPlaneSpec, uM: number, vM: number) => {
+            const meta = WALL_FIXTURE_META[wallFixtureKind];
+            const id = `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+            const newFixture: TwinWallFixture = {
+                id,
+                wallId: wall.id,
+                roomId: wall.roomId,
+                floorId: wall.floorId,
+                kind: wallFixtureKind,
+                label: `${wall.roomName} ${meta.shortLabel}`,
+                uM,
+                vM,
+                circuitId: null,
+                amperes: meta.defaultAmps,
+                createdAt: new Date().toISOString(),
+            };
+            persistWallWiring((prev) => ({
+                ...prev,
+                fixtures: [...prev.fixtures, newFixture],
+            }));
+            setSelectedWallFixtureId(id);
+            toast.ok(`Placed ${meta.shortLabel} on ${wall.label}`);
+        },
+        [persistWallWiring, wallFixtureKind],
+    );
+
+    const handleMoveWallFixture = useCallback(
+        (fixtureId: string, uM: number, vM: number) => {
+            persistWallWiring((prev) => ({
+                ...prev,
+                fixtures: prev.fixtures.map((f) => (f.id === fixtureId ? { ...f, uM, vM } : f)),
+            }));
+        },
+        [persistWallWiring],
+    );
+
+    const handleUpdateWallFixture = useCallback(
+        (fixtureId: string, patch: Partial<TwinWallFixture>) => {
+            persistWallWiring((prev) => ({
+                ...prev,
+                fixtures: prev.fixtures.map((f) => (f.id === fixtureId ? { ...f, ...patch } : f)),
+            }));
+        },
+        [persistWallWiring],
+    );
+
+    const handleDeleteWallFixture = useCallback(
+        (fixtureId: string) => {
+            persistWallWiring((prev) => ({
+                ...prev,
+                fixtures: prev.fixtures.filter((f) => f.id !== fixtureId),
+            }));
+            setSelectedWallFixtureId((cur) => (cur === fixtureId ? null : cur));
+        },
+        [persistWallWiring],
+    );
+
+    const handleMoveWireWaypoint = useCallback(
+        (wireRunId: string, waypointIndex: number, uM: number, vM: number) => {
+            persistWallWiring((prev) => ({
+                ...prev,
+                wireRuns: prev.wireRuns.map((run) => {
+                    if (run.id !== wireRunId) return run;
+                    const nextPts = run.waypointsUv.map((pt, idx) =>
+                        idx === waypointIndex ? ([uM, vM] as [number, number]) : pt,
+                    );
+                    return { ...run, waypointsUv: nextPts };
+                }),
+            }));
+        },
+        [persistWallWiring],
+    );
+
+    const handleAutoRouteWall = useCallback(
+        (chase: WallChaseLevel) => {
+            if (!selectedWall) return;
+            const onWall = wallWiringState.fixtures.filter((f) => f.wallId === selectedWall.id);
+            const firstCid = onWall.find((f) => f.circuitId)?.circuitId ?? null;
+            const circuit = firstCid ? (houseCircuits.find((c) => c.id === firstCid) ?? null) : null;
+            const run = buildAutoWallWireRun(selectedWall, onWall, chase, circuit);
+            if (!run) return;
+            persistWallWiring((prev) => ({
+                ...prev,
+                wireRuns: [...prev.wireRuns.filter((r) => r.wallId !== selectedWall.id), run],
+            }));
+            toast.ok(`Auto-routed ${run.amperes}A wire across ${selectedWall.label}`);
+        },
+        [houseCircuits, persistWallWiring, selectedWall, wallWiringState.fixtures],
+    );
     const movingPlacedAsset = movingPlacedAssetId
         ? (libraryState.placed.find((p) => p.id === movingPlacedAssetId) ?? null)
         : null;
@@ -1911,6 +2088,13 @@ export function HouseTwinPage() {
                 gizmoMode={selectedPlacedAssetId ? gizmoMode : null}
                 xrayMode={xrayMode}
                 xrayOverlay={xrayOverlay}
+                wallWiringMode={wallWiringMode}
+                selectedWall={selectedWall}
+                wallGridMode={wallGridMode}
+                wallFixtures={wallWiringState.fixtures}
+                customWireRuns={wallWiringState.wireRuns}
+                selectedWallFixtureId={selectedWallFixtureId}
+                allInteriorWalls={allInteriorWalls}
                 selectedAssetId={selectedAssetId}
                 selectedPinResourceId={selectedPinResourceId}
                 selectedFlightHex={selectedFlightHex}
@@ -1925,6 +2109,11 @@ export function HouseTwinPage() {
                 onSelectPlacedAsset={handleSelectPlacedAsset}
                 onTransformPlacedAsset={(placedId, patch) => handleUpdatePlacedAsset(placedId, patch)}
                 onSelectXrayMarker={handleSelectXrayMarker}
+                onSelectWall={handleSelectWallForWiring}
+                onDropWallFixture={handleDropWallFixture}
+                onSelectWallFixture={setSelectedWallFixtureId}
+                onMoveWallFixture={handleMoveWallFixture}
+                onMoveWireWaypoint={handleMoveWireWaypoint}
                 onSelectFlight={(hex) => {
                     setSelectedFlightHex(hex);
                     if (hex) {
@@ -2599,6 +2788,44 @@ export function HouseTwinPage() {
                             </div>
                         </div>
 
+                        {/* Interactive Wall Wiring Studio (Select Wall -> Grid-Locked Outlets, Switches & Wire Waypoints) */}
+                        <button
+                            type="button"
+                            aria-pressed={wallWiringMode}
+                            onClick={() => {
+                                if (wallWiringMode) {
+                                    setWallWiringMode(false);
+                                } else {
+                                    setWallWiringMode(true);
+                                    setXrayMode("off");
+                                    setMobileControlsOpen(false);
+                                    if (!selectedWallId && allInteriorWalls[0]) {
+                                        handleSelectWallForWiring(allInteriorWalls[0]);
+                                    }
+                                }
+                            }}
+                            className={`flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
+                                wallWiringMode
+                                    ? "border-sky-400/70 bg-sky-500/15 text-sky-200"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 text-[var(--text-secondary)] hover:border-sky-400/50 hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            <div className="flex items-center gap-2.5">
+                                <Plug className="h-4 w-4 shrink-0 text-sky-400" />
+                                <div>
+                                    <div className="text-xs font-semibold">Wall Outlets &amp; Wiring</div>
+                                    <div className="text-[10.5px] opacity-80">
+                                        {wallWiringMode
+                                            ? "Grid Studio Active"
+                                            : `Snap outlets/switches to 16" wall grid (${wallWiringState.fixtures.length})`}
+                                    </div>
+                                </div>
+                            </div>
+                            <span className="rounded-md bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                                {wallWiringMode ? "On" : "Open"}
+                            </span>
+                        </button>
+
                         {/* Live / Preview 3D Weather (Rain & Puddles, Accurate Snow Buildup, Storm) */}
                         {liveSkyEnabled && (
                             <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
@@ -3101,6 +3328,54 @@ export function HouseTwinPage() {
                         Exit
                     </button>
                 </div>
+            )}
+
+            {/* Interactive Wall Wiring & Grid-Locked Outlet Studio Panel */}
+            {wallWiringMode && (
+                <TwinWallWiringPanel
+                    walls={allInteriorWalls}
+                    selectedWall={selectedWall}
+                    activeKind={wallFixtureKind}
+                    gridMode={wallGridMode}
+                    chaseLevel={wallChaseLevel}
+                    fixtures={wallWiringState.fixtures}
+                    wireRuns={wallWiringState.wireRuns}
+                    selectedFixtureId={selectedWallFixtureId}
+                    circuits={houseCircuits}
+                    fullscreen={zenFullscreen}
+                    onSelectWall={handleSelectWallForWiring}
+                    onSetActiveKind={setWallFixtureKind}
+                    onSetGridMode={setWallGridMode}
+                    onSetChaseLevel={setWallChaseLevel}
+                    onSelectFixture={setSelectedWallFixtureId}
+                    onUpdateFixture={handleUpdateWallFixture}
+                    onDeleteFixture={handleDeleteWallFixture}
+                    onAutoRouteWall={handleAutoRouteWall}
+                    onToggleWireVerified={(runId) => {
+                        persistWallWiring((prev) => ({
+                            ...prev,
+                            wireRuns: prev.wireRuns.map((r) =>
+                                r.id === runId
+                                    ? {
+                                          ...r,
+                                          verificationTier:
+                                              r.verificationTier === "verified" ? "estimated" : "verified",
+                                      }
+                                    : r,
+                            ),
+                        }));
+                    }}
+                    onDeleteWireRun={(runId) => {
+                        persistWallWiring((prev) => ({
+                            ...prev,
+                            wireRuns: prev.wireRuns.filter((r) => r.id !== runId),
+                        }));
+                    }}
+                    onExit={() => {
+                        setWallWiringMode(false);
+                        setSelectedWallFixtureId(null);
+                    }}
+                />
             )}
 
             {/* Click-to-Edit Placed 3D Library Prop Card */}
