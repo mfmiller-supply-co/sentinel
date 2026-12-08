@@ -1,6 +1,19 @@
 import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Compass, ExternalLink, Plus, Sparkles, X } from "lucide-react";
+import {
+    Compass,
+    Cpu,
+    ExternalLink,
+    HardDrive,
+    MemoryStick,
+    Plus,
+    Server,
+    Sparkles,
+    Thermometer,
+    X,
+} from "lucide-react";
+import { api } from "../api/client";
 import { useAiDockStore } from "../store/aiDockStore";
 
 export interface PageAiContext {
@@ -144,6 +157,138 @@ export function describePageAiContext(pathname: string): PageAiContext {
     };
 }
 
+function formatGb(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 GB";
+    const gb = bytes / 1_073_741_824;
+    return gb >= 100 ? `${Math.round(gb)} GB` : `${gb.toFixed(1)} GB`;
+}
+
+function formatHostUptime(secs: number | null): string | null {
+    if (secs === null || !Number.isFinite(secs) || secs < 60) return null;
+    const days = Math.floor(secs / 86400);
+    const hours = Math.floor((secs % 86400) / 3600);
+    const mins = Math.floor((secs % 3600) / 60);
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    return `${mins}m`;
+}
+
+function resourceToneClass(pct: number): { bar: string; text: string } {
+    if (pct >= 85) return { bar: "bg-rose-400", text: "text-rose-300" };
+    if (pct >= 70) return { bar: "bg-amber-400", text: "text-amber-300" };
+    return { bar: "bg-emerald-400", text: "text-[var(--text-primary)]" };
+}
+
+function HostResourcesFooterStrip() {
+    const { data } = useQuery({
+        queryKey: ["system-host-resources"],
+        queryFn: api.getHostResources,
+        refetchInterval: 15_000,
+        refetchIntervalInBackground: false,
+        staleTime: 10_000,
+        retry: false,
+    });
+
+    if (!data || (data.ram_total_bytes === 0 && data.storage_total_bytes === 0)) {
+        return null;
+    }
+
+    const cpuPct = Math.round(data.cpu_used_pct);
+    const ramPct = Math.round(data.ram_used_pct);
+    const diskPct = Math.round(data.storage_used_pct);
+    const cpuTone = resourceToneClass(cpuPct);
+    const ramTone = resourceToneClass(ramPct);
+    const diskTone = resourceToneClass(diskPct);
+    const uptimeLabel = formatHostUptime(data.host_uptime_seconds);
+
+    const tooltipParts = [
+        `${data.hostname} (${data.os}/${data.arch})`,
+        `CPU ${cpuPct}% (${data.cpu_cores} cores${data.load_avg_1m !== null ? `, load ${data.load_avg_1m.toFixed(2)}` : ""})`,
+        data.ram_total_bytes > 0
+            ? `RAM ${formatGb(data.ram_used_bytes)} / ${formatGb(data.ram_total_bytes)} (${ramPct}%)`
+            : null,
+        data.storage_total_bytes > 0
+            ? `Storage ${formatGb(data.storage_used_bytes)} / ${formatGb(data.storage_total_bytes)} on ${data.storage_mount} (${diskPct}%)`
+            : null,
+        data.cpu_temp_c !== null ? `Temp ${Math.round(data.cpu_temp_c)}°C` : null,
+        uptimeLabel ? `Up ${uptimeLabel}` : null,
+    ].filter(Boolean);
+
+    return (
+        <Link
+            to="/system"
+            title={`${tooltipParts.join(" · ")} — Click for System Diagnostics`}
+            aria-label={`Host system resources: CPU ${cpuPct}%, RAM ${ramPct}%, Storage ${diskPct}%`}
+            className="hidden h-[24px] shrink-0 items-center gap-2 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-2.5 text-[10.5px] text-[var(--text-muted)] transition hover:border-[var(--accent)]/45 hover:text-[var(--text-primary)] lg:inline-flex"
+        >
+            <span className="hidden max-w-[92px] items-center gap-1 truncate font-medium text-[var(--text-secondary)] 2xl:inline-flex">
+                <Server className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                <span className="truncate">{data.hostname}</span>
+            </span>
+            <span
+                className="hidden h-3 w-px bg-[var(--border-subtle)]/75 2xl:inline-block"
+                aria-hidden="true"
+            />
+
+            {/* CPU */}
+            <span className="inline-flex items-center gap-1 font-mono">
+                <Cpu className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <span className={cpuTone.text}>{cpuPct}%</span>
+                <span className="hidden h-1 w-4 overflow-hidden rounded-full bg-[var(--border-subtle)]/80 xl:inline-block">
+                    <span
+                        className={`block h-full rounded-full ${cpuTone.bar}`}
+                        style={{ width: `${Math.min(100, Math.max(4, cpuPct))}%` }}
+                    />
+                </span>
+            </span>
+
+            {/* RAM */}
+            {data.ram_total_bytes > 0 && (
+                <span className="inline-flex items-center gap-1 font-mono">
+                    <MemoryStick className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                    <span className={ramTone.text}>{ramPct}%</span>
+                    <span className="hidden h-1 w-4 overflow-hidden rounded-full bg-[var(--border-subtle)]/80 xl:inline-block">
+                        <span
+                            className={`block h-full rounded-full ${ramTone.bar}`}
+                            style={{ width: `${Math.min(100, Math.max(4, ramPct))}%` }}
+                        />
+                    </span>
+                </span>
+            )}
+
+            {/* Storage (xl+ when there's room) */}
+            {data.storage_total_bytes > 0 && (
+                <span className="hidden items-center gap-1 font-mono xl:inline-flex">
+                    <HardDrive className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                    <span className={diskTone.text}>{diskPct}%</span>
+                    <span className="h-1 w-4 overflow-hidden rounded-full bg-[var(--border-subtle)]/80">
+                        <span
+                            className={`block h-full rounded-full ${diskTone.bar}`}
+                            style={{ width: `${Math.min(100, Math.max(4, diskPct))}%` }}
+                        />
+                    </span>
+                </span>
+            )}
+
+            {/* CPU Temp when reported (Linux / Raspberry Pi, xl+) */}
+            {data.cpu_temp_c !== null && (
+                <span className="hidden items-center gap-0.5 font-mono xl:inline-flex">
+                    <Thermometer
+                        className={`h-3 w-3 shrink-0 ${
+                            data.cpu_temp_c >= 75
+                                ? "text-rose-400"
+                                : data.cpu_temp_c >= 62
+                                  ? "text-amber-400"
+                                  : "text-sky-400"
+                        }`}
+                    />
+                    <span className="text-[var(--text-secondary)]">{Math.round(data.cpu_temp_c)}°C</span>
+                </span>
+            )}
+        </Link>
+    );
+}
+
 /**
  * Linear-style Fixed Desktop AI Footer bar connected seamlessly to the sidebar via a
  * rounded inner radius. Kept in a lightweight standalone module so the full chat window,
@@ -270,8 +415,10 @@ export function DesktopAiFooterBar({
                 </button>
             </div>
 
-            {/* Right: Subtle Update Indicator + Live Page Context Indicator + Full Page Shortcut */}
+            {/* Right: Host System Resources (when room) + Update Indicator + Live Page Context + Full Page Shortcut */}
             <div className="flex shrink-0 items-center gap-2">
+                <HostResourcesFooterStrip />
+
                 {updateReady && onApplyUpdate && (
                     <button
                         type="button"

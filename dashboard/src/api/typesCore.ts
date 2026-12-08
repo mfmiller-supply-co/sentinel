@@ -532,3 +532,21 @@ export interface WatchdogHealResponse {
     actions: WatchdogHealActionResult[];
     status_after: WatchdogStatusResponse;
 }
+
+export interface HostResourcesSnapshot {
+    hostname: string;
+    os: string;
+    arch: string;
+    cpu_cores: number;
+    cpu_used_pct: number;
+    load_avg_1m: number | null;
+    ram_used_bytes: number;
+    ram_total_bytes: number;
+    ram_used_pct: number;
+    storage_used_bytes: number;
+    storage_total_bytes: number;
+    storage_used_pct: number;
+    storage_mount: string;
+    cpu_temp_c: number | null;
+    host_uptime_seconds: number | null;
+}

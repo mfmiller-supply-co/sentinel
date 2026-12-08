@@ -5,6 +5,7 @@ mod auth_routes;
 mod camera_hub;
 mod core_routes;
 mod guest_routes;
+mod host_resources;
 mod house_routes;
 mod intelligence_routes;
 mod launcher_routes;
@@ -412,6 +413,10 @@ pub fn build_router_with_guest_info(
         .route("/roles", get(list_roles).post(create_role))
         .route("/roles/{id}", put(update_role).delete(delete_role))
         .route("/system/diagnostics", get(get_system_diagnostics))
+        .route(
+            "/system/host-resources",
+            get(host_resources::get_host_resources),
+        )
         .route("/system/update/status", get(get_system_update_status))
         .route("/system/update/apply", post(post_system_update_apply))
         .route("/system/backup", post(post_system_backup))

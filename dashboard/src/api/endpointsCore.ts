@@ -53,6 +53,7 @@ import type {
     UpdateResourceAssignmentRequest,
     UpdateUserProfileRequest,
     UserAccountSummary,
+    HostResourcesSnapshot,
     VapidPublicKeyResponse,
     WatchdogHealRequest,
     WatchdogHealResponse,
@@ -347,6 +348,7 @@ export const endpointsCore = {
         }),
 
     systemDiagnostics: () => apiFetch<SystemDiagnostics>("/api/v1/system/diagnostics"),
+    getHostResources: () => apiFetch<HostResourcesSnapshot>("/api/v1/system/host-resources"),
     getSystemUpdateStatus: () => apiFetch<SystemUpdateStatus>("/api/v1/system/update/status"),
     applySystemUpdate: () =>
         apiFetch<{ started: boolean; message: string }>("/api/v1/system/update/apply", {
