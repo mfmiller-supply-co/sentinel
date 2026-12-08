@@ -3075,199 +3075,205 @@ export class TwinEngine {
         const camPinById = new Map(this.viewState.devicePins.map((dp) => [dp.pin.resourceId, dp.pin]));
 
         detections.forEach((det, idx) => {
-            const holder = new THREE.Group();
-            const [gx, gyRaw, gz] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
-            const groundY = this.snapGroundY(gx, gz, gyRaw, det.floorId);
-            holder.position.set(gx, groundY + 0.03, gz);
-            holder.userData.twinPinResourceId = det.resourceId;
+            try {
+                const holder = new THREE.Group();
+                const [gx, gyRaw, gz] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
+                if (!Number.isFinite(gx) || !Number.isFinite(gyRaw) || !Number.isFinite(gz)) return;
+                const groundY = this.snapGroundY(gx, gz, gyRaw, det.floorId);
+                if (!Number.isFinite(groundY)) return;
+                holder.position.set(gx, groundY + 0.03, gz);
+                holder.userData.twinPinResourceId = det.resourceId;
 
-            const isVehicle = det.kind === "vehicle";
-            const isPerson = det.kind === "person" || det.kind === "doorbell";
-            const isPackage = det.kind === "package";
-            const halfW = isVehicle ? 0.96 : isPackage ? 0.28 : 0.38;
-            const halfL = isVehicle ? 1.95 : isPackage ? 0.28 : 0.38;
-            const ghostHeight = isMinimal
-                ? 0.45
-                : isPerson
-                  ? 1.76
-                  : isVehicle
-                    ? 1.44
-                    : det.kind === "animal"
-                      ? 0.78
-                      : 0.95;
-            const pulseRadius = isVehicle ? 1.25 : isPackage ? 0.36 : 0.48;
+                const isVehicle = det.kind === "vehicle";
+                const isPerson = det.kind === "person" || det.kind === "doorbell";
+                const isPackage = det.kind === "package";
+                const halfW = isVehicle ? 0.96 : isPackage ? 0.28 : 0.38;
+                const halfL = isVehicle ? 1.95 : isPackage ? 0.28 : 0.38;
+                const ghostHeight = isMinimal
+                    ? 0.45
+                    : isPerson
+                      ? 1.76
+                      : isVehicle
+                        ? 1.44
+                        : det.kind === "animal"
+                          ? 0.78
+                          : 0.95;
+                const pulseRadius = isVehicle ? 1.25 : isPackage ? 0.36 : 0.48;
 
-            // Lock the projected floating tag strictly above the wireframe ghost!
-            this.presenceAnchorPos.set(
-                `pres:${det.id}`,
-                new THREE.Vector3(gx, groundY + ghostHeight + 0.18, gz),
-            );
+                // Lock the projected floating tag strictly above the wireframe ghost!
+                this.presenceAnchorPos.set(
+                    `pres:${det.id}`,
+                    new THREE.Vector3(gx, groundY + ghostHeight + 0.18, gz),
+                );
 
-            // Compute heading from trail movement or camera orientation
-            const camPin = camPinById.get(det.resourceId);
-            const headingYaw = computeGhostHeadingYaw(
-                [gx, groundY, gz],
-                trailHeadingByKind.get(det.kind) ?? null,
-                camPin?.yawDeg,
-            );
-            holder.rotation.y = headingYaw;
+                // Compute heading from trail movement or camera orientation
+                const camPin = camPinById.get(det.resourceId);
+                const headingYaw = computeGhostHeadingYaw(
+                    [gx, groundY, gz],
+                    trailHeadingByKind.get(det.kind) ?? null,
+                    camPin?.yawDeg,
+                );
+                holder.rotation.y = headingYaw;
 
-            // 1. Soft feathered radial ground spotlight (no harsh neon circle)
-            const glowSize = Math.max(halfW, halfL) * 3.1;
-            const glowGeom = new THREE.PlaneGeometry(glowSize, glowSize);
-            glowGeom.rotateX(-Math.PI / 2);
-            const glowMat = new THREE.MeshBasicMaterial({
-                map: glowTex,
-                color: det.accentHex,
-                transparent: true,
-                opacity: 0.45,
-                depthWrite: false,
-                polygonOffset: true,
-                polygonOffsetFactor: -2,
-                polygonOffsetUnits: -2,
-            });
-            const glowMesh = new THREE.Mesh(glowGeom, glowMat);
-            glowMesh.renderOrder = 3;
-            glowMesh.userData.twinPinResourceId = det.resourceId;
-            holder.add(glowMesh);
+                // 1. Soft feathered radial ground spotlight (no harsh neon circle)
+                const glowSize = Math.max(halfW, halfL) * 3.1;
+                const glowGeom = new THREE.PlaneGeometry(glowSize, glowSize);
+                glowGeom.rotateX(-Math.PI / 2);
+                const glowMat = new THREE.MeshBasicMaterial({
+                    map: glowTex,
+                    color: det.accentHex,
+                    transparent: true,
+                    opacity: 0.45,
+                    depthWrite: false,
+                    polygonOffset: true,
+                    polygonOffsetFactor: -2,
+                    polygonOffsetUnits: -2,
+                });
+                const glowMesh = new THREE.Mesh(glowGeom, glowMat);
+                glowMesh.renderOrder = 3;
+                glowMesh.userData.twinPinResourceId = det.resourceId;
+                holder.add(glowMesh);
 
-            // 2. Crisp architectural 4-corner ground reticle brackets (spatial footprint scale)
-            const cornerLen = Math.min(halfW, halfL) * 0.48;
-            const yRet = 0.025;
-            const bVerts = new Float32Array([
-                // Front-Left
-                -halfW,
-                yRet,
-                -halfL,
-                -halfW + cornerLen,
-                yRet,
-                -halfL,
-                -halfW,
-                yRet,
-                -halfL,
-                -halfW,
-                yRet,
-                -halfL + cornerLen,
-                // Front-Right
-                halfW,
-                yRet,
-                -halfL,
-                halfW - cornerLen,
-                yRet,
-                -halfL,
-                halfW,
-                yRet,
-                -halfL,
-                halfW,
-                yRet,
-                -halfL + cornerLen,
-                // Back-Right
-                halfW,
-                yRet,
-                halfL,
-                halfW - cornerLen,
-                yRet,
-                halfL,
-                halfW,
-                yRet,
-                halfL,
-                halfW,
-                yRet,
-                halfL - cornerLen,
-                // Back-Left
-                -halfW,
-                yRet,
-                halfL,
-                -halfW + cornerLen,
-                yRet,
-                halfL,
-                -halfW,
-                yRet,
-                halfL,
-                -halfW,
-                yRet,
-                halfL - cornerLen,
-            ]);
-            const bracketGeom = new THREE.BufferGeometry();
-            bracketGeom.setAttribute("position", new THREE.BufferAttribute(bVerts, 3));
-            const bracketMat = new THREE.LineBasicMaterial({
-                color: det.accentHex,
-                transparent: true,
-                opacity: 0.92,
-                depthWrite: false,
-            });
-            const brackets = new THREE.LineSegments(bracketGeom, bracketMat);
-            brackets.renderOrder = 4;
-            holder.add(brackets);
+                // 2. Crisp architectural 4-corner ground reticle brackets (spatial footprint scale)
+                const cornerLen = Math.min(halfW, halfL) * 0.48;
+                const yRet = 0.025;
+                const bVerts = new Float32Array([
+                    // Front-Left
+                    -halfW,
+                    yRet,
+                    -halfL,
+                    -halfW + cornerLen,
+                    yRet,
+                    -halfL,
+                    -halfW,
+                    yRet,
+                    -halfL,
+                    -halfW,
+                    yRet,
+                    -halfL + cornerLen,
+                    // Front-Right
+                    halfW,
+                    yRet,
+                    -halfL,
+                    halfW - cornerLen,
+                    yRet,
+                    -halfL,
+                    halfW,
+                    yRet,
+                    -halfL,
+                    halfW,
+                    yRet,
+                    -halfL + cornerLen,
+                    // Back-Right
+                    halfW,
+                    yRet,
+                    halfL,
+                    halfW - cornerLen,
+                    yRet,
+                    halfL,
+                    halfW,
+                    yRet,
+                    halfL,
+                    halfW,
+                    yRet,
+                    halfL - cornerLen,
+                    // Back-Left
+                    -halfW,
+                    yRet,
+                    halfL,
+                    -halfW + cornerLen,
+                    yRet,
+                    halfL,
+                    -halfW,
+                    yRet,
+                    halfL,
+                    -halfW,
+                    yRet,
+                    halfL - cornerLen,
+                ]);
+                const bracketGeom = new THREE.BufferGeometry();
+                bracketGeom.setAttribute("position", new THREE.BufferAttribute(bVerts, 3));
+                const bracketMat = new THREE.LineBasicMaterial({
+                    color: det.accentHex,
+                    transparent: true,
+                    opacity: 0.92,
+                    depthWrite: false,
+                });
+                const brackets = new THREE.LineSegments(bracketGeom, bracketMat);
+                brackets.renderOrder = 4;
+                holder.add(brackets);
 
-            // 3. Expanding concentric radar pulse ring (skipped in Tier 0 minimal_indicator mode to allow 0% idle GPU)
-            if (!isMinimal) {
-                for (let rIdx = 0; rIdx < 2; rIdx += 1) {
-                    const ringGeom = new THREE.RingGeometry(pulseRadius * 0.9, pulseRadius, 32);
-                    ringGeom.rotateX(-Math.PI / 2);
-                    const ringMat = new THREE.MeshBasicMaterial({
-                        color: det.accentHex,
-                        transparent: true,
-                        opacity: 0.58,
-                        side: THREE.DoubleSide,
-                        depthWrite: false,
-                        polygonOffset: true,
-                        polygonOffsetFactor: -3,
-                        polygonOffsetUnits: -3,
-                    });
-                    const ring = new THREE.Mesh(ringGeom, ringMat);
-                    ring.position.y = 0.02;
-                    ring.renderOrder = 4;
-                    ring.userData.twinPinResourceId = det.resourceId;
-                    holder.add(ring);
-                    this.presenceRipples.push({
-                        ring,
-                        mat: ringMat,
-                        phaseOffset: (idx * 0.27 + rIdx * 0.5) % 1,
-                    });
+                // 3. Expanding concentric radar pulse ring (skipped in Tier 0 minimal_indicator mode to allow 0% idle GPU)
+                if (!isMinimal) {
+                    for (let rIdx = 0; rIdx < 2; rIdx += 1) {
+                        const ringGeom = new THREE.RingGeometry(pulseRadius * 0.9, pulseRadius, 32);
+                        ringGeom.rotateX(-Math.PI / 2);
+                        const ringMat = new THREE.MeshBasicMaterial({
+                            color: det.accentHex,
+                            transparent: true,
+                            opacity: 0.58,
+                            side: THREE.DoubleSide,
+                            depthWrite: false,
+                            polygonOffset: true,
+                            polygonOffsetFactor: -3,
+                            polygonOffsetUnits: -3,
+                        });
+                        const ring = new THREE.Mesh(ringGeom, ringMat);
+                        ring.position.y = 0.02;
+                        ring.renderOrder = 4;
+                        ring.userData.twinPinResourceId = det.resourceId;
+                        holder.add(ring);
+                        this.presenceRipples.push({
+                            ring,
+                            mat: ringMat,
+                            phaseOffset: (idx * 0.27 + rIdx * 0.5) % 1,
+                        });
+                    }
                 }
-            }
 
-            // 4. Sleek machined low-profile ground puck + crisp core dot
-            const puckGeom = new THREE.CylinderGeometry(0.15, 0.18, 0.032, 20);
-            const puckMat = new THREE.MeshStandardMaterial({
-                color: 0x18181b,
-                roughness: 0.35,
-                metalness: 0.7,
-            });
-            const puck = new THREE.Mesh(puckGeom, puckMat);
-            puck.position.y = 0.018;
-            puck.userData.twinPinResourceId = det.resourceId;
-            holder.add(puck);
-
-            const coreGeom = new THREE.CircleGeometry(0.075, 16);
-            coreGeom.rotateX(-Math.PI / 2);
-            const coreMat = new THREE.MeshBasicMaterial({ color: det.accentHex });
-            const core = new THREE.Mesh(coreGeom, coreMat);
-            core.position.y = 0.038;
-            core.userData.twinPinResourceId = det.resourceId;
-            holder.add(core);
-
-            // 5. Assassin's Creed–style holographic wireframe silhouette ghost (Tier 1 sculpted / Tier 2 skeletal pose)
-            if (!isMinimal) {
-                const existingSpawn = this.presenceSpawnedAtMs.get(det.id);
-                const ghost = buildGhostSilhouette({
-                    kind: det.kind,
-                    accentHex: det.accentHex,
-                    opacity: 0.95,
-                    resourceId: det.resourceId,
-                    poseKeypoints: renderTier === "skeleton_pose" ? det.poseKeypoints : undefined,
+                // 4. Sleek machined low-profile ground puck + crisp core dot
+                const puckGeom = new THREE.CylinderGeometry(0.15, 0.18, 0.032, 20);
+                const puckMat = new THREE.MeshStandardMaterial({
+                    color: 0x18181b,
+                    roughness: 0.35,
+                    metalness: 0.7,
                 });
-                this.presenceGhostUniforms.push(...ghost.scanlineUniforms);
-                this.presenceGhostAnimators.push({
-                    detId: det.id,
-                    update: ghost.update,
-                    spawnedAtMs: existingSpawn ?? 0,
-                });
-                holder.add(ghost.group);
-            }
+                const puck = new THREE.Mesh(puckGeom, puckMat);
+                puck.position.y = 0.018;
+                puck.userData.twinPinResourceId = det.resourceId;
+                holder.add(puck);
 
-            this.presenceGroup.add(holder);
+                const coreGeom = new THREE.CircleGeometry(0.075, 16);
+                coreGeom.rotateX(-Math.PI / 2);
+                const coreMat = new THREE.MeshBasicMaterial({ color: det.accentHex });
+                const core = new THREE.Mesh(coreGeom, coreMat);
+                core.position.y = 0.038;
+                core.userData.twinPinResourceId = det.resourceId;
+                holder.add(core);
+
+                // 5. Assassin's Creed–style holographic wireframe silhouette ghost (Tier 1 sculpted / Tier 2 skeletal pose)
+                if (!isMinimal) {
+                    const existingSpawn = this.presenceSpawnedAtMs.get(det.id);
+                    const ghost = buildGhostSilhouette({
+                        kind: det.kind,
+                        accentHex: det.accentHex,
+                        opacity: 0.95,
+                        resourceId: det.resourceId,
+                        poseKeypoints: renderTier === "skeleton_pose" ? det.poseKeypoints : undefined,
+                    });
+                    this.presenceGhostUniforms.push(...ghost.scanlineUniforms);
+                    this.presenceGhostAnimators.push({
+                        detId: det.id,
+                        update: ghost.update,
+                        spawnedAtMs: existingSpawn ?? 0,
+                    });
+                    holder.add(ghost.group);
+                }
+
+                this.presenceGroup.add(holder);
+            } catch {
+                // Never let a single malformed detection event crash the 3D viewport
+            }
         });
     }
 

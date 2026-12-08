@@ -7,6 +7,7 @@ export interface MotionResourceSnapshot {
     mode: MotionFidelityMode;
     hardwareCores: number;
     deviceMemoryGb: number | null;
+    isMobileDevice?: boolean;
     prefersReducedMotion: boolean;
     saveData: boolean;
     measuredFps: number | null;
@@ -56,6 +57,9 @@ export function evaluateMotionRenderTier(snap: MotionResourceSnapshot): MotionTi
         return { tier: "minimal_indicator", reason: "Low 3D frame rate (<18 FPS)" };
     }
 
+    if (snap.isMobileDevice) {
+        return { tier: "wireframe_ghost", reason: "Mobile browser — wireframe ghost active" };
+    }
     if (snap.prefersReducedMotion) {
         return { tier: "wireframe_ghost", reason: "Reduced motion — wireframe ghost active" };
     }
@@ -66,7 +70,7 @@ export function evaluateMotionRenderTier(snap: MotionResourceSnapshot): MotionTi
     if (snap.saveData) {
         return { tier: "wireframe_ghost", reason: "Data-saver active" };
     }
-    if (snap.hardwareCores < 4 || (snap.deviceMemoryGb !== null && snap.deviceMemoryGb < 4)) {
+    if (snap.hardwareCores < 6 || (snap.deviceMemoryGb !== null && snap.deviceMemoryGb < 4)) {
         return { tier: "wireframe_ghost", reason: "Mid-tier client hardware" };
     }
     if (snap.measuredFps !== null && snap.measuredFps < 28) {
@@ -86,16 +90,26 @@ export function evaluateMotionRenderTier(snap: MotionResourceSnapshot): MotionTi
 export function readClientHardwareCapabilities(): {
     hardwareCores: number;
     deviceMemoryGb: number | null;
+    isMobileDevice: boolean;
     prefersReducedMotion: boolean;
     saveData: boolean;
 } {
     if (typeof window === "undefined" || typeof navigator === "undefined") {
-        return { hardwareCores: 4, deviceMemoryGb: null, prefersReducedMotion: false, saveData: false };
+        return {
+            hardwareCores: 4,
+            deviceMemoryGb: null,
+            isMobileDevice: false,
+            prefersReducedMotion: false,
+            saveData: false,
+        };
     }
     const nav = navigator as Navigator & {
         deviceMemory?: number;
         connection?: { saveData?: boolean };
     };
+    const ua = nav.userAgent || "";
+    const isIos = /iPad|iPhone|iPod/i.test(ua) || (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
+    const isMobileDevice = isIos || /Android|Mobi|Mobile/i.test(ua);
     const hardwareCores =
         typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency > 0
             ? nav.hardwareConcurrency
@@ -104,7 +118,7 @@ export function readClientHardwareCapabilities(): {
         typeof nav.deviceMemory === "number" && nav.deviceMemory > 0 ? nav.deviceMemory : null;
     const prefersReducedMotion = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
     const saveData = Boolean(nav.connection?.saveData);
-    return { hardwareCores, deviceMemoryGb, prefersReducedMotion, saveData };
+    return { hardwareCores, deviceMemoryGb, isMobileDevice, prefersReducedMotion, saveData };
 }
 
 /**
@@ -197,7 +211,7 @@ let busy = false;
 let lastRunFinishedMs = 0;
 
 interface MinimalPoseLandmarker {
-    detect: (image: HTMLImageElement) => {
+    detect: (image: HTMLCanvasElement | HTMLImageElement) => {
         worldLandmarks?: Array<ReadonlyArray<RawPoseLandmark>>;
         landmarks?: Array<ReadonlyArray<RawPoseLandmark>>;
     };
@@ -225,22 +239,16 @@ async function getOrInitLandmarker(): Promise<MinimalPoseLandmarker | null> {
             );
             const modelAssetPath =
                 "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-            const createWithDelegate = (delegate: "GPU" | "CPU") =>
-                vision.PoseLandmarker.createFromOptions(fileset, {
-                    baseOptions: { modelAssetPath, delegate },
-                    runningMode: "IMAGE",
-                    numPoses: 1,
-                    minPoseDetectionConfidence: 0.4,
-                    minPosePresenceConfidence: 0.4,
-                });
-            let lm: unknown;
-            try {
-                lm = await createWithDelegate("GPU");
-            } catch {
-                // Safari / WebKit / integrated GPUs sometimes reject the WebGL delegate -> fall back cleanly to WASM CPU!
-                lm = await createWithDelegate("CPU");
-            }
-            return lm as MinimalPoseLandmarker;
+            // Strictly use CPU (XNNPACK WASM) so MediaPipe NEVER opens a second WebGL2 context
+            // alongside Three.js — preventing GPU OOM & webglcontextlost crashes on Safari/Chromium!
+            const lm = await vision.PoseLandmarker.createFromOptions(fileset, {
+                baseOptions: { modelAssetPath, delegate: "CPU" },
+                runningMode: "IMAGE",
+                numPoses: 1,
+                minPoseDetectionConfidence: 0.4,
+                minPosePresenceConfidence: 0.4,
+            });
+            return lm as unknown as MinimalPoseLandmarker;
         } catch {
             // Offline / blocked CDN / unsupported WASM -> silently trip circuit to Tier 1 ghost!
             circuitTripped = true;
@@ -251,22 +259,53 @@ async function getOrInitLandmarker(): Promise<MinimalPoseLandmarker | null> {
     return landmarkerPromise;
 }
 
-function loadImageWithTimeout(url: string, timeoutMs: number): Promise<HTMLImageElement | null> {
-    return new Promise((resolve) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        let settled = false;
-        const done = (res: HTMLImageElement | null) => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(timer);
-            resolve(res);
-        };
-        const timer = window.setTimeout(() => done(null), timeoutMs);
-        img.onload = () => done(img);
-        img.onerror = () => done(null);
-        img.src = url;
-    });
+/**
+ * Fetches an authenticated same-origin thumbnail/snapshot and downscales it onto a
+ * tiny <=256px canvas (~150 KB RGBA instead of 33 MB for 4K camera frames) so pose
+ * inference stays fast and never spikes browser tab memory.
+ */
+async function loadDownscaledCanvas(
+    url: string,
+    maxWidth = 256,
+    timeoutMs = 2500,
+): Promise<HTMLCanvasElement | null> {
+    if (typeof document === "undefined" || typeof fetch === "undefined") return null;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    let objectUrl: string | null = null;
+    try {
+        const resp = await fetch(url, { credentials: "same-origin", signal: ctrl.signal });
+        if (!resp.ok) return null;
+        const ct = (resp.headers.get("content-type") || "").toLowerCase();
+        if (!ct.startsWith("image/")) return null;
+        const blob = await resp.blob();
+        if (blob.size < 256) return null;
+
+        objectUrl = URL.createObjectURL(blob);
+        const img = await new Promise<HTMLImageElement | null>((resolve) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => resolve(null);
+            el.src = objectUrl!;
+        });
+        if (!img || img.naturalWidth < 32 || img.naturalHeight < 32) return null;
+
+        const scale = Math.min(1, maxWidth / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.max(32, Math.round(img.naturalWidth * scale));
+        const h = Math.max(32, Math.round(img.naturalHeight * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return null;
+        ctx.drawImage(img, 0, 0, w, h);
+        return canvas;
+    } catch {
+        return null;
+    } finally {
+        window.clearTimeout(timer);
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
 }
 
 function rememberPose(key: string, pose: GhostPoseKeypoint[] | null): void {
@@ -278,9 +317,9 @@ function rememberPose(key: string, pose: GhostPoseKeypoint[] | null): void {
 }
 
 /**
- * Safely runs single-flight, budget-capped, cached pose extraction on a Protect event thumbnail JPEG.
+ * Safely runs single-flight, budget-capped, cached pose extraction on a downscaled
+ * Protect event thumbnail JPEG using the CPU WASM delegate (zero WebGL conflict).
  * Returns `GhostPoseKeypoint[]` on success or `null` (cleanly falling back to Tier 1 wireframe ghost).
- * Never runs concurrently, never retries a failed event, and trips the circuit breaker if inference exceeds budget.
  */
 export async function extractPoseFromEventThumbnail(
     cacheKey: string,
@@ -294,17 +333,18 @@ export async function extractPoseFromEventThumbnail(
 
     busy = true;
     try {
-        const landmarker = await getOrInitLandmarker();
-        if (!landmarker) return null;
-
-        const img = await loadImageWithTimeout(thumbnailUrl, 2500);
-        if (!img || img.naturalWidth < 32 || img.naturalHeight < 32) {
+        // Fetch & downscale the tiny 256px canvas FIRST so missing thumbnails never even load WASM
+        const canvas = await loadDownscaledCanvas(thumbnailUrl, 256, 2500);
+        if (!canvas) {
             rememberPose(cacheKey, null);
             return null;
         }
 
+        const landmarker = await getOrInitLandmarker();
+        if (!landmarker) return null;
+
         const t0 = performance.now();
-        const res = landmarker.detect(img);
+        const res = landmarker.detect(canvas);
         const elapsedMs = performance.now() - t0;
 
         if (elapsedMs > INFERENCE_BUDGET_MS) {

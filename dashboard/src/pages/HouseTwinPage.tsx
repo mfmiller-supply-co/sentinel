@@ -1300,6 +1300,7 @@ export function HouseTwinPage() {
                 mode: motionFidelityMode,
                 hardwareCores: clientCaps.hardwareCores,
                 deviceMemoryGb: clientCaps.deviceMemoryGb,
+                isMobileDevice: clientCaps.isMobileDevice,
                 prefersReducedMotion: clientCaps.prefersReducedMotion,
                 saveData: clientCaps.saveData,
                 measuredFps,
@@ -1310,7 +1311,7 @@ export function HouseTwinPage() {
         [motionFidelityMode, clientCaps, measuredFps, hostResources, poseCircuitTripped],
     );
 
-    // Lazily extract real 17-joint pose in-browser from Protect event thumbnail (or Replay snapshot-at) ONLY when Tier 2 is healthy
+    // Lazily extract real 17-joint pose in-browser (debounced 550ms so scrubbing Replay never triggers inference!)
     useEffect(() => {
         if (motionTierDecision.tier !== "skeleton_pose") return;
         const candidate = rawViewportDetections.find((det) => {
@@ -1330,17 +1331,21 @@ export function HouseTwinPage() {
         const thumbUrl = candidate.protectEventId
             ? `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/events/${encodeURIComponent(candidate.protectEventId)}/thumbnail`
             : `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/snapshot-at?ts=${Math.round(candidate.timestampMs)}`;
-        void extractPoseFromEventThumbnail(cacheKey, thumbUrl).then((pose) => {
+        const timer = window.setTimeout(() => {
             if (cancelled) return;
-            if (pose) {
-                setPoseByEventKey((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: pose }));
-            }
-            if (isPoseCircuitTripped()) {
-                setPoseCircuitTripped(true);
-            }
-        });
+            void extractPoseFromEventThumbnail(cacheKey, thumbUrl).then((pose) => {
+                if (cancelled) return;
+                if (pose) {
+                    setPoseByEventKey((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: pose }));
+                }
+                if (isPoseCircuitTripped()) {
+                    setPoseCircuitTripped(true);
+                }
+            });
+        }, 550);
         return () => {
             cancelled = true;
+            window.clearTimeout(timer);
         };
     }, [motionTierDecision.tier, rawViewportDetections]);
 
