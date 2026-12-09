@@ -790,9 +790,13 @@ async fn send_lifx_udp(
         .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
 
     let Some(want) = expect_type else {
-        // Brief second burst for fire-and-forget Ack reliability
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        let _ = socket.send_to(pkt, addr).await;
+        // Return immediately after the primary UDP send and fire the reliability
+        // re-send burst asynchronously so UI toggles never stall behind sleep timers.
+        let retry_pkt = pkt.to_vec();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = socket.send_to(&retry_pkt, addr).await;
+        });
         return Ok(None);
     };
 
@@ -817,6 +821,28 @@ async fn send_lifx_udp(
         }
     }
     Ok(None)
+}
+
+async fn send_lifx_udp_batch(packets: Vec<(SocketAddr, Vec<u8>)>) -> IntegrationResult<()> {
+    if packets.is_empty() {
+        return Ok(());
+    }
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+    for (addr, pkt) in &packets {
+        socket
+            .send_to(pkt, addr)
+            .await
+            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        for (addr, pkt) in &packets {
+            let _ = socket.send_to(pkt, addr).await;
+        }
+    });
+    Ok(())
 }
 
 type LifxStateSig = (bool, u16, u16, u16, u16, bool, String);
@@ -1821,6 +1847,7 @@ impl IntegrationProvider for LifxProvider {
                 payload.extend_from_slice(&duration_ms.to_le_bytes());
 
                 self.record_recent_command(external_resource_id, on);
+                let mut batch = Vec::with_capacity(target_eps.len());
                 for ep in &target_eps {
                     self.record_recent_command(&format!("light:{}", ep.serial), on);
                     let pkt = build_lifx_packet(
@@ -1833,11 +1860,14 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &payload,
                     );
-                    send_lifx_udp(ep.addr, &pkt, None).await?;
-                    if let Ok(mut map) = self.bulbs.lock()
-                        && let Some(entry) = map.get_mut(&format!("light:{}", ep.serial))
-                    {
-                        entry.power = level;
+                    batch.push((ep.addr, pkt));
+                }
+                send_lifx_udp_batch(batch).await?;
+                if let Ok(mut map) = self.bulbs.lock() {
+                    for ep in &target_eps {
+                        if let Some(entry) = map.get_mut(&format!("light:{}", ep.serial)) {
+                            entry.power = level;
+                        }
                     }
                 }
                 patch.insert("on".into(), json!(on));
@@ -1853,6 +1883,7 @@ impl IntegrationProvider for LifxProvider {
                 let level: u16 = if on { 65535 } else { 0 };
                 self.record_recent_command(external_resource_id, on);
 
+                let mut batch = Vec::with_capacity(target_eps.len() * 2);
                 for ep in &target_eps {
                     self.record_recent_command(&format!("light:{}", ep.serial), on);
                     if on {
@@ -1878,7 +1909,7 @@ impl IntegrationProvider for LifxProvider {
                             false,
                             &c_payload,
                         );
-                        send_lifx_udp(ep.addr, &cpkt, None).await?;
+                        batch.push((ep.addr, cpkt));
                     }
                     let mut p_payload = Vec::with_capacity(6);
                     p_payload.extend_from_slice(&level.to_le_bytes());
@@ -1893,13 +1924,16 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &p_payload,
                     );
-                    send_lifx_udp(ep.addr, &ppkt, None).await?;
-                    if let Ok(mut map) = self.bulbs.lock()
-                        && let Some(entry) = map.get_mut(&format!("light:{}", ep.serial))
-                    {
-                        entry.power = level;
-                        if on {
-                            entry.bri = bri_u16;
+                    batch.push((ep.addr, ppkt));
+                }
+                send_lifx_udp_batch(batch).await?;
+                if let Ok(mut map) = self.bulbs.lock() {
+                    for ep in &target_eps {
+                        if let Some(entry) = map.get_mut(&format!("light:{}", ep.serial)) {
+                            entry.power = level;
+                            if on {
+                                entry.bri = bri_u16;
+                            }
                         }
                     }
                 }
@@ -1924,11 +1958,14 @@ impl IntegrationProvider for LifxProvider {
                 let opt_bri = input.get("brightness").and_then(Value::as_i64);
                 self.record_recent_command(external_resource_id, true);
 
+                let mut batch = Vec::with_capacity(target_eps.len() * 2);
+                let mut updated_bris = Vec::with_capacity(target_eps.len());
                 for ep in &target_eps {
                     self.record_recent_command(&format!("light:{}", ep.serial), true);
                     let bri_u16 = opt_bri
                         .map(|b| ((b.clamp(1, 100) as f64 / 100.0) * 65535.0).round() as u16)
                         .unwrap_or_else(|| if ep.bri > 0 { ep.bri } else { 65535 });
+                    updated_bris.push((ep.serial.clone(), bri_u16));
                     let mut c_payload = Vec::with_capacity(13);
                     c_payload.push(0);
                     c_payload.extend_from_slice(&0u16.to_le_bytes()); // hue=0
@@ -1946,7 +1983,7 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &c_payload,
                     );
-                    send_lifx_udp(ep.addr, &cpkt, None).await?;
+                    batch.push((ep.addr, cpkt));
 
                     let mut p_payload = Vec::with_capacity(6);
                     p_payload.extend_from_slice(&65535u16.to_le_bytes());
@@ -1961,14 +1998,17 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &p_payload,
                     );
-                    send_lifx_udp(ep.addr, &ppkt, None).await?;
-                    if let Ok(mut map) = self.bulbs.lock()
-                        && let Some(entry) = map.get_mut(&format!("light:{}", ep.serial))
-                    {
-                        entry.sat = 0;
-                        entry.kelvin = k;
-                        entry.bri = bri_u16;
-                        entry.power = 65535;
+                    batch.push((ep.addr, ppkt));
+                }
+                send_lifx_udp_batch(batch).await?;
+                if let Ok(mut map) = self.bulbs.lock() {
+                    for (serial, bri_u16) in updated_bris {
+                        if let Some(entry) = map.get_mut(&format!("light:{serial}")) {
+                            entry.sat = 0;
+                            entry.kelvin = k;
+                            entry.bri = bri_u16;
+                            entry.power = 65535;
+                        }
                     }
                 }
                 patch.insert("on".into(), json!(true));
@@ -1995,11 +2035,14 @@ impl IntegrationProvider for LifxProvider {
                 let sat_u16 = ((s / 100.0) * 65535.0).round() as u16;
                 self.record_recent_command(external_resource_id, true);
 
+                let mut batch = Vec::with_capacity(target_eps.len() * 2);
+                let mut updated_bris = Vec::with_capacity(target_eps.len());
                 for ep in &target_eps {
                     self.record_recent_command(&format!("light:{}", ep.serial), true);
                     let bri_u16 = opt_bri
                         .map(|b| ((b.clamp(1, 100) as f64 / 100.0) * 65535.0).round() as u16)
                         .unwrap_or_else(|| if ep.bri > 0 { ep.bri } else { 65535 });
+                    updated_bris.push((ep.serial.clone(), bri_u16));
                     let mut c_payload = Vec::with_capacity(13);
                     c_payload.push(0);
                     c_payload.extend_from_slice(&hue_u16.to_le_bytes());
@@ -2017,7 +2060,7 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &c_payload,
                     );
-                    send_lifx_udp(ep.addr, &cpkt, None).await?;
+                    batch.push((ep.addr, cpkt));
 
                     let mut p_payload = Vec::with_capacity(6);
                     p_payload.extend_from_slice(&65535u16.to_le_bytes());
@@ -2032,14 +2075,17 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &p_payload,
                     );
-                    send_lifx_udp(ep.addr, &ppkt, None).await?;
-                    if let Ok(mut map) = self.bulbs.lock()
-                        && let Some(entry) = map.get_mut(&format!("light:{}", ep.serial))
-                    {
-                        entry.hue = hue_u16;
-                        entry.sat = sat_u16;
-                        entry.bri = bri_u16;
-                        entry.power = 65535;
+                    batch.push((ep.addr, ppkt));
+                }
+                send_lifx_udp_batch(batch).await?;
+                if let Ok(mut map) = self.bulbs.lock() {
+                    for (serial, bri_u16) in updated_bris {
+                        if let Some(entry) = map.get_mut(&format!("light:{serial}")) {
+                            entry.hue = hue_u16;
+                            entry.sat = sat_u16;
+                            entry.bri = bri_u16;
+                            entry.power = 65535;
+                        }
                     }
                 }
                 let (x, y) = hsv_to_cie_xy(h, s);
@@ -2063,6 +2109,7 @@ impl IntegrationProvider for LifxProvider {
                     })?;
                 self.record_recent_command(external_resource_id, true);
 
+                let mut batch = Vec::with_capacity(target_eps.len() * 2);
                 for ep in &target_eps {
                     self.record_recent_command(&format!("light:{}", ep.serial), true);
                     let mut c_payload = Vec::with_capacity(13);
@@ -2082,7 +2129,7 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &c_payload,
                     );
-                    send_lifx_udp(ep.addr, &cpkt, None).await?;
+                    batch.push((ep.addr, cpkt));
 
                     let mut p_payload = Vec::with_capacity(6);
                     p_payload.extend_from_slice(&65535u16.to_le_bytes());
@@ -2097,15 +2144,18 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &p_payload,
                     );
-                    send_lifx_udp(ep.addr, &ppkt, None).await?;
-                    if let Ok(mut map) = self.bulbs.lock()
-                        && let Some(entry) = map.get_mut(&format!("light:{}", ep.serial))
-                    {
-                        entry.hue = hue_u16;
-                        entry.sat = sat_u16;
-                        entry.bri = bri_u16;
-                        entry.kelvin = kelvin;
-                        entry.power = 65535;
+                    batch.push((ep.addr, ppkt));
+                }
+                send_lifx_udp_batch(batch).await?;
+                if let Ok(mut map) = self.bulbs.lock() {
+                    for ep in &target_eps {
+                        if let Some(entry) = map.get_mut(&format!("light:{}", ep.serial)) {
+                            entry.hue = hue_u16;
+                            entry.sat = sat_u16;
+                            entry.bri = bri_u16;
+                            entry.kelvin = kelvin;
+                            entry.power = 65535;
+                        }
                     }
                 }
                 let bri_pct = ((bri_u16 as f64 / 65535.0) * 100.0).round() as i64;

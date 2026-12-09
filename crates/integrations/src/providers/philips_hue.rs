@@ -38,6 +38,9 @@ pub struct HuePairingResult {
 fn build_hue_client() -> IntegrationResult<reqwest::Client> {
     reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
+        .tcp_nodelay(true)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(4)
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))
@@ -246,8 +249,11 @@ fn is_zigbee_status_reachable(status: Option<&str>) -> bool {
 
 type HueLightSnapshotMap = Arc<Mutex<HashMap<String, (bool, Option<i64>)>>>;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct PhilipsHueProvider {
+    /// Persistent pooled HTTPS client so Hue Bridge commands reuse warm TLS keep-alive
+    /// sockets (~5–15ms) instead of repeating full TLS handshakes (200–400ms) on every tap.
+    http_client: reqwest::Client,
     /// Tracks recent `on` commands per Hue `external_id` so stale ~1s delayed
     /// Hue `light` or `grouped_light` SSE echoes from an earlier toggle cannot revert a newer command.
     recent_commands: Arc<Mutex<HashMap<String, (Instant, bool)>>>,
@@ -260,10 +266,22 @@ pub struct PhilipsHueProvider {
     last_known: HueLightSnapshotMap,
 }
 
+impl Default for PhilipsHueProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PhilipsHueProvider {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            http_client: build_hue_client().unwrap_or_else(|_| reqwest::Client::new()),
+            recent_commands: Arc::new(Mutex::new(HashMap::new())),
+            room_members: Arc::new(Mutex::new(HashMap::new())),
+            light_to_groups: Arc::new(Mutex::new(HashMap::new())),
+            last_known: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     fn record_recent_command(&self, external_id: &str, on: bool) {
@@ -474,25 +492,25 @@ impl IntegrationProvider for PhilipsHueProvider {
         let cfg: HueConfig = serde_json::from_value(config.clone())
             .map_err(|e| IntegrationError::InvalidConfig(e.to_string()))?;
         let host = normalize_bridge_host(&cfg.host);
-        let client = build_hue_client()?;
+        let client = &self.http_client;
 
-        let lights = Self::get_v2(&client, &host, &cfg.api_key, "light").await?;
-        let rooms = Self::get_v2(&client, &host, &cfg.api_key, "room")
+        let lights = Self::get_v2(client, &host, &cfg.api_key, "light").await?;
+        let rooms = Self::get_v2(client, &host, &cfg.api_key, "room")
             .await
             .unwrap_or_default();
-        let zones = Self::get_v2(&client, &host, &cfg.api_key, "zone")
+        let zones = Self::get_v2(client, &host, &cfg.api_key, "zone")
             .await
             .unwrap_or_default();
-        let grouped_lights = Self::get_v2(&client, &host, &cfg.api_key, "grouped_light")
+        let grouped_lights = Self::get_v2(client, &host, &cfg.api_key, "grouped_light")
             .await
             .unwrap_or_default();
-        let scenes = Self::get_v2(&client, &host, &cfg.api_key, "scene")
+        let scenes = Self::get_v2(client, &host, &cfg.api_key, "scene")
             .await
             .unwrap_or_default();
-        let devices = Self::get_v2(&client, &host, &cfg.api_key, "device")
+        let devices = Self::get_v2(client, &host, &cfg.api_key, "device")
             .await
             .unwrap_or_default();
-        let zigbee_conns = Self::get_v2(&client, &host, &cfg.api_key, "zigbee_connectivity")
+        let zigbee_conns = Self::get_v2(client, &host, &cfg.api_key, "zigbee_connectivity")
             .await
             .unwrap_or_default();
 
@@ -916,12 +934,13 @@ impl IntegrationProvider for PhilipsHueProvider {
                 }
             };
         let mut last_zigbee_status: HashMap<String, String> = HashMap::new();
-        if let Ok(rest_client) = build_hue_client() {
-            let init_lights = Self::get_v2(&rest_client, &host, &cfg.api_key, "light")
+        {
+            let rest_client = &self.http_client;
+            let init_lights = Self::get_v2(rest_client, &host, &cfg.api_key, "light")
                 .await
                 .unwrap_or_default();
             let init_grouped_lights =
-                Self::get_v2(&rest_client, &host, &cfg.api_key, "grouped_light")
+                Self::get_v2(rest_client, &host, &cfg.api_key, "grouped_light")
                     .await
                     .unwrap_or_default();
             for l in &init_lights {
@@ -995,7 +1014,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                     }
                 }
             }
-            let init_zcs = Self::get_v2(&rest_client, &host, &cfg.api_key, "zigbee_connectivity")
+            let init_zcs = Self::get_v2(rest_client, &host, &cfg.api_key, "zigbee_connectivity")
                 .await
                 .unwrap_or_default();
             refresh_connectivity_index(
@@ -1037,13 +1056,13 @@ impl IntegrationProvider for PhilipsHueProvider {
                     }
                 }
             }
-            let init_rooms = Self::get_v2(&rest_client, &host, &cfg.api_key, "room")
+            let init_rooms = Self::get_v2(rest_client, &host, &cfg.api_key, "room")
                 .await
                 .unwrap_or_default();
-            let init_zones = Self::get_v2(&rest_client, &host, &cfg.api_key, "zone")
+            let init_zones = Self::get_v2(rest_client, &host, &cfg.api_key, "zone")
                 .await
                 .unwrap_or_default();
-            let init_scenes = Self::get_v2(&rest_client, &host, &cfg.api_key, "scene")
+            let init_scenes = Self::get_v2(rest_client, &host, &cfg.api_key, "scene")
                 .await
                 .unwrap_or_default();
             let mut gl_by_group: BTreeMap<String, String> = BTreeMap::new();
@@ -1122,9 +1141,10 @@ impl IntegrationProvider for PhilipsHueProvider {
                 _ = reconcile_tick.tick() => {
                     // Periodic lightweight reconciliation catches physical wall-switch
                     // power cycles, Hue app edits, or dropped SSE frames.
-                    if let Ok(rest_client) = build_hue_client() {
+                    let rest_client = &self.http_client;
+                    {
                         for rtype in ["light", "grouped_light"] {
-                            let Ok(items) = Self::get_v2(&rest_client, &host, &cfg.api_key, rtype).await else {
+                            let Ok(items) = Self::get_v2(rest_client, &host, &cfg.api_key, rtype).await else {
                                 continue;
                             };
                             for item in items {
@@ -1196,7 +1216,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                         // Also reconcile zigbee_connectivity so physical wall-switch power cycles
                         // and unreachable bulbs stay accurate even if an SSE event was missed.
                         if let Ok(zcs) =
-                            Self::get_v2(&rest_client, &host, &cfg.api_key, "zigbee_connectivity").await
+                            Self::get_v2(rest_client, &host, &cfg.api_key, "zigbee_connectivity").await
                         {
                             for zc in zcs {
                                 let Some(zc_id) = zc.get("id").and_then(Value::as_str) else {
@@ -1233,7 +1253,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                                         && !is_zigbee_status_reachable(prev_status.as_deref())
                                         && let Some(light_rid) = ext_id.strip_prefix("light:")
                                         && let Ok(items) = Self::get_v2(
-                                            &rest_client,
+                                            rest_client,
                                             &host,
                                             &cfg.api_key,
                                             &format!("light/{light_rid}"),
@@ -1407,13 +1427,12 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                     })
                                                     .cloned()
                                                     .unwrap_or_default();
-                                                if targets.is_empty()
-                                                    && let Ok(rest_client) = build_hue_client()
-                                                {
-                                                    let fresh_lights = Self::get_v2(&rest_client, &host, &cfg.api_key, "light")
+                                                if targets.is_empty() {
+                                                    let rest_client = &self.http_client;
+                                                    let fresh_lights = Self::get_v2(rest_client, &host, &cfg.api_key, "light")
                                                         .await
                                                         .unwrap_or_default();
-                                                    let fresh_zcs = Self::get_v2(&rest_client, &host, &cfg.api_key, "zigbee_connectivity")
+                                                    let fresh_zcs = Self::get_v2(rest_client, &host, &cfg.api_key, "zigbee_connectivity")
                                                         .await
                                                         .unwrap_or_default();
                                                     refresh_connectivity_index(
@@ -1453,9 +1472,8 @@ impl IntegrationProvider for PhilipsHueProvider {
                                                         )
                                                         && let Some(light_rid) =
                                                             ext_id.strip_prefix("light:")
-                                                        && let Ok(rest_client) = build_hue_client()
                                                         && let Ok(items) = Self::get_v2(
-                                                            &rest_client,
+                                                            &self.http_client,
                                                             &host,
                                                             &cfg.api_key,
                                                             &format!("light/{light_rid}"),
@@ -1513,7 +1531,7 @@ impl IntegrationProvider for PhilipsHueProvider {
         let cfg: HueConfig = serde_json::from_value(config.clone())
             .map_err(|e| IntegrationError::InvalidConfig(e.to_string()))?;
         let host = normalize_bridge_host(&cfg.host);
-        let client = build_hue_client()?;
+        let client = &self.http_client;
 
         let (rtype, rid) = external_resource_id
             .split_once(':')
@@ -1563,7 +1581,7 @@ impl IntegrationProvider for PhilipsHueProvider {
             // Also rename the owning Hue device so Apple Home & Hue Bridge stay 100% aligned
             if rtype == "light"
                 && let Ok(light_rows) =
-                    Self::get_v2(&client, &host, &cfg.api_key, &format!("light/{rid}")).await
+                    Self::get_v2(client, &host, &cfg.api_key, &format!("light/{rid}")).await
                 && let Some(owner_id) = light_rows
                     .first()
                     .and_then(|v| v.pointer("/owner/rid"))
@@ -1605,7 +1623,7 @@ impl IntegrationProvider for PhilipsHueProvider {
             }
 
             let light_rows =
-                Self::get_v2(&client, &host, &cfg.api_key, &format!("light/{rid}")).await?;
+                Self::get_v2(client, &host, &cfg.api_key, &format!("light/{rid}")).await?;
             let device_id = light_rows
                 .first()
                 .and_then(|v| v.pointer("/owner/rid"))
@@ -1617,7 +1635,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                 })?
                 .to_string();
 
-            let rooms = Self::get_v2(&client, &host, &cfg.api_key, "room").await?;
+            let rooms = Self::get_v2(client, &host, &cfg.api_key, "room").await?;
             let mut target_room_id: Option<String> = None;
             let mut target_children: Vec<Value> = Vec::new();
 

@@ -217,10 +217,8 @@ impl AppService {
             created_at: Utc::now(),
             completed_at: None,
         };
-        self.store
-            .save_command_execution(&exec)
-            .await
-            .map_err(map_storage)?;
+        // Emit in-memory progress immediately and skip pre-hardware SQLite writes so
+        // light/device toggles dispatch to the hardware with zero SQLite write contention.
         self.runtime.emit_command_progress(exec.clone()).await;
 
         let cancel_tok = CancellationToken::new();
@@ -252,10 +250,6 @@ impl AppService {
         };
 
         exec.status = CommandStatus::Executing;
-        self.store
-            .save_command_execution(&exec)
-            .await
-            .map_err(map_storage)?;
         self.runtime.emit_command_progress(exec.clone()).await;
 
         let deadline = Duration::from_millis(
@@ -302,11 +296,6 @@ impl AppService {
                 exec.completed_at = Some(Utc::now());
                 let mut stored_exec = exec.clone();
                 stored_exec.output = Some(redact_json(&output));
-                self.store
-                    .save_command_execution(&stored_exec)
-                    .await
-                    .map_err(map_storage)?;
-
                 if let Some(ref res) = target_resource {
                     let next_state = if confirmed {
                         updated_state.clone()
@@ -327,7 +316,13 @@ impl AppService {
                             .await;
                     }
                 }
-                self.runtime.emit_command_progress(stored_exec).await;
+                self.runtime
+                    .emit_command_progress(stored_exec.clone())
+                    .await;
+                self.store
+                    .save_command_execution(&stored_exec)
+                    .await
+                    .map_err(map_storage)?;
 
                 self.record_audit(
                     actor,
@@ -723,6 +718,15 @@ impl AppService {
         correlation_id: Option<CorrelationId>,
         cascade_group_to_members: bool,
     ) {
+        if !matches!(
+            updated.kind,
+            ResourceKind::LightGroup | ResourceKind::Light | ResourceKind::Floodlight
+        ) {
+            return;
+        }
+        if updated.kind == ResourceKind::LightGroup && !cascade_group_to_members {
+            return;
+        }
         let Ok(all_resources) = self.store.list_resources().await else {
             return;
         };

@@ -10,7 +10,6 @@ import {
     Cpu,
     Expand,
     Eye,
-    History,
     Layers,
     Loader2,
     Map as MapIcon,
@@ -19,7 +18,6 @@ import {
     Moon,
     Plane,
     Plug,
-    Radar,
     Refrigerator,
     RotateCcw,
     Scissors,
@@ -50,11 +48,6 @@ import {
 import { TwinPlacedAssetCard } from "../components/house/TwinPlacedAssetCard";
 import { TwinWallWiringPanel } from "../components/house/TwinWallWiringPanel";
 import {
-    TwinPlaybackBar,
-    type TwinReplayRangeHours,
-    type TwinReplaySpeed,
-} from "../components/house/TwinPlaybackBar";
-import {
     TwinViewport3D,
     type CameraFlyCommand,
     type TwinRoomClimateBadge,
@@ -72,24 +65,10 @@ import {
 } from "../components/house/twinAmbient";
 import { computeLiveAtmosphere, type TwinWeatherKind } from "../components/house/twinAtmosphere";
 import {
-    buildMotionTrails,
-    extractLiveCameraDetections,
-    extractReplayDetectionTimeline,
-    getDetectionsAtReplayTime,
     solveGroundHomography,
     type TwinCameraCalibrationPair,
-    type TwinDetectionKind,
 } from "../components/house/twinCameraPresence";
 import type { TwinAmbientLightRenderItem } from "../components/house/twinEngine";
-import type { GhostPoseKeypoint } from "../components/house/twinMotionGhosts";
-import {
-    evaluateMotionRenderTier,
-    extractPoseFromEventThumbnail,
-    getCachedEventPose,
-    isPoseCircuitTripped,
-    readClientHardwareCapabilities,
-    type MotionFidelityMode,
-} from "../components/house/twinPoseEngine";
 import {
     classifyNetworkRole,
     computeDevicePinFocusPose,
@@ -230,7 +209,7 @@ const DEFAULT_TWIN_VIEW_PREFS: TwinViewPrefs = {
     showViewsBar: true,
     showCameraFovs: true,
     showWifiCoverage: true,
-    showPresence: true,
+    showPresence: false,
     showFlights: true,
     showClimate: false,
     liveSkyEnabled: true,
@@ -354,24 +333,13 @@ export function HouseTwinPage() {
     const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
     const [showCameraFovs, setShowCameraFovs] = useState(initialPrefs.showCameraFovs);
     const [showWifiCoverage, setShowWifiCoverage] = useState(initialPrefs.showWifiCoverage);
-    const [showPresence, setShowPresence] = useState(initialPrefs.showPresence);
     const [showFlights, setShowFlights] = useState(initialPrefs.showFlights);
     const [showClimate, setShowClimate] = useState(initialPrefs.showClimate);
     const [selectedFlightHex, setSelectedFlightHex] = useState<string | null>(null);
     const [weatherPreview, setWeatherPreview] = useState<TwinWeatherKind | null>(null);
-    const [dismissedDetectionIds, setDismissedDetectionIds] = useState<string[]>([]);
     const [liveSkyEnabled, setLiveSkyEnabled] = useState(initialPrefs.liveSkyEnabled);
     const [clockMinute, setClockMinute] = useState(() => Math.floor(Date.now() / 60_000));
     const [zenFullscreen, setZenFullscreen] = useState(false);
-    // 3D Motion & Detection Replay State
-    const [replayMode, setReplayMode] = useState(false);
-    const [replayRangeHours, setReplayRangeHours] = useState<TwinReplayRangeHours>(6);
-    const [replayAnchorMs, setReplayAnchorMs] = useState(() => Date.now());
-    const [replayCursorMs, setReplayCursorMs] = useState(() => Date.now() - 60_000);
-    const [replayPlaying, setReplayPlaying] = useState(false);
-    const [replaySpeed, setReplaySpeed] = useState<TwinReplaySpeed>(5);
-    const [replaySyncSky, setReplaySyncSky] = useState(true);
-    const [selectedReplayEventId, setSelectedReplayEventId] = useState<string | null>(null);
     // Choreographed 3D Seasonal Events & Santa Tracker State
     const [activeSeasonalEventId, setActiveSeasonalEventId] = useState<string | null>(null);
     const [seasonalEventPlaying, setSeasonalEventPlaying] = useState(false);
@@ -418,16 +386,6 @@ export function HouseTwinPage() {
         imagePoints: Array<[number, number]>;
         worldPoints: Array<[number, number, number]>;
     } | null>(null);
-    const [simulatedDetections, setSimulatedDetections] = useState<
-        Array<{
-            id: string;
-            resourceId: string;
-            kind: TwinDetectionKind;
-            imageUv?: [number, number];
-            timestampMs: number;
-        }>
-    >([]);
-    const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
     const [pinsDraft, setPinsDraft] = useState<TwinDevicePin[] | null>(null);
     const [houseLinksDraft, setHouseLinksDraft] = useState<Record<string, string> | null>(null);
     const [seasonalRulesDraft, setSeasonalRulesDraft] = useState<Record<string, TwinSeasonalRule> | null>(
@@ -435,22 +393,6 @@ export function HouseTwinPage() {
     );
     const [hiddenAssetsDraft, setHiddenAssetsDraft] = useState<string[] | null>(null);
     const [seasonMode, setSeasonMode] = useState<TwinSeasonMode>("auto");
-    const [motionFidelityMode, setMotionFidelityMode] = useState<MotionFidelityMode>("auto");
-    const [measuredFps, setMeasuredFps] = useState<number | null>(null);
-    const lowFpsStrikesRef = useRef(0);
-    const handleMeasuredFps = useCallback((fps: number) => {
-        if (fps < 18) {
-            lowFpsStrikesRef.current += 1;
-            // Require 2 consecutive sustained low-FPS windows (~3s) before demoting to Minimal
-            if (lowFpsStrikesRef.current < 2) return;
-        } else {
-            lowFpsStrikesRef.current = 0;
-        }
-        setMeasuredFps(fps);
-    }, []);
-    const [poseByEventKey, setPoseByEventKey] = useState<Record<string, GhostPoseKeypoint[]>>({});
-    const [poseCircuitTripped, setPoseCircuitTripped] = useState(false);
-    const [clientCaps] = useState(() => readClientHardwareCapabilities());
     const [ambientDraft, setAmbientDraft] = useState<TwinAmbientLightingState | null>(null);
     const [showOffSeasonDecor, setShowOffSeasonDecor] = useState(initialPrefs.showOffSeasonDecor);
     const [showTrees, setShowTrees] = useState(initialPrefs.showTrees);
@@ -550,7 +492,7 @@ export function HouseTwinPage() {
             showViewsBar,
             showCameraFovs,
             showWifiCoverage,
-            showPresence,
+            showPresence: false,
             showFlights,
             showClimate,
             liveSkyEnabled,
@@ -582,7 +524,6 @@ export function HouseTwinPage() {
         showViewsBar,
         showCameraFovs,
         showWifiCoverage,
-        showPresence,
         showFlights,
         showClimate,
         liveSkyEnabled,
@@ -670,13 +611,6 @@ export function HouseTwinPage() {
         [activeSeasonalEventId, stwinEvents],
     );
 
-    const { data: hostResources } = useQuery({
-        queryKey: ["system-host-resources"],
-        queryFn: api.getHostResources,
-        staleTime: 10_000,
-        retry: false,
-    });
-
     const stwinCatalogPrefabs = useMemo(
         () => stwinCatalogRes?.items ?? stwinCatalogRes?.prefabs ?? [],
         [stwinCatalogRes],
@@ -694,19 +628,6 @@ export function HouseTwinPage() {
     const stwinMaterials = stwinMaterialsRes?.present ? stwinMaterialsRes : null;
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
-    const { data: events = [] } = useQuery(sentinelQueries.events());
-    const { data: replayEvents = [] } = useQuery({
-        queryKey: ["twin-replay-events", replayRangeHours],
-        queryFn: async () => {
-            try {
-                return await twinApi.motionEvents(replayRangeHours, 800);
-            } catch {
-                return api.listEvents({ limit: 400 });
-            }
-        },
-        enabled: replayMode,
-        staleTime: 15_000,
-    });
     const { data: houseAssets = [] } = useQuery({
         queryKey: ["house-assets"],
         queryFn: () => api.houseListAssets(),
@@ -926,7 +847,6 @@ export function HouseTwinPage() {
                 setShowViewsBar(p.showViewsBar);
                 setShowCameraFovs(p.showCameraFovs);
                 setShowWifiCoverage(p.showWifiCoverage);
-                setShowPresence(p.showPresence);
                 setShowFlights(p.showFlights);
                 setShowClimate(p.showClimate);
                 setLiveSkyEnabled(p.liveSkyEnabled);
@@ -1140,9 +1060,7 @@ export function HouseTwinPage() {
     const snowfallCm = localWeather?.current?.snowfallCm;
     const rainMm = localWeather?.current?.rainMm;
     const windSpeedMph = localWeather?.current?.windSpeed;
-    // Quantize Replay sky clock to 1-minute steps so scrubbing/playback stays 60fps with zero sun-rebuild stutter
-    const skyClockMs =
-        replayMode && replaySyncSky ? Math.floor(replayCursorMs / 60_000) * 60_000 : clockMinute * 60_000;
+    const skyClockMs = clockMinute * 60_000;
     const atmosphere = useMemo(() => {
         const eventNightDate = activeSeasonalEvent?.night_recommended
             ? new Date(2025, 11, 24, 22, 30, 0)
@@ -1157,11 +1075,7 @@ export function HouseTwinPage() {
             locationConfigured: weatherConfigured,
             weatherCode,
             weatherOverride: effectiveWeatherOverride,
-            isDayHint: activeSeasonalEvent?.night_recommended
-                ? false
-                : replayMode && replaySyncSky
-                  ? null
-                  : isDayHint,
+            isDayHint: activeSeasonalEvent?.night_recommended ? false : isDayHint,
             snowDepthM: activeSeasonalEvent?.snowfall ? Math.max(snowDepthM ?? 0, 0.14) : snowDepthM,
             snowfallCm: activeSeasonalEvent?.snowfall ? Math.max(snowfallCm ?? 0, 2.5) : snowfallCm,
             rainMm,
@@ -1180,8 +1094,6 @@ export function HouseTwinPage() {
         snowfallCm,
         rainMm,
         windSpeedMph,
-        replayMode,
-        replaySyncSky,
     ]);
 
     const { data: serverPins = [] } = useQuery({
@@ -1291,174 +1203,6 @@ export function HouseTwinPage() {
         return out;
     }, [pins, resources, resourcesById, equipmentById, roomFloorById]);
 
-    const resolvedCameraPins = useMemo(() => {
-        const m = new Map<string, TwinDevicePin>();
-        for (const vp of viewportDevicePins) {
-            if (vp.isCamera) m.set(vp.pin.resourceId, vp.pin);
-        }
-        return m;
-    }, [viewportDevicePins]);
-
-    const latestEventMs = useMemo(() => {
-        const ts = events[0]?.timestamp ? Date.parse(events[0].timestamp) : Number.NaN;
-        return Number.isFinite(ts) ? ts : 0;
-    }, [events]);
-    const effectivePresenceNowMs = Math.max(presenceNowMs, latestEventMs);
-
-    const liveDetections = useMemo(
-        () =>
-            extractLiveCameraDetections({
-                events,
-                resourcesById,
-                resolvedCameraPins,
-                nowMs: effectivePresenceNowMs,
-                simulated: simulatedDetections,
-            }),
-        [events, resourcesById, resolvedCameraPins, effectivePresenceNowMs, simulatedDetections],
-    );
-
-    const dismissedSet = useMemo(() => new Set(dismissedDetectionIds), [dismissedDetectionIds]);
-    const visibleLiveDetections = useMemo(
-        () => (showPresence ? liveDetections.filter((d) => !dismissedSet.has(d.id)) : []),
-        [showPresence, liveDetections, dismissedSet],
-    );
-
-    const replayWindowEndMs = replayAnchorMs;
-    const replayWindowStartMs = replayAnchorMs - replayRangeHours * 3_600_000;
-
-    const combinedReplayEvents = useMemo(() => {
-        if (!replayMode) return events;
-        const byId = new Map(events.map((ev) => [ev.id, ev]));
-        for (const ev of replayEvents) {
-            if (!byId.has(ev.id)) byId.set(ev.id, ev);
-        }
-        return Array.from(byId.values());
-    }, [replayMode, events, replayEvents]);
-
-    const replayTimeline = useMemo(
-        () =>
-            replayMode
-                ? extractReplayDetectionTimeline({
-                      events: combinedReplayEvents,
-                      resourcesById,
-                      resolvedCameraPins,
-                      windowStartMs: replayWindowStartMs,
-                      windowEndMs: replayWindowEndMs,
-                      simulated: simulatedDetections,
-                  })
-                : [],
-        [
-            replayMode,
-            combinedReplayEvents,
-            resourcesById,
-            resolvedCameraPins,
-            replayWindowStartMs,
-            replayWindowEndMs,
-            simulatedDetections,
-        ],
-    );
-
-    const replayActiveDetections = useMemo(
-        () => (replayMode && showPresence ? getDetectionsAtReplayTime(replayTimeline, replayCursorMs) : []),
-        [replayMode, showPresence, replayTimeline, replayCursorMs],
-    );
-
-    const rawViewportDetections = replayMode ? replayActiveDetections : visibleLiveDetections;
-
-    const motionTierDecision = useMemo(
-        () =>
-            evaluateMotionRenderTier({
-                mode: motionFidelityMode,
-                hardwareCores: clientCaps.hardwareCores,
-                deviceMemoryGb: clientCaps.deviceMemoryGb,
-                isMobileDevice: clientCaps.isMobileDevice,
-                prefersReducedMotion: clientCaps.prefersReducedMotion,
-                saveData: clientCaps.saveData,
-                measuredFps,
-                hostCpuPct: hostResources?.cpu_used_pct ?? null,
-                hostRamPct: hostResources?.ram_used_pct ?? null,
-                poseCircuitTripped,
-            }),
-        [motionFidelityMode, clientCaps, measuredFps, hostResources, poseCircuitTripped],
-    );
-
-    // Lazily extract real 17-joint pose in-browser (debounced 550ms so scrubbing Replay never triggers inference!)
-    useEffect(() => {
-        if (motionTierDecision.tier !== "skeleton_pose") return;
-        const candidate = rawViewportDetections.find((det) => {
-            if (det.kind !== "person" && det.kind !== "doorbell") return false;
-            if (!det.protectEventId && det.id.startsWith("sim-")) return false;
-            const key = det.protectEventId
-                ? `${det.resourceId}:${det.protectEventId}`
-                : `${det.resourceId}:ts:${Math.round(det.timestampMs / 1000)}`;
-            return getCachedEventPose(key) === undefined;
-        });
-        if (!candidate) return;
-
-        let cancelled = false;
-        const cacheKey = candidate.protectEventId
-            ? `${candidate.resourceId}:${candidate.protectEventId}`
-            : `${candidate.resourceId}:ts:${Math.round(candidate.timestampMs / 1000)}`;
-        const thumbUrl = candidate.protectEventId
-            ? `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/events/${encodeURIComponent(candidate.protectEventId)}/thumbnail`
-            : `/api/v1/resources/${encodeURIComponent(candidate.resourceId)}/snapshot-at?ts=${Math.round(candidate.timestampMs)}`;
-        const timer = window.setTimeout(() => {
-            if (cancelled) return;
-            void extractPoseFromEventThumbnail(cacheKey, thumbUrl).then((pose) => {
-                if (cancelled) return;
-                if (pose) {
-                    setPoseByEventKey((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: pose }));
-                }
-                if (isPoseCircuitTripped()) {
-                    setPoseCircuitTripped(true);
-                }
-            });
-        }, 550);
-        return () => {
-            cancelled = true;
-            window.clearTimeout(timer);
-        };
-    }, [motionTierDecision.tier, rawViewportDetections]);
-
-    const activeViewportDetections = useMemo(() => {
-        if (motionTierDecision.tier !== "skeleton_pose" || Object.keys(poseByEventKey).length === 0) {
-            return rawViewportDetections;
-        }
-        return rawViewportDetections.map((det) => {
-            const key = det.protectEventId
-                ? `${det.resourceId}:${det.protectEventId}`
-                : `${det.resourceId}:ts:${Math.round(det.timestampMs / 1000)}`;
-            const pose = poseByEventKey[key];
-            return pose ? { ...det, poseKeypoints: pose } : det;
-        });
-    }, [motionTierDecision.tier, poseByEventKey, rawViewportDetections]);
-
-    const activeMotionTrails = useMemo(() => {
-        if (!showPresence) return [];
-        if (replayMode) {
-            return buildMotionTrails(replayTimeline, replayCursorMs, 90_000);
-        }
-        const liveHist = extractReplayDetectionTimeline({
-            events,
-            resourcesById,
-            resolvedCameraPins,
-            windowStartMs: effectivePresenceNowMs - 90_000,
-            windowEndMs: effectivePresenceNowMs + 5_000,
-            simulated: simulatedDetections,
-        });
-        return buildMotionTrails(liveHist, effectivePresenceNowMs, 90_000);
-    }, [
-        showPresence,
-        replayMode,
-        replayTimeline,
-        replayCursorMs,
-        events,
-        resourcesById,
-        resolvedCameraPins,
-        effectivePresenceNowMs,
-        simulatedDetections,
-    ]);
-
     const roomClimates = useMemo<TwinRoomClimateBadge[]>(() => {
         if (!showClimate || !scene) return [];
         const tempResources = resources.filter((r) => {
@@ -1517,113 +1261,6 @@ export function HouseTwinPage() {
         }
         return badges;
     }, [showClimate, scene, resources]);
-
-    // 10Hz React playback clock while replaying motion timeline (keeps React feather-light while Three.js animates at 60fps!)
-    useEffect(() => {
-        if (!replayMode || !replayPlaying) return;
-        let lastTick = performance.now();
-        const intervalId = window.setInterval(() => {
-            const now = performance.now();
-            const dt = Math.min(350, Math.max(0, now - lastTick));
-            lastTick = now;
-            setReplayCursorMs((prev) => {
-                const next = prev + dt * replaySpeed;
-                if (next >= replayWindowEndMs) {
-                    setReplayPlaying(false);
-                    return replayWindowEndMs;
-                }
-                return next;
-            });
-        }, 100);
-        return () => window.clearInterval(intervalId);
-    }, [replayMode, replayPlaying, replaySpeed, replayWindowEndMs]);
-
-    const handleEnterReplay = useCallback(() => {
-        const now = Math.max(Date.now(), latestEventMs);
-        setReplayAnchorMs(now);
-        const startMs = now - replayRangeHours * 3_600_000;
-        const initialTimeline = extractReplayDetectionTimeline({
-            events,
-            resourcesById,
-            resolvedCameraPins,
-            windowStartMs: startMs,
-            windowEndMs: now,
-            simulated: simulatedDetections,
-        });
-        const latestDet = initialTimeline[initialTimeline.length - 1];
-        setReplayCursorMs(latestDet ? latestDet.timestampMs : now - 120_000);
-        setReplayPlaying(false);
-        setShowPresence(true);
-        setReplayMode(true);
-        setMobileControlsOpen(false);
-        setShowDevicesDrawer(false);
-    }, [latestEventMs, replayRangeHours, events, resourcesById, resolvedCameraPins, simulatedDetections]);
-
-    const handleExitReplay = useCallback(() => {
-        setReplayPlaying(false);
-        setSelectedReplayEventId(null);
-        setReplayMode(false);
-    }, []);
-
-    const handleReplayRangeChange = useCallback(
-        (hours: TwinReplayRangeHours) => {
-            const now = Math.max(Date.now(), latestEventMs);
-            setReplayRangeHours(hours);
-            setReplayAnchorMs(now);
-            const nextStart = now - hours * 3_600_000;
-            setReplayCursorMs((prev) => Math.max(nextStart, Math.min(now, prev)));
-        },
-        [latestEventMs],
-    );
-
-    const handlePlayReplayEvent = useCallback(
-        (ev: { id: string; timestampMs: number }) => {
-            const leadInMs = Math.max(replayWindowStartMs, ev.timestampMs - 2_000);
-            setReplayCursorMs(leadInMs);
-            setSelectedReplayEventId(ev.id);
-            setShowPresence(true);
-            setReplayPlaying(true);
-        },
-        [replayWindowStartMs],
-    );
-
-    const handleJumpPrevEvent = useCallback(() => {
-        if (replayTimeline.length === 0) return;
-        const prev = [...replayTimeline].reverse().find((ev) => ev.timestampMs < replayCursorMs - 1500);
-        const target = prev ?? replayTimeline[0]!;
-        handlePlayReplayEvent(target);
-    }, [replayTimeline, replayCursorMs, handlePlayReplayEvent]);
-
-    const handleJumpNextEvent = useCallback(() => {
-        if (replayTimeline.length === 0) return;
-        const next = replayTimeline.find((ev) => ev.timestampMs > replayCursorMs + 1500);
-        const target = next ?? replayTimeline[replayTimeline.length - 1]!;
-        handlePlayReplayEvent(target);
-    }, [replayTimeline, replayCursorMs, handlePlayReplayEvent]);
-
-    const handleDismissDetection = useCallback((detectionId: string) => {
-        setDismissedDetectionIds((prev) => (prev.includes(detectionId) ? prev : [...prev, detectionId]));
-    }, []);
-
-    // Tick every 2s ONLY while active detections exist (so detections expire smoothly & GPU stays 0% idle otherwise)
-    useEffect(() => {
-        if (replayMode || (liveDetections.length === 0 && simulatedDetections.length === 0)) return;
-        const id = window.setInterval(() => setPresenceNowMs(Date.now()), 2000);
-        return () => window.clearInterval(id);
-    }, [replayMode, liveDetections.length, simulatedDetections.length]);
-
-    const handleSimulateDetection = useCallback((resourceId: string, kind: TwinDetectionKind) => {
-        const now = Date.now();
-        setPresenceNowMs(now);
-        setShowPresence(true);
-        const uv: [number, number] =
-            kind === "vehicle" ? [0.56, 0.72] : kind === "package" ? [0.48, 0.84] : [0.46, 0.74];
-        setSimulatedDetections((prev) => [
-            ...prev.filter((d) => !(d.resourceId === resourceId && d.kind === kind)),
-            { id: `sim-${resourceId}-${kind}-${now}`, resourceId, kind, imageUv: uv, timestampMs: now },
-        ]);
-        toast.info(`Simulated ${kind} detection on 3D map`);
-    }, []);
 
     const handleCalibrationPickPoint = useCallback(
         (posZUp: [number, number, number]) => {
@@ -1846,8 +1483,6 @@ export function HouseTwinPage() {
     const handleSelectSeasonalEvent = useCallback(
         (ev: TwinSeasonalEvent) => {
             void stopActiveClipRecording(false);
-            setReplayMode(false);
-            setReplayPlaying(false);
             setSelectedAssetId(null);
             setSelectedPinResourceId(null);
             setSelectedPlacedAssetId(null);
@@ -2776,9 +2411,6 @@ export function HouseTwinPage() {
                 activePresets={activePresets}
                 devicePins={viewportDevicePins}
                 ambientLights={viewportAmbientLights}
-                liveDetections={activeViewportDetections}
-                motionTrails={activeMotionTrails}
-                motionRenderTier={motionTierDecision.tier}
                 liveFlights={liveFlights}
                 flightsFetchedAtMs={flightsFetchedAtMs}
                 roomClimates={roomClimates}
@@ -2837,7 +2469,6 @@ export function HouseTwinPage() {
                 onLoadProgress={(loaded, total) => setLoadProgress({ loaded, total })}
                 onFirstFrame={handleFirstFrame}
                 onViewSettled={handleViewSettled}
-                onMeasuredFps={handleMeasuredFps}
             />
 
             {/* Themed 3D Splash: stays up until initial meshes finish loading & first full frame paints */}
@@ -2900,52 +2531,29 @@ export function HouseTwinPage() {
 
                 {/* Right Controls Cluster */}
                 <div className="flex shrink-0 items-center gap-1.5">
-                    {/* Live / Replay / Events Mode Pill (md+) */}
-                    <div
-                        role="group"
-                        aria-label="Live, motion replay, or seasonal events mode"
-                        className="sentinel-glass-bar pointer-events-auto hidden h-10 shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md md:inline-flex"
-                    >
-                        <button
-                            type="button"
-                            onClick={() => {
-                                handleExitReplay();
-                                handleExitSeasonalEvents();
-                            }}
-                            aria-pressed={!replayMode && !activeSeasonalEvent}
-                            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
-                                !replayMode && !activeSeasonalEvent
-                                    ? "bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-xs"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
+                    {/* Live / Seasonal Events Mode Pill (md+) */}
+                    {stwinEvents.length > 0 && (
+                        <div
+                            role="group"
+                            aria-label="Live or seasonal events mode"
+                            className="sentinel-glass-bar pointer-events-auto hidden h-10 shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md md:inline-flex"
                         >
-                            <span
-                                aria-hidden="true"
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                    visibleLiveDetections.length > 0
-                                        ? "animate-pulse bg-orange-400"
-                                        : "bg-emerald-400"
+                            <button
+                                type="button"
+                                onClick={handleExitSeasonalEvents}
+                                aria-pressed={!activeSeasonalEvent}
+                                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
+                                    !activeSeasonalEvent
+                                        ? "bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-xs"
+                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                 }`}
-                            />
-                            <span>Live</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => {
-                                handleExitSeasonalEvents();
-                                handleEnterReplay();
-                            }}
-                            aria-pressed={replayMode}
-                            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
-                                replayMode
-                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <History className="h-3.5 w-3.5" />
-                            <span>Replay</span>
-                        </button>
-                        {stwinEvents.length > 0 && (
+                            >
+                                <span
+                                    aria-hidden="true"
+                                    className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                                />
+                                <span>Live</span>
+                            </button>
                             <button
                                 type="button"
                                 onClick={() =>
@@ -2964,8 +2572,8 @@ export function HouseTwinPage() {
                                 <Sparkles className="h-3.5 w-3.5" />
                                 <span>Events</span>
                             </button>
-                        )}
-                    </div>
+                        </div>
+                    )}
 
                     {/* Devices Button (md+) */}
                     <button
@@ -3052,26 +2660,8 @@ export function HouseTwinPage() {
                     }`}
                 >
                     <div className="sentinel-glass-bar pointer-events-auto flex flex-col overflow-hidden rounded-2xl shadow-lg">
-                        <button
-                            type="button"
-                            aria-pressed={replayMode}
-                            onClick={() => {
-                                handleExitSeasonalEvents();
-                                if (replayMode) handleExitReplay();
-                                else handleEnterReplay();
-                            }}
-                            aria-label={replayMode ? "Return to live view" : "Motion replay"}
-                            className={`flex h-10 w-10 cursor-pointer items-center justify-center transition active:scale-95 ${
-                                replayMode
-                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)]"
-                            }`}
-                        >
-                            <History className="h-4 w-4" />
-                        </button>
                         {stwinEvents.length > 0 && (
                             <>
-                                <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
                                 <button
                                     type="button"
                                     aria-pressed={Boolean(activeSeasonalEvent)}
@@ -3089,9 +2679,9 @@ export function HouseTwinPage() {
                                 >
                                     <Sparkles className="h-4 w-4" />
                                 </button>
+                                <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
                             </>
                         )}
-                        <div className="mx-2 h-px bg-[var(--border-subtle)]/70" />
                         <button
                             type="button"
                             onClick={() => handleSwitchViewMode(viewMode === "3d" ? "2d" : "3d")}
@@ -3191,52 +2781,6 @@ export function HouseTwinPage() {
                     </div>
                 </div>
             )}
-
-            {/* Active Detection Presence Alert Pill (with quick 1-tap dismiss) */}
-            {activeViewportDetections.length > 0 &&
-                !viewLoadingLabel &&
-                !placingResource &&
-                !calibrationSession && (
-                    <div className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+4.25rem)] left-1/2 z-20 -translate-x-1/2">
-                        <div
-                            style={{ borderColor: `${activeViewportDetections[0]!.accentHex}88` }}
-                            className="sentinel-glass-bar pointer-events-auto flex items-center gap-1 rounded-full border py-1 pr-1.5 pl-3 text-xs font-semibold text-[var(--text-primary)] shadow-lg"
-                        >
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    const first = activeViewportDetections[0];
-                                    if (first) handleSelectPin(first.resourceId);
-                                }}
-                                className="flex cursor-pointer items-center gap-2 transition hover:brightness-110 active:scale-95"
-                            >
-                                <Radar
-                                    className="h-3.5 w-3.5 shrink-0 animate-pulse"
-                                    style={{ color: activeViewportDetections[0]!.accentHex }}
-                                />
-                                <span className="whitespace-nowrap">
-                                    {replayMode ? "Replay · " : ""}
-                                    {activeViewportDetections[0]!.label} ·{" "}
-                                    {activeViewportDetections[0]!.cameraName}
-                                    {activeViewportDetections.length > 1
-                                        ? ` (+${activeViewportDetections.length - 1})`
-                                        : ""}
-                                </span>
-                            </button>
-                            {!replayMode && (
-                                <button
-                                    type="button"
-                                    onClick={() => handleDismissDetection(activeViewportDetections[0]!.id)}
-                                    aria-label="Dismiss detection marker"
-                                    title="Hide this detection"
-                                    className="ml-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                    <X className="h-3 w-3" />
-                                </button>
-                            )}
-                        </div>
-                    </div>
-                )}
 
             {/* Click-to-Place Active Banner (Device or 3D Library Prop) */}
             {(placingResource || placingLibraryItem || movingPlacedAsset) && (
@@ -3371,25 +2915,6 @@ export function HouseTwinPage() {
                                     <div className="text-xs font-semibold">Lighting</div>
                                     <div className="truncate text-[10.5px] opacity-80">
                                         {liveSkyEnabled ? "Live Sky" : "Studio"}
-                                    </div>
-                                </div>
-                            </button>
-
-                            <button
-                                type="button"
-                                aria-pressed={showPresence}
-                                onClick={() => setShowPresence((v) => !v)}
-                                className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
-                                    showPresence
-                                        ? "border-orange-400/60 bg-orange-500/15 text-orange-300"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
-                                }`}
-                            >
-                                <Radar className="h-4 w-4 shrink-0" />
-                                <div className="min-w-0">
-                                    <div className="text-xs font-semibold">Motion</div>
-                                    <div className="text-[10.5px] opacity-80">
-                                        {showPresence ? "Presence On" : "Hidden"}
                                     </div>
                                 </div>
                             </button>
@@ -3692,66 +3217,6 @@ export function HouseTwinPage() {
                             )}
                         </div>
 
-                        {/* Adaptive 3-Tier Motion Ghost Fidelity (Real Pose -> Wireframe Ghost -> Minimal Puck) */}
-                        <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
-                            <div className="flex items-center justify-between gap-2 px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
-                                <span className="inline-flex items-center gap-1">
-                                    <Radar className="h-3 w-3 text-cyan-400" />
-                                    Motion Ghosts
-                                </span>
-                                <span
-                                    className={
-                                        motionTierDecision.tier === "skeleton_pose"
-                                            ? "text-cyan-300"
-                                            : motionTierDecision.tier === "wireframe_ghost"
-                                              ? "text-emerald-300"
-                                              : "text-amber-300"
-                                    }
-                                >
-                                    {motionTierDecision.tier === "skeleton_pose"
-                                        ? "3D Pose"
-                                        : motionTierDecision.tier === "wireframe_ghost"
-                                          ? "Wireframe"
-                                          : "Minimal"}
-                                </span>
-                            </div>
-                            <div
-                                role="group"
-                                aria-label="Motion ghost fidelity tier"
-                                className="grid grid-cols-4 gap-1"
-                            >
-                                {(
-                                    [
-                                        { id: "auto", label: "Auto" },
-                                        { id: "skeleton_pose", label: "Pose" },
-                                        { id: "wireframe_ghost", label: "Ghost" },
-                                        { id: "minimal_indicator", label: "Minimal" },
-                                    ] as const
-                                ).map((opt) => {
-                                    const active = motionFidelityMode === opt.id;
-                                    return (
-                                        <button
-                                            key={opt.id}
-                                            type="button"
-                                            aria-pressed={active}
-                                            onClick={() => setMotionFidelityMode(opt.id)}
-                                            className={`h-7 cursor-pointer rounded-lg text-[11px] font-semibold transition ${
-                                                active
-                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                                    : "bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                            }`}
-                                        >
-                                            {opt.label}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            <div className="truncate px-0.5 text-[10px] text-[var(--text-muted)]">
-                                {motionTierDecision.reason}
-                                {measuredFps !== null ? ` · ${measuredFps} FPS` : ""}
-                            </div>
-                        </div>
-
                         {/* 3D House X-Ray: Emergency Shutoffs & Live Breaker Circuit Tracing */}
                         <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
                             <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
@@ -4014,52 +3479,8 @@ export function HouseTwinPage() {
                 />
             )}
 
-            {/* 3D Motion Replay Bottom Scrubber Bar (replaces Views bar cleanly during Replay) */}
-            {replayMode && !selectedItem && !selectedPin && !showDevicesDrawer && !mobileControlsOpen && (
-                <TwinPlaybackBar
-                    windowStartMs={replayWindowStartMs}
-                    windowEndMs={replayWindowEndMs}
-                    cursorMs={replayCursorMs}
-                    rangeHours={replayRangeHours}
-                    isPlaying={replayPlaying}
-                    speed={replaySpeed}
-                    syncSky={replaySyncSky}
-                    timeline={replayTimeline}
-                    activeDetections={replayActiveDetections}
-                    selectedClipEvent={
-                        selectedReplayEventId
-                            ? (replayTimeline.find((ev) => ev.id === selectedReplayEventId) ?? null)
-                            : null
-                    }
-                    activeCount={replayActiveDetections.length}
-                    fullscreen={zenFullscreen}
-                    onCursorChange={(ms) => {
-                        setReplayPlaying(false);
-                        setReplayCursorMs(ms);
-                    }}
-                    onPlayEvent={handlePlayReplayEvent}
-                    onDismissClipEvent={() => setSelectedReplayEventId(null)}
-                    onTogglePlay={() => {
-                        setReplayPlaying((playing) => {
-                            if (!playing && replayCursorMs >= replayWindowEndMs - 1000) {
-                                setReplayCursorMs(replayWindowStartMs);
-                            }
-                            return !playing;
-                        });
-                    }}
-                    onSpeedChange={setReplaySpeed}
-                    onRangeChange={handleReplayRangeChange}
-                    onToggleSyncSky={() => setReplaySyncSky((v) => !v)}
-                    onJumpPrev={handleJumpPrevEvent}
-                    onJumpNext={handleJumpNextEvent}
-                    onSelectCamera={handleSelectPin}
-                    onExitReplay={handleExitReplay}
-                />
-            )}
-
             {/* Choreographed 3D Seasonal Events & Santa Tracker Player Bar */}
             {activeSeasonalEvent &&
-                !replayMode &&
                 !selectedItem &&
                 !selectedPin &&
                 !showDevicesDrawer &&
@@ -4155,8 +3576,7 @@ export function HouseTwinPage() {
             )}
 
             {/* MOBILE BOTTOM THUMB BAR (< md): Spacious Devices + Curated Views (Reset moved to right quick rail) */}
-            {!replayMode &&
-                !activeSeasonalEvent &&
+            {!activeSeasonalEvent &&
                 !selectedItem &&
                 !selectedPin &&
                 !showDevicesDrawer &&
@@ -4212,8 +3632,7 @@ export function HouseTwinPage() {
                 )}
 
             {/* DESKTOP Floating Bottom Curated Inspection Views Bar (>= md) */}
-            {!replayMode &&
-                !activeSeasonalEvent &&
+            {!activeSeasonalEvent &&
                 showViewsBar &&
                 activePresets.length > 0 &&
                 !selectedItem &&
@@ -4251,17 +3670,8 @@ export function HouseTwinPage() {
                     resource={selectedPinResource}
                     pin={selectedPin}
                     linkedModelName={selectedPinLinkedEq?.asset.name ?? null}
-                    activeDetections={activeViewportDetections.filter(
-                        (d) => d.resourceId === selectedPinResource.id,
-                    )}
                     fullscreen={zenFullscreen}
                     onUpdatePin={handleUpdateSelectedPin}
-                    onSimulateDetection={(kind) => handleSimulateDetection(selectedPinResource.id, kind)}
-                    onClearSimulatedDetections={() =>
-                        setSimulatedDetections((prev) =>
-                            prev.filter((d) => d.resourceId !== selectedPinResource.id),
-                        )
-                    }
                     onStartGroundCalibration={(imagePoints) => {
                         setCalibrationSession({
                             resourceId: selectedPinResource.id,

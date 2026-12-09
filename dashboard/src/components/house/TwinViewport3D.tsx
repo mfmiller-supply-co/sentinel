@@ -1,24 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-    Bell,
-    Car,
-    Droplets,
-    Flame,
-    Footprints,
-    Lightbulb,
-    Package,
-    PawPrint,
-    Plane,
-    Radar,
-    Thermometer,
-    Video,
-    Wifi,
-    Zap,
-} from "lucide-react";
+import { Droplets, Flame, Lightbulb, Plane, Thermometer, Video, Wifi, Zap } from "lucide-react";
 import * as THREE from "three";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
-import type { TwinLiveCameraDetection, TwinMotionTrail } from "./twinCameraPresence";
-import type { MotionRenderTier } from "./twinPoseEngine";
 import type { TwinSeason } from "./twinDevices";
 import {
     TwinEngine,
@@ -88,9 +71,6 @@ export interface TwinViewport3DProps {
     activePresets: ReadonlyArray<TwinCameraPreset>;
     devicePins: ReadonlyArray<TwinViewportDevicePin>;
     ambientLights?: ReadonlyArray<TwinAmbientLightRenderItem>;
-    liveDetections?: ReadonlyArray<TwinLiveCameraDetection>;
-    motionTrails?: ReadonlyArray<TwinMotionTrail>;
-    motionRenderTier?: MotionRenderTier;
     liveFlights?: ReadonlyArray<TwinFlight>;
     flightsFetchedAtMs?: number;
     roomClimates?: ReadonlyArray<TwinRoomClimateBadge>;
@@ -177,9 +157,6 @@ export function TwinViewport3D({
     activePresets,
     devicePins,
     ambientLights,
-    liveDetections = [],
-    motionTrails = [],
-    motionRenderTier = "wireframe_ghost",
     liveFlights = [],
     flightsFetchedAtMs,
     roomClimates = [],
@@ -320,23 +297,6 @@ export function TwinViewport3D({
             });
         }
 
-        for (const det of liveDetections) {
-            const [x, y, z] = buildingZUpToGltf(det.worldZUp[0], det.worldZUp[1], det.worldZUp[2]);
-            const heightOffset =
-                det.kind === "person" || det.kind === "doorbell"
-                    ? 1.56
-                    : det.kind === "vehicle"
-                      ? 1.28
-                      : 0.98;
-            entries.push({
-                id: `pres:${det.id}`,
-                kind: "presence",
-                floorId: det.floorId,
-                worldPos: new THREE.Vector3(x, y + heightOffset, z),
-                priority: 160,
-            });
-        }
-
         for (const fl of liveFlights.slice(0, 12)) {
             const { pos } = projectFlightToGltf(fl, 0);
             entries.push({
@@ -375,7 +335,6 @@ export function TwinViewport3D({
     }, [
         activePresets,
         devicePins,
-        liveDetections,
         liveFlights,
         roomClimates,
         xrayMode,
@@ -522,9 +481,6 @@ export function TwinViewport3D({
             libraryCatalogById,
             devicePins,
             ambientLights,
-            liveDetections,
-            motionTrails,
-            motionRenderTier,
             liveFlights,
             flightsFetchedAtMs,
             climateRoomTints,
@@ -574,9 +530,6 @@ export function TwinViewport3D({
         libraryCatalogById,
         devicePins,
         ambientLights,
-        liveDetections,
-        motionTrails,
-        motionRenderTier,
         liveFlights,
         flightsFetchedAtMs,
         climateRoomTints,
@@ -642,7 +595,7 @@ export function TwinViewport3D({
                         type="button"
                         onClick={() => onSelectPreset(preset)}
                         style={{ display: "none" }}
-                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/55 bg-[var(--bg-surface-solid)]/88 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-[var(--text-primary)] shadow-md backdrop-blur-md transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/55 bg-[var(--bg-surface-solid)]/95 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-[var(--text-primary)] shadow-md transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
                     >
                         <span aria-hidden="true" className="text-[12px] leading-none text-[var(--accent)]">
                             ◎
@@ -664,7 +617,7 @@ export function TwinViewport3D({
                             onClick={() => onSelectRoom?.(room.id)}
                             title={`Center camera on ${room.name}`}
                             style={{ display: "none" }}
-                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center rounded-md border border-transparent bg-[var(--bg-canvas)]/76 px-2 py-0.5 text-[10.5px] font-semibold tracking-wide whitespace-nowrap text-[var(--text-secondary)] backdrop-blur-xs transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--bg-surface-solid)]/92 hover:text-[var(--text-primary)]"
+                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center rounded-md border border-transparent bg-[var(--bg-canvas)]/92 px-2 py-0.5 text-[10.5px] font-semibold tracking-wide whitespace-nowrap text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--bg-surface-solid)] hover:text-[var(--text-primary)]"
                         >
                             {room.name}
                         </button>
@@ -682,7 +635,7 @@ export function TwinViewport3D({
                                 type="button"
                                 onClick={() => onSelectPin(dp.pin.resourceId)}
                                 style={{ display: "none" }}
-                                className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shadow-md backdrop-blur-md transition-colors ${
+                                className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shadow-md transition-colors ${
                                     selected
                                         ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                         : dp.isWifiAp
@@ -725,41 +678,6 @@ export function TwinViewport3D({
                         );
                     })}
 
-                {liveDetections.map((det) => (
-                    <button
-                        key={`pres:${det.id}`}
-                        data-twin-label={`pres:${det.id}`}
-                        type="button"
-                        onClick={() => onSelectPin(det.resourceId)}
-                        style={{ display: "none", borderColor: `${det.accentHex}cc` }}
-                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/92 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg backdrop-blur-md transition-colors hover:bg-zinc-900"
-                    >
-                        <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: det.accentHex }}
-                        />
-                        {det.kind === "person" ? (
-                            <Footprints className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                        ) : det.kind === "vehicle" ? (
-                            <Car className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                        ) : det.kind === "animal" ? (
-                            <PawPrint className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                        ) : det.kind === "package" ? (
-                            <Package className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                        ) : det.kind === "doorbell" ? (
-                            <Bell className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                        ) : (
-                            <Radar className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                        )}
-                        <span>{det.label}</span>
-                        <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute -bottom-1.5 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-r border-b bg-zinc-950/92"
-                            style={{ borderColor: `${det.accentHex}cc` }}
-                        />
-                    </button>
-                ))}
-
                 {liveFlights.slice(0, 12).map((fl) => {
                     const selected = selectedFlightHex === fl.hex;
                     const altK =
@@ -771,10 +689,10 @@ export function TwinViewport3D({
                             type="button"
                             onClick={() => onSelectFlight?.(fl.hex)}
                             style={{ display: "none" }}
-                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shadow-md backdrop-blur-md transition hover:scale-105 ${
+                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shadow-md transition hover:scale-105 ${
                                 selected
-                                    ? "border-amber-300 bg-amber-500/90 text-zinc-950"
-                                    : "border-sky-300/50 bg-slate-950/80 text-sky-100 hover:border-sky-300"
+                                    ? "border-amber-300 bg-amber-500/95 text-zinc-950"
+                                    : "border-sky-300/50 bg-slate-950/92 text-sky-100 hover:border-sky-300"
                             }`}
                         >
                             <Plane className="h-3 w-3 shrink-0" />
@@ -792,7 +710,7 @@ export function TwinViewport3D({
                             type="button"
                             onClick={() => onSelectXrayMarker?.(m.id)}
                             style={{ display: "none", borderColor: `${m.colorHex}cc` }}
-                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/92 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-xl backdrop-blur-md transition hover:scale-105"
+                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/95 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-xl transition hover:scale-105"
                         >
                             {m.kind === "shutoff_water" ? (
                                 <Droplets className="h-3 w-3 shrink-0" style={{ color: m.colorHex }} />
@@ -815,7 +733,7 @@ export function TwinViewport3D({
                         type="button"
                         onClick={() => onSelectRoom?.(rc.roomId)}
                         style={{ display: "none", borderColor: `${rc.tintHex}aa` }}
-                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border bg-zinc-950/88 px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow-md backdrop-blur-md"
+                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border bg-zinc-950/94 px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow-md"
                     >
                         <Thermometer className="h-3 w-3 shrink-0" style={{ color: rc.tintHex }} />
                         <span className="font-mono">{rc.tempLabel}</span>
@@ -836,10 +754,10 @@ export function TwinViewport3D({
                             type="button"
                             onClick={() => onSelectAsset(eq.asset.id)}
                             style={{ display: "none" }}
-                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center rounded-md border px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap shadow-xs backdrop-blur-xs transition-colors ${
+                            className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center rounded-md border px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap shadow-xs transition-colors ${
                                 selected
                                     ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/82 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/94 text-[var(--text-primary)] hover:border-[var(--accent)]"
                             }`}
                         >
                             {eq.asset.name}
@@ -847,46 +765,6 @@ export function TwinViewport3D({
                     );
                 })}
             </div>
-            {/* Stationary Clickable Live Motion Strip (rock-steady click target even while orbiting) */}
-            {liveDetections.length > 0 && !wallWiringMode && (
-                <div
-                    role="region"
-                    aria-label="Live Motion Events"
-                    className="pointer-events-none absolute top-[62px] left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 md:top-[64px] md:left-4 md:max-w-[420px]"
-                >
-                    {liveDetections.slice(0, 4).map((det) => (
-                        <button
-                            key={`dock-pres:${det.id}`}
-                            type="button"
-                            onClick={() => onSelectPin(det.resourceId)}
-                            style={{ borderColor: `${det.accentHex}99` }}
-                            className="pointer-events-auto inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/88 px-2.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg backdrop-blur-md transition-colors hover:bg-zinc-900"
-                        >
-                            <span
-                                className="h-2 w-2 shrink-0 animate-pulse rounded-full"
-                                style={{ backgroundColor: det.accentHex }}
-                            />
-                            {det.kind === "person" ? (
-                                <Footprints className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                            ) : det.kind === "vehicle" ? (
-                                <Car className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                            ) : det.kind === "animal" ? (
-                                <PawPrint className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                            ) : det.kind === "package" ? (
-                                <Package className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                            ) : det.kind === "doorbell" ? (
-                                <Bell className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                            ) : (
-                                <Radar className="h-3 w-3 shrink-0" style={{ color: det.accentHex }} />
-                            )}
-                            <span>{det.label}</span>
-                            <span className="max-w-[120px] truncate text-[10px] font-normal text-zinc-300">
-                                · {det.cameraName}
-                            </span>
-                        </button>
-                    ))}
-                </div>
-            )}
         </div>
     );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { DragDropProvider, DragOverlay, KeyboardSensor, PointerSensor } from "@dnd-kit/react";
 import { isSortableOperation, useSortable } from "@dnd-kit/react/sortable";
 import { move } from "@dnd-kit/helpers";
@@ -135,7 +135,7 @@ function providerBrandLabel(r: Resource): string {
     return r.manufacturer?.trim() || "Smart";
 }
 
-function LampTile({
+const LampTile = memo(function LampTile({
     light,
     members = [],
     wifiInfo = null,
@@ -427,9 +427,9 @@ function LampTile({
             )}
         </div>
     );
-}
+});
 
-function RoomContainerCard({
+const RoomContainerCard = memo(function RoomContainerCard({
     unified,
     index,
     reorderMode,
@@ -939,7 +939,7 @@ function RoomContainerCard({
             )}
         </section>
     );
-}
+});
 
 export function LightsPage() {
     const qc = useQueryClient();
@@ -1126,8 +1126,9 @@ export function LightsPage() {
 
     const cmdMut = useMutation({
         mutationFn: api.executeCommand,
-        onMutate: async (req) => {
-            await qc.cancelQueries({ queryKey: ["resources"] });
+        onMutate: (req) => {
+            // Apply optimistic state synchronously on the click frame (don't block behind async cancelQueries)
+            void qc.cancelQueries({ queryKey: ["resources"] });
             const previous = qc.getQueryData<Resource[]>(["resources"]);
             qc.setQueryData<Resource[]>(["resources"], (old) =>
                 applyOptimisticLightCommand(old, {
@@ -1147,9 +1148,13 @@ export function LightsPage() {
         },
     });
 
-    const dispatch = (resourceId: string, command_name: string, input: Record<string, unknown>) => {
-        cmdMut.mutate({ command_name, resource_id: resourceId, input });
-    };
+    const { mutate: executeLightMutate } = cmdMut;
+    const dispatch = useCallback(
+        (resourceId: string, command_name: string, input: Record<string, unknown>) => {
+            executeLightMutate({ command_name, resource_id: resourceId, input });
+        },
+        [executeLightMutate],
+    );
 
     const setAllLights = async (on: boolean) => {
         setMasterBusy(true);

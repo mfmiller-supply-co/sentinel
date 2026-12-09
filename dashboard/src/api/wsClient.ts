@@ -76,6 +76,8 @@ export class SentinelWsClient {
     private lifecycleAttached = false;
     private checkingAuth = false;
     private devicePresence: Omit<DevicePresenceWsMessage, "type" | "visibility"> | null = null;
+    private pendingLiveUpdates = new Map<string, LiveResourceState>();
+    private liveFlushTimer: number | null = null;
 
     public constructor(queryClient: QueryClient) {
         this.queryClient = queryClient;
@@ -203,6 +205,11 @@ export class SentinelWsClient {
         this.detachLifecycleListeners();
         this.stopHeartbeat();
         this.clearReconnectTimer();
+        if (this.liveFlushTimer !== null) {
+            window.clearTimeout(this.liveFlushTimer);
+            this.liveFlushTimer = null;
+        }
+        this.pendingLiveUpdates.clear();
         const prev = this.ws;
         this.ws = null;
         if (prev) {
@@ -375,12 +382,12 @@ export class SentinelWsClient {
                     void this.queryClient.invalidateQueries({ queryKey: ["launcher-suggestions"] });
                     void this.queryClient.invalidateQueries({ queryKey: ["discovered-devices"] });
                 }
-                if (
-                    msg.event.event_type === "audit.recorded" ||
-                    msg.event.event_type === "command.completed"
-                ) {
+                if (msg.event.event_type === "audit.recorded") {
                     void this.queryClient.invalidateQueries({ queryKey: ["audit"] });
-                    void this.queryClient.invalidateQueries({ queryKey: ["command-executions"] });
+                }
+                if (msg.event.event_type === "command.completed") {
+                    // command_progress WS frames already update ["command-executions"] live in-place
+                    void this.queryClient.invalidateQueries({ queryKey: ["audit"] });
                 }
                 if (msg.event.event_type === "discovery.device_found") {
                     void this.queryClient.invalidateQueries({ queryKey: ["discovered-devices"] });
@@ -464,6 +471,11 @@ export class SentinelWsClient {
     }
 
     private applySnapshot(liveStates: LiveResourceState[]): void {
+        if (this.liveFlushTimer !== null) {
+            window.clearTimeout(this.liveFlushTimer);
+            this.liveFlushTimer = null;
+        }
+        this.pendingLiveUpdates.clear();
         this.queryClient.setQueryData<LiveResourceState[]>(["live-state"], liveStates);
         if (liveStates.length === 0) return;
         const byId = new Map(liveStates.map((s) => [s.resource_id, s]));
@@ -486,33 +498,62 @@ export class SentinelWsClient {
     }
 
     private applyLiveState(live: LiveResourceState): void {
+        // Coalesce bursts of WebSocket state_update frames (e.g. a room toggle updating 8 bulbs
+        // within a few ms) into a single React Query cache pass so the dashboard re-renders once.
+        this.pendingLiveUpdates.set(live.resource_id, live);
+        if (this.liveFlushTimer !== null) return;
+        this.liveFlushTimer = window.setTimeout(() => {
+            this.liveFlushTimer = null;
+            this.flushPendingLiveUpdates();
+        }, 16);
+    }
+
+    private flushPendingLiveUpdates(): void {
+        if (this.pendingLiveUpdates.size === 0) return;
+        const batch = new Map(this.pendingLiveUpdates);
+        this.pendingLiveUpdates.clear();
+
         this.queryClient.setQueryData<LiveResourceState[]>(["live-state"], (prev) => {
-            const list = prev ?? [];
-            const idx = list.findIndex((s) => s.resource_id === live.resource_id);
-            if (idx >= 0) {
-                const copy = [...list];
-                copy[idx] = live;
-                return copy;
+            const list = prev ? [...prev] : [];
+            const idxById = new Map<string, number>();
+            for (let i = 0; i < list.length; i += 1) {
+                idxById.set(list[i]!.resource_id, i);
             }
-            return [...list, live];
+            for (const [resId, live] of batch) {
+                const idx = idxById.get(resId);
+                if (idx !== undefined) {
+                    list[idx] = live;
+                } else {
+                    idxById.set(resId, list.length);
+                    list.push(live);
+                }
+            }
+            return list;
         });
 
         let ipChanged = false;
-        // Update matching resource's observed state, health, and LIFX IP in-place without redundant refetch
         this.queryClient.setQueryData<Resource[]>(["resources"], (prev) => {
             if (!prev) return prev;
-            return prev.map((r) => {
-                if (r.id !== live.resource_id) return r;
+            let anyChanged = false;
+            const next = prev.map((r) => {
+                const live = batch.get(r.id);
+                if (!live) return r;
+                anyChanged = true;
                 const merged = mergeLiveStateIntoResource(r, live);
                 if (merged.metadata !== r.metadata) {
                     ipChanged = true;
                 }
                 return merged;
             });
+            return anyChanged ? next : prev;
         });
-        this.queryClient.setQueryData<Resource>(["resource", live.resource_id], (prev) =>
-            prev ? mergeLiveStateIntoResource(prev, live) : prev,
-        );
+
+        for (const [resId, live] of batch) {
+            this.queryClient.setQueryData<Resource>(["resource", resId], (prev) =>
+                prev ? mergeLiveStateIntoResource(prev, live) : prev,
+            );
+        }
+
         if (ipChanged) {
             void this.queryClient.invalidateQueries({ queryKey: ["resources"] });
         }
