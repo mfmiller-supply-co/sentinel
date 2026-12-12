@@ -222,9 +222,9 @@ const LampTile = memo(function LampTile({
                         style={
                             !reachable
                                 ? {
-                                      borderColor: "rgba(245,158,11,0.35)",
-                                      backgroundColor: "rgba(245,158,11,0.1)",
-                                      color: "#f59e0b",
+                                      borderColor: "color-mix(in srgb, var(--status-warn) 35%, transparent)",
+                                      backgroundColor: "var(--status-warn-bg)",
+                                      color: "var(--status-warn)",
                                   }
                                 : effectiveOn
                                   ? {
@@ -265,7 +265,7 @@ const LampTile = memo(function LampTile({
                             <span
                                 className={`truncate font-medium ${
                                     !reachable
-                                        ? "text-amber-400"
+                                        ? "text-[var(--status-warn)]"
                                         : effectiveOn
                                           ? "text-[var(--text-secondary)]"
                                           : ""
@@ -278,7 +278,7 @@ const LampTile = memo(function LampTile({
                                     title={`Wi-Fi: ${wifiInfo.displayLabel}${wifiInfo.vlan ? ` (VLAN ${wifiInfo.vlan})` : ""}${wifiInfo.ip ? ` · ${wifiInfo.ip}` : ""}`}
                                     className={`inline-flex max-w-[96px] shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold ${
                                         wifiInfo.isIot
-                                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-400"
+                                            ? "border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)]"
                                     }`}
                                 >
@@ -637,7 +637,7 @@ const RoomContainerCard = memo(function RoomContainerCard({
                             <span
                                 className={`font-medium ${
                                     allMembersOffline
-                                        ? "text-amber-400"
+                                        ? "text-[var(--status-warn)]"
                                         : effectiveRoomOn
                                           ? "text-[var(--text-secondary)]"
                                           : ""
@@ -657,7 +657,9 @@ const RoomContainerCard = memo(function RoomContainerCard({
                                 </span>
                             )}
                             {offlineMemberCount > 0 && !allMembersOffline && (
-                                <span className="text-amber-400">· {offlineMemberCount} offline</span>
+                                <span className="text-[var(--status-warn)]">
+                                    · {offlineMemberCount} offline
+                                </span>
                             )}
                         </div>
                         {readAssignedUserIds(room).length > 0 && (
@@ -771,7 +773,7 @@ const RoomContainerCard = memo(function RoomContainerCard({
                                                     className="h-2.5 w-2.5 rounded-full border border-[var(--bg-surface)]"
                                                     style={{
                                                         backgroundColor: !mReach
-                                                            ? "#f59e0b"
+                                                            ? "var(--status-warn)"
                                                             : mOn
                                                               ? `rgb(${mr},${mg},${mb})`
                                                               : "var(--text-muted)",
@@ -1310,7 +1312,7 @@ export function LightsPage() {
                         </div>
                         <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                                <h1 className="text-[20px] font-bold tracking-tight text-[var(--text-primary)] sm:text-[24px]">
+                                <h1 className="hidden text-[20px] font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[24px]">
                                     Lights
                                 </h1>
                                 {lights.length > 0 && (
@@ -1332,7 +1334,7 @@ export function LightsPage() {
                                       ? "All rooms off"
                                       : `${unifiedRooms.length} ${unifiedRooms.length === 1 ? "room" : "rooms"}`}
                                 {offlineLightsCount > 0 ? (
-                                    <span className="text-amber-400">
+                                    <span className="text-[var(--status-warn)]">
                                         {" "}
                                         · {offlineLightsCount} off at switch
                                     </span>
@@ -1342,7 +1344,7 @@ export function LightsPage() {
                     </div>
 
                     {/* Quick Whole-Home Controls */}
-                    <div className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5">
+                    <div className="flex max-w-full flex-wrap items-center gap-1.5 py-0.5">
                         {(rooms.length > 0 || lights.length > 0) && (
                             <>
                                 <button
@@ -1387,14 +1389,14 @@ export function LightsPage() {
 
             {/* Scrollable Segmented View Control */}
             {(rooms.length > 0 || lights.length > 0) && (
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <SegmentedControl
                         ariaLabel="Lights view"
                         value={viewMode}
                         onChange={setViewMode}
                         tone="accent"
                         scrollable
-                        className="min-w-0 flex-1 sm:flex-none"
+                        className="w-full min-w-0 sm:w-auto sm:flex-none"
                         options={[
                             { value: "rooms", label: "Rooms" },
                             { value: "grid", label: "Lamps" },
@@ -1499,7 +1501,7 @@ export function LightsPage() {
                                         style={
                                             litCount > 0
                                                 ? active
-                                                    ? { backgroundColor: "#ffffff" }
+                                                    ? { backgroundColor: "var(--accent-fg)" }
                                                     : {
                                                           backgroundColor: `rgb(${rr},${rg},${rb})`,
                                                           boxShadow: `0 0 8px rgba(${rr},${rg},${rb},0.85)`,

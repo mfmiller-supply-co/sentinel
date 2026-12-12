@@ -783,7 +783,7 @@ export function LiveCameraPlayer({
                     className="sentinel-glass-veil pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden"
                 >
                     <div className="sentinel-glass-sheen absolute inset-y-0 left-0 w-1/2" />
-                    <div className="sentinel-glass-bar relative flex items-center gap-2.5 rounded-full px-4 py-2 text-[13px] font-medium text-[var(--text-primary)]">
+                    <div className="sentinel-canvas-hud relative flex items-center gap-2.5 rounded-full px-4 py-2 text-[13px] font-medium text-[var(--text-primary)]">
                         <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" />
                         <span>{useFallbackMjpeg ? "Loading live feed…" : "Connecting · H.264"}</span>
                     </div>
@@ -792,7 +792,7 @@ export function LiveCameraPlayer({
 
             {/* Subtle unobtrusive background re-sync indicator */}
             {!compact && isBackgroundSyncing && (
-                <div className="sentinel-glass-bar pointer-events-none absolute right-4 bottom-4 z-30 flex items-center gap-2 rounded-full px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)]">
+                <div className="sentinel-canvas-hud pointer-events-none absolute right-4 bottom-4 z-30 flex items-center gap-2 rounded-full px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)]">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-warn)]" />
                     <span>Syncing live edge</span>
                 </div>

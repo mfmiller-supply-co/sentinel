@@ -107,7 +107,7 @@ function SkinLayoutWireframe({
             {(header === "lcd-marquee" || skin.layout.showTicker) && (
                 <div
                     className="mb-1 flex h-2.5 w-full items-center justify-between px-1.5 font-mono text-[6px]"
-                    style={{ backgroundColor: "#060b08", color: accent }}
+                    style={{ backgroundColor: "var(--bg-terminal)", color: accent }}
                 >
                     <span>SENTINEL // LCD</span>
                     <span>12:00</span>

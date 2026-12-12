@@ -9,6 +9,7 @@ import {
     suggestIconFromNameAndUrl,
 } from "../icons/iconCatalog";
 import { Badge, Button } from "./ui";
+import { useTheme } from "../theme/useTheme";
 
 type PickerTab = "favicon" | "catalog" | "lucide" | "upload" | "monogram" | "emoji";
 
@@ -67,6 +68,7 @@ export function IconPicker({
     appName?: string;
     appUrl?: string;
 }) {
+    const { activeTheme } = useTheme();
     const [tab, setTab] = useState<PickerTab>(value.kind === "favicon" ? "favicon" : "catalog");
     const [search, setSearch] = useState("");
     const [remoteUrl, setRemoteUrl] = useState("");
@@ -77,7 +79,7 @@ export function IconPicker({
         value.kind === "monogram" ? value.text : appName.slice(0, 2).toUpperCase() || "SN",
     );
     const [monogramColor, setMonogramColor] = useState(
-        value.kind === "monogram" && value.color ? value.color : "#fe8019",
+        value.kind === "monogram" && value.color ? value.color : activeTheme.palette.accent,
     );
 
     const scrollParentRef = useRef<HTMLDivElement>(null);

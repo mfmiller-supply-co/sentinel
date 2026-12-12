@@ -620,7 +620,7 @@ export function HatchControlPanel({
                             }
                             className={`flex h-9 cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 text-[11.5px] font-semibold transition ${
                                 toddlerLock
-                                    ? "border-amber-500/45 bg-amber-500/12 text-amber-300"
+                                    ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                         >
@@ -702,7 +702,7 @@ export function HatchControlPanel({
                                                         {rt.display_name || rt.name}
                                                     </span>
                                                     {isCurrent && (
-                                                        <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-400">
+                                                        <span className="rounded-full bg-[var(--status-ok-bg)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--status-ok)]">
                                                             Playing
                                                         </span>
                                                     )}

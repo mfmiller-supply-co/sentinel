@@ -196,7 +196,7 @@ function ActionIcon({ kind, action }: { kind: string; action: string }) {
     if (action === "auth.login_failed") return <ShieldAlert className="h-4 w-4 text-[var(--status-err)]" />;
     if (action === "user.created") return <UserPlus className="h-4 w-4 text-[var(--accent)]" />;
     if (action === "user.password_updated") return <KeyRound className="h-4 w-4 text-[var(--status-warn)]" />;
-    if (kind === "light") return <Lightbulb className="h-4 w-4 text-amber-400" />;
+    if (kind === "light") return <Lightbulb className="h-4 w-4 text-[var(--status-warn)]" />;
     if (kind === "climate") return <Thermometer className="h-4 w-4 text-[var(--accent)]" />;
     if (kind === "scene") return <Sparkles className="h-4 w-4 text-[var(--accent)]" />;
     if (kind === "auto") return <Workflow className="h-4 w-4 text-[var(--accent)]" />;
@@ -281,7 +281,7 @@ export function ActivityPage() {
                 <button
                     type="button"
                     onClick={() => setSelectedActor("all")}
-                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${
+                    className={`inline-flex min-h-[44px] sm:min-h-0 sm:h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${
                         selectedActor === "all"
                             ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -295,7 +295,7 @@ export function ActivityPage() {
                         key={label}
                         type="button"
                         onClick={() => setSelectedActor(label)}
-                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${
+                        className={`inline-flex min-h-[44px] sm:min-h-0 sm:h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${
                             selectedActor === label
                                 ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -332,7 +332,7 @@ export function ActivityPage() {
                                 key={t.id}
                                 type="button"
                                 onClick={() => setTab(t.id)}
-                                className={`h-8 cursor-pointer rounded-lg px-2.5 text-xs font-semibold transition ${
+                                className={`min-h-[44px] sm:min-h-0 sm:h-8 cursor-pointer rounded-lg px-2.5 text-xs font-semibold transition ${
                                     tab === t.id
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"

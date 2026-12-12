@@ -1,9 +1,11 @@
+import { Popover } from "@base-ui/react/popover";
 import { Link } from "@tanstack/react-router";
 import {
     Bell,
     Download,
     Gift,
     Keyboard,
+    LayoutGrid,
     Maximize2,
     Minimize2,
     Palette,
@@ -11,19 +13,21 @@ import {
     RefreshCw,
     Search,
     Sparkles,
-    Users,
     type LucideIcon,
 } from "lucide-react";
 import { Suspense, lazy, useState, type Dispatch, type SetStateAction } from "react";
 import type { AuthSessionInfo } from "../../api/client";
 import type { WsStatusSnapshot } from "../../api/wsClient";
 import type { WeatherForecastData } from "../../hooks/useLocalWeather";
+import type { ShortcutOverrides } from "../../hotkeys/registry";
 import type { NavItem } from "../../navigation/registry";
 import type { SkinHeaderStyle } from "../../skins/skins";
 import type { WeatherLocationPref } from "../../store/uiStore";
 import { DesktopAiFooterBar } from "../DesktopAiFooterBar";
 import { UserAvatar } from "../UserAvatar";
 import { StatusDot } from "../shellPrimitives";
+import { NavMorePopoverPanel } from "./ShellHeaderAndPopovers";
+import type { GroupedNavSection } from "./navConstants";
 
 const DesktopAiChatWindow = lazy(() =>
     import("../DesktopAiChatDock").then((m) => ({ default: m.DesktopAiChatWindow })),
@@ -38,6 +42,7 @@ export interface ShellCommandRailAndDocksProps {
     isRightSidebar: boolean;
     isAssistantRoute: boolean;
     desktopAiShortcutLabel: string;
+    overrides: ShortcutOverrides;
     aiWindowOffsetClass: string;
     updateReady: boolean;
     isStandalone: boolean;
@@ -72,6 +77,7 @@ export interface ShellCommandRailAndDocksProps {
     handleToggleKiosk: () => void;
     setShortcutsOpen: (open: boolean) => void;
     primaryItems: NavItem[];
+    moreGroups: GroupedNavSection[];
     isItemActive: (item: NavItem) => boolean;
     setProfileOpen: (open: boolean) => void;
 }
@@ -85,6 +91,7 @@ export function ShellCommandRailAndDocks({
     isRightSidebar,
     isAssistantRoute,
     desktopAiShortcutLabel,
+    overrides,
     aiWindowOffsetClass,
     updateReady,
     isStandalone,
@@ -119,6 +126,7 @@ export function ShellCommandRailAndDocks({
     handleToggleKiosk,
     setShortcutsOpen,
     primaryItems,
+    moreGroups,
     isItemActive,
     setProfileOpen,
 }: ShellCommandRailAndDocksProps) {
@@ -128,6 +136,15 @@ export function ShellCommandRailAndDocks({
     if (aiDockOpen && !aiWindowLoaded) {
         setAiWindowLoaded(true);
     }
+
+    const [dockMoreOpen, setDockMoreOpen] = useState(false);
+    const [lastPathname, setLastPathname] = useState(pathname);
+    if (lastPathname !== pathname) {
+        setLastPathname(pathname);
+        if (dockMoreOpen) setDockMoreOpen(false);
+    }
+
+    const isDockMoreActive = moreGroups.some((group) => group.items.some((item) => isItemActive(item)));
 
     return (
         <>
@@ -163,6 +180,7 @@ export function ShellCommandRailAndDocks({
                 <DesktopAiFooterBar
                     pathname={pathname}
                     shortcutLabel={desktopAiShortcutLabel}
+                    overrides={overrides}
                     isAssistantRoute={isAssistantRoute}
                     connectedToSidebar={showSidebar}
                     isRightSidebar={isRightSidebar}
@@ -402,8 +420,8 @@ export function ShellCommandRailAndDocks({
                         aria-label="Desktop skin dock"
                         className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl px-2.5 py-1.5 shadow-[var(--shadow-md)]"
                     >
-                        {primaryItems.slice(0, 9).map((item) => {
-                            const Icon = item.id === "system" ? Users : item.icon;
+                        {primaryItems.map((item) => {
+                            const Icon = item.icon;
                             const active = isItemActive(item);
                             return (
                                 <Link
@@ -425,10 +443,54 @@ export function ShellCommandRailAndDocks({
                                 </Link>
                             );
                         })}
+                        {moreGroups.length > 0 && (
+                            <Popover.Root
+                                open={dockMoreOpen}
+                                onOpenChange={(next) => {
+                                    if (next) {
+                                        setWeatherOpen(false);
+                                        setThemeMenuOpen(false);
+                                    }
+                                    setDockMoreOpen(next);
+                                }}
+                            >
+                                <Popover.Trigger
+                                    aria-label="More pages"
+                                    title="More pages"
+                                    className={`group flex cursor-pointer flex-col items-center gap-0.5 rounded-xl px-3 py-1.5 text-[11px] font-medium transition-all duration-150 hover:-translate-y-0.5 ${
+                                        dockMoreOpen || isDockMoreActive
+                                            ? "sentinel-nav-pill-active font-semibold"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <LayoutGrid className="h-4.5 w-4.5 shrink-0" />
+                                    <span className="leading-none">More</span>
+                                </Popover.Trigger>
+                                <Popover.Portal>
+                                    <Popover.Positioner
+                                        side="top"
+                                        align="center"
+                                        sideOffset={10}
+                                        className="z-[86]"
+                                    >
+                                        <Popover.Popup className="sentinel-modal-in sentinel-elevated-panel max-h-[min(70dvh,540px)] w-[min(380px,calc(100vw-24px))] overflow-y-auto rounded-2xl p-3">
+                                            <NavMorePopoverPanel
+                                                moreGroups={moreGroups}
+                                                isItemActive={isItemActive}
+                                                onClose={() => setDockMoreOpen(false)}
+                                            />
+                                        </Popover.Popup>
+                                    </Popover.Positioner>
+                                </Popover.Portal>
+                            </Popover.Root>
+                        )}
                         <span className="mx-1 h-7 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
                         <button
                             type="button"
-                            onClick={() => setPaletteOpen(true)}
+                            onClick={() => {
+                                setDockMoreOpen(false);
+                                setPaletteOpen(true);
+                            }}
                             title="Search (⌘K)"
                             className="flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] transition hover:-translate-y-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
@@ -438,6 +500,7 @@ export function ShellCommandRailAndDocks({
                         <button
                             type="button"
                             onClick={() => {
+                                setDockMoreOpen(false);
                                 setWeatherOpen(false);
                                 setThemeMenuOpen((o) => !o);
                             }}

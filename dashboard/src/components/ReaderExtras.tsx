@@ -271,7 +271,7 @@ export function ArticleNotesAndOfflinePanel({
                     type="button"
                     onClick={captureSelection}
                     title="Highlight currently selected passage in this article"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-300"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--status-warn)]/60 hover:text-[var(--status-warn)]"
                 >
                     <Highlighter className="h-3.5 w-3.5" />
                     <span>Highlight Selection</span>
@@ -282,7 +282,7 @@ export function ArticleNotesAndOfflinePanel({
                     onClick={() => onToggleOffline(article)}
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                         isOffline
-                            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                            ? "border-[var(--status-ok)]/50 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                 >
@@ -301,14 +301,14 @@ export function ArticleNotesAndOfflinePanel({
                             {highlights.map((h) => (
                                 <div
                                     key={h.id}
-                                    className="flex items-start justify-between gap-2 rounded-xl border-l-3 border-amber-400 bg-amber-500/10 px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
+                                    className="flex items-start justify-between gap-2 rounded-xl border-l-3 border-[var(--status-warn)] bg-[var(--status-warn-bg)] px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
                                 >
                                     <blockquote className="italic">“{h.text}”</blockquote>
                                     <button
                                         type="button"
                                         onClick={() => removeHighlight(h.id)}
                                         aria-label="Remove highlight"
-                                        className="shrink-0 cursor-pointer p-1 text-[var(--text-muted)] hover:text-rose-400"
+                                        className="shrink-0 cursor-pointer p-1 text-[var(--text-muted)] hover:text-[var(--status-err)]"
                                     >
                                         <Trash2 className="h-3.5 w-3.5" />
                                     </button>

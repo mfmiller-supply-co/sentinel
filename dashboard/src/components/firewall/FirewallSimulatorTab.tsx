@@ -90,7 +90,7 @@ export function FirewallSimulatorTab({
                                 key={m.id}
                                 type="button"
                                 onClick={() => onSelectActorMode(m.id)}
-                                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12px] font-semibold transition ${
+                                className={`inline-flex min-h-[44px] sm:min-h-0 sm:h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12px] font-semibold transition ${
                                     simActorMode === m.id
                                         ? "bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-xs"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -294,7 +294,7 @@ export function FirewallSimulatorTab({
                         <button
                             type="button"
                             onClick={() => onClientIpChange("8.8.8.8")}
-                            className="cursor-pointer rounded-full border border-[var(--border-subtle)] px-2 py-0.5 font-mono hover:border-rose-400"
+                            className="cursor-pointer rounded-full border border-[var(--border-subtle)] px-2 py-0.5 font-mono hover:border-[var(--status-err)]"
                         >
                             External WAN (8.8.8.8)
                         </button>
@@ -315,19 +315,19 @@ export function FirewallSimulatorTab({
                     <div
                         className={`rounded-2xl border p-4 ${
                             simResult.requires_approval
-                                ? "border-amber-500/45 bg-amber-500/10"
+                                ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)]"
                                 : simResult.allowed
-                                  ? "border-emerald-500/40 bg-emerald-500/10"
-                                  : "border-rose-500/45 bg-rose-500/10"
+                                  ? "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)]"
+                                  : "border-[var(--status-err)]/45 bg-[var(--status-err-bg)]"
                         }`}
                     >
                         <div className="flex flex-wrap items-center gap-2">
                             {simResult.requires_approval ? (
-                                <ShieldAlert className="h-5 w-5 text-amber-400" />
+                                <ShieldAlert className="h-5 w-5 text-[var(--status-warn)]" />
                             ) : simResult.allowed ? (
-                                <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                                <CheckCircle2 className="h-5 w-5 text-[var(--status-ok)]" />
                             ) : (
-                                <AlertTriangle className="h-5 w-5 text-rose-400" />
+                                <AlertTriangle className="h-5 w-5 text-[var(--status-err)]" />
                             )}
                             <span className="text-[15px] font-bold text-[var(--text-primary)]">
                                 {simResult.requires_approval

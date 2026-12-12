@@ -495,7 +495,7 @@ sentinel-cli login --url ${origin} --token "${tokenPlaceholder}" --install-skill
                                 </div>
                             )}
                             {previewResult.warnings.length > 0 && (
-                                <ul className="space-y-0.5 text-[11.5px] text-amber-400">
+                                <ul className="space-y-0.5 text-[11.5px] text-[var(--status-warn)]">
                                     {previewResult.warnings.map((w, i) => (
                                         <li key={i}>⚠ {w}</li>
                                     ))}

@@ -841,7 +841,7 @@ function WeatherWidget({ widget }: { widget: WidgetInstance }) {
                         return (
                             <div
                                 key={d.date}
-                                className="flex flex-col items-center rounded-xl bg-[var(--bg-subtle)]/65 py-1.5 text-center backdrop-blur-sm"
+                                className="flex flex-col items-center rounded-xl bg-[var(--bg-subtle)]/85 py-1.5 text-center"
                             >
                                 <span className="text-[10.5px] text-[var(--text-muted)]">{label}</span>
                                 <DayIcon className="my-1 h-3.5 w-3.5 text-[var(--accent)]" />

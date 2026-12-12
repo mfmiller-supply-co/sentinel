@@ -204,7 +204,7 @@ export function CameraTimelineScrubber({
                         onClick={onOpenBookmark}
                         title="Bookmark this moment with a tag & note"
                         aria-label="Bookmark moment"
-                        className="inline-flex h-[34px] cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95"
+                        className="inline-flex h-[34px] cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--status-warn)]/60 hover:text-[var(--status-warn)] active:scale-95"
                     >
                         <Bookmark className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">Bookmark</span>
@@ -262,7 +262,7 @@ export function CameraTimelineScrubber({
                                         style={{
                                             left: `${Math.min(86, Math.max(14, hoveredTimelineEvent.leftPct))}%`,
                                         }}
-                                        className="pointer-events-none absolute bottom-full z-40 mb-2.5 w-56 -translate-x-1/2 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/96 shadow-2xl backdrop-blur-xl"
+                                        className="pointer-events-none absolute bottom-full z-40 mb-2.5 w-56 -translate-x-1/2 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl"
                                     >
                                         <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-terminal)]">
                                             {hev.has_thumbnail ? (
@@ -284,7 +284,7 @@ export function CameraTimelineScrubber({
                                                 <span>{happ.label}</span>
                                             </span>
                                             {durText && (
-                                                <span className="absolute right-2 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm">
+                                                <span className="absolute right-2 bottom-1.5 rounded-full bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
                                                     {durText}
                                                 </span>
                                             )}
@@ -445,7 +445,7 @@ export function CameraTimelineScrubber({
                                         <EventIcon kind={app.icon} />
                                         {app.label}
                                     </span>
-                                    <span className="absolute right-1.5 bottom-1.5 rounded-md border border-[var(--border-subtle)]/60 bg-[var(--bg-surface-solid)]/85 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--text-primary)] backdrop-blur-sm">
+                                    <span className="absolute right-1.5 bottom-1.5 rounded-md border border-[var(--border-subtle)]/60 bg-[var(--bg-surface-solid)]/92 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--text-primary)]">
                                         {formatDuration(ev.start_ms, ev.end_ms)}
                                     </span>
                                 </div>

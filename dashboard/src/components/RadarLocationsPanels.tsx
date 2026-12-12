@@ -95,8 +95,7 @@ export function RadarLocationDetailCard({
     const pws = isHome ? homeForecast?.local_station : null;
     const windUnit = unit === "C" ? "km/h" : "mph";
 
-    const hudSurface =
-        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 text-[var(--text-primary)] shadow-[var(--shadow-lg)] backdrop-blur-xl";
+    const hudSurface = "sentinel-canvas-hud text-[var(--text-primary)] shadow-[var(--shadow-lg)]";
 
     return (
         <div
@@ -502,8 +501,7 @@ export function RadarLocationsDrawer({
         onSelectSaved(created);
     };
 
-    const hudSurface =
-        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 text-[var(--text-primary)] shadow-[var(--shadow-lg)] backdrop-blur-xl";
+    const hudSurface = "sentinel-canvas-hud text-[var(--text-primary)] shadow-[var(--shadow-lg)]";
 
     return (
         <div

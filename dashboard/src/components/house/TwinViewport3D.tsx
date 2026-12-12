@@ -639,20 +639,20 @@ export function TwinViewport3D({
                                     selected
                                         ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                         : dp.isWifiAp
-                                          ? "border-sky-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
-                                          : "border-emerald-400/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                          ? "border-[var(--status-info)]/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
+                                          : "border-[var(--status-ok)]/55 bg-[var(--bg-surface-solid)]/90 text-[var(--text-primary)] hover:border-[var(--accent)]"
                                 }`}
                             >
                                 {dp.isCamera ? (
                                     <Video
                                         className={`h-3 w-3 shrink-0 ${
-                                            selected ? "text-[var(--accent-fg)]" : "text-emerald-400"
+                                            selected ? "text-[var(--accent-fg)]" : "text-[var(--status-ok)]"
                                         }`}
                                     />
                                 ) : dp.isWifiAp ? (
                                     <Wifi
                                         className={`h-3 w-3 shrink-0 ${
-                                            selected ? "text-[var(--accent-fg)]" : "text-sky-400"
+                                            selected ? "text-[var(--accent-fg)]" : "text-[var(--status-info)]"
                                         }`}
                                     />
                                 ) : dp.isLight ? (
@@ -662,7 +662,7 @@ export function TwinViewport3D({
                                             color: selected
                                                 ? "currentColor"
                                                 : dp.lightOn
-                                                  ? (dp.lightColorHex ?? "#f59e0b")
+                                                  ? (dp.lightColorHex ?? "var(--status-warn)")
                                                   : "var(--text-muted)",
                                         }}
                                     />
@@ -691,8 +691,8 @@ export function TwinViewport3D({
                             style={{ display: "none" }}
                             className={`pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shadow-md transition hover:scale-105 ${
                                 selected
-                                    ? "border-amber-300 bg-amber-500/95 text-zinc-950"
-                                    : "border-sky-300/50 bg-slate-950/92 text-sky-100 hover:border-sky-300"
+                                    ? "border-[var(--status-warn)] bg-[var(--status-warn)] text-[var(--accent-fg)]"
+                                    : "border-[var(--status-info)]/50 bg-[var(--bg-surface-solid)]/95 text-[var(--text-primary)] hover:border-[var(--status-info)]"
                             }`}
                         >
                             <Plane className="h-3 w-3 shrink-0" />
@@ -709,8 +709,11 @@ export function TwinViewport3D({
                             data-twin-label={`xray:${m.id}`}
                             type="button"
                             onClick={() => onSelectXrayMarker?.(m.id)}
-                            style={{ display: "none", borderColor: `${m.colorHex}cc` }}
-                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-zinc-950/95 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-xl transition hover:scale-105"
+                            style={{
+                                display: "none",
+                                borderColor: `color-mix(in srgb, ${m.colorHex} 80%, transparent)`,
+                            }}
+                            className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1.5 rounded-full border bg-[var(--bg-surface-solid)]/95 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-[var(--text-primary)] shadow-xl transition hover:scale-105"
                         >
                             {m.kind === "shutoff_water" ? (
                                 <Droplets className="h-3 w-3 shrink-0" style={{ color: m.colorHex }} />
@@ -720,7 +723,7 @@ export function TwinViewport3D({
                                 <Zap className="h-3 w-3 shrink-0" style={{ color: m.colorHex }} />
                             )}
                             <span>{m.label}</span>
-                            <span className="max-w-[130px] truncate text-[10px] font-normal text-zinc-300">
+                            <span className="max-w-[130px] truncate text-[10px] font-normal text-[var(--text-secondary)]">
                                 · {m.subtitle}
                             </span>
                         </button>
@@ -732,8 +735,11 @@ export function TwinViewport3D({
                         data-twin-label={`climate:${rc.roomId}`}
                         type="button"
                         onClick={() => onSelectRoom?.(rc.roomId)}
-                        style={{ display: "none", borderColor: `${rc.tintHex}aa` }}
-                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border bg-zinc-950/94 px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow-md"
+                        style={{
+                            display: "none",
+                            borderColor: `color-mix(in srgb, ${rc.tintHex} 66%, transparent)`,
+                        }}
+                        className="pointer-events-auto absolute top-0 left-0 cursor-pointer items-center gap-1 rounded-full border bg-[var(--bg-surface-solid)]/95 px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-[var(--text-primary)] shadow-md"
                     >
                         <Thermometer className="h-3 w-3 shrink-0" style={{ color: rc.tintHex }} />
                         <span className="font-mono">{rc.tempLabel}</span>

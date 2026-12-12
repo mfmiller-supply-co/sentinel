@@ -260,7 +260,7 @@ export function StatsPage() {
                                 )}
                             </div>
                             <div>
-                                <h1 className="text-2xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-4xl">
+                                <h1 className="hidden text-2xl font-extrabold tracking-tight text-[var(--text-primary)] md:block sm:text-4xl">
                                     Home Stats &amp; Pulse
                                 </h1>
                                 <p className="mt-1.5 max-w-xl text-xs leading-relaxed text-[var(--text-secondary)] sm:text-[13.5px]">
@@ -328,11 +328,11 @@ export function StatsPage() {
                             }
                         />
                         <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex items-center justify-between gap-2 text-[10.5px] font-medium text-[var(--text-muted)]">
-                            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 backdrop-blur-md">
+                            <span className="sentinel-canvas-hud rounded-full px-2.5 py-0.5">
                                 24h Home Pulse
                             </span>
                             {report && (
-                                <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 font-mono text-[var(--accent)] backdrop-blur-md">
+                                <span className="sentinel-canvas-hud rounded-full px-2.5 py-0.5 font-mono text-[var(--accent)]">
                                     Peak {report.wrapped.signature_hour_label}
                                 </span>
                             )}
@@ -340,11 +340,11 @@ export function StatsPage() {
                     </div>
                 </div>
 
-                {/* 4 Frosted Liquid-Glass Headline KPI Cards */}
+                {/* 4 Headline KPI Cards */}
                 <div className="mt-5 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
                     <div
                         title={report ? fmtNum(report.total_events) : undefined}
-                        className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4"
+                        className="sentinel-surface-card min-w-0 rounded-2xl p-3.5 sm:p-4"
                     >
                         <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
                             <span className="truncate">Local Signals</span>
@@ -362,7 +362,7 @@ export function StatsPage() {
 
                     <div
                         title={report ? fmtNum(totalCameraMoments) : undefined}
-                        className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4"
+                        className="sentinel-surface-card min-w-0 rounded-2xl p-3.5 sm:p-4"
                     >
                         <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
                             <span className="truncate">Camera Moments</span>
@@ -378,7 +378,7 @@ export function StatsPage() {
                         </div>
                     </div>
 
-                    <div className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4">
+                    <div className="sentinel-surface-card min-w-0 rounded-2xl p-3.5 sm:p-4">
                         <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
                             <span className="truncate">Indoor Comfort</span>
                             <Thermometer className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
@@ -396,7 +396,7 @@ export function StatsPage() {
                         </div>
                     </div>
 
-                    <div className="min-w-0 rounded-2xl border border-white/12 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] p-3.5 backdrop-blur-xl sm:p-4">
+                    <div className="sentinel-surface-card min-w-0 rounded-2xl p-3.5 sm:p-4">
                         <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[11px]">
                             <span className="truncate">Rack PoE &amp; LAN</span>
                             <Zap className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -697,7 +697,10 @@ export function StatsPage() {
                                     )}
                                     {coolPct > 0 && (
                                         <div
-                                            style={{ width: `${coolPct}%`, backgroundColor: "#38bdf8" }}
+                                            style={{
+                                                width: `${coolPct}%`,
+                                                backgroundColor: "var(--status-info)",
+                                            }}
                                             className="h-full"
                                         />
                                     )}

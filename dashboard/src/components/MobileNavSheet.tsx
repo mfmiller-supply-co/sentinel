@@ -1,28 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import {
-    BarChart3,
-    Box,
-    CloudSun,
-    Compass,
-    Home,
-    LayoutGrid,
-    Lightbulb,
-    Network,
-    Plug,
-    Radio,
-    Rss,
-    Shield,
-    Sparkles,
-    Thermometer,
-    Video,
-    Workflow,
-    type LucideIcon,
-} from "lucide-react";
+import { Box, Camera, Compass, LayoutGrid, Lightbulb, type LucideIcon } from "lucide-react";
 import type { AuthSessionInfo } from "../api/typesCore";
 import { useSession } from "../auth/useSession";
 import { useSwipeUpToOpen } from "../hooks/useSwipeToDismiss";
-import type { NavItem } from "../navigation/registry";
+import { getVisibleNavItems, type NavItem } from "../navigation/registry";
 import { ALL_DOCK_CANDIDATES, useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { HapticTapButton } from "./shellPrimitives";
@@ -31,42 +13,6 @@ const MobileNavDrawers = lazy(() =>
     import("./MobileNavDrawers").then((m) => ({ default: m.MobileNavDrawers })),
 );
 
-const DOCK_ICON_MAP: Record<string, LucideIcon> = {
-    "/": Compass,
-    "/house/twin": Box,
-    "/security": Video,
-    "/assistant": Sparkles,
-    "/lights": Lightbulb,
-    "/climate": Thermometer,
-    "/weather": CloudSun,
-    "/radar": Radio,
-    "/appliances": Plug,
-    "/trust": Shield,
-    "/automations": Workflow,
-    "/reader": Rss,
-    "/house": Home,
-    "/network": Network,
-    "/stats": BarChart3,
-};
-
-const SHEET_PATHS = [
-    "/house/twin",
-    "/assistant",
-    "/climate",
-    "/weather",
-    "/radar",
-    "/trust",
-    "/appliances",
-    "/reader",
-    "/stats",
-    "/automations",
-    "/house",
-    "/network",
-    "/homekit",
-    "/system",
-    "/themes",
-] as const;
-
 export function MobileNavSheet({
     pathname,
     open,
@@ -74,7 +20,7 @@ export function MobileNavSheet({
     keyboardOpen = false,
     onScrollToTop,
     session,
-    secondaryItems,
+    navItems,
     showInstallButton,
     onOpenSearch,
     onOpenGuestWifi,
@@ -89,7 +35,7 @@ export function MobileNavSheet({
     keyboardOpen?: boolean;
     onScrollToTop?: () => void;
     session: AuthSessionInfo;
-    secondaryItems: NavItem[];
+    navItems?: NavItem[];
     showInstallButton: boolean;
     onOpenSearch: () => void;
     onOpenGuestWifi: () => void;
@@ -128,24 +74,30 @@ export function MobileNavSheet({
                 path: meta.path,
                 label: meta.label,
                 exact: meta.exact,
-                icon: DOCK_ICON_MAP[meta.path] ?? Compass,
+                icon: meta.icon,
             });
         }
         if (mapped.length > 0) return mapped;
         return [
             { path: "/", label: "Home", exact: true, icon: Compass },
             { path: "/house/twin", label: "3D House", exact: false, icon: Box },
-            { path: "/security", label: "Cameras", exact: false, icon: Video },
+            { path: "/security", label: "Cameras", exact: false, icon: Camera },
             { path: "/lights", label: "Lights", exact: false, icon: Lightbulb },
         ].filter((t) => canAccessPath(t.path));
     }, [mobilePrefs.dockPaths, canAccessPath]);
 
     const pinnedPaths = useMemo(() => visibleDockTabs.map((t) => t.path), [visibleDockTabs]);
 
-    const visibleSheetPaths = useMemo(() => {
+    const visibleTopLevelNavItems = useMemo(() => {
+        const source =
+            navItems ?? getVisibleNavItems().filter((item) => !item.isSubRoute && canAccessPath(item.path));
+        return source.filter((item) => !item.isSubRoute);
+    }, [navItems, canAccessPath]);
+
+    const unpinnedNavItems = useMemo(() => {
         const pinnedSet = new Set(pinnedPaths);
-        return SHEET_PATHS.filter((path) => canAccessPath(path) && !pinnedSet.has(path));
-    }, [canAccessPath, pinnedPaths]);
+        return visibleTopLevelNavItems.filter((item) => !pinnedSet.has(item.path));
+    }, [visibleTopLevelNavItems, pinnedPaths]);
 
     const clearLongPress = useCallback(() => {
         if (longPressTimerRef.current !== null) {
@@ -193,9 +145,7 @@ export function MobileNavSheet({
         return normalizedPath === path || normalizedPath.startsWith(`${path}/`);
     };
 
-    const isMoreActive =
-        visibleSheetPaths.some((path) => isPathActive(path)) ||
-        secondaryItems.some((item) => isPathActive(item.path));
+    const isMoreActive = unpinnedNavItems.some((item) => isPathActive(item.path, item.path === "/"));
 
     const slotCount = visibleDockTabs.length + 1;
 
@@ -317,7 +267,7 @@ export function MobileNavSheet({
                         onQuickMenuPathChange={setQuickMenuPath}
                         pinnedPaths={pinnedPaths}
                         session={session}
-                        secondaryItems={secondaryItems}
+                        navItems={visibleTopLevelNavItems}
                         showInstallButton={showInstallButton}
                         onOpenSearch={onOpenSearch}
                         onOpenGuestWifi={onOpenGuestWifi}

@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import type { LucideIcon } from "lucide-react";
+import { NAV_ITEMS } from "../navigation/registry";
 
 export interface MobileExperiencePrefs {
     hapticsEnabled: boolean;
@@ -9,64 +11,29 @@ export interface MobileExperiencePrefs {
     dockVersion?: number;
 }
 
+export interface DockCandidate {
+    path: string;
+    label: string;
+    exact: boolean;
+    description: string;
+    icon: LucideIcon;
+}
+
 const STORAGE_KEY = "sentinel.mobile.prefs.v1";
 const CURRENT_DOCK_VERSION = 2;
 
 const LEGACY_DEFAULT_DOCK_PATHS: readonly string[] = ["/", "/security", "/assistant", "/lights"];
 export const DEFAULT_DOCK_PATHS: readonly string[] = ["/", "/house/twin", "/security", "/lights"];
 
-export const ALL_DOCK_CANDIDATES = [
-    { path: "/", label: "Home", exact: true, description: "Household dashboard & quick controls" },
-    {
-        path: "/house/twin",
-        label: "3D House",
-        exact: false,
-        description: "Interactive 3D home model, live cameras, lights & motion replay",
-    },
-    { path: "/security", label: "Cameras", exact: false, description: "Live cameras, timelines & doorbell" },
-    { path: "/assistant", label: "AI", exact: false, description: "Sentinel AI chat, voice & task mode" },
-    { path: "/lights", label: "Lights", exact: false, description: "Rooms, dimmers, color & scenes" },
-    {
-        path: "/climate",
-        label: "Climate",
-        exact: false,
-        description: "Thermostats & room temperature sensors",
-    },
-    {
-        path: "/weather",
-        label: "Weather",
-        exact: false,
-        description: "10-day forecast, AQI, NWS alerts & local weather station",
-    },
-    {
-        path: "/radar",
-        label: "Radar",
-        exact: false,
-        description: "Full-screen NOAA NEXRAD + HRRR forecast radar & overlays",
-    },
-    {
-        path: "/appliances",
-        label: "Devices",
-        exact: false,
-        description: "Hatch sleep machine, plugs & purifiers",
-    },
-    {
-        path: "/trust",
-        label: "Firewall",
-        exact: false,
-        description: "UniFi Zone Policy Firewall & quarantine",
-    },
-    {
-        path: "/automations",
-        label: "Rules",
-        exact: false,
-        description: "Smart recipes, solar rules & schedules",
-    },
-    { path: "/reader", label: "Reader", exact: false, description: "RSS feeds & offline saved articles" },
-    { path: "/house", label: "House", exact: false, description: "Breakers, manuals & maintenance" },
-    { path: "/network", label: "Network", exact: false, description: "UniFi gear, clients & Guest Wi-Fi" },
-    { path: "/stats", label: "Stats", exact: false, description: "Household pulse & Home Wrapped" },
-] as const;
+export const ALL_DOCK_CANDIDATES: readonly DockCandidate[] = NAV_ITEMS.filter(
+    (item) => item.dockable && (!item.devOnly || import.meta.env.DEV),
+).map((item) => ({
+    path: item.path,
+    label: item.shortLabel,
+    exact: item.path === "/",
+    description: item.description,
+    icon: item.icon,
+}));
 
 const ALLOWED_DOCK_PATH_SET = new Set<string>(ALL_DOCK_CANDIDATES.map((c) => c.path));
 

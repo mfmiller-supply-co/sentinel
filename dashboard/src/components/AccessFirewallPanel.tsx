@@ -594,19 +594,19 @@ export function AccessFirewallPanel() {
                         <div className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                             Active Rules
                         </div>
-                        <div className="mt-0.5 font-mono text-xl font-bold text-[var(--text-primary)]">
+                        <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-[var(--text-primary)]">
                             {activePoliciesCount}
                         </div>
                     </button>
                     <button
                         type="button"
                         onClick={() => setActiveTab("ai")}
-                        className="cursor-pointer rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 p-2.5 text-left transition hover:border-violet-400/55"
+                        className="cursor-pointer rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 p-2.5 text-left transition hover:border-[var(--accent)]/55"
                     >
                         <div className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                             AI Policies
                         </div>
-                        <div className="mt-0.5 font-mono text-xl font-bold text-violet-400">
+                        <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-[var(--accent)]">
                             {aiPolicies.filter((p) => p.enabled).length}
                         </div>
                     </button>
@@ -619,9 +619,9 @@ export function AccessFirewallPanel() {
                             Approvals
                         </div>
                         <div
-                            className={`mt-0.5 font-mono text-xl font-bold ${
+                            className={`mt-0.5 font-mono text-xl font-bold tabular-nums ${
                                 pendingRequests.length + pendingActionApprovalsCount > 0
-                                    ? "text-amber-400"
+                                    ? "text-[var(--status-warn)]"
                                     : "text-[var(--text-primary)]"
                             }`}
                         >
@@ -636,7 +636,7 @@ export function AccessFirewallPanel() {
                         <div className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                             Trusted Gear
                         </div>
-                        <div className="mt-0.5 font-mono text-xl font-bold text-emerald-400">
+                        <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-[var(--status-ok)]">
                             {devices.filter((d) => (d.trust_status ?? "approved") === "approved").length}
                             <span className="ml-1 text-xs font-normal text-[var(--text-muted)]">
                                 /{devices.length}
@@ -651,7 +651,7 @@ export function AccessFirewallPanel() {
                         <div className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                             SSO Allowlists
                         </div>
-                        <div className="mt-0.5 font-mono text-xl font-bold text-[var(--text-primary)]">
+                        <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-[var(--text-primary)]">
                             {matrix?.services.filter((s) => s.has_allowlist).length ?? 0}
                             <span className="ml-1 text-xs font-normal text-[var(--text-muted)]">
                                 /{apps.length}
@@ -693,7 +693,7 @@ export function AccessFirewallPanel() {
                                 key={t.id}
                                 type="button"
                                 onClick={() => setActiveTab(t.id)}
-                                className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold whitespace-nowrap transition ${
+                                className={`inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold whitespace-nowrap transition ${
                                     active
                                         ? "bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-xs"
                                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -713,8 +713,8 @@ export function AccessFirewallPanel() {
 
             {/* Always surface Pending Push Action Approvals banner at top if > 0 */}
             {pendingActionApprovalsCount > 0 && activeTab !== "flows" && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/50 bg-amber-500/12 px-4 py-3">
-                    <div className="flex items-center gap-2 text-[13px] font-semibold text-amber-300">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] px-4 py-3">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--status-warn)]">
                         <BellRing className="h-4 w-4 shrink-0" />
                         <span>
                             {pendingActionApprovalsCount} Lock-Screen Push Approval
@@ -729,8 +729,8 @@ export function AccessFirewallPanel() {
 
             {/* Always surface Pending Approvals banner at top if > 0 */}
             {pendingRequests.length > 0 && activeTab !== "devices" && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
-                    <div className="flex items-center gap-2 text-[13px] font-semibold text-amber-300">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] px-4 py-3">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--status-warn)]">
                         <ShieldAlert className="h-4 w-4 shrink-0" />
                         <span>
                             {pendingRequests.length} pending device/service approval

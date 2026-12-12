@@ -1,18 +1,18 @@
+import { Popover } from "@base-ui/react/popover";
 import { Link } from "@tanstack/react-router";
 import {
     Bell,
     Check,
+    ChevronDown,
     ChevronLeft,
+    LayoutGrid,
     Palette,
     Pencil,
-    QrCode,
     RefreshCw,
-    Rss,
     Search,
-    Users,
     type LucideIcon,
 } from "lucide-react";
-import { Suspense, lazy, type Dispatch, type SetStateAction } from "react";
+import { Suspense, lazy, useState, type Dispatch, type SetStateAction } from "react";
 import type { AuthSessionInfo } from "../../api/client";
 import type { WsStatusSnapshot } from "../../api/wsClient";
 import type { EdgeSwipeBackState } from "../../hooks/useEdgeSwipeBack";
@@ -26,6 +26,7 @@ import type { AppearanceConfig, ThemeDefinition } from "../../theme/themes";
 import { SentinelLogo } from "../SentinelLogo";
 import { UserAvatar } from "../UserAvatar";
 import { KbdChord } from "../shellPrimitives";
+import type { GroupedNavSection } from "./navConstants";
 
 const WeatherPillPopover = lazy(() =>
     import("../WeatherPillPopover").then((m) => ({ default: m.WeatherPillPopover })),
@@ -49,6 +50,7 @@ export interface ShellHeaderAndPopoversProps {
     selectTheme: (themeId: string) => void;
     currentNav: NavItem | null;
     primaryItems: NavItem[];
+    moreGroups: GroupedNavSection[];
     isItemActive: (item: NavItem) => boolean;
     aiDockOpen: boolean;
     toggleAiDock: () => void;
@@ -68,14 +70,56 @@ export interface ShellHeaderAndPopoversProps {
     onApplyUpdate: () => void;
     overrides: ShortcutOverrides;
     unreadNotifCount: number;
-    unreadFeedCount: number;
     workspaceEditMode: boolean;
     toggleWorkspaceEditMode: () => void;
-    canAccessNetwork: boolean;
     setPaletteOpen: (open: boolean) => void;
     setNotificationsOpen: (open: boolean) => void;
-    setGuestWifiOpen: (open: boolean) => void;
     setProfileOpen: (open: boolean) => void;
+}
+
+export function NavMorePopoverPanel({
+    moreGroups,
+    isItemActive,
+    onClose,
+}: {
+    moreGroups: GroupedNavSection[];
+    isItemActive: (item: NavItem) => boolean;
+    onClose: () => void;
+}) {
+    return (
+        <div className="space-y-3">
+            {moreGroups.map((group) => (
+                <div key={group.key} className="space-y-1">
+                    <div className="px-2 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                        {group.title}
+                    </div>
+                    <div className="grid grid-cols-1 gap-0.5 sm:grid-cols-2">
+                        {group.items.map((item) => {
+                            const Icon = item.icon;
+                            const active = isItemActive(item);
+                            return (
+                                <Link
+                                    key={item.id}
+                                    to={item.path}
+                                    activeOptions={{ exact: item.path === "/" }}
+                                    aria-current={active ? "page" : undefined}
+                                    onClick={onClose}
+                                    className={`flex min-h-[38px] items-center gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                                        active
+                                            ? "sentinel-nav-pill-active font-semibold"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                                </Link>
+                            );
+                        })}
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
 }
 
 export function ShellHeaderAndPopovers({
@@ -96,6 +140,7 @@ export function ShellHeaderAndPopovers({
     selectTheme,
     currentNav,
     primaryItems,
+    moreGroups,
     isItemActive,
     aiDockOpen,
     toggleAiDock,
@@ -115,15 +160,21 @@ export function ShellHeaderAndPopovers({
     onApplyUpdate,
     overrides,
     unreadNotifCount,
-    unreadFeedCount,
     workspaceEditMode,
     toggleWorkspaceEditMode,
-    canAccessNetwork,
     setPaletteOpen,
     setNotificationsOpen,
-    setGuestWifiOpen,
     setProfileOpen,
 }: ShellHeaderAndPopoversProps) {
+    const [topbarMoreOpen, setTopbarMoreOpen] = useState(false);
+    const [lastPathname, setLastPathname] = useState(pathname);
+    if (lastPathname !== pathname) {
+        setLastPathname(pathname);
+        if (topbarMoreOpen) setTopbarMoreOpen(false);
+    }
+
+    const isMoreActive = moreGroups.some((group) => group.items.some((item) => isItemActive(item)));
+
     return (
         <>
             {/* Winamp / Cyberdeck Recessed LCD Telemetry Marquee (desktop & tablet) */}
@@ -179,8 +230,8 @@ export function ShellHeaderAndPopovers({
                         className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1"
                         aria-label="Primary top navigation"
                     >
-                        {primaryItems.slice(0, 9).map((item) => {
-                            const Icon = item.id === "system" ? Users : item.icon;
+                        {primaryItems.map((item) => {
+                            const Icon = item.icon;
                             const active = isItemActive(item);
                             if (item.id === "assistant" && showDesktopAiFooter) {
                                 return (
@@ -219,6 +270,51 @@ export function ShellHeaderAndPopovers({
                                 </Link>
                             );
                         })}
+                        {moreGroups.length > 0 && (
+                            <Popover.Root
+                                open={topbarMoreOpen}
+                                onOpenChange={(next) => {
+                                    if (next) {
+                                        setWeatherOpen(false);
+                                        setThemeMenuOpen(false);
+                                    }
+                                    setTopbarMoreOpen(next);
+                                }}
+                            >
+                                <Popover.Trigger
+                                    aria-label="More pages"
+                                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                                        topbarMoreOpen || isMoreActive
+                                            ? "sentinel-nav-pill-active font-semibold"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+                                    <span>More</span>
+                                    <ChevronDown
+                                        className={`h-3 w-3 shrink-0 transition-transform duration-150 ${
+                                            topbarMoreOpen ? "rotate-180" : ""
+                                        }`}
+                                    />
+                                </Popover.Trigger>
+                                <Popover.Portal>
+                                    <Popover.Positioner
+                                        side="bottom"
+                                        align="end"
+                                        sideOffset={8}
+                                        className="z-[86]"
+                                    >
+                                        <Popover.Popup className="sentinel-modal-in sentinel-elevated-panel max-h-[min(72dvh,560px)] w-[min(380px,calc(100vw-24px))] overflow-y-auto rounded-2xl p-3">
+                                            <NavMorePopoverPanel
+                                                moreGroups={moreGroups}
+                                                isItemActive={isItemActive}
+                                                onClose={() => setTopbarMoreOpen(false)}
+                                            />
+                                        </Popover.Popup>
+                                    </Popover.Positioner>
+                                </Popover.Portal>
+                            </Popover.Root>
+                        )}
                     </nav>
                     <div className="flex shrink-0 items-center gap-1">
                         {updateReady && (
@@ -267,6 +363,7 @@ export function ShellHeaderAndPopovers({
                         <button
                             type="button"
                             onClick={() => {
+                                setTopbarMoreOpen(false);
                                 setThemeMenuOpen(false);
                                 setWeatherOpen((o) => !o);
                             }}
@@ -287,6 +384,7 @@ export function ShellHeaderAndPopovers({
                         <button
                             type="button"
                             onClick={() => {
+                                setTopbarMoreOpen(false);
                                 setWeatherOpen(false);
                                 setThemeMenuOpen((o) => !o);
                             }}
@@ -317,13 +415,13 @@ export function ShellHeaderAndPopovers({
                 data-skin-slot="header"
                 className="safe-pt-header relative z-[61] shrink-0 border-b border-[var(--border-subtle)]/55 bg-[var(--bg-canvas)] md:hidden"
             >
-                <div className="flex h-13 items-center justify-between gap-2 px-4">
+                <div className="flex h-13 items-center justify-between gap-1.5 px-3 sm:px-4">
                     <Link
                         to="/"
-                        className="group flex min-w-0 items-center gap-2.5 text-[var(--text-primary)] no-underline"
+                        className="group flex min-w-0 items-center gap-2 text-[var(--text-primary)] no-underline"
                     >
-                        <SentinelLogo size={24} />
-                        <h1 className="truncate text-[18px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+                        <SentinelLogo size={22} />
+                        <h1 className="truncate text-[17px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
                             {currentNav?.id === "launcher"
                                 ? householdName
                                 : (currentNav?.label ?? householdName)}
@@ -336,10 +434,10 @@ export function ShellHeaderAndPopovers({
                                 onClick={onApplyUpdate}
                                 aria-label="Apply Sentinel update"
                                 title="Update ready — tap to reload"
-                                className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)] transition active:scale-95"
+                                className="relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)] transition active:scale-95"
                             >
-                                <RefreshCw className="h-[16px] w-[16px]" />
-                                <span className="absolute top-1.5 right-1.5 h-2 w-2 animate-pulse rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-canvas)]" />
+                                <RefreshCw className="h-[17px] w-[17px]" />
+                                <span className="absolute top-2 right-2 h-2 w-2 animate-pulse rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-canvas)]" />
                             </button>
                         )}
                         {pathname === "/" && (
@@ -350,36 +448,19 @@ export function ShellHeaderAndPopovers({
                                     workspaceEditMode ? "Done editing dashboard" : "Customize dashboard"
                                 }
                                 title={workspaceEditMode ? "Done editing" : "Customize dashboard"}
-                                className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
+                                className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
                                     workspaceEditMode
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 }`}
                             >
                                 {workspaceEditMode ? (
-                                    <Check className="h-[17px] w-[17px]" />
+                                    <Check className="h-[18px] w-[18px]" />
                                 ) : (
-                                    <Pencil className="h-[16px] w-[16px]" />
+                                    <Pencil className="h-[17px] w-[17px]" />
                                 )}
                             </button>
                         )}
-                        <Link
-                            to="/reader"
-                            aria-label="RSS Reader"
-                            title={
-                                unreadFeedCount > 0 ? `RSS Reader (${unreadFeedCount} unread)` : "RSS Reader"
-                            }
-                            className={`relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
-                                pathname === "/reader"
-                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Rss className="h-[17px] w-[17px]" />
-                            {unreadFeedCount > 0 && (
-                                <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-canvas)]" />
-                            )}
-                        </Link>
                         <button
                             type="button"
                             onClick={() => setNotificationsOpen(true)}
@@ -388,11 +469,11 @@ export function ShellHeaderAndPopovers({
                                     ? `Notifications (${unreadNotifCount} unread)`
                                     : "Notification Center"
                             }
-                            className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                             <Bell className="h-[18px] w-[18px]" />
                             {unreadNotifCount > 0 && (
-                                <span className="absolute top-1 right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] ring-2 ring-[var(--bg-canvas)]">
+                                <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] ring-2 ring-[var(--bg-canvas)]">
                                     {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
                                 </span>
                             )}
@@ -401,20 +482,10 @@ export function ShellHeaderAndPopovers({
                             type="button"
                             onClick={() => setPaletteOpen(true)}
                             aria-label="Search Sentinel"
-                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                             <Search className="h-[18px] w-[18px]" />
                         </button>
-                        {canAccessNetwork && (
-                            <button
-                                type="button"
-                                onClick={() => setGuestWifiOpen(true)}
-                                aria-label="Guest Wi-Fi QR Pass"
-                                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                            >
-                                <QrCode className="h-[18px] w-[18px]" />
-                            </button>
-                        )}
                         <button
                             type="button"
                             onClick={() => {
@@ -422,7 +493,7 @@ export function ShellHeaderAndPopovers({
                                 setWeatherOpen((o) => !o);
                             }}
                             aria-label={weatherConfigured ? "Local weather" : "Set home city"}
-                            className="ml-0.5 flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/90 px-2.5 font-mono text-[12px] font-semibold text-[var(--text-primary)] active:scale-95"
+                            className="ml-0.5 flex h-10 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/90 px-2.5 font-mono text-[12px] font-semibold text-[var(--text-primary)] active:scale-95"
                         >
                             <WeatherIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
                             <span>

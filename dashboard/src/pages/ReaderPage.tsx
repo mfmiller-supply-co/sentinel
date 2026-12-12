@@ -42,7 +42,7 @@ import {
     removeOfflineArticle,
     saveOfflineArticle,
 } from "../components/ReaderExtras";
-import { Badge, Button, EmptyState, ModalDialog } from "../components/ui";
+import { Badge, Button, EmptyState, Kbd, ModalDialog } from "../components/ui";
 import { toast } from "../store/toastStore";
 
 type SmartFilter = "unread" | "today" | "saved" | "offline" | "all";
@@ -661,12 +661,12 @@ export function ReaderPage() {
                         </span>
                     </div>
 
-                    <h1
+                    <h2
                         style={{ fontFamily: FONT_FAMILY_STYLE[prefs.font] }}
                         className="text-[22px] font-extrabold leading-[1.24] tracking-tight text-[var(--text-primary)] sm:text-[28px]"
                     >
                         {article.title}
-                    </h1>
+                    </h2>
 
                     {article.author && (
                         <div className="text-xs font-medium text-[var(--text-secondary)]">
@@ -962,16 +962,23 @@ export function ReaderPage() {
                     </div>
                     <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                            <h1 className="truncate text-lg font-extrabold tracking-tight sm:text-xl">
+                            <h1 className="hidden truncate text-lg font-extrabold tracking-tight md:block sm:text-xl">
                                 {currentViewTitle}
                             </h1>
                             {totalUnread > 0 && <Badge tone="info">{totalUnread} unread</Badge>}
                         </div>
-                        <p className="hidden text-xs text-[var(--text-muted)] sm:block">
-                            Press <kbd className="font-mono">J</kbd>/<kbd className="font-mono">K</kbd> to
-                            browse · <kbd className="font-mono">F</kbd> for Reader Mode ·{" "}
-                            <kbd className="font-mono">S</kbd> to save · <kbd className="font-mono">M</kbd>{" "}
-                            read
+                        <p className="hidden items-center gap-1.5 text-xs text-[var(--text-muted)] md:flex">
+                            <span>Press</span>
+                            <Kbd size="xs">J</Kbd>
+                            <span>/</span>
+                            <Kbd size="xs">K</Kbd>
+                            <span>to browse ·</span>
+                            <Kbd size="xs">F</Kbd>
+                            <span>for Reader Mode ·</span>
+                            <Kbd size="xs">S</Kbd>
+                            <span>to save ·</span>
+                            <Kbd size="xs">M</Kbd>
+                            <span>read</span>
                         </p>
                     </div>
                 </div>
@@ -1289,7 +1296,7 @@ export function ReaderPage() {
                                             </button>
 
                                             {/* Quick Desktop Hover Actions */}
-                                            <div className="pointer-events-none absolute top-2.5 right-2.5 hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-0.5 opacity-0 shadow-sm backdrop-blur-md transition group-hover:pointer-events-auto group-hover:opacity-100 lg:flex">
+                                            <div className="pointer-events-none absolute top-2.5 right-2.5 hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 opacity-0 shadow-sm transition group-hover:pointer-events-auto group-hover:opacity-100 lg:flex">
                                                 <button
                                                     type="button"
                                                     onClick={(e) => {
@@ -1494,8 +1501,8 @@ export function ReaderPage() {
             {/* ── Full-Screen Native Mobile Reader Sheet (< lg) ── */}
             {mobileReaderOpen && displayedArticle && (
                 <div className="fixed inset-0 z-[88] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] lg:hidden">
-                    {/* Mobile Top Translucent Header */}
-                    <div className="relative shrink-0 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/92 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
+                    {/* Mobile Top Header */}
+                    <div className="relative shrink-0 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)] pt-[env(safe-area-inset-top)]">
                         <div className="flex h-12 items-center justify-between gap-2 px-3">
                             <button
                                 type="button"

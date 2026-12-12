@@ -859,7 +859,7 @@ export function WallDashboardOverlay({
                                         </span>
                                     )}
 
-                                    <div className="sentinel-glass-bar pointer-events-none absolute top-2.5 right-2.5 z-30 flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-primary)] opacity-0 transition-opacity group-hover:opacity-100">
+                                    <div className="sentinel-canvas-hud pointer-events-none absolute top-2.5 right-2.5 z-30 flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-primary)] opacity-0 transition-opacity group-hover:opacity-100">
                                         <Maximize2 className="h-3.5 w-3.5" />
                                     </div>
 
@@ -1383,7 +1383,7 @@ export function WallDashboardOverlay({
                                                 ),
                                             ).then(() => toast.ok("Porch lights turned on"));
                                         }}
-                                        className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3.5 text-[12.5px] font-semibold text-amber-300 transition hover:bg-amber-500/25 active:scale-95"
+                                        className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] px-3.5 text-[12.5px] font-semibold text-[var(--status-warn)] transition hover:brightness-110 active:scale-95"
                                     >
                                         <Lightbulb className="h-4 w-4" />
                                         <span className="hidden sm:inline">Porch Lights</span>
@@ -1506,9 +1506,10 @@ export function WallDashboardOverlay({
             {/* Ambient StandBy Clock, Weather, RSS Ticker & Quick Scenes Overlay (auto-yields to z-80 Spotlight!) */}
             {standbyMode && !expandedCam && !isDimmed && (
                 <div
+                    data-theme={isNightHours(now) ? "dark" : undefined}
                     className={`fixed inset-0 z-[76] flex flex-col justify-between px-6 py-8 sm:px-12 sm:py-10 ${
                         isNightHours(now)
-                            ? "bg-black text-rose-200/90"
+                            ? "bg-black text-[var(--status-err)]"
                             : "bg-[radial-gradient(ellipse_at_top,rgba(255,255,255,0.06),transparent_60%),var(--bg-canvas)] text-[var(--text-primary)]"
                     }`}
                 >
@@ -1558,7 +1559,7 @@ export function WallDashboardOverlay({
                             )}
                             {thermostats[0] && asNum(asState(thermostats[0]).current_temp_f) !== null && (
                                 <span className="inline-flex items-center gap-1.5">
-                                    <Thermometer className="h-5 w-5 text-amber-400" />
+                                    <Thermometer className="h-5 w-5 text-[var(--status-warn)]" />
                                     {Math.round(asNum(asState(thermostats[0]).current_temp_f) ?? 0)}°F inside
                                 </span>
                             )}
@@ -1573,7 +1574,7 @@ export function WallDashboardOverlay({
                                         type="button"
                                         disabled={activateUnifiedMut.isPending}
                                         onClick={() => activateUnifiedMut.mutate(sc.id)}
-                                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-current/20 bg-white/8 px-4 py-2 text-[13px] font-semibold backdrop-blur-md transition hover:bg-white/15 active:scale-95"
+                                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-current/20 bg-white/10 px-4 py-2 text-[13px] font-semibold transition hover:bg-white/15 active:scale-95"
                                     >
                                         <span
                                             className="h-2.5 w-2.5 rounded-full"
@@ -1587,7 +1588,7 @@ export function WallDashboardOverlay({
                     </div>
 
                     {/* Bottom Subtle Rotating RSS Headline Ticker */}
-                    <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 rounded-2xl border border-current/15 bg-white/5 px-4 py-2.5 backdrop-blur-md">
+                    <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 rounded-2xl border border-current/15 bg-white/8 px-4 py-2.5">
                         {standbyHeadlines.length > 0 ? (
                             <button
                                 type="button"

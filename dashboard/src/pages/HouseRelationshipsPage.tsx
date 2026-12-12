@@ -103,23 +103,21 @@ export function HouseRelationshipsPage() {
 
     return (
         <div className="space-y-4 sm:space-y-5">
-            <div className="hidden sm:block">
-                <PageHeader
-                    title="System Relationships & Dependencies"
-                    description="Typed links showing what feeds, controls, serves, or backs up each piece of equipment. Likely or tentative links stay explicitly unverified until confirmed."
-                    actions={
-                        <Button size="sm" variant="primary" onClick={openNew}>
-                            <Plus className="h-3.5 w-3.5" />
-                            Add Relationship
-                        </Button>
-                    }
-                />
-            </div>
+            <PageHeader
+                title="System Relationships & Dependencies"
+                description="Typed links showing what feeds, controls, serves, or backs up each piece of equipment. Likely or tentative links stay explicitly unverified until confirmed."
+                actions={
+                    <Button size="sm" variant="primary" onClick={openNew}>
+                        <Plus className="h-3.5 w-3.5" />
+                        Add Relationship
+                    </Button>
+                }
+            />
 
             <HouseSubNav />
 
-            {/* Single-row Horizontally Scrollable Type Filter Strip */}
-            <div className="no-scrollbar -mx-3.5 flex items-center gap-1.5 overflow-x-auto px-3.5 py-0.5 sm:mx-0 sm:px-0">
+            {/* Wrapping Type Filter Strip */}
+            <div className="flex flex-wrap items-center gap-1.5 py-0.5 sm:flex-nowrap sm:overflow-x-auto">
                 {REL_TYPES.map((t) => {
                     const active = typeFilter === t;
                     return (
@@ -127,7 +125,7 @@ export function HouseRelationshipsPage() {
                             key={t}
                             type="button"
                             onClick={() => setTypeFilter(t)}
-                            className={`inline-flex min-h-[40px] shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-[13.5px] font-medium whitespace-nowrap capitalize transition-all active:scale-[0.97] sm:min-h-0 sm:py-1.5 sm:text-xs ${
+                            className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center rounded-full border px-3 text-[13px] font-medium whitespace-nowrap capitalize transition-all active:scale-[0.97] sm:min-h-0 sm:px-3.5 sm:py-1.5 sm:text-xs ${
                                 active
                                     ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
@@ -176,10 +174,6 @@ export function HouseRelationshipsPage() {
                             <List className="h-3.5 w-3.5" /> List
                         </button>
                     </div>
-                    <Button size="sm" variant="primary" className="sm:hidden" onClick={openNew}>
-                        <Plus className="h-4 w-4" />
-                        Add
-                    </Button>
                 </div>
             </div>
 

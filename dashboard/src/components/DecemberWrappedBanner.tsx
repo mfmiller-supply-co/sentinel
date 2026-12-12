@@ -39,7 +39,7 @@ export function DecemberWrappedBanner({ householdName }: { householdName?: strin
     return (
         <section
             aria-label={`${year} Home Wrapped spotlight`}
-            className="relative overflow-hidden rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-surface)]/85 px-3.5 py-2.5 shadow-xs backdrop-blur-xl sm:px-4"
+            className="sentinel-surface-card relative overflow-hidden rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-xs sm:px-4"
         >
             <div
                 aria-hidden="true"
@@ -65,7 +65,7 @@ export function DecemberWrappedBanner({ householdName }: { householdName?: strin
                         <Gift className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
-                        <div className="truncate text-[13px] font-bold tracking-tight text-[var(--text-primary)] sm:text-[13.5px]">
+                        <div className="text-[12.5px] leading-snug font-bold tracking-tight text-[var(--text-primary)] sm:truncate sm:text-[13.5px]">
                             {year} {householdName ? `${householdName} ` : "Home "}Wrapped is ready
                         </div>
                         <p className="hidden truncate text-[11.5px] text-[var(--text-muted)] sm:block">

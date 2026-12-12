@@ -54,14 +54,14 @@ type DevicesTab = "live" | "ambient" | "equipment" | "library";
 function ResourceKindIcon({ resource }: { resource: Resource }) {
     const kind = String(resource.kind);
     if (kind === "camera" || kind === "doorbell" || kind === "floodlight") {
-        return <Video className="h-3.5 w-3.5 shrink-0 text-emerald-400" />;
+        return <Video className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />;
     }
     if (isWifiApResource(resource)) {
-        return <Wifi className="h-3.5 w-3.5 shrink-0 text-sky-400" />;
+        return <Wifi className="h-3.5 w-3.5 shrink-0 text-[var(--status-info)]" />;
     }
     const netRole = classifyNetworkRole(resource);
-    if (netRole === "gateway") return <Router className="h-3.5 w-3.5 shrink-0 text-indigo-400" />;
-    if (netRole === "switch") return <Server className="h-3.5 w-3.5 shrink-0 text-indigo-400" />;
+    if (netRole === "gateway") return <Router className="h-3.5 w-3.5 shrink-0 text-[var(--chart-4)]" />;
+    if (netRole === "switch") return <Server className="h-3.5 w-3.5 shrink-0 text-[var(--chart-4)]" />;
     if (isLightResource(resource)) {
         const lt = extractSmartLightState(resource);
         return (
@@ -72,10 +72,10 @@ function ResourceKindIcon({ resource }: { resource: Resource }) {
         );
     }
     if (kind === "thermostat" || kind === "climate") {
-        return <Thermometer className="h-3.5 w-3.5 shrink-0 text-cyan-400" />;
+        return <Thermometer className="h-3.5 w-3.5 shrink-0 text-[var(--chart-3)]" />;
     }
     if (kind === "lock" || kind === "garage_door" || kind === "sensor") {
-        return <Lock className="h-3.5 w-3.5 shrink-0 text-purple-400" />;
+        return <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--chart-4)]" />;
     }
     return <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
 }
@@ -356,15 +356,15 @@ export function TwinDevicesDrawer({
                 {tab === "library" ? (
                     <div className="space-y-3">
                         {/* NAS-Backed 3D Library Sync Bar */}
-                        <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-2.5">
+                        <div className="space-y-2 rounded-xl border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] p-2.5">
                             <div className="flex items-center justify-between gap-2">
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                    <HardDrive className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                    <HardDrive className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                                     <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
                                         NAS 3D Library
                                     </span>
                                     {customGlbCount > 0 && (
-                                        <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[9.5px] font-bold text-emerald-300">
+                                        <span className="rounded-full bg-[var(--status-ok-bg)] px-1.5 font-mono text-[9.5px] font-bold text-[var(--status-ok)]">
                                             {customGlbCount} GLB
                                         </span>
                                     )}
@@ -374,7 +374,7 @@ export function TwinDevicesDrawer({
                                         type="button"
                                         disabled={syncingNas}
                                         onClick={() => onSyncNasLibrary(nasFolderDraft ?? undefined)}
-                                        className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/18 px-2 text-[10.5px] font-semibold text-emerald-300 transition hover:bg-emerald-500/28 disabled:opacity-50"
+                                        className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] px-2 text-[10.5px] font-semibold text-[var(--status-ok)] transition hover:opacity-90 disabled:opacity-50"
                                     >
                                         {syncingNas ? (
                                             <Loader2 className="h-3 w-3 animate-spin" />
@@ -399,7 +399,7 @@ export function TwinDevicesDrawer({
                                                     setNasFolderDraft(nasFolderPath ?? "");
                                                     setShowNasFolderEdit((v) => !v);
                                                 }}
-                                                className="shrink-0 cursor-pointer text-[10px] font-semibold text-emerald-300 hover:underline"
+                                                className="shrink-0 cursor-pointer text-[10px] font-semibold text-[var(--status-ok)] hover:underline"
                                             >
                                                 {showNasFolderEdit ? "Cancel" : "Change folder"}
                                             </button>
@@ -421,14 +421,14 @@ export function TwinDevicesDrawer({
                                                     onSaveNasFolder(effectiveNasFolder);
                                                     setShowNasFolderEdit(false);
                                                 }}
-                                                className="h-7 shrink-0 cursor-pointer rounded-lg bg-emerald-500 px-2.5 text-[10.5px] font-semibold text-zinc-950"
+                                                className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--status-ok)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-fg)]"
                                             >
                                                 Save
                                             </button>
                                         </div>
                                     )}
                                     {lastNasSyncSummary && (
-                                        <p className="text-[10px] leading-snug text-emerald-300/85">
+                                        <p className="text-[10px] leading-snug text-[var(--status-ok)]">
                                             {lastNasSyncSummary}
                                         </p>
                                     )}
@@ -599,7 +599,9 @@ export function TwinDevicesDrawer({
                                                 <span
                                                     aria-hidden="true"
                                                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10"
-                                                    style={{ backgroundColor: `${item.accentHex}22` }}
+                                                    style={{
+                                                        backgroundColor: `color-mix(in srgb, ${item.accentHex} 14%, transparent)`,
+                                                    }}
                                                 >
                                                     <Box
                                                         className="h-3.5 w-3.5"
@@ -612,7 +614,7 @@ export function TwinDevicesDrawer({
                                                             {item.name}
                                                         </span>
                                                         {isCustom && (
-                                                            <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 text-[9px] font-bold text-emerald-300">
+                                                            <span className="shrink-0 rounded-full bg-[var(--status-ok-bg)] px-1.5 text-[9px] font-bold text-[var(--status-ok)]">
                                                                 {item.source === "ios_scan"
                                                                     ? "SCAN"
                                                                     : item.source === "nas_sync"
@@ -634,7 +636,7 @@ export function TwinDevicesDrawer({
                                                         onClick={() => onDeleteLibraryAsset(item.id)}
                                                         title="Delete uploaded model"
                                                         aria-label={`Delete ${item.name}`}
-                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-red-500/15 hover:text-red-300"
+                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)]"
                                                     >
                                                         <Trash2 className="h-3 w-3" />
                                                     </button>
@@ -645,7 +647,7 @@ export function TwinDevicesDrawer({
                                                         onClick={() => onStartLibraryPlacement(item.id)}
                                                         className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition ${
                                                             isPlacing
-                                                                ? "border-emerald-400 bg-emerald-500 text-zinc-950"
+                                                                ? "border-[var(--status-ok)] bg-[var(--status-ok)] text-[var(--accent-fg)]"
                                                                 : "border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                                                         }`}
                                                     >
@@ -732,7 +734,7 @@ export function TwinDevicesDrawer({
                                                                 ? "Linked to a 3D model — click to focus & inspect"
                                                                 : "Focus & inspect on 3D map"
                                                         }
-                                                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2 text-[10.5px] font-semibold text-emerald-400 transition hover:bg-emerald-500/22"
+                                                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] px-2 text-[10.5px] font-semibold text-[var(--status-ok)] transition hover:opacity-90"
                                                     >
                                                         {pin.linkedAssetId ? (
                                                             <Link2 className="h-3 w-3" />
@@ -748,7 +750,7 @@ export function TwinDevicesDrawer({
                                                         title="Tap any 3D model to link, or tap any surface to place"
                                                         className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition ${
                                                             placing
-                                                                ? "border-emerald-400 bg-emerald-500 text-zinc-950"
+                                                                ? "border-[var(--status-ok)] bg-[var(--status-ok)] text-[var(--accent-fg)]"
                                                                 : "border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                                                         }`}
                                                     >
@@ -770,8 +772,8 @@ export function TwinDevicesDrawer({
                 ) : (
                     <div className="space-y-1">
                         {Object.keys(seasonalRules).length > 0 && onToggleShowOffSeason && (
-                            <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/8 px-2.5 py-1.5 text-[11px]">
-                                <span className="font-medium text-amber-300">
+                            <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-[var(--status-warn)]/25 bg-[var(--status-warn-bg)] px-2.5 py-1.5 text-[11px]">
+                                <span className="font-medium text-[var(--status-warn)]">
                                     {Object.keys(seasonalRules).length} seasonal decor tagged
                                 </span>
                                 <button
@@ -779,7 +781,7 @@ export function TwinDevicesDrawer({
                                     onClick={onToggleShowOffSeason}
                                     className={`cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition ${
                                         showOffSeasonDecor
-                                            ? "bg-amber-400 text-zinc-950"
+                                            ? "bg-[var(--status-warn)] text-[var(--accent-fg)]"
                                             : "bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
@@ -809,7 +811,7 @@ export function TwinDevicesDrawer({
                                                 {eq.asset.name}
                                             </span>
                                             {isSwapped && (
-                                                <span className="shrink-0 rounded-full bg-sky-500/20 px-1.5 text-[9.5px] font-semibold text-sky-300">
+                                                <span className="shrink-0 rounded-full bg-[var(--status-info-bg)] px-1.5 text-[9.5px] font-semibold text-[var(--status-info)]">
                                                     Swapped
                                                 </span>
                                             )}
@@ -818,7 +820,7 @@ export function TwinDevicesDrawer({
                                                     className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold ${
                                                         offSeason
                                                             ? "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                                                            : "bg-amber-500/20 text-amber-300"
+                                                            : "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                                     }`}
                                                 >
                                                     {offSeason ? "Off-season" : describeSeasonalRule(rule)}

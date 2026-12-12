@@ -113,7 +113,7 @@ export function AuthPage({
     return (
         <div className="safe-pt safe-pb relative flex min-h-full items-center justify-center overflow-hidden px-5 py-8">
             <div className="relative w-full max-w-[420px]">
-                <div className="sentinel-surface-card rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-7 shadow-[var(--shadow-md)] backdrop-blur-xl sm:p-9">
+                <div className="sentinel-surface-card rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/95 p-7 shadow-[var(--shadow-md)] sm:p-9">
                     <div className="flex flex-col items-center text-center">
                         <SentinelLogo size={64} />
                         <h1 className="mt-4 text-2xl font-semibold tracking-tight text-[var(--text-primary)]">

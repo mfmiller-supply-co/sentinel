@@ -51,19 +51,19 @@ export function FirewallMatrixTab({
                     {/* Legend */}
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-muted)]">
                         <span className="inline-flex items-center gap-1.5">
-                            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                            <span className="h-2 w-2 rounded-full bg-[var(--status-ok)]" />
                             Allow
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                            <span className="h-2 w-2 rounded-full bg-amber-400" />
+                            <span className="h-2 w-2 rounded-full bg-[var(--status-warn)]" />
                             Require Approval
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                            <span className="h-2 w-2 rounded-full bg-sky-400" />
+                            <span className="h-2 w-2 rounded-full bg-[var(--status-info)]" />
                             Audit / Log
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                            <span className="h-2 w-2 rounded-full bg-rose-400" />
+                            <span className="h-2 w-2 rounded-full bg-[var(--status-err)]" />
                             Block / Drop
                         </span>
                     </div>
@@ -89,7 +89,7 @@ export function FirewallMatrixTab({
                                                 hapticTap("light");
                                                 onMobileSourceZoneChange(src.id);
                                             }}
-                                            className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
+                                            className={`inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
                                                 active
                                                     ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                                     : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]"
@@ -137,20 +137,24 @@ export function FirewallMatrixTab({
                                     if (enabledRules.length > 0) {
                                         if (hasDeny && (hasAllow || hasApprove)) {
                                             badgeLabel = "Mixed";
-                                            toneCls = "border-amber-500/45 bg-amber-500/12 text-amber-300";
+                                            toneCls =
+                                                "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]";
                                         } else if (hasDeny) {
                                             badgeLabel = "Block";
-                                            toneCls = "border-rose-500/45 bg-rose-500/12 text-rose-300";
+                                            toneCls =
+                                                "border-[var(--status-err)]/45 bg-[var(--status-err-bg)] text-[var(--status-err)]";
                                         } else if (hasApprove) {
                                             badgeLabel = "Approve";
-                                            toneCls = "border-amber-500/45 bg-amber-500/12 text-amber-300";
+                                            toneCls =
+                                                "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]";
                                         } else if (hasAudit) {
                                             badgeLabel = "Audit";
-                                            toneCls = "border-sky-500/45 bg-sky-500/12 text-sky-300";
+                                            toneCls =
+                                                "border-[var(--status-info)]/45 bg-[var(--status-info-bg)] text-[var(--status-info)]";
                                         } else {
                                             badgeLabel = "Allow";
                                             toneCls =
-                                                "border-emerald-500/45 bg-emerald-500/12 text-emerald-300";
+                                                "border-[var(--status-ok)]/45 bg-[var(--status-ok-bg)] text-[var(--status-ok)]";
                                         }
                                     }
                                     return (
@@ -269,39 +273,39 @@ export function FirewallMatrixTab({
                                             let cellLabel = def.label;
                                             let dotCls =
                                                 def.tone === "ok"
-                                                    ? "bg-emerald-400/70"
+                                                    ? "bg-[var(--status-ok)]/75"
                                                     : def.tone === "warn"
-                                                      ? "bg-amber-400/70"
+                                                      ? "bg-[var(--status-warn)]/75"
                                                       : def.tone === "err"
-                                                        ? "bg-rose-400/70"
-                                                        : "bg-slate-400/60";
+                                                        ? "bg-[var(--status-err)]/75"
+                                                        : "bg-[var(--text-muted)]/60";
 
                                             if (enabledRules.length > 0) {
                                                 if (hasDeny && (hasAllow || hasApprove)) {
                                                     cellToneClass =
-                                                        "border-amber-500/45 bg-amber-500/12 text-amber-300";
+                                                        "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]";
                                                     cellLabel = "Mixed";
-                                                    dotCls = "bg-amber-400";
+                                                    dotCls = "bg-[var(--status-warn)]";
                                                 } else if (hasDeny) {
                                                     cellToneClass =
-                                                        "border-rose-500/45 bg-rose-500/12 text-rose-300";
+                                                        "border-[var(--status-err)]/45 bg-[var(--status-err-bg)] text-[var(--status-err)]";
                                                     cellLabel = "Block";
-                                                    dotCls = "bg-rose-400";
+                                                    dotCls = "bg-[var(--status-err)]";
                                                 } else if (hasApprove) {
                                                     cellToneClass =
-                                                        "border-amber-500/45 bg-amber-500/12 text-amber-300";
+                                                        "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]";
                                                     cellLabel = "Approve";
-                                                    dotCls = "bg-amber-400";
+                                                    dotCls = "bg-[var(--status-warn)]";
                                                 } else if (hasAudit) {
                                                     cellToneClass =
-                                                        "border-sky-500/45 bg-sky-500/12 text-sky-300";
+                                                        "border-[var(--status-info)]/45 bg-[var(--status-info-bg)] text-[var(--status-info)]";
                                                     cellLabel = "Audit";
-                                                    dotCls = "bg-sky-400";
+                                                    dotCls = "bg-[var(--status-info)]";
                                                 } else {
                                                     cellToneClass =
-                                                        "border-emerald-500/45 bg-emerald-500/12 text-emerald-300";
+                                                        "border-[var(--status-ok)]/45 bg-[var(--status-ok-bg)] text-[var(--status-ok)]";
                                                     cellLabel = "Allow";
-                                                    dotCls = "bg-emerald-400";
+                                                    dotCls = "bg-[var(--status-ok)]";
                                                 }
                                             }
 

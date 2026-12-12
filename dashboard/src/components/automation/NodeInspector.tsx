@@ -278,7 +278,7 @@ function TriggerEditor({
                             }}
                             className={`h-8 cursor-pointer rounded-lg border text-[11px] font-semibold transition ${
                                 trigger.type === t.id
-                                    ? "border-amber-400/70 bg-amber-400/15 text-amber-300"
+                                    ? "border-[var(--status-warn)]/70 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                             }`}
                         >
@@ -687,7 +687,7 @@ function ConditionEditor({
                             }}
                             className={`h-8 cursor-pointer rounded-lg border text-[11px] font-semibold transition ${
                                 condition.type === c.id
-                                    ? "border-violet-400/70 bg-violet-400/15 text-violet-300"
+                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                             }`}
                         >
@@ -739,7 +739,7 @@ function ConditionEditor({
                                         end_hhmm: p.e,
                                     })
                                 }
-                                className="cursor-pointer rounded-full border border-[var(--border-subtle)] px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] hover:border-violet-400"
+                                className="cursor-pointer rounded-full border border-[var(--border-subtle)] px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--chart-4)]"
                             >
                                 {p.label}
                             </button>
@@ -794,7 +794,7 @@ function ConditionEditor({
                                     onClick={() => onChange({ ...condition, op })}
                                     className={`h-8 cursor-pointer rounded-lg border font-mono text-xs font-bold ${
                                         condition.op === op
-                                            ? "border-violet-400 bg-violet-500/20 text-violet-200"
+                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                                     }`}
                                 >
@@ -908,7 +908,7 @@ function ActionEditor({
                     }}
                     className={`h-8 cursor-pointer rounded-lg border text-[11px] font-semibold ${
                         !isDelay
-                            ? "border-cyan-400/70 bg-cyan-400/15 text-cyan-300"
+                            ? "border-[var(--status-info)]/70 bg-[var(--status-info-bg)] text-[var(--status-info)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                     }`}
                 >
@@ -922,7 +922,7 @@ function ActionEditor({
                     }}
                     className={`h-8 cursor-pointer rounded-lg border text-[11px] font-semibold ${
                         isDelay
-                            ? "border-cyan-400/70 bg-cyan-400/15 text-cyan-300"
+                            ? "border-[var(--status-info)]/70 bg-[var(--status-info-bg)] text-[var(--status-info)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                     }`}
                 >
@@ -1219,7 +1219,7 @@ function ActionEditor({
                                     ))}
                                 </select>
                             ) : (
-                                <p className="text-[11px] text-amber-400">
+                                <p className="text-[11px] text-[var(--status-warn)]">
                                     Select a Hue Room (e.g. Porch) above to pick from its scenes.
                                 </p>
                             )}
@@ -1230,7 +1230,7 @@ function ActionEditor({
                         <div className="space-y-1.5">
                             <div className="flex justify-between text-xs">
                                 <span className="text-[var(--text-muted)]">Target Temp</span>
-                                <span className="font-mono text-sm font-bold text-orange-300">
+                                <span className="font-mono text-sm font-bold text-[var(--accent)]">
                                     {Number((action.input as Record<string, unknown>)?.target_temp_f ?? 70)}
                                     °F
                                 </span>
@@ -1262,7 +1262,7 @@ function ActionEditor({
                                         onClick={() => onChange({ ...action, input: { mode: m } })}
                                         className={`h-8 cursor-pointer rounded-lg border text-[11px] font-semibold capitalize ${
                                             cur === m
-                                                ? "border-orange-400 bg-orange-500/20 text-orange-200"
+                                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                                 : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                                         }`}
                                     >

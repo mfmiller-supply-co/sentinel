@@ -1,18 +1,28 @@
 import { useEffect, useState } from "react";
+import { NAV_GROUPS, type NavGroup, type NavItem } from "../../navigation/registry";
 
-export const NAV_SECTIONS: Array<{ title: string; ids: readonly string[] }> = [
-    {
-        title: "Home",
-        ids: ["launcher", "house-twin", "security", "lights", "climate", "weather", "radar", "reader"],
-    },
-    {
-        title: "House",
-        ids: ["house", "automations", "stats", "network"],
-    },
-];
+export const SIDEBAR_PRIMARY_GROUPS: ReadonlyArray<{ key: NavGroup; title: string }> = NAV_GROUPS.filter(
+    (group) => group.key !== "system_admin",
+);
 
-// Used by compact rail, horizontal topbar, and desktop dock skins so Assistant is always front-and-center.
-export const PRIMARY_NAV_IDS = [
+export const RAIL_NAV_IDS = [
+    "launcher",
+    "house-twin",
+    "assistant",
+    "security",
+    "lights",
+    "climate",
+    "appliances",
+    "weather",
+    "radar",
+    "house",
+    "automations",
+    "stats",
+    "network",
+    "reader",
+] as const;
+
+export const TOPBAR_PRIMARY_IDS = [
     "launcher",
     "house-twin",
     "assistant",
@@ -20,43 +30,31 @@ export const PRIMARY_NAV_IDS = [
     "lights",
     "climate",
     "weather",
-    "radar",
-    "reader",
     "house",
-    "automations",
-    "stats",
     "network",
 ] as const;
 
-export const SECONDARY_NAV_IDS = [
-    "appliances",
-    "homekit",
-    "system",
-    "themes",
-    "integrations",
-    "activity",
-    "ai-api",
-    "trust",
-    "runtime",
-    "resources",
-    "apps",
-    "lab",
-] as const;
+export const TOPBAR_PRIMARY_ID_SET = new Set<string>(TOPBAR_PRIMARY_IDS);
 
-export const SECONDARY_NAV_GROUPS: ReadonlyArray<{ label: string; ids: readonly string[] }> = [
-    {
-        label: "Home & Settings",
-        ids: ["appliances", "homekit", "system", "themes"],
-    },
-    {
-        label: "System",
-        ids: ["integrations", "activity", "ai-api", "trust", "runtime", "resources"],
-    },
-    {
-        label: "Personal",
-        ids: ["apps", "lab"],
-    },
-];
+export interface GroupedNavSection {
+    key: NavGroup;
+    title: string;
+    items: NavItem[];
+}
+
+export function groupNavItems(
+    items: readonly NavItem[],
+    excludeIds?: ReadonlySet<string>,
+): GroupedNavSection[] {
+    return NAV_GROUPS.map((group) => ({
+        key: group.key,
+        title: group.title,
+        items: items.filter(
+            (item) =>
+                !item.isSubRoute && item.group === group.key && (!excludeIds || !excludeIds.has(item.id)),
+        ),
+    })).filter((section) => section.items.length > 0);
+}
 
 export function useLiveClock(enabled: boolean): string {
     const [now, setNow] = useState(() => new Date());

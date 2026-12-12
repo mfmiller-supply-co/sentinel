@@ -82,7 +82,7 @@ export function GuestPassesManager({ baseGuestUrl }: { baseGuestUrl: string }) {
     const copyPassLink = async (pass: GuestPassRecord) => {
         try {
             await navigator.clipboard.writeText(buildPassUrl(pass.token));
-            toast.ok(`Copied magic link for "${pass.label}"`);
+            toast.ok(`Copied visitor pass link for "${pass.label}"`);
         } catch {
             toast.err("Clipboard access denied");
         }
@@ -93,7 +93,7 @@ export function GuestPassesManager({ baseGuestUrl }: { baseGuestUrl: string }) {
     return (
         <Section
             title="Time-Limited Guest, Sitter & Contractor Passes"
-            subtitle="Create auto-expiring magic links that emit arrival events and optionally include the safe House Binder cheat sheet."
+            subtitle="Create auto-expiring visitor links that emit arrival events and optionally include the safe House Binder cheat sheet."
         >
             <div className="space-y-4">
                 <form

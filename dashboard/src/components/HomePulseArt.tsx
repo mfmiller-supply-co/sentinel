@@ -4,6 +4,14 @@ interface Palette2D {
     accent: string;
     ok: string;
     warn: string;
+    info: string;
+    err: string;
+    chart1: string;
+    chart2: string;
+    chart3: string;
+    chart4: string;
+    chart5: string;
+    chart6: string;
     text: string;
     muted: string;
     surface: string;
@@ -16,51 +24,6 @@ interface SlideAuroraTheme {
     meshBg: string;
 }
 
-const WRAPPED_THEMES: SlideAuroraTheme[] = [
-    // Slide 0: Cover — Obsidian + Molten Amber & Rose Gold
-    {
-        primary: "#f97316",
-        secondary: "#ec4899",
-        tertiary: "#fbbf24",
-        meshBg: "radial-gradient(ellipse 85% 65% at 18% 12%, rgba(249,115,22,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(236,72,153,0.26), transparent 62%), radial-gradient(ellipse 70% 60% at 50% 92%, rgba(251,191,36,0.20), transparent 64%)",
-    },
-    // Slide 1: Home Rhythm — Midnight Indigo + Electric Violet & Cyan
-    {
-        primary: "#8b5cf6",
-        secondary: "#06b6d4",
-        tertiary: "#6366f1",
-        meshBg: "radial-gradient(ellipse 85% 65% at 80% 14%, rgba(139,92,246,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 15% 78%, rgba(6,182,212,0.28), transparent 62%), radial-gradient(ellipse 70% 60% at 52% 45%, rgba(99,102,241,0.18), transparent 66%)",
-    },
-    // Slide 2: Perimeter & Cameras — Deep Emerald + Teal & Amber
-    {
-        primary: "#10b981",
-        secondary: "#14b8a6",
-        tertiary: "#f59e0b",
-        meshBg: "radial-gradient(ellipse 85% 65% at 20% 18%, rgba(16,185,129,0.32), transparent 60%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(20,184,166,0.24), transparent 62%), radial-gradient(ellipse 65% 55% at 74% 18%, rgba(245,158,11,0.18), transparent 60%)",
-    },
-    // Slide 3: Comfort & Lighting — Terracotta + Sunset Gold & Coral
-    {
-        primary: "#fb923c",
-        secondary: "#f43f5e",
-        tertiary: "#facc15",
-        meshBg: "radial-gradient(ellipse 85% 65% at 22% 20%, rgba(251,146,60,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 84% 72%, rgba(244,63,94,0.26), transparent 62%), radial-gradient(ellipse 70% 60% at 55% 8%, rgba(250,204,21,0.20), transparent 60%)",
-    },
-    // Slide 4: Engine Room — Cobalt Blue + Cyan & Mint
-    {
-        primary: "#3b82f6",
-        secondary: "#06b6d4",
-        tertiary: "#34d399",
-        meshBg: "radial-gradient(ellipse 85% 65% at 78% 16%, rgba(59,130,246,0.34), transparent 60%), radial-gradient(ellipse 75% 65% at 16% 78%, rgba(6,182,212,0.26), transparent 62%), radial-gradient(ellipse 65% 55% at 50% 90%, rgba(52,211,153,0.18), transparent 60%)",
-    },
-    // Slide 5: Persona Finale — Royal Plum + Champagne Gold & Aurora Pink
-    {
-        primary: "#eab308",
-        secondary: "#a855f7",
-        tertiary: "#f472b6",
-        meshBg: "radial-gradient(ellipse 85% 65% at 50% 12%, rgba(234,179,8,0.30), transparent 58%), radial-gradient(ellipse 80% 65% at 14% 76%, rgba(168,85,247,0.32), transparent 62%), radial-gradient(ellipse 75% 65% at 88% 72%, rgba(244,114,182,0.26), transparent 62%)",
-    },
-];
-
 function readVar(prop: string, fallback: string): string {
     if (typeof window === "undefined") return fallback;
     return getComputedStyle(document.documentElement).getPropertyValue(prop).trim() || fallback;
@@ -68,13 +31,68 @@ function readVar(prop: string, fallback: string): string {
 
 function readPalette(): Palette2D {
     return {
-        accent: readVar("--accent", "#fe8019"),
-        ok: readVar("--status-ok", "#b8bb26"),
-        warn: readVar("--status-warn", "#fabd2f"),
-        text: readVar("--text-primary", "#ebdbb2"),
-        muted: readVar("--text-muted", "#a89984"),
-        surface: readVar("--bg-surface-solid", "#282828"),
+        accent: readVar("--accent", "rgb(254, 128, 25)"),
+        ok: readVar("--status-ok", "rgb(184, 187, 38)"),
+        warn: readVar("--status-warn", "rgb(250, 189, 47)"),
+        info: readVar("--status-info", "rgb(131, 165, 152)"),
+        err: readVar("--status-err", "rgb(251, 73, 52)"),
+        chart1: readVar("--chart-1", "rgb(254, 128, 25)"),
+        chart2: readVar("--chart-2", "rgb(184, 187, 38)"),
+        chart3: readVar("--chart-3", "rgb(131, 165, 152)"),
+        chart4: readVar("--chart-4", "rgb(211, 134, 155)"),
+        chart5: readVar("--chart-5", "rgb(250, 189, 47)"),
+        chart6: readVar("--chart-6", "rgb(142, 192, 124)"),
+        text: readVar("--text-primary", "rgb(235, 219, 178)"),
+        muted: readVar("--text-muted", "rgb(168, 153, 132)"),
+        surface: readVar("--bg-surface-solid", "rgb(40, 40, 40)"),
     };
+}
+
+function buildWrappedThemes(p: Palette2D): SlideAuroraTheme[] {
+    return [
+        // Slide 0: Cover — Accent + Chart4 & Warmth
+        {
+            primary: p.chart1,
+            secondary: p.chart4,
+            tertiary: p.chart5,
+            meshBg: "radial-gradient(ellipse 85% 65% at 18% 12%, color-mix(in srgb, var(--chart-1) 34%, transparent), transparent 60%), radial-gradient(ellipse 75% 65% at 86% 24%, color-mix(in srgb, var(--chart-4) 26%, transparent), transparent 62%), radial-gradient(ellipse 70% 60% at 50% 92%, color-mix(in srgb, var(--chart-5) 20%, transparent), transparent 64%)",
+        },
+        // Slide 1: Home Rhythm — Chart4 + Info & Accent
+        {
+            primary: p.chart4,
+            secondary: p.chart3,
+            tertiary: p.accent,
+            meshBg: "radial-gradient(ellipse 85% 65% at 80% 14%, color-mix(in srgb, var(--chart-4) 34%, transparent), transparent 60%), radial-gradient(ellipse 75% 65% at 15% 78%, color-mix(in srgb, var(--chart-3) 28%, transparent), transparent 62%), radial-gradient(ellipse 70% 60% at 52% 45%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 66%)",
+        },
+        // Slide 2: Perimeter & Cameras — Ok + Chart6 & Warn
+        {
+            primary: p.ok,
+            secondary: p.chart6,
+            tertiary: p.warn,
+            meshBg: "radial-gradient(ellipse 85% 65% at 20% 18%, color-mix(in srgb, var(--status-ok) 32%, transparent), transparent 60%), radial-gradient(ellipse 75% 65% at 85% 75%, color-mix(in srgb, var(--chart-6) 24%, transparent), transparent 62%), radial-gradient(ellipse 65% 55% at 74% 18%, color-mix(in srgb, var(--status-warn) 18%, transparent), transparent 60%)",
+        },
+        // Slide 3: Comfort & Lighting — Accent + Err & Warn
+        {
+            primary: p.accent,
+            secondary: p.err,
+            tertiary: p.warn,
+            meshBg: "radial-gradient(ellipse 85% 65% at 22% 20%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 60%), radial-gradient(ellipse 75% 65% at 84% 72%, color-mix(in srgb, var(--status-err) 26%, transparent), transparent 62%), radial-gradient(ellipse 70% 60% at 55% 8%, color-mix(in srgb, var(--status-warn) 20%, transparent), transparent 60%)",
+        },
+        // Slide 4: Engine Room — Info + Chart6 & Ok
+        {
+            primary: p.info,
+            secondary: p.chart3,
+            tertiary: p.chart6,
+            meshBg: "radial-gradient(ellipse 85% 65% at 78% 16%, color-mix(in srgb, var(--status-info) 34%, transparent), transparent 60%), radial-gradient(ellipse 75% 65% at 16% 78%, color-mix(in srgb, var(--chart-3) 26%, transparent), transparent 62%), radial-gradient(ellipse 65% 55% at 50% 90%, color-mix(in srgb, var(--chart-6) 18%, transparent), transparent 60%)",
+        },
+        // Slide 5: Persona Finale — Warn + Chart4 & Accent
+        {
+            primary: p.warn,
+            secondary: p.chart4,
+            tertiary: p.chart1,
+            meshBg: "radial-gradient(ellipse 85% 65% at 50% 12%, color-mix(in srgb, var(--status-warn) 30%, transparent), transparent 58%), radial-gradient(ellipse 80% 65% at 14% 76%, color-mix(in srgb, var(--chart-4) 32%, transparent), transparent 62%), radial-gradient(ellipse 75% 65% at 88% 72%, color-mix(in srgb, var(--chart-1) 26%, transparent), transparent 62%)",
+        },
+    ];
 }
 
 interface BokehParticle {
@@ -257,7 +275,8 @@ export function HomePulseArt({
             const speed = reducedMotion ? 0 : 0.55 + energyRef.current * 0.55;
             ctx.clearRect(0, 0, width, height);
 
-            const slideTheme = WRAPPED_THEMES[slideRef.current % WRAPPED_THEMES.length] ?? WRAPPED_THEMES[0]!;
+            const wrappedThemes = buildWrappedThemes(palette);
+            const slideTheme = wrappedThemes[slideRef.current % wrappedThemes.length] ?? wrappedThemes[0]!;
             const colors: [string, string, string] =
                 mode === "wrapped"
                     ? [slideTheme.primary, slideTheme.secondary, slideTheme.tertiary]
@@ -310,7 +329,10 @@ export function HomePulseArt({
         };
     }, [mode]);
 
-    const activeWrappedTheme = WRAPPED_THEMES[slideIndex % WRAPPED_THEMES.length] ?? WRAPPED_THEMES[0]!;
+    const activeWrappedTheme = useMemo(() => {
+        const themes = buildWrappedThemes(readPalette());
+        return themes[slideIndex % themes.length] ?? themes[0]!;
+    }, [slideIndex]);
 
     return (
         <div

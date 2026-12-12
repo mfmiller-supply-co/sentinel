@@ -5,45 +5,32 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
     Baby,
-    BarChart3,
-    Box,
     Check,
     ChevronDown,
     ChevronRight,
-    CloudSun,
     Compass,
     Download,
-    Home,
     Lightbulb,
     ListChecks,
     LogOut,
     Maximize2,
     Mic,
-    Network,
-    Palette,
-    Plug,
     Power,
     QrCode,
-    Radio,
     RotateCcw,
-    Rss,
     Search,
     Shield,
-    ShieldCheck,
     SlidersHorizontal,
     Smartphone,
     Sparkles,
-    Thermometer,
-    Users,
     Video,
-    Workflow,
     X,
     type LucideIcon,
 } from "lucide-react";
 import { api, sentinelQueries, type AuthSessionInfo } from "../api/client";
 import { useSession } from "../auth/useSession";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
-import type { NavItem } from "../navigation/registry";
+import { getVisibleNavItems, type NavItem } from "../navigation/registry";
 import {
     ALL_DOCK_CANDIDATES,
     DEFAULT_DOCK_PATHS,
@@ -55,117 +42,6 @@ import { toast } from "../store/toastStore";
 import { useTheme } from "../theme/useTheme";
 import { SentinelLogo } from "./SentinelLogo";
 import { UserAvatar } from "./UserAvatar";
-
-const DOCK_ICON_MAP: Record<string, LucideIcon> = {
-    "/": Compass,
-    "/house/twin": Box,
-    "/security": Video,
-    "/assistant": Sparkles,
-    "/lights": Lightbulb,
-    "/climate": Thermometer,
-    "/weather": CloudSun,
-    "/radar": Radio,
-    "/appliances": Plug,
-    "/trust": Shield,
-    "/automations": Workflow,
-    "/reader": Rss,
-    "/house": Home,
-    "/network": Network,
-    "/stats": BarChart3,
-};
-
-const SHEET_LINKS = [
-    {
-        path: "/house/twin",
-        label: "3D House",
-        description: "Interactive 3D home model, live cameras, lights & motion replay",
-        icon: Box,
-    },
-    {
-        path: "/assistant",
-        label: "Sentinel AI",
-        description: "Household AI chat, voice & task mode",
-        icon: Sparkles,
-    },
-    {
-        path: "/climate",
-        label: "Climate",
-        description: "Thermostats, temperatures & room sensors",
-        icon: Thermometer,
-    },
-    {
-        path: "/weather",
-        label: "Weather",
-        description: "10-day forecast, hourly, AQI, alerts & local station",
-        icon: CloudSun,
-    },
-    {
-        path: "/radar",
-        label: "Live Radar",
-        description: "Full-screen NOAA NEXRAD + HRRR forecast & overlays",
-        icon: Radio,
-    },
-    {
-        path: "/trust",
-        label: "Security & Firewall",
-        description: "UniFi Zone Policy Firewall, AI rules & quarantine",
-        icon: Shield,
-    },
-    {
-        path: "/appliances",
-        label: "Devices & Hatch",
-        description: "Hatch, locks, garage, media, MQTT & EVs",
-        icon: Plug,
-    },
-    {
-        path: "/reader",
-        label: "RSS Reader",
-        description: "Subscriptions, full-text reader mode & saved",
-        icon: Rss,
-    },
-    {
-        path: "/stats",
-        label: "Home Stats & Wrapped",
-        description: "Household pulse, insights & annual review",
-        icon: BarChart3,
-    },
-    {
-        path: "/automations",
-        label: "Automations",
-        description: "Smart recipes, solar rules & timers",
-        icon: Workflow,
-    },
-    {
-        path: "/house",
-        label: "House Registry",
-        description: "Panels, circuits, manuals & maintenance",
-        icon: Home,
-    },
-    {
-        path: "/network",
-        label: "Network",
-        description: "UniFi hardware, clients & Guest Wi-Fi",
-        icon: Network,
-    },
-    {
-        path: "/homekit",
-        label: "Apple Home",
-        description: "HomeKit bridge & pairing code",
-        icon: ShieldCheck,
-    },
-    {
-        path: "/system",
-        label: "People & Settings",
-        description: "Household members, iOS Shortcuts & backups",
-        icon: Users,
-    },
-    {
-        path: "/themes",
-        label: "Appearance",
-        description: "Themes & display preferences",
-        icon: Palette,
-    },
-] as const;
 
 interface QuickActionEntry {
     id: string;
@@ -184,7 +60,7 @@ export interface MobileNavDrawersProps {
     onQuickMenuPathChange: (path: string | null) => void;
     pinnedPaths: string[];
     session: AuthSessionInfo;
-    secondaryItems: NavItem[];
+    navItems?: NavItem[];
     showInstallButton: boolean;
     onOpenSearch: () => void;
     onOpenGuestWifi: () => void;
@@ -202,7 +78,7 @@ export function MobileNavDrawers({
     onQuickMenuPathChange,
     pinnedPaths,
     session,
-    secondaryItems,
+    navItems,
     showInstallButton,
     onOpenSearch,
     onOpenGuestWifi,
@@ -231,10 +107,39 @@ export function MobileNavDrawers({
         staleTime: 30_000,
     });
 
-    const visibleSheetLinks = useMemo(() => {
-        const pinnedSet = new Set(pinnedPaths);
-        return SHEET_LINKS.filter((item) => canAccessPath(item.path) && !pinnedSet.has(item.path));
-    }, [canAccessPath, pinnedPaths]);
+    const isPathActive = useCallback(
+        (path: string, exact = false) => {
+            if (exact) return pathname === path;
+            if (path === "/house" && (pathname === "/house/twin" || pathname.startsWith("/house/twin/"))) {
+                return false;
+            }
+            return pathname === path || pathname.startsWith(`${path}/`);
+        },
+        [pathname],
+    );
+
+    const { homeAndControlItems, houseAndNetworkItems, systemAdminItems, isSystemAdminActive } =
+        useMemo(() => {
+            const pinnedSet = new Set(pinnedPaths);
+            const source = (
+                navItems ??
+                getVisibleNavItems().filter((item) => !item.isSubRoute && canAccessPath(item.path))
+            ).filter((item) => !item.isSubRoute && !pinnedSet.has(item.path));
+
+            const homeControl = source.filter(
+                (item) => item.group === "home" || item.group === "rooms_systems",
+            );
+            const houseNetwork = source.filter((item) => item.group === "house_network");
+            const systemAdmin = source.filter((item) => item.group === "system_admin");
+            const systemActive = systemAdmin.some((item) => isPathActive(item.path));
+
+            return {
+                homeAndControlItems: homeControl,
+                houseAndNetworkItems: houseNetwork,
+                systemAdminItems: systemAdmin,
+                isSystemAdminActive: systemActive,
+            };
+        }, [navItems, pinnedPaths, canAccessPath, isPathActive]);
 
     const closeSheet = useCallback(() => onOpenChange(false), [onOpenChange]);
     const closeQuickMenu = useCallback(() => onQuickMenuPathChange(null), [onQuickMenuPathChange]);
@@ -251,14 +156,6 @@ export function MobileNavDrawers({
         enabled: quickMenuPath !== null,
         mobileOnly: false,
     });
-
-    const isPathActive = (path: string, exact = false) => {
-        if (exact) return pathname === path;
-        if (path === "/house" && (pathname === "/house/twin" || pathname.startsWith("/house/twin/"))) {
-            return false;
-        }
-        return pathname === path || pathname.startsWith(`${path}/`);
-    };
 
     const handleToggleDockPath = (path: string) => {
         hapticTap("light");
@@ -487,7 +384,7 @@ export function MobileNavDrawers({
                 id: "tab-open",
                 label: `Open ${candidate?.label ?? "Section"}`,
                 subtitle: candidate?.description ?? "Navigate to section",
-                icon: DOCK_ICON_MAP[quickMenuPath] ?? Compass,
+                icon: candidate?.icon ?? Compass,
                 tone: "accent",
                 onRun: () => {
                     close();
@@ -600,7 +497,7 @@ export function MobileNavDrawers({
                                         onClick={() => void act.onRun()}
                                         className={`flex min-h-[52px] w-full cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition active:scale-[0.98] ${
                                             act.tone === "danger"
-                                                ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                                                ? "border-[var(--status-err)]/30 bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                                 : act.tone === "accent"
                                                   ? "border-[var(--accent)]/35 bg-[var(--accent-soft)]/70 text-[var(--text-primary)]"
                                                   : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-primary)]"
@@ -609,7 +506,7 @@ export function MobileNavDrawers({
                                         <span
                                             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                                                 act.tone === "danger"
-                                                    ? "bg-rose-500/20 text-rose-300"
+                                                    ? "bg-[var(--status-err)]/15 text-[var(--status-err)]"
                                                     : act.tone === "accent"
                                                       ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                                       : "bg-[var(--bg-subtle)] text-[var(--accent)]"
@@ -749,9 +646,9 @@ export function MobileNavDrawers({
                                         closeSheet();
                                         void navigate({ to: "/system", search: { tab: "guest" } });
                                     }}
-                                    className="flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-400/35 bg-indigo-500/12 px-3 text-[13px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                                    className="flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--chart-4)]/35 bg-[var(--chart-4)]/12 px-3 text-[13px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                                 >
-                                    <Baby className="h-4 w-4 shrink-0 text-indigo-400" />
+                                    <Baby className="h-4 w-4 shrink-0 text-[var(--chart-4)]" />
                                     <span className="truncate">Babysitter Mode</span>
                                 </button>
                                 <button
@@ -823,7 +720,7 @@ export function MobileNavDrawers({
                                     <div className="grid grid-cols-4 gap-1.5">
                                         {mobilePrefs.dockPaths.map((p, idx) => {
                                             const item = ALL_DOCK_CANDIDATES.find((c) => c.path === p);
-                                            const Icon = DOCK_ICON_MAP[p] ?? Compass;
+                                            const Icon = item?.icon ?? Compass;
                                             return (
                                                 <div
                                                     key={p}
@@ -839,7 +736,7 @@ export function MobileNavDrawers({
                                                             disabled={idx === 0}
                                                             onClick={() => handleMoveDockTab(idx, -1)}
                                                             aria-label={`Move ${item?.label ?? p} left`}
-                                                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[var(--bg-surface)] text-[10px] text-[var(--text-secondary)] disabled:opacity-30"
+                                                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-[var(--bg-surface)] text-[12px] text-[var(--text-secondary)] disabled:opacity-30"
                                                         >
                                                             ←
                                                         </button>
@@ -850,7 +747,7 @@ export function MobileNavDrawers({
                                                             }
                                                             onClick={() => handleMoveDockTab(idx, 1)}
                                                             aria-label={`Move ${item?.label ?? p} right`}
-                                                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[var(--bg-surface)] text-[10px] text-[var(--text-secondary)] disabled:opacity-30"
+                                                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-[var(--bg-surface)] text-[12px] text-[var(--text-secondary)] disabled:opacity-30"
                                                         >
                                                             →
                                                         </button>
@@ -861,17 +758,17 @@ export function MobileNavDrawers({
                                     </div>
 
                                     {/* All Candidates Picker */}
-                                    <div className="grid grid-cols-3 gap-1.5">
+                                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                                         {ALL_DOCK_CANDIDATES.filter((c) => canAccessPath(c.path)).map(
                                             (cand) => {
                                                 const pinned = mobilePrefs.dockPaths.includes(cand.path);
-                                                const Icon = DOCK_ICON_MAP[cand.path] ?? Compass;
+                                                const Icon = cand.icon;
                                                 return (
                                                     <button
                                                         key={cand.path}
                                                         type="button"
                                                         onClick={() => handleToggleDockPath(cand.path)}
-                                                        className={`flex min-h-[38px] cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
+                                                        className={`flex min-h-[44px] cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
                                                             pinned
                                                                 ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                                                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)]"
@@ -890,57 +787,116 @@ export function MobileNavDrawers({
                                 </div>
                             )}
 
-                            {/* Divided Editorial Section List */}
-                            {visibleSheetLinks.length > 0 && (
-                                <ul className="divide-y divide-[var(--border-subtle)]/65 border-y border-[var(--border-subtle)]/65">
-                                    {visibleSheetLinks.map((item) => {
-                                        const Icon = item.icon;
-                                        const active = isPathActive(item.path);
-                                        return (
-                                            <li key={item.path}>
-                                                <Link
-                                                    to={item.path}
-                                                    onClick={() => {
-                                                        hapticTap("light");
-                                                        closeSheet();
-                                                    }}
-                                                    className={`group flex min-h-[54px] items-center justify-between gap-3 py-2.5 transition-colors active:opacity-75 ${
-                                                        active
-                                                            ? "text-[var(--accent)]"
-                                                            : "text-[var(--text-primary)] hover:text-[var(--accent)]"
-                                                    }`}
-                                                >
-                                                    <div className="flex min-w-0 items-center gap-3.5">
-                                                        <span
-                                                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                                                                active
-                                                                    ? "sentinel-nav-pill-active"
-                                                                    : "bg-[var(--bg-subtle)]/80 text-[var(--text-muted)] group-hover:text-[var(--accent)]"
-                                                            }`}
-                                                        >
-                                                            <Icon
-                                                                className="h-[18px] w-[18px]"
-                                                                aria-hidden="true"
-                                                            />
-                                                        </span>
-                                                        <div className="min-w-0">
-                                                            <div className="truncate text-[15px] font-medium leading-tight">
-                                                                {item.label}
-                                                            </div>
-                                                            <div className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
-                                                                {item.description}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                    <ArrowRight
-                                                        className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--accent)]"
-                                                        aria-hidden="true"
-                                                    />
-                                                </Link>
-                                            </li>
-                                        );
-                                    })}
-                                </ul>
+                            {/* Grouped Navigation Lists Derived from Registry */}
+                            {[
+                                { key: "home_control", title: "Home & Control", items: homeAndControlItems },
+                                {
+                                    key: "house_network",
+                                    title: "House & Network",
+                                    items: houseAndNetworkItems,
+                                },
+                            ].map(
+                                (group) =>
+                                    group.items.length > 0 && (
+                                        <div key={group.key} className="space-y-2">
+                                            <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                                {group.title}
+                                            </div>
+                                            <ul className="divide-y divide-[var(--border-subtle)]/65 border-y border-[var(--border-subtle)]/65">
+                                                {group.items.map((item) => {
+                                                    const Icon = item.icon;
+                                                    const active = isPathActive(item.path, item.path === "/");
+                                                    return (
+                                                        <li key={item.id}>
+                                                            <Link
+                                                                to={item.path}
+                                                                onClick={() => {
+                                                                    hapticTap("light");
+                                                                    closeSheet();
+                                                                }}
+                                                                className={`group flex min-h-[54px] items-center justify-between gap-3 py-2.5 transition-colors active:opacity-75 ${
+                                                                    active
+                                                                        ? "text-[var(--accent)]"
+                                                                        : "text-[var(--text-primary)] hover:text-[var(--accent)]"
+                                                                }`}
+                                                            >
+                                                                <div className="flex min-w-0 items-center gap-3.5">
+                                                                    <span
+                                                                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                                                                            active
+                                                                                ? "sentinel-nav-pill-active"
+                                                                                : "bg-[var(--bg-subtle)]/80 text-[var(--text-muted)] group-hover:text-[var(--accent)]"
+                                                                        }`}
+                                                                    >
+                                                                        <Icon
+                                                                            className="h-[18px] w-[18px]"
+                                                                            aria-hidden="true"
+                                                                        />
+                                                                    </span>
+                                                                    <div className="min-w-0">
+                                                                        <div className="truncate text-[15px] font-medium leading-tight">
+                                                                            {item.label}
+                                                                        </div>
+                                                                        <div className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
+                                                                            {item.description}
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                                <ArrowRight
+                                                                    className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--accent)]"
+                                                                    aria-hidden="true"
+                                                                />
+                                                            </Link>
+                                                        </li>
+                                                    );
+                                                })}
+                                            </ul>
+                                        </div>
+                                    ),
+                            )}
+
+                            {/* Collapsible System & Admin */}
+                            {systemAdminItems.length > 0 && (
+                                <div className="pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowAdvanced((v) => !v)}
+                                        aria-expanded={showAdvanced || isSystemAdminActive}
+                                        className="flex min-h-[44px] w-full cursor-pointer items-center justify-between rounded-xl px-2 text-[12.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    >
+                                        <span className="font-mono text-[11px] font-semibold uppercase tracking-wider">
+                                            System &amp; Admin
+                                        </span>
+                                        {showAdvanced || isSystemAdminActive ? (
+                                            <ChevronDown className="h-4 w-4" />
+                                        ) : (
+                                            <ChevronRight className="h-4 w-4" />
+                                        )}
+                                    </button>
+                                    {(showAdvanced || isSystemAdminActive) && (
+                                        <div className="mt-2 grid grid-cols-2 gap-1.5">
+                                            {systemAdminItems.map((item) => {
+                                                const Icon = item.icon;
+                                                const active = isPathActive(item.path);
+                                                return (
+                                                    <Link
+                                                        key={item.id}
+                                                        to={item.path}
+                                                        onClick={closeSheet}
+                                                        className={`flex min-h-[44px] items-center gap-2 rounded-xl px-3 text-[13px] transition-colors ${
+                                                            active
+                                                                ? "sentinel-nav-pill-active font-semibold"
+                                                                : "bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                                        }`}
+                                                    >
+                                                        <Icon className="h-4 w-4 shrink-0" />
+                                                        <span className="truncate">{item.label}</span>
+                                                    </Link>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
                             )}
 
                             {/* Quick Theme Switcher */}
@@ -960,14 +916,14 @@ export function MobileNavDrawers({
                                                         hapticTap("light");
                                                         selectTheme(t.id);
                                                     }}
-                                                    className={`flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl border px-3 text-[12.5px] font-medium transition active:scale-[0.98] ${
+                                                    className={`flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border px-3 text-[12.5px] font-medium transition active:scale-[0.98] ${
                                                         active
                                                             ? "sentinel-nav-pill-active border-transparent font-semibold"
                                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)]"
                                                     }`}
                                                 >
                                                     <span
-                                                        className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-white/15"
+                                                        className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-[var(--border-subtle)]"
                                                         style={{ backgroundColor: t.palette.accent }}
                                                     />
                                                     <span className="truncate">{t.name}</span>
@@ -975,80 +931,6 @@ export function MobileNavDrawers({
                                             );
                                         })}
                                     </div>
-                                </div>
-                            )}
-
-                            {/* Collapsible Power Tools */}
-                            {secondaryItems.length > 0 && (
-                                <div className="pt-1">
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowAdvanced((v) => !v)}
-                                        className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-xl px-2 text-[12.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                    >
-                                        <span>Tools &amp; Admin</span>
-                                        {showAdvanced ? (
-                                            <ChevronDown className="h-4 w-4" />
-                                        ) : (
-                                            <ChevronRight className="h-4 w-4" />
-                                        )}
-                                    </button>
-                                    {showAdvanced && (
-                                        <div className="mt-2 space-y-3">
-                                            {[
-                                                {
-                                                    label: "System",
-                                                    ids: [
-                                                        "integrations",
-                                                        "activity",
-                                                        "ai-api",
-                                                        "trust",
-                                                        "runtime",
-                                                        "resources",
-                                                    ],
-                                                },
-                                                {
-                                                    label: "Personal",
-                                                    ids: ["apps", "lab"],
-                                                },
-                                            ].map((grp) => {
-                                                const grpItems = secondaryItems.filter((i) =>
-                                                    grp.ids.includes(i.id),
-                                                );
-                                                if (grpItems.length === 0) return null;
-                                                return (
-                                                    <div key={grp.label} className="space-y-1.5">
-                                                        <div className="px-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                                            {grp.label}
-                                                        </div>
-                                                        <div className="grid grid-cols-2 gap-1.5">
-                                                            {grpItems.map((item) => {
-                                                                const Icon = item.icon;
-                                                                const active = isPathActive(item.path);
-                                                                return (
-                                                                    <Link
-                                                                        key={item.id}
-                                                                        to={item.path}
-                                                                        onClick={closeSheet}
-                                                                        className={`flex min-h-[40px] items-center gap-2 rounded-xl px-3 text-[13px] transition-colors ${
-                                                                            active
-                                                                                ? "sentinel-nav-pill-active font-semibold"
-                                                                                : "bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                                                                        }`}
-                                                                    >
-                                                                        <Icon className="h-4 w-4 shrink-0" />
-                                                                        <span className="truncate">
-                                                                            {item.label}
-                                                                        </span>
-                                                                    </Link>
-                                                                );
-                                                            })}
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
                                 </div>
                             )}
 
@@ -1060,7 +942,7 @@ export function MobileNavDrawers({
                                         closeSheet();
                                         onOpenProfile();
                                     }}
-                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition active:bg-[var(--bg-hover)]"
+                                    className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition active:bg-[var(--bg-hover)]"
                                 >
                                     <UserAvatar
                                         username={session.username}
@@ -1084,7 +966,7 @@ export function MobileNavDrawers({
                                         onLogout();
                                     }}
                                     aria-label="Sign out"
-                                    className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--bg-subtle)] px-3 text-[12.5px] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
+                                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--bg-subtle)] px-3 text-[12.5px] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
                                 >
                                     <LogOut className="h-4 w-4" />
                                     <span>Sign out</span>

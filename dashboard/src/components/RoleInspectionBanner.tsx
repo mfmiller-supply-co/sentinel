@@ -26,7 +26,10 @@ export function RoleInspectionBanner({ hasDesktopRightRail = false }: { hasDeskt
         <div
             role="status"
             aria-live="polite"
-            className={`shrink-0 border-b border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] px-3.5 py-2 backdrop-blur-xl sm:px-6 ${
+            style={{
+                backgroundColor: "color-mix(in srgb, var(--status-warn) 14%, var(--bg-surface-solid))",
+            }}
+            className={`shrink-0 border-b border-[var(--status-warn)]/45 px-3.5 py-2 sm:px-6 ${
                 hasDesktopRightRail ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]" : "lg:px-8"
             }`}
         >
@@ -102,9 +105,9 @@ export function RestrictedAccessScreen({
                     <ShieldAlert className="h-6 w-6" />
                 </div>
                 <div className="space-y-1.5">
-                    <h1 className="text-[19px] font-semibold tracking-tight text-[var(--text-primary)]">
+                    <h2 className="text-[19px] font-semibold tracking-tight text-[var(--text-primary)]">
                         {areaLabel} is restricted
-                    </h1>
+                    </h2>
                     <p className="text-[13.5px] leading-relaxed text-[var(--text-muted)]">
                         {isImpersonating ? (
                             <>

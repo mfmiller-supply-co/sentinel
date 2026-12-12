@@ -1032,14 +1032,18 @@ export function LockControlCard({ resource, onRefresh }: { resource: Resource; o
     return (
         <div
             className={`sentinel-surface-card space-y-3 rounded-[22px] border p-4 ${
-                isLocked ? "border-[var(--border-subtle)]" : "border-amber-500/45 bg-amber-500/[0.06]"
+                isLocked
+                    ? "border-[var(--border-subtle)]"
+                    : "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)]/35"
             }`}
         >
             <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-3">
                     <div
                         className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
-                            isLocked ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/20 text-amber-300"
+                            isLocked
+                                ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                : "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                         }`}
                     >
                         {isLocked ? <Lock className="h-5 w-5" /> : <Unlock className="h-5 w-5" />}
@@ -1052,8 +1056,8 @@ export function LockControlCard({ resource, onRefresh }: { resource: Resource; o
                             <span
                                 className={
                                     isLocked
-                                        ? "text-emerald-400 font-semibold"
-                                        : "text-amber-300 font-semibold"
+                                        ? "font-semibold text-[var(--status-ok)]"
+                                        : "font-semibold text-[var(--status-warn)]"
                                 }
                             >
                                 {isLocked ? "Locked" : "Unlocked"}
@@ -1073,8 +1077,8 @@ export function LockControlCard({ resource, onRefresh }: { resource: Resource; o
             </div>
 
             {pendingConfirmToken ? (
-                <div className="space-y-2 rounded-2xl border border-amber-500/45 bg-amber-500/12 p-3">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                <div className="space-y-2 rounded-2xl border border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warn)]">
                         <ShieldAlert className="h-4 w-4 shrink-0" />
                         Confirm unlock for {resource.name}?
                     </div>
@@ -1082,7 +1086,7 @@ export function LockControlCard({ resource, onRefresh }: { resource: Resource; o
                         <HapticTapButton
                             disabled={busy}
                             onClick={() => void runCmd("lock.unlock", pendingConfirmToken)}
-                            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-500 text-xs font-bold text-black shadow-sm"
+                            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--status-warn)] text-xs font-bold text-[var(--accent-fg)] shadow-sm"
                         >
                             <Unlock className="h-3.5 w-3.5" /> Confirm Unlock
                         </HapticTapButton>
@@ -1098,8 +1102,8 @@ export function LockControlCard({ resource, onRefresh }: { resource: Resource; o
                         onClick={() => void runCmd("lock.lock")}
                         className={`flex h-11 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition ${
                             isLocked
-                                ? "border border-emerald-500/35 bg-emerald-500/12 text-emerald-300"
-                                : "bg-emerald-500 text-white shadow-sm"
+                                ? "border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                : "bg-[var(--status-ok)] text-[var(--accent-fg)] shadow-sm"
                         }`}
                     >
                         <Lock className="h-3.5 w-3.5" /> Lock
@@ -1164,9 +1168,9 @@ export function GarageDoorControlCard({
         <div
             className={`sentinel-surface-card space-y-3 rounded-[22px] border p-4 ${
                 obstruction
-                    ? "border-rose-500/50 bg-rose-500/10"
+                    ? "border-[var(--status-err)]/50 bg-[var(--status-err-bg)]/45"
                     : isOpen
-                      ? "border-amber-500/45 bg-amber-500/[0.06]"
+                      ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)]/35"
                       : "border-[var(--border-subtle)]"
             }`}
         >
@@ -1174,7 +1178,9 @@ export function GarageDoorControlCard({
                 <div className="flex items-center gap-3">
                     <div
                         className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
-                            isOpen ? "bg-amber-500/20 text-amber-300" : "bg-emerald-500/15 text-emerald-400"
+                            isOpen
+                                ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                         }`}
                     >
                         <Warehouse className="h-5 w-5" />
@@ -1196,8 +1202,8 @@ export function GarageDoorControlCard({
             </div>
 
             {pendingConfirmToken ? (
-                <div className="space-y-2 rounded-2xl border border-amber-500/45 bg-amber-500/12 p-3">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                <div className="space-y-2 rounded-2xl border border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warn)]">
                         <ShieldAlert className="h-4 w-4 shrink-0" />
                         Confirm opening {resource.name}?
                     </div>
@@ -1205,7 +1211,7 @@ export function GarageDoorControlCard({
                         <HapticTapButton
                             disabled={busy}
                             onClick={() => void runCmd("garage.open", pendingConfirmToken)}
-                            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-500 text-xs font-bold text-black"
+                            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--status-warn)] text-xs font-bold text-[var(--accent-fg)]"
                         >
                             Confirm Open
                         </HapticTapButton>
@@ -1219,7 +1225,7 @@ export function GarageDoorControlCard({
                     <HapticTapButton
                         disabled={busy}
                         onClick={() => void runCmd("garage.close")}
-                        className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 text-xs font-bold text-emerald-300 border border-emerald-500/35"
+                        className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] text-xs font-bold text-[var(--status-ok)]"
                     >
                         Close
                     </HapticTapButton>
@@ -1233,7 +1239,7 @@ export function GarageDoorControlCard({
                     <HapticTapButton
                         disabled={busy}
                         onClick={() => void runCmd("garage.open")}
-                        className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/12 text-xs font-semibold text-amber-300"
+                        className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] text-xs font-semibold text-[var(--status-warn)]"
                     >
                         Open
                     </HapticTapButton>
@@ -1320,7 +1326,11 @@ export function MediaPlayerControlCard({
                     className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-primary)]"
                     ariaLabel={muted ? "Unmute" : "Mute"}
                 >
-                    {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
+                    {muted ? (
+                        <VolumeX className="h-4 w-4 text-[var(--status-err)]" />
+                    ) : (
+                        <Volume2 className="h-4 w-4" />
+                    )}
                 </HapticTapButton>
                 <div className="flex items-center gap-2">
                     <HapticTapButton
@@ -1384,7 +1394,7 @@ export function EvVehicleControlCard({
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
                             <span>{chargingState}</span>
                             {chargerKw !== null && chargerKw > 0 && (
-                                <span className="font-mono text-emerald-400">
+                                <span className="font-mono text-[var(--status-ok)]">
                                     · {chargerKw.toFixed(1)} kW
                                 </span>
                             )}
@@ -1497,8 +1507,8 @@ export function SafetySensorCard({ resource }: { resource: Resource }) {
             className={`sentinel-surface-card flex items-center justify-between gap-3 rounded-[20px] border p-3.5 ${
                 alertActive
                     ? isLeak
-                        ? "border-rose-500/60 bg-rose-500/12"
-                        : "border-amber-500/45 bg-amber-500/10"
+                        ? "border-[var(--status-err)]/60 bg-[var(--status-err-bg)]/50"
+                        : "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)]/45"
                     : "border-[var(--border-subtle)]"
             }`}
         >
@@ -1507,9 +1517,9 @@ export function SafetySensorCard({ resource }: { resource: Resource }) {
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                         alertActive
                             ? isLeak
-                                ? "bg-rose-500/20 text-rose-300"
-                                : "bg-amber-500/20 text-amber-300"
-                            : "bg-emerald-500/15 text-emerald-400"
+                                ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
+                                : "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                            : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                     }`}
                 >
                     {isLeak ? (
@@ -1527,17 +1537,21 @@ export function SafetySensorCard({ resource }: { resource: Resource }) {
                     <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
                         {isLeak ? (
                             leakDetected ? (
-                                <span className="inline-flex items-center gap-1 font-bold text-rose-300">
+                                <span className="inline-flex items-center gap-1 font-bold text-[var(--status-err)]">
                                     <AlertTriangle className="h-3 w-3" /> Water Leak Detected!
                                 </span>
                             ) : (
-                                <span className="inline-flex items-center gap-1 text-emerald-400">
+                                <span className="inline-flex items-center gap-1 text-[var(--status-ok)]">
                                     <ShieldCheck className="h-3 w-3" /> Dry
                                 </span>
                             )
                         ) : (
                             <span
-                                className={contactOpen ? "font-semibold text-amber-300" : "text-emerald-400"}
+                                className={
+                                    contactOpen
+                                        ? "font-semibold text-[var(--status-warn)]"
+                                        : "text-[var(--status-ok)]"
+                                }
                             >
                                 {contactOpen ? "Open" : "Closed"}
                             </span>

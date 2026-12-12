@@ -233,9 +233,12 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
                                 {systemIcon(system.slug)}
                             </span>
                             <div className="min-w-0">
-                                <h1 className="text-[20px] font-semibold leading-tight tracking-tight text-[var(--text-primary)] sm:text-[22px]">
+                                <h1 className="hidden text-[20px] font-semibold leading-tight tracking-tight text-[var(--text-primary)] sm:text-[22px] md:block">
                                     {asset.name}
                                 </h1>
+                                <h2 className="text-[20px] font-semibold leading-tight tracking-tight text-[var(--text-primary)] md:hidden">
+                                    {asset.name}
+                                </h2>
                                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)] sm:text-[13px]">
                                     {brandModel && <span>{brandModel}</span>}
                                     {asset.location_text && (

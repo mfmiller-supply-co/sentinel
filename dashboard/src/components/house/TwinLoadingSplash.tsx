@@ -321,7 +321,7 @@ export function TwinLoadingSplash({ ready, progress, subtitle }: TwinLoadingSpla
                 </div>
 
                 {/* Themed typography & progress bar */}
-                <div className="mt-1 inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-1 font-mono text-[10px] font-semibold tracking-[0.2em] uppercase text-[var(--accent)] shadow-xs backdrop-blur-md">
+                <div className="sentinel-canvas-hud mt-1 inline-flex items-center gap-2 rounded-full px-3 py-1 font-mono text-[10px] font-semibold tracking-[0.2em] uppercase text-[var(--accent)] shadow-xs">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
                     <span>3D Digital Twin</span>
                 </div>

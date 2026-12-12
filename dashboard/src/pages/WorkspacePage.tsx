@@ -199,13 +199,12 @@ function colSpanClass(span: number): string {
     return "col-span-12 sm:col-span-6 xl:col-span-3";
 }
 
-function heroColSpanClass(span: number, widgetType?: string): string {
-    const mobileBase = widgetType === "workspace_brand" ? "col-span-12" : "col-span-6";
+function heroColSpanClass(span: number): string {
     if (span >= 12) return "col-span-12";
     if (span >= 8) return "col-span-12 sm:col-span-8";
     if (span >= 6) return "col-span-12 sm:col-span-6";
-    if (span >= 4) return `${mobileBase} sm:col-span-4`;
-    return `${mobileBase} sm:col-span-3`;
+    if (span >= 4) return "col-span-12 sm:col-span-4";
+    return "col-span-12 sm:col-span-3";
 }
 
 function SortableHeroWidgetCard({
@@ -246,7 +245,6 @@ function SortableHeroWidgetCard({
             ref={ref}
             className={`group relative flex min-w-0 items-center overflow-hidden rounded-2xl transition-[border-color,background-color,box-shadow] duration-150 ${heroColSpanClass(
                 w.col_span,
-                w.widget_type,
             )} ${
                 isCompact
                     ? "min-h-[62px] px-2.5 py-2 sm:min-h-[68px] sm:px-3"
@@ -264,7 +262,7 @@ function SortableHeroWidgetCard({
             {/* Exact-size dotted dropzone label while dragging */}
             {isDragging && (
                 <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-2">
-                    <div className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--bg-elevated)]/92 px-3 py-1 text-[11.5px] font-semibold text-[var(--accent)] shadow-sm backdrop-blur-md">
+                    <div className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--bg-elevated)] px-3 py-1 text-[11.5px] font-semibold text-[var(--accent)] shadow-sm">
                         <Icon className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">Drop {w.title || meta.name} here</span>
                         <span className="shrink-0 font-mono text-[10.5px] opacity-75">{w.col_span}/12</span>
@@ -290,7 +288,7 @@ function SortableHeroWidgetCard({
 
             {!isDragging &&
                 (editMode ? (
-                    <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 p-0.5 shadow-sm backdrop-blur-md">
+                    <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 shadow-sm">
                         <button
                             ref={handleRef}
                             type="button"
@@ -412,7 +410,7 @@ function SortableWidgetCard({
             {/* Exact-size dotted dropzone indicator matching the dragged widget's footprint */}
             {isDragging && (
                 <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-4 text-center">
-                    <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--accent)]/45 bg-[var(--bg-elevated)]/94 px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--accent)] shadow-md backdrop-blur-md">
+                    <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--accent)]/45 bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--accent)] shadow-md">
                         <Icon className="h-4 w-4 shrink-0" />
                         <span className="truncate">Drop &ldquo;{widget.title || meta.name}&rdquo; here</span>
                         <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px]">
@@ -1277,7 +1275,7 @@ export function WorkspacePage() {
                                 const meta = w ? getWidgetMeta(w.widget_type) : null;
                                 const Icon = meta?.icon ?? GripVertical;
                                 return (
-                                    <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)]/96 px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
+                                    <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl">
                                         <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
                                         <Icon className="h-4 w-4 text-[var(--accent)]" />
                                         <span>{w?.title || meta?.name || "Header Widget"}</span>
@@ -1346,7 +1344,7 @@ export function WorkspacePage() {
                                     onClick={() => void navigate({ to: "/lights" })}
                                     className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 >
-                                    <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
+                                    <Lightbulb className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                                     <span className="font-medium text-[var(--text-muted)]">Lights</span>
                                     <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                                         {litLightsCount}/{lights.length} On
@@ -1399,7 +1397,7 @@ export function WorkspacePage() {
                         </div>
 
                         {(thermostats.length > 0 || lights.length > 0) && (
-                            <div className="grid grid-cols-4 gap-1 rounded-2xl bg-[var(--bg-subtle)]/80 p-1 md:flex md:items-center md:gap-1.5 md:rounded-full">
+                            <div className="grid grid-cols-2 gap-1 rounded-2xl bg-[var(--bg-subtle)]/80 p-1 sm:grid-cols-4 md:flex md:items-center md:gap-1.5 md:rounded-full">
                                 {(
                                     [
                                         {
@@ -1692,7 +1690,7 @@ export function WorkspacePage() {
                         const Icon = meta?.icon ?? GripVertical;
                         const title = widget ? widget.title || meta?.name || "Widget" : "Widget";
                         return (
-                            <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)]/96 px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
+                            <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl">
                                 <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
                                 <Icon className="h-4 w-4 text-[var(--accent)]" />
                                 <span>{title}</span>

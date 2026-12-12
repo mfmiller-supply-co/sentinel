@@ -345,7 +345,7 @@ export function CameraDetectionsGallery({
                                         <span>{clip.label}</span>
                                     </span>
 
-                                    <span className="absolute right-1.5 bottom-1.5 rounded-md border border-[var(--border-subtle)]/60 bg-[var(--bg-surface-solid)]/85 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--text-primary)] backdrop-blur-sm">
+                                    <span className="absolute right-1.5 bottom-1.5 rounded-md border border-[var(--border-subtle)]/60 bg-[var(--bg-surface-solid)]/92 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--text-primary)]">
                                         {formatDuration(clip.startMs, clip.endMs)}
                                     </span>
 

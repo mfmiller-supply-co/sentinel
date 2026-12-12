@@ -199,23 +199,19 @@ export function MobileQuickControlStrip() {
 
     return (
         <>
-            <div
-                data-ptr-ignore="true"
-                style={{ touchAction: "pan-x pan-y" }}
-                className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto overflow-y-hidden px-1 pb-0.5 md:hidden"
-            >
+            <div data-ptr-ignore="true" className="flex flex-wrap items-center gap-1.5 md:hidden">
                 {lights.length > 0 && (
                     <button
                         type="button"
                         onClick={() => openSheet("lights")}
-                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
+                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition active:scale-95 ${
                             lightsOn.length > 0
-                                ? "border-amber-400/45 bg-amber-500/15 text-amber-200"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 text-[var(--text-secondary)]"
+                                ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                         }`}
                     >
                         <Lightbulb
-                            className={`h-3.5 w-3.5 ${lightsOn.length > 0 ? "text-amber-300" : "text-[var(--text-muted)]"}`}
+                            className={`h-3.5 w-3.5 ${lightsOn.length > 0 ? "text-[var(--status-warn)]" : "text-[var(--text-muted)]"}`}
                         />
                         <span>{lightsOn.length > 0 ? `${lightsOn.length} Lights On` : "Lights Off"}</span>
                     </button>
@@ -225,7 +221,7 @@ export function MobileQuickControlStrip() {
                     <button
                         type="button"
                         onClick={() => openSheet("climate")}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
                         <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />
                         <span className="font-mono tabular-nums">
@@ -243,10 +239,10 @@ export function MobileQuickControlStrip() {
                     <button
                         type="button"
                         onClick={() => openSheet("hatch")}
-                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition active:scale-95 ${
+                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition active:scale-95 ${
                             hatchOn
                                 ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 text-[var(--text-secondary)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                         }`}
                     >
                         <Moon className="h-3.5 w-3.5" />
@@ -260,9 +256,9 @@ export function MobileQuickControlStrip() {
                     <button
                         type="button"
                         onClick={() => openSheet("cameras")}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
-                        <Video className="h-3.5 w-3.5 text-emerald-400" />
+                        <Video className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                         <span>{cameras.length} Cams</span>
                     </button>
                 )}
@@ -271,7 +267,7 @@ export function MobileQuickControlStrip() {
                     <button
                         type="button"
                         onClick={() => openSheet("scenes")}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
                         <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                         <span>Scenes</span>
@@ -285,9 +281,9 @@ export function MobileQuickControlStrip() {
                             hapticTap("light");
                             void navigate({ to: "/network" });
                         }}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
                     >
-                        <Network className="h-3.5 w-3.5 text-sky-400" />
+                        <Network className="h-3.5 w-3.5 text-[var(--status-info)]" />
                         <span className="font-mono tabular-nums">{totalClients} LAN</span>
                     </button>
                 )}
@@ -357,7 +353,7 @@ export function MobileQuickControlStrip() {
                                                 <button
                                                     type="button"
                                                     onClick={() => void runAllLightsOff()}
-                                                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/15 px-3 text-[12px] font-semibold text-rose-300 active:scale-95"
+                                                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] px-3 text-[12px] font-semibold text-[var(--status-err)] active:scale-95"
                                                 >
                                                     <Power className="h-3.5 w-3.5" />
                                                     All Indoor Off
@@ -472,7 +468,7 @@ export function MobileQuickControlStrip() {
                                                         }}
                                                         className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[14px] font-semibold text-[var(--text-primary)] active:scale-95"
                                                     >
-                                                        <Minus className="h-4.5 w-4.5 text-sky-400" />
+                                                        <Minus className="h-4.5 w-4.5 text-[var(--status-info)]" />
                                                         Cooler (-1°)
                                                     </HapticTapButton>
                                                     <HapticTapButton
@@ -492,7 +488,7 @@ export function MobileQuickControlStrip() {
                                                         }}
                                                         className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[14px] font-semibold text-[var(--text-primary)] active:scale-95"
                                                     >
-                                                        <Plus className="h-4.5 w-4.5 text-amber-400" />
+                                                        <Plus className="h-4.5 w-4.5 text-[var(--status-warn)]" />
                                                         Warmer (+1°)
                                                     </HapticTapButton>
                                                 </div>
@@ -558,7 +554,7 @@ export function MobileQuickControlStrip() {
                                                 }}
                                                 className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold active:scale-95 ${
                                                     hatchOn
-                                                        ? "bg-rose-500/20 text-rose-300"
+                                                        ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                                         : "bg-[var(--accent)] text-[var(--accent-fg)]"
                                                 }`}
                                             >
@@ -695,8 +691,8 @@ export function MobileQuickControlStrip() {
                                                         loading="lazy"
                                                         className="h-full w-full object-cover"
                                                     />
-                                                    <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/65 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300 backdrop-blur-sm">
-                                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                                                    <span className="sentinel-canvas-hud absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[var(--status-ok)]">
+                                                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
                                                         LIVE
                                                     </span>
                                                 </div>

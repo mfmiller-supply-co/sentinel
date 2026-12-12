@@ -165,7 +165,7 @@ export function HouseSubNav({ rightSlot }: { rightSlot?: ReactNode }) {
         <div className="mb-4 flex flex-col gap-2.5 sm:mb-5 sm:flex-row sm:items-center sm:justify-between sm:border-b sm:border-[var(--border-subtle)] sm:pb-3">
             <nav
                 aria-label="House views"
-                className="no-scrollbar -mx-3.5 flex items-center gap-1.5 overflow-x-auto px-3.5 py-0.5 sm:mx-0 sm:px-0 sm:py-0"
+                className="flex flex-wrap items-center gap-1.5 py-0.5 sm:flex-nowrap sm:overflow-x-auto sm:py-0"
             >
                 {tabs.map((t) => {
                     const active = t.exact ? pathname === t.to : pathname.startsWith(t.to);
@@ -174,7 +174,7 @@ export function HouseSubNav({ rightSlot }: { rightSlot?: ReactNode }) {
                         <Link
                             key={t.to}
                             to={t.to}
-                            className={`inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-[14px] font-medium whitespace-nowrap transition-all active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 focus-visible:shadow-none sm:min-h-0 sm:rounded-[var(--radius-sm)] sm:px-3 sm:py-1.5 sm:text-xs ${
+                            className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-all active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 focus-visible:shadow-none sm:min-h-0 sm:gap-2 sm:rounded-[var(--radius-sm)] sm:px-3 sm:py-1.5 sm:text-xs ${
                                 active
                                     ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:border-transparent sm:bg-transparent"

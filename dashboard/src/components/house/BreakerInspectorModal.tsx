@@ -235,7 +235,7 @@ export function BreakerInspectorModal({
                                 to="/house/twin"
                                 search={{ xray: "circuits", circuit: circuit.id } as Record<string, string>}
                                 onClick={() => onOpenChange(false)}
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20"
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] px-2.5 text-xs font-semibold text-[var(--status-warn)] transition hover:brightness-110"
                             >
                                 <Box className="h-3.5 w-3.5" />
                                 3D X-Ray

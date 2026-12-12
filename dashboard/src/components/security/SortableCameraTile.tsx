@@ -161,7 +161,7 @@ export function SortableCameraTile({
 
                 {/* Subtle drag grip icon (quiet visual cue, zero hand-holding text) */}
                 {reorderMode ? (
-                    <div className="sentinel-glass-bar pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full border-[var(--accent)]/60 text-[var(--accent)]">
+                    <div className="sentinel-canvas-hud pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full border-[var(--accent)]/60 text-[var(--accent)]">
                         <GripVertical className="h-4 w-4" />
                     </div>
                 ) : (
@@ -172,7 +172,7 @@ export function SortableCameraTile({
                             onClick={(e) => e.stopPropagation()}
                             aria-label={`Drag to reorder ${cam.name}`}
                             title="Drag to reorder"
-                            className="sentinel-glass-bar absolute top-2.5 left-2.5 z-20 hidden h-8 w-8 cursor-grab touch-none items-center justify-center rounded-full text-[var(--text-secondary)] opacity-0 transition-opacity group-hover:opacity-100 hover:border-[var(--accent)] hover:text-[var(--accent)] active:cursor-grabbing md:inline-flex"
+                            className="sentinel-canvas-hud absolute top-2.5 left-2.5 z-20 hidden h-8 w-8 cursor-grab touch-none items-center justify-center rounded-full text-[var(--text-secondary)] opacity-0 transition-opacity group-hover:opacity-100 hover:border-[var(--accent)] hover:text-[var(--accent)] active:cursor-grabbing md:inline-flex"
                         >
                             <GripVertical className="h-4 w-4" />
                         </button>
@@ -197,14 +197,14 @@ export function SortableCameraTile({
                                     if (Number.isFinite(ts)) onOpenAtTimestamp(ts);
                                 }}
                                 title="Jump to package delivery clip"
-                                className="sentinel-glass-bar inline-flex cursor-pointer items-center gap-1 rounded-full border-[var(--accent)]/60 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
+                                className="sentinel-canvas-hud inline-flex cursor-pointer items-center gap-1 rounded-full border-[var(--accent)]/60 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
                             >
                                 <Package className="h-3 w-3" />
                                 <span>Package · {formatAgeShort(packageDetectedAt)}</span>
                             </button>
                         )}
                         {snoozeRemainingMin !== undefined && snoozeRemainingMin > 0 && (
-                            <span className="sentinel-glass-bar inline-flex items-center gap-1 rounded-full px-2 py-1 font-mono text-[10.5px] font-semibold text-[var(--status-warn)]">
+                            <span className="sentinel-canvas-hud inline-flex items-center gap-1 rounded-full px-2 py-1 font-mono text-[10.5px] font-semibold text-[var(--status-warn)]">
                                 <BellOff className="h-3 w-3" />
                                 {snoozeRemainingMin}m
                             </span>
@@ -213,7 +213,7 @@ export function SortableCameraTile({
                 )}
 
                 {reorderMode && (
-                    <span className="sentinel-glass-bar pointer-events-none absolute top-2.5 right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-full font-mono text-[11.5px] font-semibold text-[var(--text-primary)]">
+                    <span className="sentinel-canvas-hud pointer-events-none absolute top-2.5 right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-full font-mono text-[11.5px] font-semibold text-[var(--text-primary)]">
                         {index + 1}
                     </span>
                 )}

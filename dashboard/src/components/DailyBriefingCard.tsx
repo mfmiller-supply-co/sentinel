@@ -127,7 +127,7 @@ export function DailyBriefingCard() {
     };
 
     return (
-        <section className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 backdrop-blur-md transition sm:px-4">
+        <section className="sentinel-surface-card rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-3.5 py-2.5 transition sm:px-4">
             <div className="flex items-center justify-between gap-2">
                 <button
                     type="button"
@@ -156,7 +156,7 @@ export function DailyBriefingCard() {
                                 · {briefing.summary_line || `${detections} detections · ${unreadRss} unread`}
                             </span>
                         </div>
-                        <p className="truncate text-[11.5px] text-[var(--text-muted)] sm:hidden">
+                        <p className="line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)] sm:hidden">
                             {briefing.summary_line ||
                                 `${detections} detections · ${unreadRss} unread stories`}
                         </p>
@@ -225,9 +225,9 @@ export function DailyBriefingCard() {
                     {offline > 0 && (
                         <Link
                             to="/resources"
-                            className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11.5px] font-medium text-amber-300 transition hover:border-amber-400/60 sm:hidden"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--status-warn)] transition hover:border-[var(--status-warn)]/60 sm:hidden"
                         >
-                            <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+                            <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                             <span>{offline} offline</span>
                         </Link>
                     )}
@@ -246,7 +246,7 @@ export function DailyBriefingCard() {
                             to="/climate"
                             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                         >
-                            <Thermometer className="h-3.5 w-3.5 text-amber-400" />
+                            <Thermometer className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                             <span>
                                 {primaryTherm.current_temp_f !== null &&
                                 primaryTherm.current_temp_f !== undefined
@@ -260,12 +260,12 @@ export function DailyBriefingCard() {
                         to="/reader"
                         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                     >
-                        <Rss className="h-3.5 w-3.5 text-sky-400" />
+                        <Rss className="h-3.5 w-3.5 text-[var(--status-info)]" />
                         <span>{unreadRss} unread RSS</span>
                     </Link>
                     {activePeople > 0 && (
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                            <Users className="h-3.5 w-3.5 text-emerald-400" />
+                            <Users className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                             <span>
                                 {activePeople} active device{activePeople === 1 ? "" : "s"}
                             </span>
@@ -276,7 +276,7 @@ export function DailyBriefingCard() {
                             to="/house"
                             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                         >
-                            <Wrench className="h-3.5 w-3.5 text-rose-400" />
+                            <Wrench className="h-3.5 w-3.5 text-[var(--status-err)]" />
                             <span>
                                 {overdueCount > 0
                                     ? `${overdueCount} overdue`
@@ -453,7 +453,7 @@ export function DailyBriefingCard() {
                                     key={tip}
                                     className="flex items-start gap-2 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/70 px-2.5 py-1.5 text-[var(--text-secondary)]"
                                 >
-                                    <Flame className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                                    <Flame className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warn)]" />
                                     <span>{tip}</span>
                                 </div>
                             ))}
@@ -461,9 +461,9 @@ export function DailyBriefingCard() {
                                 <Link
                                     key={task.id}
                                     to="/house"
-                                    className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/8 px-2.5 py-1.5 text-[var(--text-primary)] hover:border-rose-400"
+                                    className="flex items-start gap-2 rounded-xl border border-[var(--status-err)]/30 bg-[var(--status-err-bg)]/60 px-2.5 py-1.5 text-[var(--text-primary)] hover:border-[var(--status-err)]"
                                 >
-                                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-err)]" />
                                     <span className="truncate">Overdue: {task.title}</span>
                                 </Link>
                             ))}

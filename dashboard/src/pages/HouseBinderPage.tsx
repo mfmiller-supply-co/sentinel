@@ -66,7 +66,7 @@ export function HouseBinderPage() {
                             <div className="text-[11px] font-medium text-[var(--text-muted)]">
                                 Emergency &amp; Shutoffs
                             </div>
-                            <div className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
+                            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
                                 {binder.summary.emergency_count}
                             </div>
                         </div>
@@ -74,7 +74,7 @@ export function HouseBinderPage() {
                             <div className="text-[11px] font-medium text-[var(--text-muted)]">
                                 Breaker Circuits
                             </div>
-                            <div className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
+                            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
                                 {binder.summary.circuit_count}
                             </div>
                         </div>
@@ -82,7 +82,7 @@ export function HouseBinderPage() {
                             <div className="text-[11px] font-medium text-[var(--text-muted)]">
                                 Documented Equipment
                             </div>
-                            <div className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
+                            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
                                 {binder.summary.equipment_count}
                             </div>
                         </div>
@@ -96,7 +96,7 @@ export function HouseBinderPage() {
                             <div className="text-[11px] font-medium text-[var(--text-muted)]">
                                 Live Telemetry Alerts
                             </div>
-                            <div className="mt-1 flex items-center gap-2 font-mono text-2xl font-semibold text-[var(--text-primary)]">
+                            <div className="mt-1 flex items-center gap-2 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
                                 {binder.summary.offline_linked_devices}
                                 {binder.summary.offline_linked_devices === 0 ? (
                                     <Badge tone="ok">All Online</Badge>
@@ -195,7 +195,7 @@ export function HouseBinderPage() {
                                                     <Zap
                                                         className={`h-3.5 w-3.5 shrink-0 ${
                                                             b.has_offline_device
-                                                                ? "text-amber-400"
+                                                                ? "text-[var(--status-warn)]"
                                                                 : "text-[var(--accent)]"
                                                         }`}
                                                     />

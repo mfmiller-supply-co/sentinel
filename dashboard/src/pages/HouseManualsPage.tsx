@@ -40,6 +40,7 @@ import {
     Badge,
     Button,
     EmptyState,
+    KbdChord,
     ModalDialog,
     PageHeader,
     Section,
@@ -762,49 +763,47 @@ export function HouseManualsPage() {
             onClosePdf={() => setMediaTarget(null)}
         >
             <div className="space-y-4 sm:space-y-5">
-                <div className="hidden sm:block">
-                    <PageHeader
-                        title="Manuals Vault, AI Index & Maintenance"
-                        description="Upload or archive manufacturer PDFs in one place, search across every page, and expose structured citations to AI assistants via MCP or Markdown export."
-                        actions={
-                            <>
-                                <Button
-                                    size="sm"
-                                    variant="primary"
-                                    onClick={() => {
-                                        setAddMode("upload");
-                                        setAddOpen(true);
-                                    }}
-                                >
-                                    <Upload className="h-3.5 w-3.5" />
-                                    Add Manual
-                                </Button>
-                                <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    onClick={() => {
-                                        setEditingTask(null);
-                                        setTaskOpen(true);
-                                    }}
-                                >
-                                    <Calendar className="h-3.5 w-3.5" />
-                                    New Task
-                                </Button>
-                                <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    onClick={() => {
-                                        setSvcAssetId(assets[0]?.id ?? "");
-                                        setServiceOpen(true);
-                                    }}
-                                >
-                                    <Wrench className="h-3.5 w-3.5" />
-                                    Record Service
-                                </Button>
-                            </>
-                        }
-                    />
-                </div>
+                <PageHeader
+                    title="Manuals Vault, AI Index & Maintenance"
+                    description="Upload or archive manufacturer PDFs in one place, search across every page, and expose structured citations to AI assistants via MCP or Markdown export."
+                    actions={
+                        <>
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => {
+                                    setAddMode("upload");
+                                    setAddOpen(true);
+                                }}
+                            >
+                                <Upload className="h-3.5 w-3.5" />
+                                Add Manual
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                    setEditingTask(null);
+                                    setTaskOpen(true);
+                                }}
+                            >
+                                <Calendar className="h-3.5 w-3.5" />
+                                New Task
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                    setSvcAssetId(assets[0]?.id ?? "");
+                                    setServiceOpen(true);
+                                }}
+                            >
+                                <Wrench className="h-3.5 w-3.5" />
+                                Record Service
+                            </Button>
+                        </>
+                    }
+                />
 
                 <HouseSubNav />
 
@@ -850,7 +849,13 @@ export function HouseManualsPage() {
                                     </div>
                                     <div className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
                                         {vaultStats.archivedPdfs} PDFs archived · {vaultStats.totalPages}{" "}
-                                        pages indexed for instant ⌘K &amp; AI retrieval
+                                        pages indexed for instant{" "}
+                                        <KbdChord
+                                            keys={["⌘", "K"]}
+                                            size="xs"
+                                            className="mx-0.5 hidden align-middle md:inline-flex"
+                                        />
+                                        <span className="md:hidden">Command Palette</span> &amp; AI retrieval
                                     </div>
                                 </div>
                             </div>
@@ -1353,7 +1358,7 @@ export function HouseManualsPage() {
                     open={addOpen}
                     onOpenChange={setAddOpen}
                     title="Add Manual to Vault"
-                    description="Uploaded and imported PDFs are stored locally on your Sentinel server and automatically indexed page-by-page for ⌘K search and AI assistants."
+                    description="Uploaded and imported PDFs are stored locally on your Sentinel server and automatically indexed page-by-page for Command Palette search and AI assistants."
                     size="md"
                     footer={
                         <>

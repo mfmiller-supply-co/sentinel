@@ -138,12 +138,12 @@ export function ClimateOrbDial({
     const isFanOnly = !isHeating && !isCooling && hvacState === "fan";
 
     // Rich thermal palette (distinct warm ember vs glacial cyan, harmonized with theme)
-    const heatPrimary = "#fb923c";
-    const heatHot = "#f97316";
-    const heatGlow = "rgba(249, 115, 22, 0.55)";
-    const coolPrimary = "#38bdf8";
-    const coolDeep = "#0ea5e9";
-    const coolGlow = "rgba(56, 189, 248, 0.52)";
+    const heatPrimary = "var(--accent)";
+    const heatHot = "var(--accent-hover)";
+    const heatGlow = "color-mix(in srgb, var(--accent) 55%, transparent)";
+    const coolPrimary = "var(--status-info)";
+    const coolDeep = "var(--chart-3)";
+    const coolGlow = "color-mix(in srgb, var(--status-info) 52%, transparent)";
 
     const activeTone = isOff
         ? "var(--text-muted)"
@@ -405,8 +405,8 @@ export function ClimateOrbDial({
                                 "--dur": `${p.dur}s`,
                                 "--delay": `${p.delay}s`,
                                 background: isHeating
-                                    ? "radial-gradient(circle, #fff7ed 0%, #fb923c 55%, rgba(249,115,22,0) 100%)"
-                                    : "radial-gradient(circle, #f0f9ff 0%, #38bdf8 55%, rgba(14,165,233,0) 100%)",
+                                    ? "radial-gradient(circle, var(--accent-fg) 0%, var(--accent) 55%, transparent 100%)"
+                                    : "radial-gradient(circle, var(--bg-elevated) 0%, var(--status-info) 55%, transparent 100%)",
                                 boxShadow: isHeating
                                     ? `0 0 ${p.size * 2.4}px ${heatGlow}`
                                     : `0 0 ${p.size * 2.4}px ${coolGlow}`,
@@ -487,12 +487,12 @@ export function ClimateOrbDial({
 
                             {/* Thermal Arc Gradients */}
                             <linearGradient id={`${uid}-heat-arc`} x1="0%" y1="100%" x2="100%" y2="0%">
-                                <stop offset="0%" stopColor="#f59e0b" />
+                                <stop offset="0%" stopColor="var(--status-warn)" />
                                 <stop offset="55%" stopColor={heatPrimary} />
                                 <stop offset="100%" stopColor={heatHot} />
                             </linearGradient>
                             <linearGradient id={`${uid}-cool-arc`} x1="0%" y1="0%" x2="100%" y2="100%">
-                                <stop offset="0%" stopColor="#7dd3fc" />
+                                <stop offset="0%" stopColor="var(--chart-3)" />
                                 <stop offset="55%" stopColor={coolPrimary} />
                                 <stop offset="100%" stopColor={coolDeep} />
                             </linearGradient>
@@ -503,7 +503,7 @@ export function ClimateOrbDial({
                                     dx="0"
                                     dy="12"
                                     stdDeviation="11"
-                                    floodColor="#000000"
+                                    floodColor="black"
                                     floodOpacity="0.34"
                                 />
                             </filter>
@@ -523,7 +523,7 @@ export function ClimateOrbDial({
                                     dx="0"
                                     dy="2.5"
                                     stdDeviation="2.6"
-                                    floodColor="#000000"
+                                    floodColor="black"
                                     floodOpacity="0.45"
                                 />
                             </filter>
@@ -605,7 +605,7 @@ export function ClimateOrbDial({
                             <path
                                 d={deltaArcPath}
                                 fill="none"
-                                stroke="#ffffff"
+                                stroke="var(--text-primary)"
                                 strokeOpacity={0.34}
                                 strokeWidth={3}
                                 strokeLinecap="round"
@@ -740,7 +740,7 @@ export function ClimateOrbDial({
                                     cx={knobPos.x - 1.5}
                                     cy={knobPos.y - 1.5}
                                     r={2.4}
-                                    fill="#ffffff"
+                                    fill="var(--text-primary)"
                                     opacity={0.55}
                                 />
                             </g>
@@ -833,7 +833,7 @@ export function ClimateOrbDial({
 
             {/* Crisp Tactile Bottom Target Stepper Pill (cleanly spaced below orb, never overlapping) */}
             {!isAuto && (
-                <div className="relative z-20 -mt-3 inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/95 p-1 shadow-[0_6px_18px_rgba(0,0,0,0.18),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-md">
+                <div className="relative z-20 -mt-3 inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-1 shadow-[0_6px_18px_rgba(0,0,0,0.18),inset_0_1px_0_rgba(255,255,255,0.08)]">
                     <button
                         type="button"
                         aria-label={`Decrease ${name} temperature`}

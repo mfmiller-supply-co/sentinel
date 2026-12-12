@@ -38,7 +38,15 @@ const SCENE_ICONS: Record<string, typeof Sparkles> = {
     zap: Zap,
 };
 
-const SCENE_COLORS = ["#f59e0b", "#8b5cf6", "#06b6d4", "#10b981", "#f43f5e", "#3b82f6", "#ec4899"];
+const SCENE_COLORS = [
+    "var(--status-warn)",
+    "var(--chart-4)",
+    "var(--chart-3)",
+    "var(--status-ok)",
+    "var(--status-err)",
+    "var(--status-info)",
+    "var(--chart-1)",
+];
 
 function kelvinToColor(k: number): string {
     if (k <= 2400) return "#ff9838";
@@ -97,7 +105,10 @@ export function UnifiedScenesStrip({ compact = false }: { compact?: boolean }) {
                     >
                         <span
                             className="flex h-5 w-5 items-center justify-center rounded-full"
-                            style={{ backgroundColor: `${scene.color}24`, color: scene.color }}
+                            style={{
+                                backgroundColor: `color-mix(in srgb, ${scene.color} 15%, transparent)`,
+                                color: scene.color,
+                            }}
                         >
                             <Icon className="h-3.5 w-3.5" />
                         </span>
@@ -126,7 +137,7 @@ export function AdaptiveAndScenesPanel({
         name: "",
         description: "",
         icon: "sparkles",
-        color: "#f59e0b",
+        color: "var(--status-warn)",
         actions: [],
     });
 
@@ -269,7 +280,7 @@ export function AdaptiveAndScenesPanel({
                 name: "Movie Night",
                 description: "Dim warm 2200K lighting across Hue & LIFX",
                 icon: "film",
-                color: "#8b5cf6",
+                color: "var(--chart-4)",
                 actions,
             });
         } else if (preset === "bedtime") {
@@ -294,7 +305,7 @@ export function AdaptiveAndScenesPanel({
                 name: "Bedtime",
                 description: "All Hue & LIFX off + Ecobee Sleep comfort mode",
                 icon: "moon",
-                color: "#3b82f6",
+                color: "var(--status-info)",
                 actions,
             });
         } else if (preset === "morning") {
@@ -320,7 +331,7 @@ export function AdaptiveAndScenesPanel({
                 name: "Morning Wake",
                 description: "Crisp daylight bulbs + Ecobee Home mode",
                 icon: "sun",
-                color: "#f59e0b",
+                color: "var(--status-warn)",
                 actions,
             });
         } else {
@@ -340,7 +351,7 @@ export function AdaptiveAndScenesPanel({
                 name: "Porch Welcome",
                 description: "Turn on front entry, porch & exterior lights",
                 icon: "home",
-                color: "#10b981",
+                color: "var(--status-ok)",
                 actions,
             });
         }
@@ -622,7 +633,7 @@ export function AdaptiveAndScenesPanel({
                                         className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition ${
                                             selected
                                                 ? overridden
-                                                    ? "border-amber-500/45 bg-amber-500/12 text-amber-300"
+                                                    ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                                     : "border-[var(--accent)]/50 bg-[var(--accent-soft)]/50 text-[var(--text-primary)]"
                                                 : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 text-[var(--text-muted)] opacity-70"
                                         }`}
@@ -640,7 +651,7 @@ export function AdaptiveAndScenesPanel({
                                                 type="button"
                                                 title="Manual override active — click to resume circadian curve"
                                                 onClick={() => resumeBulb.mutate(l.id)}
-                                                className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/40"
+                                                className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-[var(--status-warn-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warn)] hover:brightness-110"
                                             >
                                                 <RotateCcw className="h-2.5 w-2.5" />
                                                 <span>Resume</span>
@@ -675,7 +686,7 @@ export function AdaptiveAndScenesPanel({
                                 name: "",
                                 description: "",
                                 icon: "sparkles",
-                                color: "#f59e0b",
+                                color: "var(--status-warn)",
                                 actions: [],
                             });
                             setBuilderOpen(true);
@@ -722,7 +733,7 @@ export function AdaptiveAndScenesPanel({
                                             <div
                                                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
                                                 style={{
-                                                    backgroundColor: `${scene.color}22`,
+                                                    backgroundColor: `color-mix(in srgb, ${scene.color} 14%, transparent)`,
                                                     color: scene.color,
                                                 }}
                                             >
@@ -742,7 +753,7 @@ export function AdaptiveAndScenesPanel({
                                             type="button"
                                             onClick={() => deleteScene.mutate(scene.id)}
                                             aria-label={`Delete ${scene.name}`}
-                                            className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-rose-400"
+                                            className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-err)]"
                                         >
                                             <Trash2 className="h-3.5 w-3.5" />
                                         </button>
@@ -891,7 +902,7 @@ export function AdaptiveAndScenesPanel({
                                         className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[12px]"
                                     >
                                         {isTherm ? (
-                                            <Thermometer className="h-4 w-4 shrink-0 text-amber-400" />
+                                            <Thermometer className="h-4 w-4 shrink-0 text-[var(--status-warn)]" />
                                         ) : (
                                             <Lightbulb className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                                         )}
@@ -1027,7 +1038,7 @@ export function AdaptiveAndScenesPanel({
                                                     actions: prev.actions.filter((_, i) => i !== idx),
                                                 }))
                                             }
-                                            className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:text-rose-400"
+                                            className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:text-[var(--status-err)]"
                                         >
                                             <Trash2 className="h-3.5 w-3.5" />
                                         </button>

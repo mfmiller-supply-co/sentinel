@@ -308,7 +308,7 @@ function SyncCameraViewport({
 
             {!showVideo && noRecording && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35">
-                    <span className="rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10.5px] font-medium text-white/80 backdrop-blur-md">
+                    <span className="rounded-full border border-white/15 bg-black/75 px-2.5 py-1 text-[10.5px] font-medium text-white/85">
                         No recording at this time
                     </span>
                 </div>
@@ -346,7 +346,7 @@ function TimelineEventHoverCard({
     return (
         <div
             style={{ left: `${clampedLeft}%` }}
-            className="pointer-events-none absolute bottom-full z-40 mb-2.5 w-56 -translate-x-1/2 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/96 shadow-2xl backdrop-blur-xl"
+            className="pointer-events-none absolute bottom-full z-40 mb-2.5 w-56 -translate-x-1/2 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl"
         >
             <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-terminal)]">
                 {event.hasThumbnail && !thumbErr ? (
@@ -371,7 +371,7 @@ function TimelineEventHoverCard({
                 </span>
 
                 {duration && (
-                    <span className="absolute right-2 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm">
+                    <span className="absolute right-2 bottom-1.5 rounded-full bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
                         {duration}
                     </span>
                 )}
@@ -841,7 +841,7 @@ export function MultiCamSyncModal({
 
                                 {/* Top-Left Floating Glass Camera Name + Active Detection Pill */}
                                 <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 flex flex-wrap items-center gap-1.5">
-                                    <span className="sentinel-glass-bar inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-semibold text-[var(--text-primary)] shadow-sm">
+                                    <span className="sentinel-canvas-hud inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-semibold text-[var(--text-primary)]">
                                         <span
                                             className={`h-1.5 w-1.5 rounded-full ${
                                                 activeEv
@@ -864,7 +864,7 @@ export function MultiCamSyncModal({
                                 </div>
 
                                 {/* Top-Right Hover-Revealed Open Full Pill (never obscured by bottom glass dock) */}
-                                <span className="sentinel-glass-bar pointer-events-none absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-semibold text-[var(--text-primary)] opacity-85 transition group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)] group-hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
+                                <span className="sentinel-canvas-hud pointer-events-none absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-semibold text-[var(--text-primary)] opacity-85 transition group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)] group-hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
                                     <Play className="h-2.5 w-2.5 fill-current" />
                                     <span>Open</span>
                                 </span>
@@ -878,7 +878,7 @@ export function MultiCamSyncModal({
             <div className="pointer-events-none fixed inset-x-2.5 bottom-[max(0.65rem,env(safe-area-inset-bottom,0px))] z-30 flex flex-col items-center gap-2 sm:inset-x-5 sm:bottom-4">
                 {/* Pop-Up Frosted Glass Events Drawer (only when toggled open) */}
                 {eventsStripOpen && filteredEvents.length > 0 && (
-                    <div className="pointer-events-auto w-full max-w-4xl rounded-2xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_68%,transparent)] p-2 shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
+                    <div className="pointer-events-auto w-full max-w-4xl rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/95 p-2 shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
                         <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
                             {filteredEvents.slice(0, 30).map((ev) => {
                                 const isNear =
@@ -916,8 +916,8 @@ export function MultiCamSyncModal({
                     </div>
                 )}
 
-                {/* Main Compact 2-Row Liquid-Glass Control Pill */}
-                <div className="pointer-events-auto w-full max-w-4xl space-y-1.5 rounded-2xl border border-white/15 bg-[color-mix(in_srgb,var(--bg-surface-solid)_64%,transparent)] px-3 py-2 shadow-[0_14px_42px_rgba(0,0,0,0.48)] backdrop-blur-2xl sm:px-3.5">
+                {/* Main Compact 2-Row Control Pill */}
+                <div className="pointer-events-auto w-full max-w-4xl space-y-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/95 px-3 py-2 shadow-[0_14px_42px_rgba(0,0,0,0.48)] sm:px-3.5">
                     {/* Row 1: Slim Scrubber Rail with Inline Start / Now Labels */}
                     <div className="flex items-center gap-2">
                         <span className="hidden shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)] sm:inline">
@@ -1176,7 +1176,7 @@ export function MultiCamSyncModal({
                                     }}
                                     title="Bookmark this timeline moment"
                                     aria-label="Bookmark moment"
-                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-amber-400/60 hover:text-amber-400 active:scale-95 sm:h-7.5 sm:w-7.5"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 text-[var(--text-secondary)] transition hover:border-[var(--status-warn)]/60 hover:text-[var(--status-warn)] active:scale-95 sm:h-7.5 sm:w-7.5"
                                 >
                                     <Bookmark className="h-3.5 w-3.5" />
                                 </button>

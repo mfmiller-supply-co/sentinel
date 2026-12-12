@@ -326,7 +326,7 @@ export function BabysitterModePanel({
                                                     ),
                                                 }))
                                             }
-                                            className="cursor-pointer text-[var(--text-muted)] hover:text-rose-400"
+                                            className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--status-err)]"
                                         >
                                             <Trash2 className="h-3.5 w-3.5" />
                                         </button>
@@ -473,7 +473,7 @@ export function BabysitterModePanel({
                                 <button
                                     type="button"
                                     onClick={() => revokeMut.mutate(displayedPass.id)}
-                                    className="cursor-pointer rounded-lg border border-rose-500/35 bg-rose-500/12 px-2.5 py-1 text-[11px] font-semibold text-rose-300"
+                                    className="cursor-pointer rounded-lg border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--status-err)]"
                                 >
                                     Revoke Now
                                 </button>

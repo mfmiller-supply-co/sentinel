@@ -231,18 +231,24 @@ function classifyCircuitBus(c: HouseCircuit): LoadBusId | "subpanel_feed" {
     return "living";
 }
 
+function resolveCssColor(varName: string, fallback: string): string {
+    if (typeof window === "undefined") return fallback;
+    const v = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+    return v || fallback;
+}
+
 function busAppearance(busId: LoadBusId): { title: string; accent: string } {
     switch (busId) {
         case "hvac":
-            return { title: "HVAC & Thermal Bus", accent: "#fb923c" };
+            return { title: "HVAC & Thermal Bus", accent: "var(--accent)" };
         case "network":
-            return { title: "IT & Network Rack", accent: "#38bdf8" };
+            return { title: "IT & Network Rack", accent: "var(--status-info)" };
         case "water":
-            return { title: "Hot Water & Treatment", accent: "#22d3ee" };
+            return { title: "Hot Water & Treatment", accent: "var(--chart-3)" };
         case "kitchen":
-            return { title: "Kitchen & Laundry", accent: "#a78bfa" };
+            return { title: "Kitchen & Laundry", accent: "var(--chart-4)" };
         case "living":
-            return { title: "Rooms, Lighting & General", accent: "#34d399" };
+            return { title: "Rooms, Lighting & General", accent: "var(--status-ok)" };
     }
 }
 
@@ -366,7 +372,7 @@ function PowerFlowEdge({
                                 : "var(--border-subtle)",
                             color: active ? color : "var(--text-muted)",
                         }}
-                        className="pointer-events-none absolute rounded-full border bg-[var(--bg-elevated)]/92 px-2 py-0.5 font-mono text-[9.5px] font-semibold shadow-sm backdrop-blur-md"
+                        className="pointer-events-none absolute rounded-full border bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[9.5px] font-semibold shadow-sm"
                     >
                         {data.label}
                     </div>
@@ -454,7 +460,7 @@ function UtilityMeterNode({ data, selected }: NodeProps<Node<UtilityNodeData>>) 
 }
 
 function ServicePanelNode({ data, selected }: NodeProps<Node<ServicePanelNodeData>>) {
-    const accent = data.isSubpanel ? "#22d3ee" : "#f59e0b";
+    const accent = data.isSubpanel ? "var(--chart-3)" : "var(--status-warn)";
     return (
         <div
             className={`relative w-[272px] overflow-hidden rounded-2xl border bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-md)] transition-all ${
@@ -811,7 +817,7 @@ function ConnectedLoadNode({ data, selected }: NodeProps<Node<ConnectedLoadNodeD
 function ExpansionSlotNode({ data, selected }: NodeProps<Node<ExpansionSlotNodeData>>) {
     return (
         <div
-            className={`relative w-[244px] rounded-2xl border border-dashed bg-[var(--bg-surface)]/55 px-3.5 py-3 backdrop-blur-sm transition-all ${
+            className={`relative w-[244px] rounded-2xl border border-dashed bg-[var(--bg-surface)]/85 px-3.5 py-3 transition-all ${
                 selected
                     ? "border-[var(--accent)] ring-2 ring-[var(--accent)]/40"
                     : "border-[var(--border-strong)]/70 hover:border-[var(--accent)]/60"
@@ -1113,7 +1119,8 @@ function ElectricalGridCanvas({
                             [outdoor?.manufacturer, outdoor?.model].filter(Boolean).join(" ") ||
                             "240V Condenser / Heat Pump",
                         category: "hvac",
-                        accent: liveTelemetry.hvacState === "cooling" ? "#38bdf8" : "#fb923c",
+                        accent:
+                            liveTelemetry.hvacState === "cooling" ? "var(--status-info)" : "var(--accent)",
                         liveWatts: liveTelemetry.hvacWatts > 0 ? liveTelemetry.hvacWatts : null,
                         statusBadge:
                             liveTelemetry.hvacState === "heating"
@@ -1133,7 +1140,7 @@ function ElectricalGridCanvas({
                             title: indoor.name,
                             subtitle: [indoor.manufacturer, "Blower & Aux Heat"].filter(Boolean).join(" · "),
                             category: "hvac",
-                            accent: "#fb923c",
+                            accent: "var(--accent)",
                             liveWatts: null,
                             statusBadge: liveTelemetry.hvacState !== "idle" ? "Fan Running" : "Standby",
                             isActive: liveTelemetry.hvacState !== "idle",
@@ -1149,7 +1156,7 @@ function ElectricalGridCanvas({
                         title: rackSwitch?.name ?? "UniFi Core Rack & PoE",
                         subtitle: `${liveTelemetry.totalClients} clients · Gateway + Switch + APs`,
                         category: "network",
-                        accent: "#38bdf8",
+                        accent: "var(--status-info)",
                         liveWatts: liveTelemetry.rackPoeWatts,
                         statusBadge: "Live PoE Metered",
                         isActive: true,
@@ -1162,7 +1169,7 @@ function ElectricalGridCanvas({
                             title: rackUps.name,
                             subtitle: "Battery Backup · NAS & Fiber ONT",
                             category: "network",
-                            accent: "#38bdf8",
+                            accent: "var(--status-info)",
                             liveWatts: null,
                             statusBadge: "Protected",
                             isActive: true,
@@ -1177,7 +1184,7 @@ function ElectricalGridCanvas({
                             title: wa.name,
                             subtitle: wa.category.replaceAll("_", " "),
                             category: "water",
-                            accent: "#22d3ee",
+                            accent: "var(--chart-3)",
                             liveWatts: null,
                             statusBadge: "CT Ready",
                             isActive: false,
@@ -1191,7 +1198,7 @@ function ElectricalGridCanvas({
                         title: "Whole-Home Smart Lighting",
                         subtitle: `Philips Hue & LIFX (${liveTelemetry.lightsCount} lights)`,
                         category: "lighting",
-                        accent: "#facc15",
+                        accent: "var(--status-warn)",
                         liveWatts:
                             liveTelemetry.estLightsWatts > 0
                                 ? Math.round(liveTelemetry.estLightsWatts)
@@ -1209,7 +1216,7 @@ function ElectricalGridCanvas({
                             title: `Smart Outlets (${liveTelemetry.outlets.length})`,
                             subtitle: "Metered smart plugs & switches",
                             category: "outlet",
-                            accent: "#34d399",
+                            accent: "var(--status-ok)",
                             liveWatts:
                                 liveTelemetry.smartOutletWatts > 0 ? liveTelemetry.smartOutletWatts : null,
                             statusBadge: liveTelemetry.smartOutletWatts > 0 ? "Metered" : "Connected",
@@ -1379,7 +1386,7 @@ function ElectricalGridCanvas({
 
             sorted.forEach((c, idx) => {
                 const cls = classifyCircuitBus(c);
-                const accent = cls === "subpanel_feed" ? "#22d3ee" : busAppearance(cls).accent;
+                const accent = cls === "subpanel_feed" ? "var(--chart-3)" : busAppearance(cls).accent;
                 const col = useTwoCols && idx >= half ? 1 : 0;
                 const row = useTwoCols && idx >= half ? idx - half : idx;
                 const x = col === 0 ? X_BUS : X_LOAD;
@@ -1455,7 +1462,7 @@ function ElectricalGridCanvas({
                 target: subNodeId,
                 type: "power_flow",
                 data: {
-                    color: "#22d3ee",
+                    color: "var(--chart-3)",
                     active: true,
                     label: subpanelFeederCircuit
                         ? `Feed [${subpanelFeederCircuit.positions.join("/")}] 240V`
@@ -1473,7 +1480,7 @@ function ElectricalGridCanvas({
                     data: {
                         nodeKind: "breaker",
                         circuit: c,
-                        accent: "#22d3ee",
+                        accent: "var(--chart-3)",
                         isTwoPole: c.pole_count >= 2,
                         liveWatts: null,
                         statusText: "CT Ready",
@@ -1486,7 +1493,7 @@ function ElectricalGridCanvas({
                     target: brkId,
                     type: "power_flow",
                     data: {
-                        color: "#22d3ee",
+                        color: "var(--chart-3)",
                         active: false,
                         strokeWidth: c.pole_count >= 2 ? 2.1 : 1.5,
                     },
@@ -1504,7 +1511,7 @@ function ElectricalGridCanvas({
                         title: sa.name,
                         subtitle: sa.category.replaceAll("_", " "),
                         category: "water",
-                        accent: "#22d3ee",
+                        accent: "var(--chart-3)",
                         liveWatts: null,
                         statusBadge: "Subpanel Load",
                         isActive: false,
@@ -1519,7 +1526,7 @@ function ElectricalGridCanvas({
                     target: loadId,
                     type: "power_flow",
                     data: {
-                        color: "#22d3ee",
+                        color: "var(--chart-3)",
                         active: false,
                     },
                 });
@@ -1598,7 +1605,7 @@ function ElectricalGridCanvas({
                         title: "Solar PV Inverter",
                         subtitle: "Future generation feed-in",
                         protocols: "Enphase · SolarEdge · SunSpec",
-                        accent: "#facc15",
+                        accent: "var(--status-warn)",
                     },
                 },
                 {
@@ -1611,7 +1618,7 @@ function ElectricalGridCanvas({
                         title: "Smart Breaker / CT Monitor",
                         subtitle: "Plug in live per-circuit watts",
                         protocols: "SPAN · Emporia Vue · Shelly 3EM",
-                        accent: "#34d399",
+                        accent: "var(--status-ok)",
                     },
                 },
                 {
@@ -1624,7 +1631,7 @@ function ElectricalGridCanvas({
                         title: "Home Battery / Backup",
                         subtitle: "Transfer switch & storage",
                         protocols: "Powerwall · Generac · EcoFlow",
-                        accent: "#38bdf8",
+                        accent: "var(--status-info)",
                     },
                 },
             );
@@ -1637,7 +1644,7 @@ function ElectricalGridCanvas({
                     target: "utility-grid",
                     targetHandle: "gen-in",
                     type: "power_flow",
-                    data: { color: "#facc15", active: false, dashed: true, label: "Solar Ready" },
+                    data: { color: "var(--status-warn)", active: false, dashed: true, label: "Solar Ready" },
                 },
                 {
                     id: "e-exp-smart-panel",
@@ -1646,7 +1653,7 @@ function ElectricalGridCanvas({
                     target: `panel-${mainPanelId}`,
                     targetHandle: "meter-in",
                     type: "power_flow",
-                    data: { color: "#34d399", active: false, dashed: true, label: "CT Telemetry" },
+                    data: { color: "var(--status-ok)", active: false, dashed: true, label: "CT Telemetry" },
                 },
                 {
                     id: "e-exp-battery",
@@ -1655,7 +1662,7 @@ function ElectricalGridCanvas({
                     target: "utility-grid",
                     targetHandle: "backup-in",
                     type: "power_flow",
-                    data: { color: "#38bdf8", active: false, dashed: true, label: "Backup" },
+                    data: { color: "var(--status-info)", active: false, dashed: true, label: "Backup" },
                 },
             );
         }
@@ -1698,17 +1705,24 @@ function ElectricalGridCanvas({
                 />
                 <Controls
                     showInteractive={false}
-                    className="!rounded-xl !border !border-[var(--border-subtle)] !bg-[var(--bg-surface)]/92 !shadow-md backdrop-blur-md"
+                    className="!rounded-xl !border !border-[var(--border-subtle)] !bg-[var(--bg-surface)]"
                 />
                 <MiniMap
                     pannable
                     zoomable
                     nodeColor={(n) => {
                         const d = n.data as GridNodeData | undefined;
-                        if (!d) return "#64748b";
-                        if (d.nodeKind === "utility") return "#f59e0b";
-                        if (d.nodeKind === "panel") return d.isSubpanel ? "#22d3ee" : "#f59e0b";
-                        if (d.nodeKind === "expansion") return "#475569";
+                        if (!d) return resolveCssColor("--text-muted", "gray");
+                        if (d.nodeKind === "utility") return resolveCssColor("--status-warn", "gold");
+                        if (d.nodeKind === "panel") {
+                            return d.isSubpanel
+                                ? resolveCssColor("--chart-3", "teal")
+                                : resolveCssColor("--status-warn", "gold");
+                        }
+                        if (d.nodeKind === "expansion") return resolveCssColor("--border-strong", "gray");
+                        if (d.accent.startsWith("var(")) {
+                            return resolveCssColor(d.accent.slice(4, -1).trim(), "orange");
+                        }
                         return d.accent;
                     }}
                     maskColor="rgba(0, 0, 0, 0.35)"
@@ -1720,7 +1734,7 @@ function ElectricalGridCanvas({
                     position="top-left"
                     className="m-3 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2"
                 >
-                    <div className="inline-flex items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-3.5 py-2 shadow-md backdrop-blur-xl">
+                    <div className="sentinel-canvas-hud inline-flex items-center gap-2.5 rounded-2xl px-3.5 py-2">
                         <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
                             <Zap className="h-4 w-4" />
                         </span>
@@ -1749,7 +1763,7 @@ function ElectricalGridCanvas({
                     </div>
 
                     {/* View Mode Pills */}
-                    <div className="inline-flex items-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 p-1 text-[11.5px] shadow-md backdrop-blur-xl">
+                    <div className="sentinel-canvas-hud inline-flex items-center rounded-2xl p-1 text-[11.5px]">
                         {(
                             [
                                 { id: "bus", label: "Bus View" },
@@ -1784,10 +1798,10 @@ function ElectricalGridCanvas({
                             setShowExpansion((v) => !v);
                             scheduleFitView();
                         }}
-                        className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-[11.5px] font-semibold shadow-md backdrop-blur-xl transition ${
+                        className={`sentinel-canvas-hud inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[11.5px] font-semibold transition ${
                             showExpansion
-                                ? "border-[var(--status-ok)]/45 bg-[var(--bg-surface)]/92 text-[var(--status-ok)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                ? "border-[var(--status-ok)]/45 text-[var(--status-ok)]"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                     >
                         <Sparkles className="h-3.5 w-3.5" />
@@ -1801,7 +1815,7 @@ function ElectricalGridCanvas({
                         }}
                         title={fullscreen ? "Exit fullscreen" : "Expand grid diagram"}
                         aria-label={fullscreen ? "Exit fullscreen" : "Expand grid diagram"}
-                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 text-[var(--text-secondary)] shadow-md backdrop-blur-xl transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                        className="sentinel-canvas-hud flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                     >
                         {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
                     </button>
@@ -1810,14 +1824,14 @@ function ElectricalGridCanvas({
                 {/* Bottom-Left Subtle Legend */}
                 <Panel
                     position="bottom-left"
-                    className="m-3 hidden items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3 py-1.5 text-[10.5px] text-[var(--text-muted)] shadow-sm backdrop-blur-md md:flex"
+                    className="sentinel-canvas-hud m-3 hidden items-center gap-3 rounded-xl px-3 py-1.5 text-[10.5px] text-[var(--text-muted)] md:flex"
                 >
                     <span className="inline-flex items-center gap-1.5">
                         <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
                         Live Power Flow
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                        <span className="h-2 w-2 rounded-full bg-[#38bdf8]" />
+                        <span className="h-2 w-2 rounded-full bg-[var(--status-info)]" />
                         Metered PoE / Cooling
                     </span>
                     <span className="inline-flex items-center gap-1.5">
@@ -1827,9 +1841,9 @@ function ElectricalGridCanvas({
                 </Panel>
             </ReactFlow>
 
-            {/* Floating Glass Inspector Drawer when any node is tapped */}
+            {/* Floating Inspector Drawer when any node is tapped */}
             {selectedNode && (
-                <aside className="absolute right-3 bottom-3 left-3 z-30 max-h-[55%] overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 p-4 shadow-2xl backdrop-blur-xl sm:top-16 sm:bottom-auto sm:left-auto sm:max-h-[calc(100%-80px)] sm:w-[320px]">
+                <aside className="sentinel-glass-sheet absolute right-3 bottom-3 left-3 z-30 max-h-[55%] overflow-y-auto rounded-2xl border border-[var(--border-strong)] p-4 shadow-2xl sm:top-16 sm:bottom-auto sm:left-auto sm:max-h-[calc(100%-80px)] sm:w-[320px]">
                     <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                             <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--accent)]">

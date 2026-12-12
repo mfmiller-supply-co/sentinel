@@ -105,7 +105,7 @@ export function TrustPage() {
                                 key={t.id}
                                 type="button"
                                 onClick={() => setSectionTab(t.id)}
-                                className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-[12.5px] font-semibold whitespace-nowrap transition ${
+                                className={`inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-[12.5px] font-semibold whitespace-nowrap transition ${
                                     active
                                         ? "bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-xs"
                                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -134,7 +134,7 @@ export function TrustPage() {
                             <button
                                 type="button"
                                 onClick={() => setFilter("all")}
-                                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
+                                className={`min-h-[44px] sm:min-h-0 cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
                                     filter === "all"
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -145,7 +145,7 @@ export function TrustPage() {
                             <button
                                 type="button"
                                 onClick={() => setFilter("quarantined")}
-                                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
+                                className={`min-h-[44px] sm:min-h-0 cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
                                     filter === "quarantined"
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"

@@ -361,9 +361,9 @@ export function SecurityPage() {
     return (
         <div className="w-full space-y-3 sm:space-y-4">
             {/* Compact Top View Switcher: Instant 1-Tap Access to Live Feeds, Clips, Saved & Log */}
-            <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+            <div className="flex flex-col gap-2.5 md:mb-2 md:flex-row md:items-center md:justify-between">
                 <div className="hidden items-baseline gap-2.5 md:flex">
-                    <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-[28px]">
+                    <h1 className="text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">
                         Cameras
                     </h1>
                     <p className="text-[13px] font-medium text-[var(--text-muted)]">
@@ -775,7 +775,7 @@ export function SecurityPage() {
                                         }}
                                         className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left transition hover:text-[var(--accent)]"
                                     >
-                                        <Bookmark className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                                        <Bookmark className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warn)]" />
                                         <div className="min-w-0">
                                             <div className="flex flex-wrap items-center gap-1.5">
                                                 <span className="truncate font-semibold text-[var(--text-primary)]">

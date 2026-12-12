@@ -269,7 +269,7 @@ function GuestPortalEditorForm({
                                         },
                                         {
                                             id: "pass",
-                                            label: "QR Magic Pass",
+                                            label: "QR Access Pass",
                                             hint: "Secret ?pass= link & QR",
                                         },
                                         {

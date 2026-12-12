@@ -59,15 +59,15 @@ function EventSeasonIcon({ ev, className = "h-3.5 w-3.5" }: { ev: TwinSeasonalEv
 
 function eventAccentClass(ev: TwinSeasonalEvent): string {
     if (ev.category === "santa_tracker" || ev.season === "winter_holiday") {
-        return "border-rose-400/65 bg-rose-500/18 text-rose-200";
+        return "border-[var(--status-err)]/65 bg-[var(--status-err-bg)] text-[var(--status-err)]";
     }
     if (ev.season === "autumn") {
-        return "border-purple-400/65 bg-purple-500/18 text-purple-200";
+        return "border-[var(--chart-4)]/65 bg-[var(--chart-4)]/15 text-[var(--chart-4)]";
     }
     if (ev.season === "summer") {
-        return "border-amber-400/65 bg-amber-500/18 text-amber-200";
+        return "border-[var(--status-warn)]/65 bg-[var(--status-warn-bg)] text-[var(--status-warn)]";
     }
-    return "border-lime-400/65 bg-lime-500/18 text-lime-200";
+    return "border-[var(--status-ok)]/65 bg-[var(--status-ok-bg)] text-[var(--status-ok)]";
 }
 
 export function TwinEventsBar({
@@ -123,32 +123,32 @@ export function TwinEventsBar({
         >
             {/* Optional Live Santa Tracker Radar Pill */}
             {santaRadarEnabled && (
-                <div className="sentinel-glass-sheet pointer-events-auto flex w-full max-w-[680px] items-center justify-between gap-2.5 rounded-2xl border border-rose-400/55 bg-rose-950/55 px-3.5 py-2 text-xs text-rose-50 shadow-xl backdrop-blur-xl">
+                <div className="sentinel-canvas-hud pointer-events-auto flex w-full max-w-[680px] items-center justify-between gap-2.5 rounded-2xl border border-[var(--status-err)]/55 px-3.5 py-2 text-xs text-[var(--text-primary)] shadow-xl">
                     <div className="flex min-w-0 items-center gap-2.5">
                         <span className="relative flex h-2.5 w-2.5 shrink-0">
-                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
-                            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500" />
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--status-err)] opacity-75" />
+                            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[var(--status-err)]" />
                         </span>
                         <div className="min-w-0">
                             <div className="flex items-center gap-2 font-semibold">
                                 <span className="truncate">Live Santa Tracker Radar</span>
-                                <span className="shrink-0 rounded-full bg-rose-500/30 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-100">
+                                <span className="shrink-0 rounded-full bg-[var(--status-err-bg)] px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--status-err)]">
                                     {santaStatus.etaShort}
                                 </span>
                             </div>
-                            <div className="truncate text-[10.5px] text-rose-200/85">
+                            <div className="truncate text-[10.5px] text-[var(--text-secondary)]">
                                 {santaStatus.statusLine}
                             </div>
                         </div>
                     </div>
-                    <span className="hidden shrink-0 font-mono text-sm font-bold tracking-wider text-amber-200 sm:inline">
+                    <span className="hidden shrink-0 font-mono text-sm font-bold tracking-wider text-[var(--status-warn)] sm:inline">
                         {santaStatus.countdownLabel}
                     </span>
                 </div>
             )}
 
             {/* Main Glass Seasonal Events Deck */}
-            <div className="sentinel-glass-sheet pointer-events-auto w-full max-w-[680px] space-y-2.5 rounded-2xl border border-[var(--border-strong)]/80 p-3 shadow-2xl">
+            <div className="sentinel-canvas-hud pointer-events-auto w-full max-w-[680px] space-y-2.5 rounded-2xl border border-[var(--border-strong)]/80 p-3 shadow-2xl">
                 {/* Top Row: Event Selector Pills + Close */}
                 <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -267,7 +267,7 @@ export function TwinEventsBar({
                             title="Toggle Live Dec 24 Santa Tracker Radar"
                             className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold transition active:scale-95 ${
                                 santaRadarEnabled
-                                    ? "border-rose-400/70 bg-rose-500/20 text-rose-200"
+                                    ? "border-[var(--status-err)]/70 bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                         >
@@ -285,7 +285,7 @@ export function TwinEventsBar({
                             }
                             className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-[11px] font-semibold transition active:scale-95 ${
                                 isRecording
-                                    ? "animate-pulse border-red-400/80 bg-red-500/25 text-red-200"
+                                    ? "animate-pulse border-[var(--status-err)]/80 bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                             }`}
                         >
@@ -296,7 +296,7 @@ export function TwinEventsBar({
                                 </>
                             ) : (
                                 <>
-                                    <CircleDot className="h-3.5 w-3.5 text-red-400" />
+                                    <CircleDot className="h-3.5 w-3.5 text-[var(--status-err)]" />
                                     <span>Record Clip</span>
                                 </>
                             )}

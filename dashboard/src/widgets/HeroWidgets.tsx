@@ -154,7 +154,11 @@ export function FlipCalendarWidget({
 
     const headerStyle =
         styleKey === "crimson"
-            ? { background: "linear-gradient(180deg, #ef4444 0%, #b91c1c 100%)", color: "#ffffff" }
+            ? {
+                  background:
+                      "linear-gradient(180deg, var(--status-err) 0%, color-mix(in srgb, var(--status-err) 74%, var(--bg-canvas)) 100%)",
+                  color: "var(--accent-fg)",
+              }
             : styleKey === "graphite"
               ? {
                     background: "linear-gradient(180deg, var(--bg-elevated) 0%, var(--bg-subtle) 100%)",
@@ -162,7 +166,7 @@ export function FlipCalendarWidget({
                 }
               : {
                     background:
-                        "linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 78%, #000) 100%)",
+                        "linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 78%, var(--bg-canvas)) 100%)",
                     color: "var(--accent-fg)",
                 };
 

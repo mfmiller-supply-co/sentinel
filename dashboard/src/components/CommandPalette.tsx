@@ -824,7 +824,7 @@ export function CommandPalette({
                             >
                                 Done
                             </button>
-                            <Kbd size="sm" className="hidden sm:inline-flex">
+                            <Kbd size="sm" className="hidden md:inline-flex">
                                 Esc
                             </Kbd>
                         </div>
@@ -859,7 +859,7 @@ export function CommandPalette({
                                                 url: e.url,
                                             })
                                         }
-                                        className="mx-0.5 cursor-pointer rounded-md border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/65 px-2 py-0.5 font-mono text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
+                                        className="mx-0.5 inline-flex min-h-[36px] cursor-pointer items-center rounded-md border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/65 px-2.5 py-0.5 font-mono text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--accent)] md:min-h-0 md:px-2"
                                     >
                                         {e.prefix}:
                                     </button>
@@ -956,7 +956,7 @@ export function CommandPalette({
                                         })
                                     }
                                     title={`${eng.name} (${eng.url})`}
-                                    className="min-h-[30px] shrink-0 cursor-pointer rounded-md border border-[var(--border-subtle)]/70 bg-[var(--bg-surface-solid)]/80 px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--accent)] sm:min-h-0 sm:px-1.5 sm:text-[10px]"
+                                    className="min-h-[36px] shrink-0 cursor-pointer rounded-md border border-[var(--border-subtle)]/70 bg-[var(--bg-surface-solid)]/80 px-2.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--accent)] md:min-h-0 md:px-1.5 md:text-[10px]"
                                 >
                                     {eng.prefix}:
                                 </button>
@@ -972,7 +972,7 @@ export function CommandPalette({
                                             kind: "scope",
                                         })
                                     }
-                                    className="min-h-[30px] shrink-0 cursor-pointer rounded-md border border-[var(--border-subtle)]/70 bg-[var(--bg-surface-solid)]/80 px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:border-[var(--accent)]/50 hover:text-[var(--accent)] sm:min-h-0 sm:px-1.5 sm:text-[10px]"
+                                    className="min-h-[36px] shrink-0 cursor-pointer rounded-md border border-[var(--border-subtle)]/70 bg-[var(--bg-surface-solid)]/80 px-2.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:border-[var(--accent)]/50 hover:text-[var(--accent)] md:min-h-0 md:px-1.5 md:text-[10px]"
                                 >
                                     {sc}:
                                 </button>
@@ -986,7 +986,7 @@ export function CommandPalette({
                             >
                                 + Customize
                             </button>
-                            <span className="hidden shrink-0 items-center gap-1 sm:inline-flex">
+                            <span className="hidden shrink-0 items-center gap-1 md:inline-flex">
                                 <Kbd size="xs">↑</Kbd>
                                 <Kbd size="xs">↓</Kbd>
                                 <span className="mx-0.5 opacity-45">·</span>

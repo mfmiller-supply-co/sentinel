@@ -106,7 +106,7 @@ export function TwinPlacedAssetCard({
                 value: "standalone",
                 label: "Custom timer (this prop only)",
                 subtitle: "Configure dusk/schedule glow independently",
-                dotColor: "#facc15",
+                dotColor: "var(--status-warn)",
             },
         ];
         for (const g of ambientState.groups) {
@@ -115,7 +115,7 @@ export function TwinPlacedAssetCard({
                 label: g.name,
                 subtitle: describeAmbientSchedule(g.config),
                 badge: "Group",
-                dotColor: g.config.colorHex || "#facc15",
+                dotColor: g.config.colorHex || "var(--status-warn)",
             });
         }
         return opts;
@@ -179,7 +179,7 @@ export function TwinPlacedAssetCard({
                     builtinId={currentCatalogItem?.source === "builtin" ? currentCatalogItem.id : null}
                     activeSeason={activeSeason}
                     seasonalFoliage={currentCatalogItem?.seasonalFoliage ?? null}
-                    accentHex={currentCatalogItem?.accentHex ?? "#38bdf8"}
+                    accentHex={currentCatalogItem?.accentHex}
                     caption={
                         currentCatalogItem?.seasonalFoliage
                             ? `${activeSeason} foliage`
@@ -189,11 +189,9 @@ export function TwinPlacedAssetCard({
                 />
                 <div className="pointer-events-none absolute inset-x-2.5 top-2 flex items-start justify-between gap-2">
                     <div className="pointer-events-auto flex flex-wrap items-center gap-1">
-                        <Badge tone="accent" className="backdrop-blur-md">
-                            {categoryMeta?.shortLabel ?? "Library Prop"}
-                        </Badge>
+                        <Badge tone="accent">{categoryMeta?.shortLabel ?? "Library Prop"}</Badge>
                         {currentCatalogItem && currentCatalogItem.source !== "builtin" && (
-                            <Badge tone="ok" className="backdrop-blur-md">
+                            <Badge tone="ok">
                                 {currentCatalogItem.source === "stwin"
                                     ? "Studio Tree"
                                     : currentCatalogItem.source === "ios_scan"
@@ -209,7 +207,7 @@ export function TwinPlacedAssetCard({
                             type="button"
                             onClick={onFocus}
                             title="Focus camera"
-                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 text-[var(--accent)] backdrop-blur-md transition hover:border-[var(--accent)]"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/94 text-[var(--accent)] transition hover:border-[var(--accent)]"
                         >
                             <Crosshair className="h-3.5 w-3.5" />
                         </button>
@@ -217,7 +215,7 @@ export function TwinPlacedAssetCard({
                             type="button"
                             onClick={onClose}
                             aria-label="Close placed asset editor"
-                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 text-[var(--text-muted)] backdrop-blur-md transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/94 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>
@@ -381,7 +379,7 @@ export function TwinPlacedAssetCard({
                         <div className="flex items-center justify-between gap-2">
                             <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                    <Sparkles className="h-3.5 w-3.5 text-yellow-400" />
+                                    <Sparkles className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                                     <span className="text-xs font-semibold text-[var(--text-primary)]">
                                         Ambient Glow
                                     </span>
@@ -430,7 +428,7 @@ export function TwinPlacedAssetCard({
                 <button
                     type="button"
                     onClick={onRemove}
-                    className="flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/10 text-xs font-semibold text-red-300 transition hover:bg-red-500/20"
+                    className="flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] text-xs font-semibold text-[var(--status-err)] transition hover:opacity-90"
                 >
                     <Trash2 className="h-3.5 w-3.5" />
                     Remove from 3D House

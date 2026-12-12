@@ -433,12 +433,12 @@ export function AutomationsPage() {
     return (
         <div className="w-full space-y-5 pb-8">
             {/* Clean Native Automations Header + Animated Mode Switcher */}
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                    <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between md:pb-1">
+                <div className="min-w-0">
+                    <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                         Automations
                     </h1>
-                    <p className="text-[13px] text-[var(--text-muted)] md:mt-0.5">
+                    <p className="text-[13px] leading-relaxed text-[var(--text-muted)] md:mt-1 md:text-[13px] md:text-[var(--text-secondary)]">
                         {automations.filter((a) => a.enabled).length} active of {automations.length} rules
                     </p>
                 </div>
@@ -611,7 +611,7 @@ export function AutomationsPage() {
                                             }}
                                             className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
                                                 activeDraft.enabled
-                                                    ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300"
+                                                    ? "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                     : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
                                             }`}
                                         >
@@ -626,16 +626,16 @@ export function AutomationsPage() {
                                             )}
                                         </button>
                                         {dirty && (
-                                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300">
+                                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-warn)]">
                                                 Unsaved
                                             </span>
                                         )}
                                     </div>
                                 ) : (
                                     <div>
-                                        <h1 className="text-[17px] font-bold text-[var(--text-primary)]">
+                                        <h2 className="text-[17px] font-bold text-[var(--text-primary)]">
                                             Automation Studio
-                                        </h1>
+                                        </h2>
                                         <p className="text-xs text-[var(--text-muted)]">
                                             Visual node-based flows across Lights, Climate, Cameras & Security
                                         </p>
@@ -719,8 +719,8 @@ export function AutomationsPage() {
                                 <div
                                     className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium ${
                                         statusBanner.tone === "ok"
-                                            ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                                            : "border-rose-500/35 bg-rose-500/10 text-rose-300"
+                                            ? "border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                            : "border-[var(--status-err)]/35 bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                     }`}
                                 >
                                     <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -758,8 +758,8 @@ export function AutomationsPage() {
                                                     key={idx}
                                                     className={
                                                         iss.severity === "error"
-                                                            ? "text-rose-400"
-                                                            : "text-amber-300"
+                                                            ? "text-[var(--status-err)]"
+                                                            : "text-[var(--status-warn)]"
                                                     }
                                                 >
                                                     [{iss.severity.toUpperCase()}] {iss.message}
@@ -840,8 +840,8 @@ export function AutomationsPage() {
                                                             <span
                                                                 className={`h-2 w-2 shrink-0 rounded-full ${
                                                                     auto.enabled
-                                                                        ? "bg-emerald-400"
-                                                                        : "bg-slate-500"
+                                                                        ? "bg-[var(--status-ok)]"
+                                                                        : "bg-[var(--text-muted)]"
                                                                 }`}
                                                             />
                                                         </div>
@@ -954,46 +954,48 @@ export function AutomationsPage() {
 
                                     {/* Quick-Add Node Palette */}
                                     <Panel position="top-left">
-                                        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-1.5 shadow-[var(--shadow-sm)] backdrop-blur-md">
+                                        <div className="sentinel-canvas-hud flex flex-wrap items-center gap-1.5 rounded-xl p-1.5">
                                             <button
                                                 type="button"
                                                 onClick={() => addNodeToCanvas("schedule")}
-                                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/25 bg-amber-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 transition hover:bg-amber-400/20"
+                                                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg border border-[var(--status-warn)]/30 bg-[var(--status-warn-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--status-warn)] transition hover:opacity-90"
                                             >
                                                 <Clock className="h-3.5 w-3.5" /> + Schedule
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => addNodeToCanvas("event")}
-                                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400/25 bg-sky-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 transition hover:bg-sky-400/20"
+                                                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg border border-[var(--status-info)]/30 bg-[var(--status-info-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--status-info)] transition hover:opacity-90"
                                             >
                                                 <Radio className="h-3.5 w-3.5" /> + Event
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => addNodeToCanvas("time_window")}
-                                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-violet-400/25 bg-violet-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-violet-300 transition hover:bg-violet-400/20"
+                                                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]"
                                             >
-                                                <Filter className="h-3.5 w-3.5" /> + Time Gate
+                                                <Filter className="h-3.5 w-3.5 text-[var(--chart-4)]" /> +
+                                                Time Gate
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => addNodeToCanvas("threshold")}
-                                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-purple-400/25 bg-purple-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-purple-300 transition hover:bg-purple-400/20"
+                                                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]"
                                             >
-                                                <Filter className="h-3.5 w-3.5" /> + Sensor Gate
+                                                <Filter className="h-3.5 w-3.5 text-[var(--syntax-keyword)]" />{" "}
+                                                + Sensor Gate
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => addNodeToCanvas("action")}
-                                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent)] transition hover:opacity-90"
+                                                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent)] transition hover:opacity-90"
                                             >
                                                 <Zap className="h-3.5 w-3.5" /> + Action
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => addNodeToCanvas("delay")}
-                                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                                                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                                             >
                                                 <Hourglass className="h-3.5 w-3.5" /> + Delay
                                             </button>
@@ -1002,7 +1004,7 @@ export function AutomationsPage() {
 
                                     {/* Live Pipeline Stats Pill */}
                                     <Panel position="bottom-left">
-                                        <div className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-1 font-mono text-[11px] text-[var(--text-secondary)] backdrop-blur-md">
+                                        <div className="sentinel-canvas-hud rounded-full px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
                                             {triggerCount} trigger{triggerCount === 1 ? "" : "s"} →{" "}
                                             {conditionCount} gate{conditionCount === 1 ? "" : "s"} →{" "}
                                             {actionCount} step
@@ -1013,14 +1015,14 @@ export function AutomationsPage() {
                                 </ReactFlow>
                             ) : (
                                 <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-                                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.04] text-[var(--accent)]">
+                                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 text-[var(--accent)]">
                                         <Workflow className="h-7 w-7" />
                                     </div>
                                     <div>
-                                        <div className="text-base font-semibold text-white">
+                                        <div className="text-base font-semibold text-[var(--text-primary)]">
                                             Build Visual Household Automations
                                         </div>
-                                        <p className="mt-1 max-w-md text-xs text-white/55">
+                                        <p className="mt-1 max-w-md text-xs text-[var(--text-muted)]">
                                             Connect Camera motion, Hue scenes, Ecobee room sensors, delays,
                                             and local-time windows on an interactive flow graph.
                                         </p>

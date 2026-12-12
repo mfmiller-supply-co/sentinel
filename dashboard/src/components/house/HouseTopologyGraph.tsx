@@ -41,10 +41,16 @@ interface HouseNodeData extends Record<string, unknown> {
 
 type HouseFlowNode = Node<HouseNodeData, "house_asset">;
 
+function resolveCssColor(varName: string, fallback: string): string {
+    if (typeof window === "undefined") return fallback;
+    const v = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+    return v || fallback;
+}
+
 function systemAccent(category: string): { color: string; label: string } {
     const c = category.toLowerCase();
     if (c.includes("electr") || c.includes("panel") || c.includes("circuit") || c.includes("power")) {
-        return { color: "#f59e0b", label: "Electrical" };
+        return { color: "var(--status-warn)", label: "Electrical" };
     }
     if (
         c.includes("hvac") ||
@@ -53,7 +59,7 @@ function systemAccent(category: string): { color: string; label: string } {
         c.includes("heat") ||
         c.includes("air")
     ) {
-        return { color: "#fb923c", label: "HVAC" };
+        return { color: "var(--accent)", label: "HVAC" };
     }
     if (
         c.includes("net") ||
@@ -62,18 +68,18 @@ function systemAccent(category: string): { color: string; label: string } {
         c.includes("router") ||
         c.includes("isp")
     ) {
-        return { color: "#38bdf8", label: "Network" };
+        return { color: "var(--status-info)", label: "Network" };
     }
     if (c.includes("sec") || c.includes("cam") || c.includes("alarm") || c.includes("lock")) {
-        return { color: "#fb7185", label: "Security" };
+        return { color: "var(--status-err)", label: "Security" };
     }
     if (c.includes("plumb") || c.includes("water") || c.includes("sump") || c.includes("septic")) {
-        return { color: "#22d3ee", label: "Plumbing" };
+        return { color: "var(--chart-3)", label: "Plumbing" };
     }
     if (c.includes("appl") || c.includes("wash") || c.includes("kitchen")) {
-        return { color: "#a78bfa", label: "Appliance" };
+        return { color: "var(--chart-4)", label: "Appliance" };
     }
-    return { color: "#34d399", label: category || "System" };
+    return { color: "var(--status-ok)", label: category || "System" };
 }
 
 function SystemIcon({ category }: { category: string }) {
@@ -113,8 +119,8 @@ function HouseAssetFlowNode({ data, selected }: NodeProps<HouseFlowNode>) {
                 <div
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border"
                     style={{
-                        borderColor: `${data.accent}44`,
-                        backgroundColor: `${data.accent}18`,
+                        borderColor: `color-mix(in srgb, ${data.accent} 32%, transparent)`,
+                        backgroundColor: `color-mix(in srgb, ${data.accent} 14%, transparent)`,
                         color: data.accent,
                     }}
                 >
@@ -257,14 +263,14 @@ function buildHouseTopology(
             animated: verified,
             label: r.relationship_type.replaceAll("_", " "),
             labelStyle: {
-                fill: verified ? "#f8fafc" : "#cbd5e1",
+                fill: verified ? "var(--text-primary)" : "var(--text-secondary)",
                 fontSize: 10,
                 fontWeight: 600,
             },
             labelBgStyle: {
-                fill: "#0d1119",
-                fillOpacity: 0.92,
-                stroke: "rgba(255,255,255,0.12)",
+                fill: "var(--bg-surface-solid)",
+                fillOpacity: 0.94,
+                stroke: "var(--border-subtle)",
             },
             labelBgPadding: [6, 3],
             labelBgBorderRadius: 6,
@@ -331,7 +337,11 @@ export function HouseTopologyGraph({
                     zoomable
                     nodeColor={(n) => {
                         const d = n.data as HouseNodeData | undefined;
-                        return d?.accent ?? "#fe8019";
+                        if (d?.accent?.startsWith("var(")) {
+                            const varName = d.accent.slice(4, -1).trim();
+                            return resolveCssColor(varName, "orange");
+                        }
+                        return d?.accent ?? resolveCssColor("--accent", "orange");
                     }}
                     maskColor="rgba(0, 0, 0, 0.45)"
                     className="!rounded-xl !border !border-[var(--border-subtle)] !bg-[var(--bg-surface)]"
@@ -340,7 +350,7 @@ export function HouseTopologyGraph({
                     <button
                         type="button"
                         onClick={() => setFullscreen((f) => !f)}
-                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 text-xs font-semibold text-[var(--text-primary)] shadow-sm backdrop-blur-md transition hover:border-[var(--accent)]"
+                        className="sentinel-canvas-hud inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]"
                     >
                         {fullscreen ? (
                             <>
@@ -356,15 +366,16 @@ export function HouseTopologyGraph({
                     </button>
                 </Panel>
                 <Panel position="bottom-left">
-                    <div className="flex flex-wrap items-center gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-[11px] text-[var(--text-secondary)] backdrop-blur-md">
+                    <div className="sentinel-canvas-hud flex flex-wrap items-center gap-3 rounded-full px-3.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
                         <span>
                             {nodes.length} assets · {edges.length} links
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                            <span className="h-0.5 w-4 bg-sky-400" /> Verified
+                            <span className="h-0.5 w-4 bg-[var(--status-info)]" /> Verified
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                            <span className="h-0.5 w-4 border-t border-dashed border-slate-400" /> Tentative
+                            <span className="h-0.5 w-4 border-t border-dashed border-[var(--text-muted)]" />{" "}
+                            Tentative
                         </span>
                         <span className="text-[var(--text-muted)]">Click any link to edit</span>
                     </div>

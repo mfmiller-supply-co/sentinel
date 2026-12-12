@@ -124,7 +124,7 @@ export function SearchablePicker({
                         onClick={() => onChange("")}
                         title={`Clear (${emptyOptionLabel})`}
                         aria-label={`Clear ${ariaLabel}`}
-                        className="flex h-9 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 text-[var(--text-muted)] transition hover:border-red-500/40 hover:text-red-300"
+                        className="flex h-9 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 text-[var(--text-muted)] transition hover:border-[var(--status-err)]/40 hover:text-[var(--status-err)]"
                     >
                         <X className="h-3.5 w-3.5" />
                     </button>
@@ -282,11 +282,11 @@ export function SeasonalityToggleCard({
     const activeToday = seasonalRule ? isSeasonalRuleActive(seasonalRule) : true;
 
     const seasonPills = [
-        { id: "spring", label: "Spring", Icon: Flower2, color: "text-pink-300" },
-        { id: "summer", label: "Summer", Icon: Sun, color: "text-yellow-300" },
-        { id: "fall_halloween", label: "Fall", Icon: Leaf, color: "text-orange-300" },
-        { id: "winter_holiday", label: "Winter", Icon: Snowflake, color: "text-sky-300" },
-        { id: "custom", label: "Custom", Icon: Calendar, color: "text-amber-300" },
+        { id: "spring", label: "Spring", Icon: Flower2, color: "text-[var(--chart-5)]" },
+        { id: "summer", label: "Summer", Icon: Sun, color: "text-[var(--status-warn)]" },
+        { id: "fall_halloween", label: "Fall", Icon: Leaf, color: "text-[var(--accent)]" },
+        { id: "winter_holiday", label: "Winter", Icon: Snowflake, color: "text-[var(--status-info)]" },
+        { id: "custom", label: "Custom", Icon: Calendar, color: "text-[var(--status-warn)]" },
     ] as const;
 
     return (
@@ -294,7 +294,7 @@ export function SeasonalityToggleCard({
             <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                        <Calendar className="h-3.5 w-3.5 text-amber-400" />
+                        <Calendar className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                         <span className="text-xs font-semibold text-[var(--text-primary)]">
                             Seasonal Visibility
                         </span>
@@ -349,11 +349,13 @@ export function SeasonalityToggleCard({
                                     }}
                                     className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border py-2 text-[10px] font-semibold transition ${
                                         active
-                                            ? "border-amber-400/75 bg-amber-500/18 text-amber-200 shadow-xs"
+                                            ? "border-[var(--status-warn)]/75 bg-[var(--status-warn-bg)] text-[var(--status-warn)] shadow-xs"
                                             : "border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
-                                    <Icon className={`h-3.5 w-3.5 ${active ? "text-amber-300" : color}`} />
+                                    <Icon
+                                        className={`h-3.5 w-3.5 ${active ? "text-[var(--status-warn)]" : color}`}
+                                    />
                                     <span>{label}</span>
                                 </button>
                             );
@@ -482,8 +484,8 @@ export function TreeSpeciesVisualGrid({
     return (
         <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200">
-                    <Trees className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--status-ok)]">
+                    <Trees className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                     Species &amp; Stage
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -491,7 +493,7 @@ export function TreeSpeciesVisualGrid({
                         <div
                             role="group"
                             aria-label="Tree growth stage"
-                            className="inline-flex rounded-lg border border-emerald-500/35 bg-[var(--bg-canvas)]/75 p-0.5"
+                            className="inline-flex rounded-lg border border-[var(--status-ok)]/35 bg-[var(--bg-canvas)]/75 p-0.5"
                         >
                             {(["mature", "sapling"] as const).map((st) => {
                                 const active = activeStage === st;
@@ -503,7 +505,7 @@ export function TreeSpeciesVisualGrid({
                                         onClick={() => onSelect(activeSpeciesId, st)}
                                         className={`cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-semibold capitalize transition ${
                                             active
-                                                ? "bg-emerald-500 text-zinc-950"
+                                                ? "bg-[var(--status-ok)] text-[var(--accent-fg)]"
                                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
@@ -517,7 +519,7 @@ export function TreeSpeciesVisualGrid({
                         <button
                             type="button"
                             onClick={onReset}
-                            className="cursor-pointer text-[10.5px] font-medium text-emerald-300 hover:underline"
+                            className="cursor-pointer text-[10.5px] font-medium text-[var(--status-ok)] hover:underline"
                         >
                             Reset
                         </button>
@@ -536,8 +538,8 @@ export function TreeSpeciesVisualGrid({
                             onClick={() => onSelect(g.speciesId, activeStage)}
                             className={`flex cursor-pointer flex-col gap-1 rounded-xl border px-2.5 py-2 text-left transition ${
                                 active
-                                    ? "border-emerald-400/80 bg-emerald-500/18 text-emerald-100 shadow-xs"
-                                    : "border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 text-[var(--text-secondary)] hover:border-emerald-400/45 hover:text-[var(--text-primary)]"
+                                    ? "border-[var(--status-ok)]/80 bg-[var(--status-ok-bg)] text-[var(--text-primary)] shadow-xs"
+                                    : "border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 text-[var(--text-secondary)] hover:border-[var(--status-ok)]/45 hover:text-[var(--text-primary)]"
                             }`}
                         >
                             <div className="flex items-center justify-between gap-1">

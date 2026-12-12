@@ -219,9 +219,9 @@ export function NaturalLanguageRuleBar({
                             return (
                                 <span
                                     key={`t-${i}`}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-sky-400/35 bg-sky-500/12 px-2 py-1 font-medium text-sky-300"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--status-info)]/35 bg-[var(--status-info-bg)] px-2 py-1 font-medium text-[var(--status-info)]"
                                 >
-                                    <span className="uppercase opacity-70">When</span>
+                                    <span className="uppercase opacity-75">When</span>
                                     <span>{desc.title}</span>
                                 </span>
                             );
@@ -234,9 +234,9 @@ export function NaturalLanguageRuleBar({
                             return (
                                 <span
                                     key={`c-${i}`}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2 py-1 font-medium text-amber-300"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] px-2 py-1 font-medium text-[var(--status-warn)]"
                                 >
-                                    <span className="uppercase opacity-70">If</span>
+                                    <span className="uppercase opacity-75">If</span>
                                     <span>{desc.title}</span>
                                 </span>
                             );
@@ -247,9 +247,9 @@ export function NaturalLanguageRuleBar({
                             return (
                                 <span
                                     key={`a-${i}`}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/12 px-2 py-1 font-medium text-emerald-300"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] px-2 py-1 font-medium text-[var(--status-ok)]"
                                 >
-                                    <span className="uppercase opacity-70">Then</span>
+                                    <span className="uppercase opacity-75">Then</span>
                                     <span>{desc.title}</span>
                                 </span>
                             );
@@ -257,7 +257,7 @@ export function NaturalLanguageRuleBar({
                     </div>
 
                     {compiled.warnings.length > 0 && (
-                        <ul className="space-y-0.5 text-[11px] text-amber-300">
+                        <ul className="space-y-0.5 text-[11px] text-[var(--status-warn)]">
                             {compiled.warnings.map((w, idx) => (
                                 <li key={idx}>• {w}</li>
                             ))}

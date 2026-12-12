@@ -302,7 +302,7 @@ export function FirewallPolicyRow({
                     <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2 py-0.5 font-medium">
                         <span
                             className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: srcZone?.dotColor ?? "#94a3b8" }}
+                            style={{ backgroundColor: srcZone?.dotColor ?? "var(--text-muted)" }}
                         />
                         <span className="truncate">{describePolicySubject(pol, maps)}</span>
                     </span>
@@ -310,7 +310,7 @@ export function FirewallPolicyRow({
                     <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2 py-0.5 font-medium">
                         <span
                             className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: dstZone?.dotColor ?? "#94a3b8" }}
+                            style={{ backgroundColor: dstZone?.dotColor ?? "var(--text-muted)" }}
                         />
                         <span className="truncate">{describePolicyTarget(pol, maps)}</span>
                     </span>

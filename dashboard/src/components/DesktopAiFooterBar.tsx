@@ -14,7 +14,9 @@ import {
     X,
 } from "lucide-react";
 import { api } from "../api/client";
+import { formatShortcutParts, resolveShortcutKey, type ShortcutOverrides } from "../hotkeys/registry";
 import { useAiDockStore } from "../store/aiDockStore";
+import { KbdChord } from "./ui";
 
 export interface PageAiContext {
     label: string;
@@ -174,9 +176,9 @@ function formatHostUptime(secs: number | null): string | null {
 }
 
 function resourceToneClass(pct: number): { bar: string; text: string } {
-    if (pct >= 85) return { bar: "bg-rose-400", text: "text-rose-300" };
-    if (pct >= 70) return { bar: "bg-amber-400", text: "text-amber-300" };
-    return { bar: "bg-emerald-400", text: "text-[var(--text-primary)]" };
+    if (pct >= 85) return { bar: "bg-[var(--status-err)]", text: "text-[var(--status-err)]" };
+    if (pct >= 70) return { bar: "bg-[var(--status-warn)]", text: "text-[var(--status-warn)]" };
+    return { bar: "bg-[var(--status-ok)]", text: "text-[var(--text-primary)]" };
 }
 
 function HostResourcesFooterStrip() {
@@ -276,10 +278,10 @@ function HostResourcesFooterStrip() {
                     <Thermometer
                         className={`h-3 w-3 shrink-0 ${
                             data.cpu_temp_c >= 75
-                                ? "text-rose-400"
+                                ? "text-[var(--status-err)]"
                                 : data.cpu_temp_c >= 62
-                                  ? "text-amber-400"
-                                  : "text-sky-400"
+                                  ? "text-[var(--status-warn)]"
+                                  : "text-[var(--status-info)]"
                         }`}
                     />
                     <span className="text-[var(--text-secondary)]">{Math.round(data.cpu_temp_c)}°C</span>
@@ -297,6 +299,7 @@ function HostResourcesFooterStrip() {
 export function DesktopAiFooterBar({
     pathname,
     shortcutLabel,
+    overrides = {},
     isAssistantRoute,
     connectedToSidebar = false,
     isRightSidebar = false,
@@ -304,7 +307,8 @@ export function DesktopAiFooterBar({
     onApplyUpdate,
 }: {
     pathname: string;
-    shortcutLabel: string;
+    shortcutLabel?: string;
+    overrides?: ShortcutOverrides;
     isAssistantRoute: boolean;
     connectedToSidebar?: boolean;
     isRightSidebar?: boolean;
@@ -314,6 +318,11 @@ export function DesktopAiFooterBar({
     const { open, tabs, activeTabId, streamingTabIds, toggleChat, selectTab, openNewTab, closeTab } =
         useAiDockStore();
     const pageCtx = useMemo(() => describePageAiContext(pathname), [pathname]);
+    const assistantShortcutParts = useMemo(
+        () => formatShortcutParts(resolveShortcutKey("assistant.open", overrides)),
+        [overrides],
+    );
+    const resolvedShortcutLabel = shortcutLabel || assistantShortcutParts.join("");
 
     return (
         <footer
@@ -336,7 +345,7 @@ export function DesktopAiFooterBar({
                 <button
                     type="button"
                     onClick={toggleChat}
-                    title={`Toggle Sentinel AI Chat (${shortcutLabel})`}
+                    title={`Toggle Sentinel AI Chat (${resolvedShortcutLabel})`}
                     className={`inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-semibold transition ${
                         open
                             ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -452,9 +461,7 @@ export function DesktopAiFooterBar({
                     </Link>
                 )}
 
-                <span className="hidden font-mono text-[10px] text-[var(--text-muted)]/80 xl:inline">
-                    {shortcutLabel}
-                </span>
+                <KbdChord keys={assistantShortcutParts} size="xs" className="hidden xl:inline-flex" />
             </div>
         </footer>
     );

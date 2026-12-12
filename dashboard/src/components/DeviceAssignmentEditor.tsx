@@ -179,7 +179,7 @@ function AssignmentBody({ resource, onDone }: { resource: Resource; onDone?: () 
                                 Saving…
                             </span>
                         ) : savedFeedback ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--status-ok)]">
                                 <CheckCircle2 className="h-3 w-3" />
                                 Saved
                             </span>
@@ -243,8 +243,8 @@ function AssignmentBody({ resource, onDone }: { resource: Resource; onDone?: () 
                 )}
 
                 {savedFeedback && (
-                    <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] font-medium text-emerald-300">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <div className="flex items-center gap-1.5 rounded-xl border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] px-3 py-2 text-[11.5px] font-medium text-[var(--status-ok)]">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                         <span>{savedFeedback}</span>
                     </div>
                 )}
@@ -506,7 +506,7 @@ export function MemberDevicesModal({
                                     Saving…
                                 </span>
                             ) : lastSaved ? (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--status-ok)]">
                                     <CheckCircle2 className="h-3 w-3" />
                                     Saved
                                 </span>
@@ -518,8 +518,8 @@ export function MemberDevicesModal({
                     </div>
 
                     {lastSaved && (
-                        <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] font-medium text-emerald-300">
-                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        <div className="flex items-center gap-1.5 rounded-xl border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] px-3 py-2 text-[11.5px] font-medium text-[var(--status-ok)]">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                             <span>{lastSaved}</span>
                         </div>
                     )}

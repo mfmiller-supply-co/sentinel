@@ -333,7 +333,7 @@ function AlertsModalOverlay({
 }) {
     if (!open || alerts.length === 0) return null;
     return (
-        <div className="absolute inset-x-3 top-16 z-[35] mx-auto max-h-[65dvh] max-w-xl overflow-y-auto rounded-2xl border border-[var(--status-warn)]/45 bg-[var(--bg-surface)]/95 p-4 text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
+        <div className="sentinel-canvas-hud absolute inset-x-3 top-16 z-[35] mx-auto max-h-[65dvh] max-w-xl overflow-y-auto rounded-2xl border-[var(--status-warn)]/45 bg-[var(--bg-surface-solid)]/96 p-4 text-[var(--text-primary)] shadow-2xl">
             <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--status-warn)]">
                     <AlertTriangle className="h-4 w-4" />
@@ -684,8 +684,7 @@ export function RadarPage() {
                 inspectMarkerRef.current.setLngLat([lng, lat]);
             } else {
                 const dot = document.createElement("div");
-                dot.style.cssText =
-                    "width:12px;height:12px;border-radius:999px;background:#38bdf8;border:2px solid #ffffff;box-shadow:0 0 10px rgba(56,189,248,0.8);";
+                dot.className = "sentinel-radar-home-dot";
                 inspectMarkerRef.current = new Marker({ element: dot }).setLngLat([lng, lat]).addTo(map);
             }
         });
@@ -1120,7 +1119,8 @@ export function RadarPage() {
         for (const pt of surfaceField.points) {
             const tempVal = unit === "C" ? Math.round(((pt.temp_f - 32) * 5) / 9) : Math.round(pt.temp_f);
             const el = document.createElement("div");
-            el.style.cssText = `background:${tempBadgeColor(pt.temp_f)};color:#fff;font-family:var(--font-mono);font-size:11px;font-weight:700;padding:2px 6px;border-radius:999px;border:1.5px solid rgba(255,255,255,0.65);box-shadow:0 2px 8px rgba(0,0,0,0.45);pointer-events:none;`;
+            el.className = "sentinel-radar-temp-badge";
+            el.style.background = tempBadgeColor(pt.temp_f);
             el.textContent = `${tempVal}°`;
             const marker = new Marker({ element: el }).setLngLat([pt.lon, pt.lat]).addTo(map);
             tempMarkersRef.current.push(marker);
@@ -1168,8 +1168,7 @@ export function RadarPage() {
             ? (liveFrameIndex / (frames.length - 1)) * 100
             : null;
 
-    const hudSurface =
-        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/88 text-[var(--text-primary)] shadow-[var(--shadow-md)] backdrop-blur-xl";
+    const hudSurface = "sentinel-canvas-hud text-[var(--text-primary)] shadow-[var(--shadow-md)]";
     const shellLayout = activeSkin.layout.shell;
     const showTopNavBar = shellLayout === "topbar" || shellLayout === "compact-strip";
     const hasDesktopRightRail = !zenFullscreen && !showTopNavBar && activeSkin.layout.header !== "minimal";
@@ -1196,7 +1195,7 @@ export function RadarPage() {
 
             {/* Loading Indicator */}
             {metaLoading && (
-                <div className="pointer-events-none absolute inset-0 z-[20] flex items-center justify-center bg-[var(--bg-canvas)]/35 backdrop-blur-[2px]">
+                <div className="pointer-events-none absolute inset-0 z-[20] flex items-center justify-center bg-[var(--bg-canvas)]/45">
                     <div
                         className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold ${hudSurface}`}
                     >
@@ -1234,7 +1233,7 @@ export function RadarPage() {
                         aria-label="Locations and weather stations"
                         className={`inline-flex h-9 min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2.5 pl-1.5 text-xs transition ${
                             locationsOpen
-                                ? "border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-[var(--shadow-md)] backdrop-blur-xl"
+                                ? "border border-[var(--accent)] bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-[var(--shadow-md)]"
                                 : `${hudSurface} hover:border-[var(--border-strong)]`
                         }`}
                     >
@@ -1300,7 +1299,7 @@ export function RadarPage() {
                             type="button"
                             onClick={() => setAlertsOpen((v) => !v)}
                             aria-label={`View ${alerts.length} active weather alerts`}
-                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-warn)]/50 bg-[var(--bg-surface)]/92 px-2.5 text-xs font-bold text-[var(--status-warn)] shadow-[var(--shadow-md)] backdrop-blur-xl transition hover:bg-[var(--bg-elevated)]"
+                            className="sentinel-canvas-hud inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border-[var(--status-warn)]/50 px-2.5 text-xs font-bold text-[var(--status-warn)] shadow-[var(--shadow-md)] transition hover:bg-[var(--bg-elevated)]"
                         >
                             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                             <span className="hidden max-w-[130px] truncate md:inline">
@@ -1592,7 +1591,7 @@ export function RadarPage() {
                                             });
                                         },
                                         icon: Cloud,
-                                        color: "text-violet-400",
+                                        color: "text-[var(--chart-4)]",
                                     },
                                     {
                                         label: "Visible Clouds",
@@ -1771,7 +1770,7 @@ export function RadarPage() {
                                                     ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                     : currentFrame.kind === "forecast" ||
                                                         currentFrame.kind === "nowcast"
-                                                      ? "bg-violet-500/20 text-violet-300"
+                                                      ? "bg-[var(--chart-4)]/15 text-[var(--chart-4)]"
                                                       : "bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                             }`}
                                         >

@@ -25,7 +25,13 @@ import { ToastViewport } from "./ToastViewport";
 import { ShellCommandRailAndDocks } from "./shell/ShellCommandRailAndDocks";
 import { ShellGestureOverlays, ShellHeaderAndPopovers } from "./shell/ShellHeaderAndPopovers";
 import { ShellSidebar } from "./shell/ShellSidebar";
-import { PRIMARY_NAV_IDS, SECONDARY_NAV_IDS, useLiveClock } from "./shell/navConstants";
+import {
+    RAIL_NAV_IDS,
+    TOPBAR_PRIMARY_IDS,
+    TOPBAR_PRIMARY_ID_SET,
+    groupNavItems,
+    useLiveClock,
+} from "./shell/navConstants";
 
 const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
 const DailyBriefModal = lazy(() => import("./DailyBriefModal").then((m) => ({ default: m.DailyBriefModal })));
@@ -268,14 +274,23 @@ export function AppShell({
             )
             .sort((a, b) => b.path.length - a.path.length)[0] ?? null;
 
-    const { primaryItems, secondaryItems } = useMemo(() => {
-        const primary = PRIMARY_NAV_IDS.map((id) => items.find((i) => i.id === id)).filter(
+    const { navItems, railItems, topbarPrimaryItems, topbarMoreGroups, secondaryItems } = useMemo(() => {
+        const topLevel = items.filter((i) => !i.isSubRoute);
+        const rail = RAIL_NAV_IDS.map((id) => topLevel.find((i) => i.id === id)).filter((i): i is NavItem =>
+            Boolean(i),
+        );
+        const topbarPrimary = TOPBAR_PRIMARY_IDS.map((id) => topLevel.find((i) => i.id === id)).filter(
             (i): i is NavItem => Boolean(i),
         );
-        const secondary = SECONDARY_NAV_IDS.map((id) => items.find((i) => i.id === id)).filter(
-            (i): i is NavItem => Boolean(i),
-        );
-        return { primaryItems: primary, secondaryItems: secondary };
+        const moreGroups = groupNavItems(topLevel, TOPBAR_PRIMARY_ID_SET);
+        const secondary = topLevel.filter((i) => i.group === "system_admin" && i.id !== "system");
+        return {
+            navItems: topLevel,
+            railItems: rail,
+            topbarPrimaryItems: topbarPrimary,
+            topbarMoreGroups: moreGroups,
+            secondaryItems: secondary,
+        };
     }, [items]);
 
     const onSecondaryRoute = Boolean(currentNav && secondaryItems.some((item) => item.id === currentNav.id));
@@ -553,7 +568,7 @@ export function AppShell({
                     toggleAiDock={toggleAiDock}
                     overrides={overrides}
                     items={items}
-                    primaryItems={primaryItems}
+                    railItems={railItems}
                     secondaryItems={secondaryItems}
                     workspaces={workspaces}
                     unreadFeedCount={unreadFeedCount}
@@ -591,7 +606,8 @@ export function AppShell({
                     selectSkin={selectSkin}
                     selectTheme={selectTheme}
                     currentNav={currentNav}
-                    primaryItems={primaryItems}
+                    primaryItems={topbarPrimaryItems}
+                    moreGroups={topbarMoreGroups}
                     isItemActive={isItemActive}
                     aiDockOpen={aiDockOpen}
                     toggleAiDock={toggleAiDock}
@@ -611,13 +627,10 @@ export function AppShell({
                     onApplyUpdate={() => applyPwaUpdate()}
                     overrides={overrides}
                     unreadNotifCount={unreadNotifCount}
-                    unreadFeedCount={unreadFeedCount}
                     workspaceEditMode={workspaceEditMode}
                     toggleWorkspaceEditMode={toggleWorkspaceEditMode}
-                    canAccessNetwork={canAccessNetwork}
                     setPaletteOpen={setPaletteOpen}
                     setNotificationsOpen={setNotificationsOpen}
-                    setGuestWifiOpen={setGuestWifiOpen}
                     setProfileOpen={setProfileOpen}
                 />
 
@@ -697,6 +710,7 @@ export function AppShell({
                     isRightSidebar={isRightSidebar}
                     isAssistantRoute={isAssistantRoute}
                     desktopAiShortcutLabel={desktopAiShortcutLabel}
+                    overrides={overrides}
                     aiWindowOffsetClass={aiWindowOffsetClass}
                     updateReady={pwa.updateReady}
                     isStandalone={pwa.isStandalone}
@@ -735,7 +749,8 @@ export function AppShell({
                     activeThemeName={activeTheme.name}
                     handleToggleKiosk={handleToggleKiosk}
                     setShortcutsOpen={setShortcutsOpen}
-                    primaryItems={primaryItems}
+                    primaryItems={topbarPrimaryItems}
+                    moreGroups={topbarMoreGroups}
                     isItemActive={isItemActive}
                     setProfileOpen={setProfileOpen}
                 />
@@ -749,7 +764,7 @@ export function AppShell({
                 keyboardOpen={keyboardOpen}
                 onScrollToTop={scrollMainToTop}
                 session={session}
-                secondaryItems={secondaryItems}
+                navItems={navItems}
                 showInstallButton={!pwa.isStandalone}
                 onOpenSearch={() => setPaletteOpen(true)}
                 onOpenGuestWifi={() => setGuestWifiOpen(true)}

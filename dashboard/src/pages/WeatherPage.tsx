@@ -75,10 +75,10 @@ function AlertBanner({ alerts }: { alerts: WeatherAlertItem[] }) {
 
     return (
         <div
-            className={`rounded-2xl border shadow-lg backdrop-blur-md ${
+            className={`rounded-2xl border bg-[var(--bg-surface-solid)]/95 shadow-lg ${
                 isSevere
-                    ? "border-rose-400/55 bg-rose-950/70 text-rose-100"
-                    : "border-amber-400/50 bg-amber-950/65 text-amber-100"
+                    ? "border-[var(--status-err)]/55 text-[var(--text-primary)]"
+                    : "border-[var(--status-warn)]/50 text-[var(--text-primary)]"
             }`}
         >
             <button
@@ -88,17 +88,17 @@ function AlertBanner({ alerts }: { alerts: WeatherAlertItem[] }) {
             >
                 <div className="flex min-w-0 items-center gap-2.5">
                     <AlertTriangle
-                        className={`h-4 w-4 shrink-0 ${isSevere ? "text-rose-400" : "text-amber-400"}`}
+                        className={`h-4 w-4 shrink-0 ${isSevere ? "text-[var(--status-err)]" : "text-[var(--status-warn)]"}`}
                     />
                     <div className="min-w-0">
                         <div
                             className={`flex flex-wrap items-center gap-1.5 text-xs font-bold uppercase tracking-wider ${
-                                isSevere ? "text-rose-300" : "text-amber-300"
+                                isSevere ? "text-[var(--status-err)]" : "text-[var(--status-warn)]"
                             }`}
                         >
                             <span>{first.event}</span>
                             {alerts.length > 1 && (
-                                <span className="rounded-full bg-white/15 px-1.5 py-0.2 text-[10px]">
+                                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.2 text-[10px]">
                                     +{alerts.length - 1} more
                                 </span>
                             )}
@@ -114,7 +114,7 @@ function AlertBanner({ alerts }: { alerts: WeatherAlertItem[] }) {
             </button>
 
             {expanded && (
-                <div className="space-y-3 border-t border-white/15 px-4 py-3 text-xs">
+                <div className="space-y-3 border-t border-[var(--border-subtle)] px-4 py-3 text-xs">
                     {alerts.map((a) => (
                         <div key={a.id} className="space-y-1">
                             <div className="font-bold">{a.event}</div>
@@ -125,7 +125,7 @@ function AlertBanner({ alerts }: { alerts: WeatherAlertItem[] }) {
                                 </p>
                             )}
                             {a.instruction && (
-                                <p className="rounded-xl bg-black/30 p-2.5 font-medium text-white">
+                                <p className="rounded-xl bg-[var(--bg-subtle)] p-2.5 font-medium text-[var(--text-primary)]">
                                     {a.instruction}
                                 </p>
                             )}
@@ -475,23 +475,27 @@ export function WeatherPage() {
 
                 {/* Top Location & Station Status Row */}
                 <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                         <button
                             type="button"
                             onClick={() =>
                                 setLocPickerMode((m) => (m === "edit-home" ? "closed" : "edit-home"))
                             }
-                            className="inline-flex min-h-[32px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 px-3 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
+                            className="inline-flex min-h-[32px] max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/92 px-3 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
                         >
                             <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                             <span className="truncate">{activeLabel}</span>
-                            {isViewingHome && <span className="text-[var(--text-muted)]">· Edit Home</span>}
+                            {isViewingHome && (
+                                <span className="shrink-0 whitespace-nowrap text-[var(--text-muted)]">
+                                    · Edit<span className="hidden sm:inline"> Home</span>
+                                </span>
+                            )}
                         </button>
 
                         {usingLocalStation && (
-                            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] px-2.5 py-1 text-[11px] font-bold text-[var(--status-ok)]">
-                                <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--status-ok)]" />
-                                {localStation?.station_name}
+                            <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] px-2.5 py-1 text-[11px] font-bold text-[var(--status-ok)]">
+                                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--status-ok)]" />
+                                <span className="truncate">{localStation?.station_name}</span>
                             </span>
                         )}
                     </div>
@@ -505,7 +509,7 @@ export function WeatherPage() {
 
                 {/* Inline City Picker (Edit Home or Add Saved City) */}
                 {locPickerMode !== "closed" && (
-                    <div className="relative z-10 mt-4 max-w-md space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 p-3 backdrop-blur-md">
+                    <div className="relative z-10 mt-4 max-w-md space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)]/95 p-3 shadow-md">
                         <div className="flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
                             <span>
                                 {locPickerMode === "add-saved"
@@ -660,17 +664,17 @@ export function WeatherPage() {
                             </div>
 
                             {/* Compact Glance Metrics */}
-                            <div className="grid grid-cols-4 gap-1.5 sm:w-auto sm:gap-2">
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
-                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
+                            <div className="grid grid-cols-2 gap-2 sm:w-auto sm:grid-cols-4">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/92 px-3 py-2">
+                                    <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                         Humidity
                                     </div>
                                     <div className="mt-0.5 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-[var(--text-primary)] sm:text-base">
                                         {Math.round(cur.humidity_pct)}%
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
-                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/92 px-3 py-2">
+                                    <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                         Wind
                                     </div>
                                     <div className="mt-0.5 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-[var(--text-primary)] sm:text-base">
@@ -680,16 +684,16 @@ export function WeatherPage() {
                                         </span>
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
-                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/92 px-3 py-2">
+                                    <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                         UV
                                     </div>
                                     <div className="mt-0.5 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-[var(--text-primary)] sm:text-base">
                                         {typeof cur.uv_index === "number" ? cur.uv_index.toFixed(0) : "—"}
                                     </div>
                                 </div>
-                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/60 px-2.5 py-2 backdrop-blur-md sm:px-3">
-                                    <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:text-[10px]">
+                                <div className="rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/92 px-3 py-2">
+                                    <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                         AQI
                                     </div>
                                     <div
@@ -704,7 +708,7 @@ export function WeatherPage() {
 
                         {/* Plain-English Forecast Briefing */}
                         {plainEnglishSummary && (
-                            <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)] backdrop-blur-md">
+                            <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface-solid)]/92 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                                 {plainEnglishSummary}
                             </div>
                         )}
@@ -772,7 +776,7 @@ export function WeatherPage() {
                                         {formatHourShort(h.time, idx)}
                                     </span>
                                     <HIcon className="h-4.5 w-4.5 text-[var(--accent)]" />
-                                    <span className="min-h-[14px] font-mono text-[10px] font-bold text-sky-400">
+                                    <span className="min-h-[14px] font-mono text-[10px] font-bold text-[var(--status-info)]">
                                         {prob >= 10 ? `${prob}%` : ""}
                                     </span>
                                     <span className="font-mono text-sm font-bold tabular-nums text-[var(--text-primary)]">
@@ -811,7 +815,7 @@ export function WeatherPage() {
                             </div>
                             <div>
                                 <div className="text-[10px] uppercase text-[var(--text-muted)]">Precip</div>
-                                <div className="mt-0.5 font-mono font-semibold text-sky-400">
+                                <div className="mt-0.5 font-mono font-semibold text-[var(--status-info)]">
                                     {Math.round(inspectedHour.precip_prob_pct ?? 0)}% ·{" "}
                                     {toUnitPrecip(inspectedHour.precip_in ?? 0, unit)}
                                 </div>
@@ -881,13 +885,13 @@ export function WeatherPage() {
                                             offset="0%"
                                             stopColor={
                                                 hourlyMetric === "precip"
-                                                    ? "#38bdf8"
+                                                    ? "var(--status-info)"
                                                     : hourlyMetric === "wind"
-                                                      ? "#22d3ee"
+                                                      ? "var(--chart-3)"
                                                       : hourlyMetric === "uv"
-                                                        ? "#f59e0b"
+                                                        ? "var(--status-warn)"
                                                         : hourlyMetric === "humidity"
-                                                          ? "#818cf8"
+                                                          ? "var(--chart-4)"
                                                           : "var(--accent)"
                                             }
                                             stopOpacity={0.38}
@@ -896,13 +900,13 @@ export function WeatherPage() {
                                             offset="100%"
                                             stopColor={
                                                 hourlyMetric === "precip"
-                                                    ? "#38bdf8"
+                                                    ? "var(--status-info)"
                                                     : hourlyMetric === "wind"
-                                                      ? "#22d3ee"
+                                                      ? "var(--chart-3)"
                                                       : hourlyMetric === "uv"
-                                                        ? "#f59e0b"
+                                                        ? "var(--status-warn)"
                                                         : hourlyMetric === "humidity"
-                                                          ? "#818cf8"
+                                                          ? "var(--chart-4)"
                                                           : "var(--accent)"
                                             }
                                             stopOpacity={0.02}
@@ -980,7 +984,7 @@ export function WeatherPage() {
                                     <Area
                                         type="monotone"
                                         dataKey="precipProb"
-                                        stroke="#38bdf8"
+                                        stroke="var(--status-info)"
                                         strokeWidth={2.3}
                                         fill="url(#sentinelWeatherGrad)"
                                         isAnimationActive={false}
@@ -991,7 +995,7 @@ export function WeatherPage() {
                                         <Area
                                             type="monotone"
                                             dataKey="wind"
-                                            stroke="#22d3ee"
+                                            stroke="var(--chart-3)"
                                             strokeWidth={2.3}
                                             fill="url(#sentinelWeatherGrad)"
                                             isAnimationActive={false}
@@ -999,7 +1003,7 @@ export function WeatherPage() {
                                         <Line
                                             type="monotone"
                                             dataKey="gust"
-                                            stroke="#f59e0b"
+                                            stroke="var(--status-warn)"
                                             strokeWidth={1.6}
                                             strokeDasharray="4 4"
                                             dot={false}
@@ -1011,7 +1015,7 @@ export function WeatherPage() {
                                     <Area
                                         type="monotone"
                                         dataKey="uv"
-                                        stroke="#f59e0b"
+                                        stroke="var(--status-warn)"
                                         strokeWidth={2.3}
                                         fill="url(#sentinelWeatherGrad)"
                                         isAnimationActive={false}
@@ -1021,7 +1025,7 @@ export function WeatherPage() {
                                     <Area
                                         type="monotone"
                                         dataKey="humidity"
-                                        stroke="#818cf8"
+                                        stroke="var(--chart-4)"
                                         strokeWidth={2.3}
                                         fill="url(#sentinelWeatherGrad)"
                                         isAnimationActive={false}
@@ -1123,7 +1127,7 @@ export function WeatherPage() {
 
                                             <div className="flex w-[54px] shrink-0 items-center gap-1">
                                                 <DayIcon className="h-4.5 w-4.5 shrink-0 text-[var(--accent)]" />
-                                                <span className="font-mono text-[10.5px] font-bold text-sky-400">
+                                                <span className="font-mono text-[10.5px] font-bold text-[var(--status-info)]">
                                                     {precipProb >= 15 ? `${precipProb}%` : ""}
                                                 </span>
                                             </div>
@@ -1186,7 +1190,7 @@ export function WeatherPage() {
                                                         </div>
                                                         <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
                                                             {hasSnow ? (
-                                                                <span className="inline-flex items-center gap-0.5 text-sky-300">
+                                                                <span className="inline-flex items-center gap-0.5 text-[var(--status-info)]">
                                                                     <Snowflake className="h-3 w-3" />
                                                                     {toUnitPrecip(
                                                                         d.snowfall_sum_in ?? 0,
@@ -1324,7 +1328,7 @@ export function WeatherPage() {
                             <span
                                 className={`flex h-9 w-9 items-center justify-center rounded-xl ${
                                     usingLocalStation
-                                        ? "bg-emerald-500/18 text-emerald-400"
+                                        ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                         : "bg-[var(--accent-soft)] text-[var(--accent)]"
                                 }`}
                             >
@@ -1336,7 +1340,7 @@ export function WeatherPage() {
                                         Local Personal Weather Station
                                     </h2>
                                     {usingLocalStation ? (
-                                        <span className="rounded-full bg-emerald-500/18 px-2 py-0.5 text-[10.5px] font-bold text-emerald-400">
+                                        <span className="rounded-full bg-[var(--status-ok-bg)] px-2 py-0.5 text-[10.5px] font-bold text-[var(--status-ok)]">
                                             Live Aggregating
                                         </span>
                                     ) : (
@@ -1374,7 +1378,7 @@ export function WeatherPage() {
                     {localStation && (
                         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
                             {typeof localStation.temp_f === "number" && (
-                                <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/8 p-3">
+                                <div className="rounded-2xl border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] p-3">
                                     <div className="text-[10.5px] text-[var(--text-muted)]">
                                         Backyard Temp
                                     </div>
@@ -1490,7 +1494,7 @@ export function WeatherPage() {
                                 >
                                     {copiedUrl ? (
                                         <>
-                                            <Check className="h-3 w-3 text-emerald-400" />
+                                            <Check className="h-3 w-3 text-[var(--status-ok)]" />
                                             Copied
                                         </>
                                     ) : (

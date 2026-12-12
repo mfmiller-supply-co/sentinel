@@ -218,8 +218,8 @@ function triggerSeamlessSwap(waiting: ServiceWorker): void {
     }, 180);
 }
 
-async function refreshExistingPushState(reg: ServiceWorkerRegistration): Promise<void> {
-    if (!("pushManager" in reg)) return;
+async function refreshExistingPushState(reg: ServiceWorkerRegistration | null | undefined): Promise<void> {
+    if (!reg || !("pushManager" in reg)) return;
     try {
         const sub = await reg.pushManager.getSubscription();
         emit({
@@ -232,7 +232,8 @@ async function refreshExistingPushState(reg: ServiceWorkerRegistration): Promise
     }
 }
 
-function watchRegistration(reg: ServiceWorkerRegistration): void {
+function watchRegistration(reg: ServiceWorkerRegistration | null | undefined): void {
+    if (!reg) return;
     swRegistration = reg;
     void refreshExistingPushState(reg);
 
@@ -411,6 +412,7 @@ export function initPwa(): void {
         navigator.serviceWorker
             .register("/sw.js", { scope: "/", updateViaCache: "none" })
             .then((reg) => {
+                if (!reg) return;
                 watchRegistration(reg);
                 void reg.update().catch(() => undefined);
                 window.setInterval(() => {

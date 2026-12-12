@@ -35,12 +35,12 @@ import { HomePulseArt } from "./HomePulseArt";
 const TOTAL_SLIDES = 6;
 
 const SLIDE_META = [
-    { label: "Cover", accent: "#f97316", badge: "Year in Review" },
-    { label: "Rhythm", accent: "#8b5cf6", badge: "Daily Pulse" },
-    { label: "Perimeter", accent: "#10b981", badge: "Cameras & Alerts" },
-    { label: "Atmosphere", accent: "#fb923c", badge: "Climate & Lights" },
-    { label: "Engine Room", accent: "#3b82f6", badge: "Network & Power" },
-    { label: "Archetype", accent: "#eab308", badge: "Home Persona" },
+    { label: "Cover", accent: "var(--accent)", badge: "Year in Review" },
+    { label: "Rhythm", accent: "var(--chart-4)", badge: "Daily Pulse" },
+    { label: "Perimeter", accent: "var(--status-ok)", badge: "Cameras & Alerts" },
+    { label: "Atmosphere", accent: "var(--chart-1)", badge: "Climate & Lights" },
+    { label: "Engine Room", accent: "var(--status-info)", badge: "Network & Power" },
+    { label: "Archetype", accent: "var(--status-warn)", badge: "Home Persona" },
 ] as const;
 
 function fmtNum(n: number): string {
@@ -66,13 +66,13 @@ function downloadWrappedPoster(report: HouseholdStatsReport, householdName: stri
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const bg = readVar("--bg-canvas", "#1d2021");
-    const surface = readVar("--bg-surface-solid", "#282828");
-    const accent = readVar("--accent", "#fe8019");
-    const ok = readVar("--status-ok", "#b8bb26");
-    const warn = readVar("--status-warn", "#fabd2f");
-    const text = readVar("--text-primary", "#ebdbb2");
-    const muted = readVar("--text-muted", "#a89984");
+    const bg = readVar("--bg-canvas", "rgb(29, 32, 33)");
+    const surface = readVar("--bg-surface-solid", "rgb(40, 40, 40)");
+    const accent = readVar("--accent", "rgb(254, 128, 25)");
+    const ok = readVar("--status-ok", "rgb(184, 187, 38)");
+    const warn = readVar("--status-warn", "rgb(250, 189, 47)");
+    const text = readVar("--text-primary", "rgb(235, 219, 178)");
+    const muted = readVar("--text-muted", "rgb(168, 153, 132)");
 
     const grad = ctx.createLinearGradient(0, 0, 1080, 1350);
     grad.addColorStop(0, bg);
@@ -518,21 +518,21 @@ export function HomeWrappedModal({
                                 value={`${r.healthy_resources}/${r.tracked_resources}`}
                                 sub="Online ratio"
                                 icon={Shield}
-                                accent="#10b981"
+                                accent="var(--status-ok)"
                             />
                             <MiniMetricTile
                                 label="Automations"
                                 value={fmtCompact(r.automation_runs)}
                                 sub="Silent runs"
                                 icon={Sparkles}
-                                accent="#eab308"
+                                accent="var(--status-warn)"
                             />
                             <MiniMetricTile
                                 label="Maintenance"
                                 value={fmtCompact(r.maintenance_logged)}
                                 sub="House logs"
                                 icon={Wrench}
-                                accent="#38bdf8"
+                                accent="var(--status-info)"
                             />
                         </div>
 
@@ -614,28 +614,28 @@ export function HomeWrappedModal({
                                 value={`${Math.round((morning / sumAll) * 100)}%`}
                                 sub="5 AM – 11 AM"
                                 icon={Clock}
-                                accent="#facc15"
+                                accent="var(--status-warn)"
                             />
                             <MiniMetricTile
                                 label="Afternoon"
                                 value={`${Math.round((afternoon / sumAll) * 100)}%`}
                                 sub="12 PM – 5 PM"
                                 icon={Activity}
-                                accent="#38bdf8"
+                                accent="var(--status-info)"
                             />
                             <MiniMetricTile
                                 label="Evening"
                                 value={`${Math.round((evening / sumAll) * 100)}%`}
                                 sub="6 PM – 9 PM"
                                 icon={Flame}
-                                accent="#f97316"
+                                accent="var(--accent)"
                             />
                             <MiniMetricTile
                                 label="Late Night"
                                 value={`${Math.round((lateNight / sumAll) * 100)}%`}
                                 sub="10 PM – 4 AM"
                                 icon={MoonStar}
-                                accent="#a78bfa"
+                                accent="var(--chart-4)"
                             />
                         </div>
 
@@ -658,21 +658,21 @@ export function HomeWrappedModal({
                                 value={fmtCompact(r.security.doorbell_rings)}
                                 sub="Front visitors"
                                 icon={Bell}
-                                accent="#f59e0b"
+                                accent="var(--status-warn)"
                             />
                             <MiniMetricTile
                                 label="Animals"
                                 value={fmtCompact(r.security.animal)}
                                 sub="Wildlife & pets"
                                 icon={PawPrint}
-                                accent="#10b981"
+                                accent="var(--status-ok)"
                             />
                             <MiniMetricTile
                                 label="Bookmarks"
                                 value={fmtCompact(r.security.camera_bookmarks)}
                                 sub="Saved clips"
                                 icon={Bookmark}
-                                accent="#38bdf8"
+                                accent="var(--status-info)"
                             />
                             <MiniMetricTile
                                 label="Smart AI Total"
@@ -756,25 +756,25 @@ export function HomeWrappedModal({
                                 label="Toggles"
                                 value={fmtCompact(r.lighting.switch_toggles)}
                                 icon={Lightbulb}
-                                accent="#facc15"
+                                accent="var(--status-warn)"
                             />
                             <MiniMetricTile
                                 label="Dimmers"
                                 value={fmtCompact(r.lighting.brightness_changes)}
                                 icon={Sparkles}
-                                accent="#fb923c"
+                                accent="var(--accent)"
                             />
                             <MiniMetricTile
                                 label="Color Shifts"
                                 value={fmtCompact(r.lighting.color_changes)}
                                 icon={Flame}
-                                accent="#f43f5e"
+                                accent="var(--status-err)"
                             />
                             <MiniMetricTile
                                 label="Scenes"
                                 value={fmtCompact(r.lighting.scene_activations)}
                                 icon={Sparkles}
-                                accent="#a78bfa"
+                                accent="var(--chart-4)"
                             />
                         </div>
 
@@ -786,7 +786,7 @@ export function HomeWrappedModal({
                                         value={`${r.warmest_day.value.toFixed(1)}°F`}
                                         sub={r.warmest_day.label}
                                         icon={Flame}
-                                        accent="#f97316"
+                                        accent="var(--accent)"
                                     />
                                 )}
                                 {r.coolest_day && (
@@ -795,7 +795,7 @@ export function HomeWrappedModal({
                                         value={`${r.coolest_day.value.toFixed(1)}°F`}
                                         sub={r.coolest_day.label}
                                         icon={Thermometer}
-                                        accent="#38bdf8"
+                                        accent="var(--status-info)"
                                     />
                                 )}
                             </div>
@@ -829,21 +829,21 @@ export function HomeWrappedModal({
                                 }
                                 sub={r.peak_power_day?.label}
                                 icon={Zap}
-                                accent="#3b82f6"
+                                accent="var(--status-info)"
                             />
                             <MiniMetricTile
                                 label="Guest Passes"
                                 value={fmtCompact(r.network.guest_passes_issued)}
                                 sub="Portal invites"
                                 icon={Users}
-                                accent="#06b6d4"
+                                accent="var(--chart-3)"
                             />
                             <MiniMetricTile
                                 label="Network Events"
                                 value={fmtCompact(r.network.network_events)}
                                 sub="UniFi telemetry"
                                 icon={Wifi}
-                                accent="#34d399"
+                                accent="var(--status-ok)"
                             />
                         </div>
 
@@ -861,7 +861,7 @@ export function HomeWrappedModal({
                                 <div className="mb-3 text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                                     Top Actions Executed
                                 </div>
-                                <RankedBarList items={r.top_commands.slice(0, 5)} accent="#06b6d4" />
+                                <RankedBarList items={r.top_commands.slice(0, 5)} accent="var(--chart-3)" />
                             </div>
                         )}
 
@@ -870,7 +870,10 @@ export function HomeWrappedModal({
                                 <div className="mb-3 text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                                     Most Active Automations
                                 </div>
-                                <RankedBarList items={r.top_automations.slice(0, 5)} accent="#34d399" />
+                                <RankedBarList
+                                    items={r.top_automations.slice(0, 5)}
+                                    accent="var(--status-ok)"
+                                />
                             </div>
                         )}
                     </div>
@@ -884,37 +887,37 @@ export function HomeWrappedModal({
                                 label="Total Signals"
                                 value={fmtCompact(r.total_events)}
                                 icon={Activity}
-                                accent="#eab308"
+                                accent="var(--status-warn)"
                             />
                             <MiniMetricTile
                                 label="Camera Moments"
                                 value={fmtCompact(totalCameraMoments)}
                                 icon={Camera}
-                                accent="#10b981"
+                                accent="var(--status-ok)"
                             />
                             <MiniMetricTile
                                 label="Lighting Shifts"
                                 value={fmtCompact(totalLightingActivity)}
                                 icon={Lightbulb}
-                                accent="#fb923c"
+                                accent="var(--accent)"
                             />
                             <MiniMetricTile
                                 label="Commands"
                                 value={fmtCompact(r.total_commands)}
                                 icon={Zap}
-                                accent="#3b82f6"
+                                accent="var(--status-info)"
                             />
                             <MiniMetricTile
                                 label="Automations"
                                 value={fmtCompact(r.automation_runs)}
                                 icon={Sparkles}
-                                accent="#a855f7"
+                                accent="var(--chart-4)"
                             />
                             <MiniMetricTile
                                 label="Active Days"
                                 value={fmtCompact(r.wrapped.days_tracked)}
                                 icon={Calendar}
-                                accent="#f472b6"
+                                accent="var(--chart-6)"
                             />
                         </div>
 
@@ -951,7 +954,10 @@ export function HomeWrappedModal({
     };
 
     return (
-        <div className="fixed inset-0 z-[92] flex flex-col overflow-hidden bg-[#0c0d10] text-[var(--text-primary)]">
+        <div
+            data-theme="dark"
+            className="fixed inset-0 z-[92] flex flex-col overflow-hidden bg-[var(--bg-terminal)] text-[var(--text-primary)]"
+        >
             {/* Full-Bleed Per-Slide Aurora Mesh & Bokeh */}
             <div className="pointer-events-none absolute inset-0">
                 <HomePulseArt
@@ -989,7 +995,7 @@ export function HomeWrappedModal({
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                    <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/40 px-3.5 py-1.5 text-xs font-semibold backdrop-blur-xl">
+                    <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/75 px-3.5 py-1.5 text-xs font-semibold">
                         <span
                             className="h-2 w-2 rounded-full"
                             style={{
@@ -1023,7 +1029,7 @@ export function HomeWrappedModal({
                         type="button"
                         onClick={onClose}
                         aria-label="Close Home Wrapped"
-                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/90 backdrop-blur-xl transition hover:border-white/40 hover:bg-black/60"
+                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/75 text-white/90 transition hover:border-white/40 hover:bg-black/90"
                     >
                         <X className="h-4.5 w-4.5" />
                     </button>
@@ -1049,7 +1055,7 @@ export function HomeWrappedModal({
             >
                 {isLoading || !report ? (
                     <div className="flex min-h-full items-center justify-center">
-                        <div className="flex items-center gap-3 rounded-2xl border border-white/15 bg-black/45 px-6 py-4 text-sm font-medium backdrop-blur-xl">
+                        <div className="flex items-center gap-3 rounded-2xl border border-white/15 bg-black/75 px-6 py-4 text-sm font-medium">
                             <Sparkles className="h-4 w-4 animate-spin text-[var(--accent)]" />
                             <span>Assembling your {year} Home Wrapped…</span>
                         </div>
@@ -1067,7 +1073,7 @@ export function HomeWrappedModal({
                         {/* ── First Fold: Main Editorial Hero Card (Centered in Viewport) ── */}
                         <div className="flex min-h-[calc(100dvh-11.5rem)] flex-col justify-center gap-4 py-2">
                             <div
-                                className="sentinel-modal-in relative overflow-hidden rounded-[28px] border border-white/15 bg-black/45 p-6 shadow-2xl backdrop-blur-2xl sm:p-9"
+                                className="sentinel-modal-in relative overflow-hidden rounded-[28px] border border-white/15 bg-black/75 p-6 shadow-2xl sm:p-9"
                                 style={{
                                     boxShadow: `0 24px 64px -18px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.12)`,
                                 }}
@@ -1086,8 +1092,8 @@ export function HomeWrappedModal({
                                         <div
                                             className="mx-auto inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-bold tracking-[0.14em] uppercase"
                                             style={{
-                                                borderColor: `${slideMeta.accent}66`,
-                                                backgroundColor: `${slideMeta.accent}1f`,
+                                                borderColor: `color-mix(in srgb, ${slideMeta.accent} 40%, transparent)`,
+                                                backgroundColor: `color-mix(in srgb, ${slideMeta.accent} 14%, transparent)`,
                                                 color: slideMeta.accent,
                                             }}
                                         >
@@ -1101,7 +1107,7 @@ export function HomeWrappedModal({
                                             <div
                                                 className="font-mono text-6xl font-black tracking-tighter sm:text-8xl"
                                                 style={{
-                                                    background: `linear-gradient(135deg, #ffffff 15%, ${slideMeta.accent} 85%)`,
+                                                    background: `linear-gradient(135deg, var(--text-primary) 15%, ${slideMeta.accent} 85%)`,
                                                     WebkitBackgroundClip: "text",
                                                     WebkitTextFillColor: "transparent",
                                                 }}
@@ -1130,7 +1136,7 @@ export function HomeWrappedModal({
                                                 </div>
                                             </div>
                                             <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-                                                <div className="truncate font-mono text-xl font-black tabular-nums text-emerald-400 sm:text-3xl">
+                                                <div className="truncate font-mono text-xl font-black tabular-nums text-[var(--status-ok)] sm:text-3xl">
                                                     {fmtCompact(report.wrapped.days_tracked)}
                                                 </div>
                                                 <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
@@ -1138,7 +1144,7 @@ export function HomeWrappedModal({
                                                 </div>
                                             </div>
                                             <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-                                                <div className="truncate font-mono text-xl font-black tabular-nums text-amber-300 sm:text-3xl">
+                                                <div className="truncate font-mono text-xl font-black tabular-nums text-[var(--status-warn)] sm:text-3xl">
                                                     {fmtCompact(report.tracked_resources)}
                                                 </div>
                                                 <div className="mt-0.5 text-[10.5px] font-medium text-white/55">
@@ -1166,7 +1172,7 @@ export function HomeWrappedModal({
                                                 </div>
                                             </div>
                                             <div className="rounded-2xl border border-white/12 bg-white/[0.05] px-4 py-2.5 text-right">
-                                                <div className="flex items-center justify-end gap-1.5 text-[11px] font-semibold text-violet-300">
+                                                <div className="flex items-center justify-end gap-1.5 text-[11px] font-semibold text-[var(--chart-4)]">
                                                     <MoonStar className="h-3.5 w-3.5" />
                                                     Night Owl
                                                 </div>
@@ -1213,15 +1219,15 @@ export function HomeWrappedModal({
                                                                 style={{
                                                                     height: `${pct}%`,
                                                                     background: isPeak
-                                                                        ? "linear-gradient(180deg, #c4b5fd 0%, #8b5cf6 100%)"
+                                                                        ? "linear-gradient(180deg, var(--chart-4) 0%, var(--accent) 100%)"
                                                                         : isSel
-                                                                          ? "linear-gradient(180deg, #67e8f9 0%, #06b6d4 100%)"
+                                                                          ? "linear-gradient(180deg, var(--status-info) 0%, var(--chart-3) 100%)"
                                                                           : h.hour >= 22 || h.hour <= 4
-                                                                            ? "rgba(139,92,246,0.48)"
-                                                                            : "rgba(6,182,212,0.52)",
+                                                                            ? "color-mix(in srgb, var(--chart-4) 55%, transparent)"
+                                                                            : "color-mix(in srgb, var(--status-info) 55%, transparent)",
                                                                     boxShadow:
                                                                         isPeak || isSel
-                                                                            ? "0 0 14px rgba(139,92,246,0.65)"
+                                                                            ? "0 0 14px color-mix(in srgb, var(--chart-4) 60%, transparent)"
                                                                             : undefined,
                                                                 }}
                                                                 className="w-full rounded-t-md transition-all duration-200"
@@ -1262,13 +1268,13 @@ export function HomeWrappedModal({
                                         </div>
 
                                         {report.security.top_cameras[0] && (
-                                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/12 px-4 py-3.5">
+                                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] px-4 py-3.5">
                                                 <div className="flex min-w-0 items-center gap-3">
-                                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-400/20 text-emerald-300">
+                                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--status-ok)]/20 text-[var(--status-ok)]">
                                                         <Camera className="h-5 w-5" />
                                                     </div>
                                                     <div className="min-w-0">
-                                                        <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                                                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--status-ok)]">
                                                             MVP Camera
                                                         </div>
                                                         <div className="truncate text-base font-bold text-white">
@@ -1276,7 +1282,7 @@ export function HomeWrappedModal({
                                                         </div>
                                                     </div>
                                                 </div>
-                                                <div className="shrink-0 font-mono text-xl font-black tabular-nums text-emerald-300">
+                                                <div className="shrink-0 font-mono text-xl font-black tabular-nums text-[var(--status-ok)]">
                                                     {fmtCompact(report.security.top_cameras[0].count)}
                                                 </div>
                                             </div>
@@ -1317,8 +1323,8 @@ export function HomeWrappedModal({
                                         </div>
 
                                         <div className="grid gap-3.5 sm:grid-cols-2">
-                                            <div className="space-y-2 rounded-2xl border border-orange-400/25 bg-gradient-to-br from-orange-500/15 to-transparent p-5">
-                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-300">
+                                            <div className="space-y-2 rounded-2xl border border-[var(--accent)]/30 bg-gradient-to-br from-[var(--accent)]/15 to-transparent p-5">
+                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
                                                     <Flame className="h-3.5 w-3.5" />
                                                     Average Indoor Temp
                                                 </div>
@@ -1342,8 +1348,8 @@ export function HomeWrappedModal({
                                                 </div>
                                             </div>
 
-                                            <div className="space-y-2 rounded-2xl border border-amber-300/25 bg-gradient-to-br from-amber-400/15 to-transparent p-5">
-                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                                            <div className="space-y-2 rounded-2xl border border-[var(--status-warn)]/30 bg-gradient-to-br from-[var(--status-warn)]/15 to-transparent p-5">
+                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warn)]">
                                                     <Lightbulb className="h-3.5 w-3.5" />
                                                     Lighting Shifts
                                                 </div>
@@ -1378,7 +1384,7 @@ export function HomeWrappedModal({
                                                 <div className="text-[10.5px] font-semibold text-white/55">
                                                     Avg Rack PoE
                                                 </div>
-                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-sky-400 sm:text-3xl">
+                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-[var(--status-info)] sm:text-3xl">
                                                     {report.network.avg_poe_watts !== null &&
                                                     report.network.avg_poe_watts !== undefined
                                                         ? `${report.network.avg_poe_watts.toFixed(1)}W`
@@ -1395,7 +1401,7 @@ export function HomeWrappedModal({
                                                 <div className="flex items-center gap-1 text-[10.5px] font-semibold text-white/55">
                                                     <Wifi className="h-3 w-3 shrink-0" /> Peak LAN
                                                 </div>
-                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-emerald-400 sm:text-3xl">
+                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-[var(--status-ok)] sm:text-3xl">
                                                     {fmtCompact(report.network.peak_clients)}
                                                 </div>
                                                 <div className="mt-0.5 text-[10.5px] text-white/45">
@@ -1406,7 +1412,7 @@ export function HomeWrappedModal({
                                                 <div className="text-[10.5px] font-semibold text-white/55">
                                                     Automations
                                                 </div>
-                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-amber-300 sm:text-3xl">
+                                                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-[var(--status-warn)] sm:text-3xl">
                                                     {fmtCompact(report.automation_runs)}
                                                 </div>
                                                 <div className="mt-0.5 text-[10.5px] text-white/45">
@@ -1416,9 +1422,9 @@ export function HomeWrappedModal({
                                         </div>
 
                                         {report.top_actors[0] && (
-                                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-400/30 bg-blue-500/12 px-4 py-3.5">
+                                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--status-info)]/35 bg-[var(--status-info-bg)] px-4 py-3.5">
                                                 <div className="min-w-0">
-                                                    <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                                                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--status-info)]">
                                                         Household Commander
                                                     </div>
                                                     <div className="mt-0.5 truncate text-lg font-extrabold text-white">
@@ -1426,7 +1432,7 @@ export function HomeWrappedModal({
                                                     </div>
                                                 </div>
                                                 <div className="shrink-0 text-right font-mono">
-                                                    <div className="text-lg font-black text-sky-300">
+                                                    <div className="text-lg font-black text-[var(--status-info)]">
                                                         {fmtCompact(report.top_actors[0].count)}
                                                     </div>
                                                     <div className="text-[10.5px] text-white/55">
@@ -1444,10 +1450,10 @@ export function HomeWrappedModal({
                                         <div
                                             className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl border shadow-lg"
                                             style={{
-                                                borderColor: `${slideMeta.accent}70`,
-                                                background: `linear-gradient(135deg, ${slideMeta.accent}33 0%, rgba(168,85,247,0.28) 100%)`,
+                                                borderColor: `color-mix(in srgb, ${slideMeta.accent} 44%, transparent)`,
+                                                background: `linear-gradient(135deg, color-mix(in srgb, ${slideMeta.accent} 20%, transparent) 0%, color-mix(in srgb, var(--chart-4) 28%, transparent) 100%)`,
                                                 color: slideMeta.accent,
-                                                boxShadow: `0 0 36px ${slideMeta.accent}40`,
+                                                boxShadow: `0 0 36px color-mix(in srgb, ${slideMeta.accent} 26%, transparent)`,
                                             }}
                                         >
                                             <Award className="h-8 w-8" />
@@ -1510,7 +1516,7 @@ export function HomeWrappedModal({
                                 <button
                                     type="button"
                                     onClick={scrollToDeepDive}
-                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-4 py-2 text-xs font-semibold text-white/85 backdrop-blur-xl transition hover:border-white/35 hover:text-white active:scale-95"
+                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-semibold text-white/85 transition hover:border-white/35 hover:text-white active:scale-95"
                                 >
                                     <ChevronDown
                                         className="h-4 w-4 animate-bounce"
@@ -1524,7 +1530,7 @@ export function HomeWrappedModal({
                         {/* ── Second Fold: Always-Present Scrollable Deep Dive Breakdown ── */}
                         <div
                             ref={deepDiveRef}
-                            className="scroll-mt-3 rounded-[26px] border border-white/15 bg-black/55 p-5 shadow-2xl backdrop-blur-2xl sm:p-6"
+                            className="scroll-mt-3 rounded-[26px] border border-white/15 bg-black/80 p-5 shadow-2xl sm:p-6"
                         >
                             <div className="mb-4 flex items-center justify-between gap-2 border-b border-white/10 pb-3">
                                 <div className="flex items-center gap-2">
@@ -1556,7 +1562,7 @@ export function HomeWrappedModal({
                 <button
                     type="button"
                     onClick={prevSlide}
-                    className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-4 text-xs font-semibold text-white backdrop-blur-xl transition hover:border-white/40 active:scale-95"
+                    className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-4 text-xs font-semibold text-white transition hover:border-white/40 active:scale-95"
                 >
                     <ChevronLeft className="h-4 w-4" />
                     <span className="hidden xs:inline sm:inline">Previous</span>
@@ -1572,7 +1578,7 @@ export function HomeWrappedModal({
                 <button
                     type="button"
                     onClick={nextSlide}
-                    className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-4 text-xs font-semibold text-white backdrop-blur-xl transition hover:border-white/40 active:scale-95"
+                    className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-4 text-xs font-semibold text-white transition hover:border-white/40 active:scale-95"
                 >
                     <span>{slide === TOTAL_SLIDES - 1 ? "Restart" : "Next"}</span>
                     <ChevronRight className="h-4 w-4" />

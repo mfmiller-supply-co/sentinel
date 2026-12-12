@@ -14,7 +14,6 @@ import {
     Search,
     Settings,
     Sparkles,
-    Users,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { AuthSessionInfo, RoleSummary, Workspace } from "../../api/client";
@@ -23,7 +22,7 @@ import type { NavItem } from "../../navigation/registry";
 import { SentinelLogo } from "../SentinelLogo";
 import { UserAvatar } from "../UserAvatar";
 import { KbdChord } from "../shellPrimitives";
-import { NAV_SECTIONS, SECONDARY_NAV_GROUPS } from "./navConstants";
+import { SIDEBAR_PRIMARY_GROUPS } from "./navConstants";
 
 export interface ShellSidebarProps {
     session: AuthSessionInfo;
@@ -46,7 +45,7 @@ export interface ShellSidebarProps {
     toggleAiDock: () => void;
     overrides: ShortcutOverrides;
     items: NavItem[];
-    primaryItems: NavItem[];
+    railItems: NavItem[];
     secondaryItems: NavItem[];
     workspaces: Workspace[];
     unreadFeedCount: number;
@@ -85,7 +84,7 @@ export function ShellSidebar({
     toggleAiDock,
     overrides,
     items,
-    primaryItems,
+    railItems,
     secondaryItems,
     workspaces,
     unreadFeedCount,
@@ -254,21 +253,11 @@ export function ShellSidebar({
                 aria-label="Primary"
             >
                 {effectiveRail ? (
-                    primaryItems.map((item) => {
+                    railItems.map((item) => {
                         const isWrappedGift = item.id === "stats" && wrappedUnopened;
-                        const Icon = isWrappedGift ? Gift : item.id === "system" ? Users : item.icon;
-                        const label = isWrappedGift
-                            ? `${wrappedYear} Home Wrapped`
-                            : item.id === "system"
-                              ? "People & Settings"
-                              : item.id === "themes"
-                                ? "Appearance"
-                                : item.label;
-                        const shortLabel = isWrappedGift
-                            ? "Wrapped"
-                            : item.id === "system"
-                              ? "People"
-                              : item.shortLabel;
+                        const Icon = isWrappedGift ? Gift : item.icon;
+                        const label = isWrappedGift ? `${wrappedYear} Home Wrapped` : item.label;
+                        const shortLabel = isWrappedGift ? "Wrapped" : item.shortLabel;
                         const active = isItemActive(item);
                         if (item.id === "assistant" && showDesktopAiFooter) {
                             return (
@@ -339,30 +328,20 @@ export function ShellSidebar({
                     })
                 ) : (
                     <>
-                        {NAV_SECTIONS.map((section) => {
-                            const sectionItems = section.ids
-                                .map((id) => items.find((i) => i.id === id))
-                                .filter((i): i is NavItem => Boolean(i));
+                        {SIDEBAR_PRIMARY_GROUPS.map((section) => {
+                            const sectionItems = items.filter(
+                                (i) => !i.isSubRoute && i.group === section.key && i.id !== "assistant",
+                            );
                             if (sectionItems.length === 0) return null;
                             return (
-                                <div key={section.title} className="space-y-0.5">
+                                <div key={section.key} className="space-y-0.5">
                                     <div className="px-2.5 pb-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
                                         {section.title}
                                     </div>
                                     {sectionItems.map((item) => {
                                         const isWrappedGift = item.id === "stats" && wrappedUnopened;
-                                        const Icon = isWrappedGift
-                                            ? Gift
-                                            : item.id === "system"
-                                              ? Users
-                                              : item.icon;
-                                        const label = isWrappedGift
-                                            ? `${wrappedYear} Wrapped`
-                                            : item.id === "system"
-                                              ? "People & Settings"
-                                              : item.id === "themes"
-                                                ? "Appearance"
-                                                : item.label;
+                                        const Icon = isWrappedGift ? Gift : item.icon;
+                                        const label = isWrappedGift ? `${wrappedYear} Wrapped` : item.label;
                                         const active = isItemActive(item);
                                         return (
                                             <Link
@@ -402,7 +381,7 @@ export function ShellSidebar({
                             );
                         })}
 
-                        {/* Collapsed Advanced Tools */}
+                        {/* Collapsible System & Admin */}
                         {(secondaryItems.length > 0 || workspaces.length > 1) && (
                             <div className="border-t border-[var(--border-subtle)]/55 pt-2.5">
                                 {secondaryItems.length > 0 && (
@@ -410,9 +389,12 @@ export function ShellSidebar({
                                         <button
                                             type="button"
                                             onClick={toggleSystemNav}
+                                            aria-expanded={systemNavExpanded || onSecondaryRoute}
                                             className="flex min-h-[34px] w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         >
-                                            <span>More &amp; Settings</span>
+                                            <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.08em]">
+                                                System &amp; Admin
+                                            </span>
                                             {systemNavExpanded || onSecondaryRoute ? (
                                                 <ChevronDown className="h-3.5 w-3.5" />
                                             ) : (
@@ -421,51 +403,27 @@ export function ShellSidebar({
                                         </button>
 
                                         {(systemNavExpanded || onSecondaryRoute) && (
-                                            <div className="mt-1 space-y-2.5">
-                                                {SECONDARY_NAV_GROUPS.map((grp) => {
-                                                    const grpItems = secondaryItems.filter((i) =>
-                                                        grp.ids.includes(i.id),
-                                                    );
-                                                    if (grpItems.length === 0) return null;
+                                            <div className="mt-1 space-y-0.5">
+                                                {secondaryItems.map((item) => {
+                                                    const Icon = item.icon;
+                                                    const active = isItemActive(item);
                                                     return (
-                                                        <div key={grp.label} className="space-y-0.5">
-                                                            <div className="px-2.5 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]/75">
-                                                                {grp.label}
-                                                            </div>
-                                                            {grpItems.map((item) => {
-                                                                const Icon =
-                                                                    item.id === "system" ? Users : item.icon;
-                                                                const label =
-                                                                    item.id === "system"
-                                                                        ? "People & Settings"
-                                                                        : item.id === "themes"
-                                                                          ? "Appearance"
-                                                                          : item.label;
-                                                                const active = isItemActive(item);
-                                                                return (
-                                                                    <Link
-                                                                        key={item.id}
-                                                                        to={item.path}
-                                                                        activeOptions={{
-                                                                            exact: item.path === "/",
-                                                                        }}
-                                                                        aria-current={
-                                                                            active ? "page" : undefined
-                                                                        }
-                                                                        className={`flex min-h-[34px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
-                                                                            active
-                                                                                ? "sentinel-nav-pill-active font-semibold"
-                                                                                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                                                        }`}
-                                                                    >
-                                                                        <Icon className="h-3.5 w-3.5 shrink-0" />
-                                                                        <span className="truncate">
-                                                                            {label}
-                                                                        </span>
-                                                                    </Link>
-                                                                );
-                                                            })}
-                                                        </div>
+                                                        <Link
+                                                            key={item.id}
+                                                            to={item.path}
+                                                            activeOptions={{
+                                                                exact: item.path === "/",
+                                                            }}
+                                                            aria-current={active ? "page" : undefined}
+                                                            className={`flex min-h-[34px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                                                                active
+                                                                    ? "sentinel-nav-pill-active font-semibold"
+                                                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                            }`}
+                                                        >
+                                                            <Icon className="h-3.5 w-3.5 shrink-0" />
+                                                            <span className="truncate">{item.label}</span>
+                                                        </Link>
                                                     );
                                                 })}
                                             </div>
@@ -537,8 +495,8 @@ export function ShellSidebar({
                         {settingsNav && (
                             <Link
                                 to={settingsNav.path}
-                                title="Settings"
-                                aria-label="Settings"
+                                title={settingsNav.label}
+                                aria-label={settingsNav.label}
                                 aria-current={settingsActive ? "page" : undefined}
                                 className={`flex h-9 w-full items-center justify-center rounded-xl transition-colors active:scale-95 ${
                                     settingsActive
@@ -602,7 +560,7 @@ export function ShellSidebar({
                                         settingsActive ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
                                     }`}
                                 />
-                                <span className="min-w-0 flex-1 truncate">Settings</span>
+                                <span className="min-w-0 flex-1 truncate">{settingsNav.label}</span>
                             </Link>
                         )}
 

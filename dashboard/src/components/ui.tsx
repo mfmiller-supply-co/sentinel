@@ -6,7 +6,21 @@ import { useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap, isLikelyIosTouchDevice } from "../pwa/nativeCapabilities";
 
 export { ModalDialog } from "./ModalDialog";
-export { HapticTapButton, Kbd, KbdChord, StatusDot } from "./shellPrimitives";
+export {
+    ArrowDownGlyph,
+    ArrowLeftGlyph,
+    ArrowRightGlyph,
+    ArrowUpGlyph,
+    CmdGlyph,
+    CtrlGlyph,
+    HapticTapButton,
+    Kbd,
+    KbdChord,
+    OptionGlyph,
+    ReturnGlyph,
+    ShiftGlyph,
+    StatusDot,
+} from "./shellPrimitives";
 
 type Tone = "neutral" | "ok" | "warn" | "err" | "info" | "accent";
 
@@ -479,7 +493,7 @@ export function Button({
                 : "bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.12)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]";
     const sizeCls =
         size === "sm"
-            ? "min-h-[40px] px-3.5 text-[13.5px] lg:min-h-[36px] lg:px-3 lg:text-[13px]"
+            ? "min-h-[44px] px-3.5 text-[13.5px] lg:min-h-[36px] lg:px-3 lg:text-[13px]"
             : "min-h-[44px] px-4 text-[14.5px] lg:min-h-[40px] lg:px-4 lg:text-[13.5px]";
 
     return (
@@ -510,7 +524,7 @@ export function BackLink({
     className?: string;
 }) {
     const pillCls =
-        "sentinel-btn group inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3.5 pl-2.5 text-[13.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.08)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:border-[var(--accent)]/60 focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 focus-visible:shadow-none sm:h-8 sm:pr-3 sm:pl-2 sm:text-[12.5px]";
+        "sentinel-btn group inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3.5 pl-2.5 text-[13.5px] font-medium text-[var(--text-secondary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.08)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:border-[var(--accent)]/60 focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 focus-visible:shadow-none sm:min-h-0 sm:h-8 sm:pr-3 sm:pl-2 sm:text-[12.5px]";
 
     const inner = (
         <>
@@ -592,8 +606,13 @@ export function PageHeader({
     description?: string;
     actions?: ReactNode;
 }) {
+    const hasMobileContent = Boolean(description || actions);
     return (
-        <div className="mb-3.5 flex min-w-0 flex-wrap items-end justify-between gap-3 md:mb-6 md:gap-4">
+        <div
+            className={`${
+                hasMobileContent ? "mb-3.5 flex" : "hidden md:flex"
+            } min-w-0 flex-wrap items-end justify-between gap-3 md:mb-6 md:gap-4`}
+        >
             <div className="min-w-0">
                 <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                     {title}

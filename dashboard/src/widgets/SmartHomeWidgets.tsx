@@ -484,7 +484,7 @@ export function LightsControlWidget() {
                                         <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
                                             {scenes.slice(0, 6).map((sc) => {
                                                 const isActive = activeScene === sc.id;
-                                                const dotColor = sc.colors?.[0] ?? "#fabd2f";
+                                                const dotColor = sc.colors?.[0] ?? "var(--status-warn)";
                                                 return (
                                                     <button
                                                         key={sc.id}

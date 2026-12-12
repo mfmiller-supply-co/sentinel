@@ -211,7 +211,7 @@ export function ThemesPage() {
                 <button
                     type="button"
                     onClick={() => setStudioTab("skins")}
-                    className={`inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                    className={`inline-flex min-h-[44px] sm:min-h-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg px-4 sm:py-2 text-xs font-semibold transition ${
                         studioTab === "skins"
                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -223,7 +223,7 @@ export function ThemesPage() {
                 <button
                     type="button"
                     onClick={() => setStudioTab("palettes")}
-                    className={`inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                    className={`inline-flex min-h-[44px] sm:min-h-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg px-4 sm:py-2 text-xs font-semibold transition ${
                         studioTab === "palettes"
                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

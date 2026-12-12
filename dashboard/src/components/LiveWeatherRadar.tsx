@@ -60,7 +60,7 @@ function RadarAlertsDrawer({
 }) {
     if (!open || alerts.length === 0) return null;
     return (
-        <div className="absolute inset-x-2.5 top-12 z-[25] max-h-[68%] overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 text-[var(--text-primary)] shadow-2xl backdrop-blur-md">
+        <div className="sentinel-canvas-hud absolute inset-x-2.5 top-12 z-[25] max-h-[68%] overflow-y-auto rounded-2xl border-[var(--border-strong)] bg-[var(--bg-surface-solid)]/96 p-3.5 text-[var(--text-primary)] shadow-2xl">
             <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--status-warn)]">
                     <AlertTriangle className="h-3.5 w-3.5" />
@@ -435,8 +435,7 @@ export function LiveWeatherRadar({
                 ? "h-[340px] sm:h-[420px]"
                 : "h-[340px] sm:h-[400px]";
 
-    const hudPill =
-        "border border-[var(--border-subtle)] bg-[var(--bg-surface)]/86 text-[var(--text-primary)] shadow-md backdrop-blur-xl";
+    const hudPill = "sentinel-canvas-hud text-[var(--text-primary)]";
 
     return (
         <div
@@ -451,7 +450,7 @@ export function LiveWeatherRadar({
             />
 
             {isLoading && (
-                <div className="pointer-events-none absolute inset-0 z-[15] flex items-center justify-center bg-[var(--bg-canvas)]/40 backdrop-blur-[2px]">
+                <div className="pointer-events-none absolute inset-0 z-[15] flex items-center justify-center bg-[var(--bg-canvas)]/45">
                     <div
                         className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ${hudPill}`}
                     >
@@ -493,7 +492,7 @@ export function LiveWeatherRadar({
                     <button
                         type="button"
                         onClick={() => setAlertsOpen((v) => !v)}
-                        className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--status-warn)]/50 bg-[var(--bg-surface)]/92 px-2 py-1 text-[10.5px] font-bold text-[var(--status-warn)] shadow-md backdrop-blur-md"
+                        className="sentinel-canvas-hud pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border-[var(--status-warn)]/50 px-2 py-1 text-[10.5px] font-bold text-[var(--status-warn)]"
                     >
                         <AlertTriangle className="h-3 w-3 shrink-0" />
                         <span className="hidden max-w-[120px] truncate sm:inline">{primaryAlert.event}</span>

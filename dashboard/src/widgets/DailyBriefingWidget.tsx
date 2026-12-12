@@ -101,7 +101,7 @@ export function DailyBriefingWidget() {
                             Security &amp; Front Door
                         </span>
                         {briefing.security.total_bookmarks > 0 && (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-400">
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[var(--status-warn)]">
                                 <Bookmark className="h-3 w-3" /> {briefing.security.total_bookmarks}
                             </span>
                         )}
@@ -146,7 +146,7 @@ export function DailyBriefingWidget() {
                 >
                     <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                            <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+                            <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                             Resilience &amp; Devices
                         </span>
                         <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -223,7 +223,7 @@ export function DailyBriefingWidget() {
                     </div>
                     <div className="mt-1.5 text-xs text-[var(--text-primary)]">
                         {briefing.house.overdue_maintenance.length > 0 ? (
-                            <span className="text-amber-400">
+                            <span className="text-[var(--status-warn)]">
                                 {briefing.house.overdue_maintenance.length} overdue ·{" "}
                                 {briefing.house.overdue_maintenance[0]?.title}
                             </span>

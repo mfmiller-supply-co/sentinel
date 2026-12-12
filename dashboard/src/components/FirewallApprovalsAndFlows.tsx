@@ -129,9 +129,9 @@ export function FirewallApprovalsAndFlows({
                 key={item.id}
                 className={`space-y-3 rounded-2xl border p-4 ${
                     highlighted
-                        ? "border-amber-400/70 bg-amber-500/12 shadow-lg"
+                        ? "border-[var(--status-warn)]/70 bg-[var(--status-warn-bg)] shadow-lg"
                         : isPending
-                          ? "border-amber-500/40 bg-amber-500/8"
+                          ? "border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/60"
                           : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70"
                 }`}
             >
@@ -171,7 +171,7 @@ export function FirewallApprovalsAndFlows({
                 </div>
 
                 {item.arguments && Object.keys(item.arguments).length > 0 && (
-                    <pre className="max-h-28 overflow-auto rounded-xl bg-black/25 px-3 py-2 font-mono text-[11px] text-[var(--text-secondary)]">
+                    <pre className="max-h-28 overflow-auto rounded-xl bg-[var(--bg-terminal)] px-3 py-2 font-mono text-[11px] text-[var(--text-secondary)]">
                         {JSON.stringify(item.arguments, null, 2)}
                     </pre>
                 )}
@@ -182,10 +182,10 @@ export function FirewallApprovalsAndFlows({
                             disabled={resolveMut.isPending}
                             hapticStyle="success"
                             onClick={() => resolveMut.mutate({ id: item.id, approve: true })}
-                            className={`inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 text-[12.5px] font-bold transition active:scale-95 ${
+                            className={`inline-flex min-h-[44px] sm:min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 text-[12.5px] font-bold transition active:scale-95 ${
                                 deepLinkHint === "approve"
-                                    ? "bg-emerald-500 text-neutral-950 ring-2 ring-emerald-300"
-                                    : "bg-emerald-500/90 text-neutral-950 hover:bg-emerald-400"
+                                    ? "bg-[var(--status-ok)] text-[var(--accent-fg)] ring-2 ring-[var(--status-ok)]"
+                                    : "bg-[var(--status-ok)] text-[var(--accent-fg)] hover:brightness-105"
                             }`}
                         >
                             <CheckCircle2 className="h-4 w-4" />
@@ -195,10 +195,10 @@ export function FirewallApprovalsAndFlows({
                             disabled={resolveMut.isPending}
                             hapticStyle="medium"
                             onClick={() => resolveMut.mutate({ id: item.id, approve: false })}
-                            className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[12.5px] font-semibold transition active:scale-95 ${
+                            className={`inline-flex min-h-[44px] sm:min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[12.5px] font-semibold transition active:scale-95 ${
                                 deepLinkHint === "deny"
-                                    ? "border-rose-400 bg-rose-500/25 text-rose-200 ring-2 ring-rose-400"
-                                    : "border-rose-500/40 bg-rose-500/12 text-rose-300"
+                                    ? "border-[var(--status-err)] bg-[var(--status-err-bg)] text-[var(--status-err)] ring-2 ring-[var(--status-err)]"
+                                    : "border-[var(--status-err)]/40 bg-[var(--status-err-bg)] text-[var(--status-err)]"
                             }`}
                         >
                             <X className="h-4 w-4" />
@@ -214,9 +214,9 @@ export function FirewallApprovalsAndFlows({
                                     create_block_rule: true,
                                 })
                             }
-                            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] active:scale-95"
+                            className="inline-flex min-h-[44px] sm:min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] active:scale-95"
                         >
-                            <ShieldBan className="h-3.5 w-3.5 text-rose-400" />
+                            <ShieldBan className="h-3.5 w-3.5 text-[var(--status-err)]" />
                             <span>Always Block</span>
                         </HapticTapButton>
                     </div>
@@ -247,10 +247,10 @@ export function FirewallApprovalsAndFlows({
                         onClick={() => setDeepLinkApprovalId(null)}
                         aria-hidden="true"
                     />
-                    <div className="sentinel-sheet-in sentinel-glass-sheet relative z-10 w-full max-w-lg space-y-3 rounded-[26px] border border-amber-400/45 p-5 shadow-2xl">
+                    <div className="sentinel-sheet-in sentinel-glass-sheet relative z-10 w-full max-w-lg space-y-3 rounded-[26px] border border-[var(--status-warn)]/45 p-5 shadow-2xl">
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
+                                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--status-warn-bg)] text-[var(--status-warn)]">
                                     <BellRing className="h-4.5 w-4.5" />
                                 </span>
                                 <div>
@@ -322,7 +322,7 @@ export function FirewallApprovalsAndFlows({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                         <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--text-primary)]">
-                            <Activity className="h-4 w-4 text-emerald-400" />
+                            <Activity className="h-4 w-4 text-[var(--status-ok)]" />
                             <span>Live Firewall Flows</span>
                             <Badge tone="neutral">{flows.length}</Badge>
                         </div>
@@ -389,14 +389,14 @@ export function FirewallApprovalsAndFlows({
                                             <button
                                                 type="button"
                                                 onClick={() => onCreateRuleFromFlow(flow, "require_approval")}
-                                                className="cursor-pointer rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-[10.5px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                                                className="cursor-pointer rounded-lg border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] px-2 py-1 text-[10.5px] font-semibold text-[var(--status-warn)] hover:opacity-90"
                                             >
                                                 + Approve
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => onCreateRuleFromFlow(flow, "deny")}
-                                                className="cursor-pointer rounded-lg border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[10.5px] font-semibold text-rose-300 hover:bg-rose-500/20"
+                                                className="cursor-pointer rounded-lg border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] px-2 py-1 text-[10.5px] font-semibold text-[var(--status-err)] hover:opacity-90"
                                             >
                                                 + Block
                                             </button>

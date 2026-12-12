@@ -57,12 +57,12 @@ export function markTodayBriefSeen(): void {
 }
 
 const SLIDE_META = [
-    { label: "AI Brief", accent: "#f97316", badge: "Daily Setup" },
-    { label: "Weather", accent: "#38bdf8", badge: "Outdoor Outlook" },
-    { label: "Climate", accent: "#fb923c", badge: "Indoor Comfort" },
-    { label: "Security", accent: "#10b981", badge: "Overnight & LAN" },
-    { label: "Schedule", accent: "#8b5cf6", badge: "Today's Rhythm" },
-    { label: "Reader", accent: "#eab308", badge: "Top Headlines" },
+    { label: "AI Brief", accent: "var(--accent)", badge: "Daily Setup" },
+    { label: "Weather", accent: "var(--status-info)", badge: "Outdoor Outlook" },
+    { label: "Climate", accent: "var(--chart-1)", badge: "Indoor Comfort" },
+    { label: "Security", accent: "var(--status-ok)", badge: "Overnight & LAN" },
+    { label: "Schedule", accent: "var(--chart-4)", badge: "Today's Rhythm" },
+    { label: "Reader", accent: "var(--status-warn)", badge: "Top Headlines" },
 ] as const;
 
 const TOTAL_SLIDES = SLIDE_META.length;
@@ -405,7 +405,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                 <div className="flex flex-wrap gap-2 pt-1">
                                     {weather && (
                                         <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 py-1.5 text-xs font-semibold">
-                                            <CloudSun className="h-3.5 w-3.5 text-sky-400" />
+                                            <CloudSun className="h-3.5 w-3.5 text-[var(--status-info)]" />
                                             {weather.current.temperature}°{weatherLoc.unit}{" "}
                                             {weatherCond.label}
                                         </span>
@@ -417,7 +417,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                         </span>
                                     )}
                                     <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 py-1.5 text-xs font-semibold">
-                                        <Camera className="h-3.5 w-3.5 text-emerald-400" />
+                                        <Camera className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                                         {detections} Overnight Alerts
                                     </span>
                                 </div>
@@ -466,7 +466,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                     {slide === 1 && (
                         <div className="space-y-8 py-4">
                             <section className="flex min-h-[60dvh] flex-col justify-center space-y-5">
-                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-sky-400">
+                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-[var(--status-info)]">
                                     {weatherLoc.label || "Local Forecast"}
                                 </p>
                                 {weather ? (
@@ -493,7 +493,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                             </div>
                                             <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-3">
                                                 <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
-                                                    <Droplets className="h-3 w-3 text-sky-400" />
+                                                    <Droplets className="h-3 w-3 text-[var(--status-info)]" />
                                                     Humidity
                                                 </div>
                                                 <div className="mt-0.5 font-mono text-lg font-bold">
@@ -502,7 +502,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                             </div>
                                             <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-3">
                                                 <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
-                                                    <Wind className="h-3 w-3 text-emerald-400" />
+                                                    <Wind className="h-3 w-3 text-[var(--status-ok)]" />
                                                     Wind
                                                 </div>
                                                 <div className="mt-0.5 font-mono text-lg font-bold">
@@ -568,7 +568,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                     {slide === 2 && (
                         <div className="space-y-8 py-4">
                             <section className="flex min-h-[60dvh] flex-col justify-center space-y-5">
-                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-orange-400">
+                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-[var(--accent)]">
                                     Indoor Comfort &amp; HVAC
                                 </p>
                                 <div className="flex items-baseline gap-3">
@@ -647,7 +647,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                     {slide === 3 && (
                         <div className="space-y-8 py-4">
                             <section className="flex min-h-[60dvh] flex-col justify-center space-y-5">
-                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-emerald-400">
+                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-[var(--status-ok)]">
                                     Overnight Security &amp; Network
                                 </p>
                                 <h2 className="text-4xl font-extrabold tracking-tight sm:text-5xl">
@@ -658,7 +658,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                                     <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-3.5">
                                         <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                                            <Shield className="h-3.5 w-3.5 text-emerald-400" />
+                                            <Shield className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                                             Doorbell Rings
                                         </div>
                                         <div className="mt-1 font-mono text-2xl font-bold">
@@ -667,7 +667,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                     </div>
                                     <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-3.5">
                                         <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                                            <Globe className="h-3.5 w-3.5 text-sky-400" />
+                                            <Globe className="h-3.5 w-3.5 text-[var(--status-info)]" />
                                             ISP Ping
                                         </div>
                                         <div className="mt-1 font-mono text-2xl font-bold">
@@ -681,7 +681,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                         <div className="text-[11px] text-[var(--text-muted)]">
                                             ISP Uptime (24h)
                                         </div>
-                                        <div className="mt-1 font-mono text-2xl font-bold text-emerald-400">
+                                        <div className="mt-1 font-mono text-2xl font-bold text-[var(--status-ok)]">
                                             {wan ? `${wan.uptime_pct.toFixed(1)}%` : "100%"}
                                         </div>
                                     </div>
@@ -745,7 +745,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                     {slide === 4 && (
                         <div className="space-y-8 py-4">
                             <section className="flex min-h-[55dvh] flex-col justify-center space-y-5">
-                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-violet-400">
+                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-[var(--chart-4)]">
                                     Today&apos;s Rhythm
                                 </p>
                                 <h2 className="text-4xl font-extrabold tracking-tight sm:text-5xl">
@@ -771,7 +771,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                 {scheduledToday.length > 0 && (
                                     <div className="space-y-2.5">
                                         <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                                            <CalendarClock className="h-3.5 w-3.5 text-violet-400" />
+                                            <CalendarClock className="h-3.5 w-3.5 text-[var(--chart-4)]" />
                                             Armed Automations &amp; Routines
                                         </h3>
                                         <div className="divide-y divide-[var(--border-subtle)]/60 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80">
@@ -782,9 +782,9 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                                 >
                                                     <div className="flex min-w-0 items-center gap-2.5">
                                                         {s.source === "Hatch" ? (
-                                                            <Moon className="h-4 w-4 shrink-0 text-violet-400" />
+                                                            <Moon className="h-4 w-4 shrink-0 text-[var(--chart-4)]" />
                                                         ) : (
-                                                            <Lightbulb className="h-4 w-4 shrink-0 text-amber-400" />
+                                                            <Lightbulb className="h-4 w-4 shrink-0 text-[var(--status-warn)]" />
                                                         )}
                                                         <span className="truncate font-semibold">
                                                             {s.title}
@@ -830,7 +830,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                     {slide === 5 && (
                         <div className="space-y-8 py-4">
                             <section className="flex min-h-[50dvh] flex-col justify-center space-y-5">
-                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-amber-400">
+                                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-[var(--status-warn)]">
                                     Curated Reader &amp; Next Steps
                                 </p>
                                 <h2 className="text-4xl font-extrabold tracking-tight sm:text-5xl">
@@ -871,7 +871,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                             {unreadArticles.length > 0 && (
                                 <section className="space-y-3 border-t border-[var(--border-subtle)]/60 pt-6">
                                     <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                                        <Rss className="h-3.5 w-3.5 text-amber-400" />
+                                        <Rss className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                                         Top Unread Headlines
                                     </h3>
                                     <div className="divide-y divide-[var(--border-subtle)]/60 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80">

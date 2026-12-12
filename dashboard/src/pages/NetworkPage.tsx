@@ -39,6 +39,12 @@ import { NetworkTelemetryChartCard } from "../components/NetworkTelemetryChartCa
 import { RollingNumber } from "../components/RollingNumber";
 import { Badge, Button, EmptyState, StatusDot } from "../components/ui";
 
+function resolveCssColor(varName: string, fallback: string): string {
+    if (typeof window === "undefined") return fallback;
+    const v = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+    return v || fallback;
+}
+
 function asState(r: Resource): Record<string, unknown> {
     return typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
 }
@@ -161,14 +167,14 @@ function LanTopologyNode({ data, selected }: NodeProps<LanFlowNode>) {
     const accent = !data.online
         ? "var(--status-err)"
         : data.kind === "isp"
-          ? "#8ec07c"
+          ? "var(--chart-6)"
           : data.kind === "gateway"
             ? "var(--accent)"
             : data.kind === "switch"
-              ? "#fabd2f"
+              ? "var(--status-warn)"
               : data.kind === "thread_br"
-                ? "#d3869b"
-                : "#83a598";
+                ? "var(--chart-4)"
+                : "var(--status-info)";
 
     return (
         <div
@@ -310,7 +316,7 @@ function buildLanTopology(
             target: id,
             type: "smoothstep",
             animated: online,
-            style: { stroke: "#8ec07c", strokeWidth: 2.2 },
+            style: { stroke: "var(--chart-6)", strokeWidth: 2.2 },
         });
     });
 
@@ -388,7 +394,7 @@ function buildLanTopology(
             type: "smoothstep",
             animated: online,
             style: {
-                stroke: online ? "#83a598" : "var(--status-err)",
+                stroke: online ? "var(--status-info)" : "var(--status-err)",
                 strokeWidth: 1.8,
                 strokeDasharray: online ? undefined : "5 4",
             },
@@ -422,7 +428,7 @@ function buildLanTopology(
                 type: "smoothstep",
                 animated: true,
                 style: {
-                    stroke: "#d3869b",
+                    stroke: "var(--chart-4)",
                     strokeWidth: 1.8,
                     strokeDasharray: "6 3",
                 },
@@ -566,12 +572,12 @@ export function NetworkPage() {
     return (
         <div className="w-full space-y-5 pb-8">
             {/* Clean Native Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                    <h1 className="hidden text-[26px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
+            <div className="mb-3.5 flex min-w-0 flex-wrap items-end justify-between gap-3 md:mb-6 md:gap-4">
+                <div className="min-w-0">
+                    <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                         Network
                     </h1>
-                    <p className="text-[13px] text-[var(--text-muted)] md:mt-0.5">
+                    <p className="max-w-2xl text-[13px] leading-relaxed text-[var(--text-muted)] md:mt-1 md:text-[13px] md:text-[var(--text-secondary)]">
                         {onlineCount}/{devices.length} online · {totalClients} connected
                         {totalPoe > 0 ? ` · ${totalPoe.toFixed(0)}W PoE` : ""}
                         {ispName ? ` · ${ispName}` : ""}
@@ -757,7 +763,7 @@ export function NetworkPage() {
                         <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
                                 <div className="flex items-center gap-2">
-                                    <Radio className="h-4 w-4 text-[#d3869b]" />
+                                    <Radio className="h-4 w-4 text-[var(--chart-4)]" />
                                     <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                                         Matter &amp; Thread Mesh Readiness
                                     </h2>
@@ -815,7 +821,7 @@ export function NetworkPage() {
                                     <Radio
                                         className={`h-3.5 w-3.5 ${
                                             threadBorderRouters.length > 0
-                                                ? "text-[#d3869b]"
+                                                ? "text-[var(--chart-4)]"
                                                 : "text-[var(--text-muted)]"
                                         }`}
                                     />
@@ -904,7 +910,7 @@ export function NetworkPage() {
                                     >
                                         <div className="flex items-start justify-between gap-2">
                                             <div className="flex items-center gap-2">
-                                                <Radio className="h-4 w-4 text-[#d3869b]" />
+                                                <Radio className="h-4 w-4 text-[var(--chart-4)]" />
                                                 <span className="text-sm font-semibold text-[var(--text-primary)]">
                                                     {br.display_name}
                                                 </span>
@@ -983,7 +989,7 @@ export function NetworkPage() {
                                         className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-[13px]"
                                     >
                                         <div className="flex min-w-0 items-center gap-2.5">
-                                            <Cpu className="h-4 w-4 shrink-0 text-[#d3869b]" />
+                                            <Cpu className="h-4 w-4 shrink-0 text-[var(--chart-4)]" />
                                             <div className="min-w-0">
                                                 <div className="flex items-center gap-2">
                                                     <StatusDot tone={dev.online ? "ok" : "err"} />
@@ -1104,17 +1110,17 @@ export function NetworkPage() {
                                 zoomable
                                 nodeColor={(n) => {
                                     const d = n.data as LanNodeData | undefined;
-                                    if (!d?.online) return "#fb4934";
-                                    if (d.kind === "gateway") return "#fe8019";
-                                    if (d.kind === "switch") return "#fabd2f";
-                                    if (d.kind === "thread_br") return "#d3869b";
-                                    return "#83a598";
+                                    if (!d?.online) return resolveCssColor("--status-err", "crimson");
+                                    if (d.kind === "gateway") return resolveCssColor("--accent", "orange");
+                                    if (d.kind === "switch") return resolveCssColor("--status-warn", "gold");
+                                    if (d.kind === "thread_br") return resolveCssColor("--chart-4", "plum");
+                                    return resolveCssColor("--status-info", "teal");
                                 }}
                                 maskColor="rgba(0, 0, 0, 0.45)"
                                 className="!rounded-xl !border !border-[var(--border-subtle)] !bg-[var(--bg-surface)]"
                             />
                             <Panel position="bottom-left">
-                                <div className="flex flex-wrap items-center gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3.5 py-1.5 font-mono text-[11px] text-[var(--text-secondary)] backdrop-blur-md">
+                                <div className="sentinel-canvas-hud flex flex-wrap items-center gap-3 rounded-full px-3.5 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
                                     <span>Gateway → Switches → Wi-Fi APs</span>
                                     <span>·</span>
                                     <span>{totalClients} clients</span>

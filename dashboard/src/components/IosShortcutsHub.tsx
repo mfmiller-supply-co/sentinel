@@ -320,9 +320,9 @@ export function IosShortcutsHub() {
                 }
             >
                 {mintedToken && (
-                    <div className="mb-4 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3.5">
+                    <div className="mb-4 rounded-2xl border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] p-3.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 text-[12.5px] font-semibold text-emerald-300">
+                            <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--status-ok)]">
                                 <KeyRound className="h-4 w-4" />
                                 <span>Token minted &amp; auto-filled in all recipes below (shown once!)</span>
                             </div>
@@ -345,7 +345,7 @@ export function IosShortcutsHub() {
                                 Copy Header Value
                             </Button>
                         </div>
-                        <code className="mt-2 block break-all rounded-xl bg-black/30 px-3 py-2 font-mono text-[11px] text-emerald-200">
+                        <code className="mt-2 block break-all rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)] px-3 py-2 font-mono text-[11px] text-[var(--status-ok)]">
                             {mintedToken.plaintext_token}
                         </code>
                     </div>
@@ -466,7 +466,7 @@ export function IosShortcutsHub() {
                         <div className="min-w-0 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex min-w-0 items-center gap-2">
-                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--status-warn-bg)] text-[var(--status-warn)]">
                                         <Zap className="h-4.5 w-4.5" />
                                     </span>
                                     <div className="min-w-0">
@@ -567,7 +567,7 @@ export function IosShortcutsHub() {
                                         {copiedKey === "act-url" ? "Copied" : "Copy URL"}
                                     </button>
                                 </div>
-                                <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-black/25 p-2.5 text-[11px] text-[var(--text-secondary)]">
+                                <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)] p-2.5 text-[11px] text-[var(--text-secondary)]">
                                     {actionPayloadJson}
                                 </pre>
                             </div>
@@ -603,7 +603,7 @@ export function IosShortcutsHub() {
                 {cameras.length > 0 && (
                     <div className="mt-4 space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-3.5">
                         <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                            <Video className="h-4 w-4 text-emerald-400" />
+                            <Video className="h-4 w-4 text-[var(--status-ok)]" />
                             <span>Instant Camera Deep-Links (Lock Screen / NFC Tag / Open URL Shortcut)</span>
                         </div>
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

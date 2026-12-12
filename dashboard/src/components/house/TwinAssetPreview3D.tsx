@@ -108,12 +108,20 @@ function applyFoliagePreview(
  * Interactive mini Three.js studio turntable preview for a selected 3D Digital Twin asset.
  * Supports drag-to-spin, smooth auto-turntable, real `.glb` loading, built-in props, and live 4-season tree rigs.
  */
+function resolveDefaultPreviewAccent(): string {
+    if (typeof window === "undefined") return "rgb(56, 189, 248)";
+    return (
+        getComputedStyle(document.documentElement).getPropertyValue("--status-info").trim() ||
+        "rgb(56, 189, 248)"
+    );
+}
+
 export function TwinAssetPreview3D({
     glbUrl = null,
     builtinId = null,
     activeSeason = "summer",
     seasonalFoliage = null,
-    accentHex = "#38bdf8",
+    accentHex = resolveDefaultPreviewAccent(),
     dimensionsLabel = null,
     caption = null,
     heightPx = 152,
@@ -411,7 +419,7 @@ export function TwinAssetPreview3D({
 
             {loading && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                    <div className="flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 py-1 text-[11px] font-medium text-[var(--text-muted)] backdrop-blur-md">
+                    <div className="sentinel-canvas-hud flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-medium text-[var(--text-muted)]">
                         <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
                         Rendering 3D…
                     </div>
@@ -425,14 +433,14 @@ export function TwinAssetPreview3D({
             )}
 
             {caption && (
-                <div className="pointer-events-none absolute bottom-2 left-2.5 max-w-[65%] truncate rounded-full border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/75 px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] backdrop-blur-md">
+                <div className="sentinel-canvas-hud pointer-events-none absolute bottom-2 left-2.5 max-w-[65%] truncate rounded-full px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
                     {caption}
                 </div>
             )}
 
             <div className="absolute right-2.5 bottom-2 flex items-center gap-1.5">
                 {dimensionsLabel && (
-                    <span className="pointer-events-none rounded-full border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/75 px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)] backdrop-blur-md">
+                    <span className="sentinel-canvas-hud pointer-events-none rounded-full px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                         {dimensionsLabel}
                     </span>
                 )}
@@ -441,10 +449,10 @@ export function TwinAssetPreview3D({
                     onClick={() => setAutoSpin((v) => !v)}
                     aria-pressed={autoSpin}
                     title={autoSpin ? "Pause turntable spin" : "Resume turntable spin"}
-                    className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md transition ${
+                    className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border transition ${
                         autoSpin
                             ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            : "sentinel-canvas-hud text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                 >
                     <RotateCw className={`h-3 w-3 ${autoSpin ? "animate-[spin_8s_linear_infinite]" : ""}`} />

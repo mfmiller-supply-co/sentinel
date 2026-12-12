@@ -145,6 +145,12 @@ import { initTwinWasm } from "../components/house/twinWasm";
 import { Button, EmptyState } from "../components/ui";
 import { toast } from "../store/toastStore";
 
+function resolveCssColor(varName: string, fallback: string): string {
+    if (typeof window === "undefined") return fallback;
+    const value = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+    return value || fallback;
+}
+
 const FLOOR_ORDER = ["fl_site", "fl_framing", "fl_lower", "fl_ground", "fl_main", "fl_upper", "fl_exterior"];
 
 const DEFAULT_WIRE_DOMAINS: Record<TwinWireDomain, boolean> = {
@@ -1223,7 +1229,12 @@ export function HouseTwinPage() {
                     : typeof st.relative_humidity === "number"
                       ? st.relative_humidity
                       : undefined;
-            const tintHex = rawTemp < 67 ? "#38bdf8" : rawTemp > 73 ? "#f97316" : "#34d399";
+            const tintHex =
+                rawTemp < 67
+                    ? resolveCssColor("--status-info", "rgb(56, 189, 248)")
+                    : rawTemp > 73
+                      ? resolveCssColor("--accent", "rgb(249, 115, 22)")
+                      : resolveCssColor("--status-ok", "rgb(52, 211, 153)");
             badges.push({
                 roomId: room.id,
                 floorId,
@@ -2460,7 +2471,7 @@ export function HouseTwinPage() {
                 <div
                     role="group"
                     aria-label="Floor isolation"
-                    className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-10 min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto rounded-xl p-1 shadow-md md:h-10 md:flex-initial md:justify-start"
+                    className="sentinel-canvas-hud no-scrollbar pointer-events-auto flex h-10 min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto rounded-xl p-1 shadow-md md:h-10 md:flex-initial md:justify-start"
                 >
                     <button
                         type="button"
@@ -2510,7 +2521,7 @@ export function HouseTwinPage() {
                         <div
                             role="group"
                             aria-label="Live or seasonal events mode"
-                            className="sentinel-glass-bar pointer-events-auto hidden h-10 shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md md:inline-flex"
+                            className="sentinel-canvas-hud pointer-events-auto hidden h-10 shrink-0 items-center gap-0.5 rounded-xl p-1 shadow-md md:inline-flex"
                         >
                             <button
                                 type="button"
@@ -2524,7 +2535,7 @@ export function HouseTwinPage() {
                             >
                                 <span
                                     aria-hidden="true"
-                                    className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                                    className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]"
                                 />
                                 <span>Live</span>
                             </button>
@@ -2539,7 +2550,7 @@ export function HouseTwinPage() {
                                 title="Santa Tracker & 3D Seasonal Events"
                                 className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
                                     activeSeasonalEvent
-                                        ? "bg-rose-500/90 text-white shadow-xs"
+                                        ? "bg-[var(--status-err)] text-[var(--accent-fg)] shadow-xs"
                                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                 }`}
                             >
@@ -2560,7 +2571,7 @@ export function HouseTwinPage() {
                                 return next;
                             });
                         }}
-                        className={`sentinel-glass-bar pointer-events-auto hidden h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-xs font-semibold shadow-md transition active:scale-95 md:inline-flex ${
+                        className={`sentinel-canvas-hud pointer-events-auto hidden h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-xs font-semibold shadow-md transition active:scale-95 md:inline-flex ${
                             showDevicesDrawer
                                 ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
                                 : "text-[var(--text-primary)]"
@@ -2569,7 +2580,7 @@ export function HouseTwinPage() {
                         <Cpu className="h-3.5 w-3.5" />
                         <span>Devices</span>
                         {pins.length > 0 && (
-                            <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10px] font-bold text-emerald-400">
+                            <span className="rounded-full bg-[var(--status-ok-bg)] px-1.5 font-mono text-[10px] font-bold text-[var(--status-ok)]">
                                 {pins.length}
                             </span>
                         )}
@@ -2591,7 +2602,7 @@ export function HouseTwinPage() {
                             });
                         }}
                         aria-label="Map layers and controls"
-                        className={`sentinel-glass-bar pointer-events-auto relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl shadow-md transition active:scale-95 md:w-auto md:px-3 ${
+                        className={`sentinel-canvas-hud pointer-events-auto relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl shadow-md transition active:scale-95 md:w-auto md:px-3 ${
                             mobileControlsOpen ||
                             wallsCutaway ||
                             wiresEnabled ||
@@ -2615,7 +2626,7 @@ export function HouseTwinPage() {
                         onClick={() => setZenFullscreen((v) => !v)}
                         title={zenFullscreen ? "Exit fullscreen (Esc)" : "Expand fullscreen"}
                         aria-label={zenFullscreen ? "Exit fullscreen" : "Expand fullscreen"}
-                        className={`sentinel-glass-bar pointer-events-auto hidden h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl shadow-md transition active:scale-95 md:flex ${
+                        className={`sentinel-canvas-hud pointer-events-auto hidden h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl shadow-md transition active:scale-95 md:flex ${
                             zenFullscreen
                                 ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2633,7 +2644,7 @@ export function HouseTwinPage() {
                         zenFullscreen ? "top-[calc(env(safe-area-inset-top,0px)+3.75rem)]" : "top-14"
                     }`}
                 >
-                    <div className="sentinel-glass-bar pointer-events-auto flex flex-col overflow-hidden rounded-2xl shadow-lg">
+                    <div className="sentinel-canvas-hud pointer-events-auto flex flex-col overflow-hidden rounded-2xl shadow-lg">
                         {stwinEvents.length > 0 && (
                             <>
                                 <button
@@ -2647,7 +2658,7 @@ export function HouseTwinPage() {
                                     aria-label="Santa Tracker and seasonal events"
                                     className={`flex h-10 w-10 cursor-pointer items-center justify-center transition active:scale-95 ${
                                         activeSeasonalEvent
-                                            ? "bg-rose-500/20 text-rose-400"
+                                            ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                             : "text-[var(--text-secondary)]"
                                     }`}
                                 >
@@ -2711,7 +2722,7 @@ export function HouseTwinPage() {
                     aria-live="polite"
                     className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+4.25rem)] left-1/2 z-30 -translate-x-1/2"
                 >
-                    <div className="sentinel-glass-bar flex items-center gap-2.5 rounded-full border border-[var(--accent)]/35 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
+                    <div className="sentinel-canvas-hud flex items-center gap-2.5 rounded-full border border-[var(--accent)]/35 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
                         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
                         <span className="whitespace-nowrap">
                             {viewLoadingLabel ??
@@ -2739,8 +2750,8 @@ export function HouseTwinPage() {
             {/* 4-Point Visual Ground Calibration Active Banner (No AprilTags) */}
             {calibrationSession && (
                 <div className="pointer-events-none absolute inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4.25rem)] z-30 flex justify-center md:inset-x-auto md:left-1/2 md:-translate-x-1/2">
-                    <div className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-orange-400/70 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
-                        <Target className="h-3.5 w-3.5 shrink-0 animate-pulse text-orange-400" />
+                    <div className="sentinel-canvas-hud pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-[var(--accent)]/70 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
+                        <Target className="h-3.5 w-3.5 shrink-0 animate-pulse text-[var(--accent)]" />
                         <span className="truncate">
                             Tap landmark <strong>#{calibrationSession.worldPoints.length + 1} of 4</strong> on
                             the 3D ground matching your snapshot
@@ -2759,8 +2770,8 @@ export function HouseTwinPage() {
             {/* Click-to-Place Active Banner (Device or 3D Library Prop) */}
             {(placingResource || placingLibraryItem || movingPlacedAsset) && (
                 <div className="pointer-events-none absolute inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4.25rem)] z-30 flex justify-center md:inset-x-auto md:left-1/2 md:-translate-x-1/2">
-                    <div className="sentinel-glass-bar pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-emerald-400/60 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
-                        <MapPin className="h-3.5 w-3.5 shrink-0 animate-bounce text-emerald-400" />
+                    <div className="sentinel-canvas-hud pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-[var(--status-ok)]/60 px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-lg">
+                        <MapPin className="h-3.5 w-3.5 shrink-0 animate-bounce text-[var(--status-ok)]" />
                         <span className="truncate">
                             {placingResource ? (
                                 <>
@@ -2876,7 +2887,7 @@ export function HouseTwinPage() {
                                 onClick={() => setLiveSkyEnabled((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     liveSkyEnabled
-                                        ? "border-amber-400/60 bg-amber-500/15 text-amber-200"
+                                        ? "border-[var(--status-warn)]/60 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                         : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
                                 }`}
                             >
@@ -2899,7 +2910,7 @@ export function HouseTwinPage() {
                                 onClick={() => setShowCameraFovs((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     showCameraFovs
-                                        ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+                                        ? "border-[var(--status-ok)]/60 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                         : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
                                 }`}
                             >
@@ -2918,7 +2929,7 @@ export function HouseTwinPage() {
                                 onClick={() => setShowWifiCoverage((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     showWifiCoverage
-                                        ? "border-sky-400/60 bg-sky-500/15 text-sky-300"
+                                        ? "border-[var(--status-info)]/60 bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                         : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
                                 }`}
                             >
@@ -2956,7 +2967,7 @@ export function HouseTwinPage() {
                                 onClick={() => setShowFlights((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     showFlights
-                                        ? "border-sky-400/60 bg-sky-500/15 text-sky-300"
+                                        ? "border-[var(--status-info)]/60 bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                         : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
                                 }`}
                             >
@@ -2979,7 +2990,7 @@ export function HouseTwinPage() {
                                 onClick={() => setShowClimate((v) => !v)}
                                 className={`flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 text-left transition active:scale-98 ${
                                     showClimate
-                                        ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+                                        ? "border-[var(--status-ok)]/60 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                         : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 text-[var(--text-secondary)]"
                                 }`}
                             >
@@ -3038,12 +3049,12 @@ export function HouseTwinPage() {
                                     onClick={() => setShowTrees((v) => !v)}
                                     className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
                                         showTrees
-                                            ? "border-emerald-400/50 bg-emerald-500/12 text-[var(--text-primary)]"
+                                            ? "border-[var(--status-ok)]/50 bg-[var(--status-ok-bg)] text-[var(--text-primary)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
                                     }`}
                                 >
                                     <Trees
-                                        className={`h-3.5 w-3.5 shrink-0 ${showTrees ? "text-emerald-400" : ""}`}
+                                        className={`h-3.5 w-3.5 shrink-0 ${showTrees ? "text-[var(--status-ok)]" : ""}`}
                                     />
                                     <div className="min-w-0">
                                         <div className="truncate text-[11px] font-semibold">Trees</div>
@@ -3063,12 +3074,12 @@ export function HouseTwinPage() {
                                     onClick={() => setShowDecor((v) => !v)}
                                     className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
                                         showDecor
-                                            ? "border-amber-400/50 bg-amber-500/12 text-[var(--text-primary)]"
+                                            ? "border-[var(--status-warn)]/50 bg-[var(--status-warn-bg)] text-[var(--text-primary)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
                                     }`}
                                 >
                                     <Sparkles
-                                        className={`h-3.5 w-3.5 shrink-0 ${showDecor ? "text-amber-400" : ""}`}
+                                        className={`h-3.5 w-3.5 shrink-0 ${showDecor ? "text-[var(--status-warn)]" : ""}`}
                                     />
                                     <div className="min-w-0">
                                         <div className="truncate text-[11px] font-semibold">Decor</div>
@@ -3088,12 +3099,12 @@ export function HouseTwinPage() {
                                     onClick={() => setShowFurniture((v) => !v)}
                                     className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
                                         showFurniture
-                                            ? "border-sky-400/50 bg-sky-500/12 text-[var(--text-primary)]"
+                                            ? "border-[var(--status-info)]/50 bg-[var(--status-info-bg)] text-[var(--text-primary)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
                                     }`}
                                 >
                                     <Armchair
-                                        className={`h-3.5 w-3.5 shrink-0 ${showFurniture ? "text-sky-400" : ""}`}
+                                        className={`h-3.5 w-3.5 shrink-0 ${showFurniture ? "text-[var(--status-info)]" : ""}`}
                                     />
                                     <div className="min-w-0">
                                         <div className="truncate text-[11px] font-semibold">Furniture</div>
@@ -3113,12 +3124,12 @@ export function HouseTwinPage() {
                                     onClick={() => setShowAppliances((v) => !v)}
                                     className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-left transition active:scale-98 ${
                                         showAppliances
-                                            ? "border-violet-400/50 bg-violet-500/12 text-[var(--text-primary)]"
+                                            ? "border-[var(--chart-4)]/50 bg-[var(--chart-4)]/12 text-[var(--text-primary)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-70"
                                     }`}
                                 >
                                     <Refrigerator
-                                        className={`h-3.5 w-3.5 shrink-0 ${showAppliances ? "text-violet-400" : ""}`}
+                                        className={`h-3.5 w-3.5 shrink-0 ${showAppliances ? "text-[var(--chart-4)]" : ""}`}
                                     />
                                     <div className="min-w-0">
                                         <div className="truncate text-[11px] font-semibold">Appliances</div>
@@ -3138,7 +3149,7 @@ export function HouseTwinPage() {
                         <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
                             <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
                                 <span>Season & Foliage</span>
-                                <span className="capitalize text-emerald-300">
+                                <span className="capitalize text-[var(--status-ok)]">
                                     {seasonMode === "auto" ? `Auto (${activeSeason})` : activeSeason}
                                 </span>
                             </div>
@@ -3183,7 +3194,7 @@ export function HouseTwinPage() {
                                         void saveTwinHiddenAssetIds([]);
                                         toast.ok("Restored all hidden trees & assets");
                                     }}
-                                    className="w-full cursor-pointer rounded-lg border border-emerald-500/30 bg-emerald-500/10 py-1 text-[10.5px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                                    className="w-full cursor-pointer rounded-lg border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] py-1 text-[10.5px] font-medium text-[var(--status-ok)] transition hover:opacity-90"
                                 >
                                     Restore {userHiddenAssets.length} hidden{" "}
                                     {userHiddenAssets.length === 1 ? "asset" : "assets"}
@@ -3195,11 +3206,11 @@ export function HouseTwinPage() {
                         <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
                             <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
                                 <span className="inline-flex items-center gap-1">
-                                    <ShieldAlert className="h-3 w-3 text-amber-400" />
+                                    <ShieldAlert className="h-3 w-3 text-[var(--status-warn)]" />
                                     House X-Ray
                                 </span>
                                 {xrayMode !== "off" && (
-                                    <span className="text-amber-300">
+                                    <span className="text-[var(--status-warn)]">
                                         {xrayMode === "shutoffs"
                                             ? "Emergency Shutoffs"
                                             : "Electrical Circuits"}
@@ -3262,12 +3273,12 @@ export function HouseTwinPage() {
                             }}
                             className={`flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
                                 wallWiringMode
-                                    ? "border-sky-400/70 bg-sky-500/15 text-sky-200"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 text-[var(--text-secondary)] hover:border-sky-400/50 hover:text-[var(--text-primary)]"
+                                    ? "border-[var(--status-info)]/70 bg-[var(--status-info-bg)] text-[var(--status-info)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 text-[var(--text-secondary)] hover:border-[var(--status-info)]/50 hover:text-[var(--text-primary)]"
                             }`}
                         >
                             <div className="flex items-center gap-2.5">
-                                <Plug className="h-4 w-4 shrink-0 text-sky-400" />
+                                <Plug className="h-4 w-4 shrink-0 text-[var(--status-info)]" />
                                 <div>
                                     <div className="text-xs font-semibold">Wall Outlets &amp; Wiring</div>
                                     <div className="text-[10.5px] opacity-80">
@@ -3277,7 +3288,7 @@ export function HouseTwinPage() {
                                     </div>
                                 </div>
                             </div>
-                            <span className="rounded-md bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                            <span className="rounded-md bg-[var(--status-info-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-info)]">
                                 {wallWiringMode ? "On" : "Open"}
                             </span>
                         </button>
@@ -3287,7 +3298,9 @@ export function HouseTwinPage() {
                             <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/30 p-2">
                                 <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
                                     <span>3D Weather</span>
-                                    {weatherPreview && <span className="text-amber-300">Preview Mode</span>}
+                                    {weatherPreview && (
+                                        <span className="text-[var(--status-warn)]">Preview Mode</span>
+                                    )}
                                 </div>
                                 <div
                                     role="group"
@@ -3495,7 +3508,7 @@ export function HouseTwinPage() {
             {selectedFlight && !selectedItem && !selectedPin && (
                 <aside
                     aria-label={`Flight ${selectedFlight.callsign}`}
-                    className={`sentinel-glass-sheet pointer-events-auto absolute right-3 z-30 w-[268px] rounded-2xl border border-sky-400/50 p-3.5 shadow-2xl ${
+                    className={`sentinel-glass-sheet pointer-events-auto absolute right-3 z-30 w-[268px] rounded-2xl border border-[var(--status-info)]/50 p-3.5 shadow-2xl ${
                         zenFullscreen
                             ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4 md:bottom-5"
                             : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] md:right-16 md:bottom-5"
@@ -3503,7 +3516,7 @@ export function HouseTwinPage() {
                 >
                     <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2">
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-300">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--status-info-bg)] text-[var(--status-info)]">
                                 <Plane className="h-4 w-4" />
                             </span>
                             <div className="min-w-0">
@@ -3556,7 +3569,7 @@ export function HouseTwinPage() {
                 !showDevicesDrawer &&
                 !mobileControlsOpen && (
                     <div
-                        className={`pointer-events-none absolute inset-x-2.5 z-20 flex items-center gap-2 md:hidden ${
+                        className={`pointer-events-none absolute inset-x-2 z-20 flex items-center gap-1.5 md:hidden ${
                             zenFullscreen
                                 ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
                                 : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)]"
@@ -3570,12 +3583,12 @@ export function HouseTwinPage() {
                                 setSelectedAssetId(null);
                                 setSelectedPinResourceId(null);
                             }}
-                            className="sentinel-glass-bar pointer-events-auto inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-2xl px-3.5 text-xs font-semibold text-[var(--text-primary)] shadow-lg active:scale-95"
+                            className="sentinel-canvas-hud pointer-events-auto inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-2xl px-2.5 text-xs font-semibold text-[var(--text-primary)] shadow-lg active:scale-95"
                         >
                             <Cpu className="h-4 w-4 text-[var(--accent)]" />
                             <span>Devices</span>
                             {pins.length > 0 && (
-                                <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10px] font-bold text-emerald-400">
+                                <span className="rounded-full bg-[var(--status-ok-bg)] px-1.5 font-mono text-[10px] font-bold text-[var(--status-ok)]">
                                     {pins.length}
                                 </span>
                             )}
@@ -3585,16 +3598,21 @@ export function HouseTwinPage() {
                             <div
                                 role="group"
                                 aria-label="Curated camera views"
-                                className="sentinel-glass-bar no-scrollbar pointer-events-auto flex h-11 min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-2xl p-1 shadow-lg"
+                                className="sentinel-canvas-hud no-scrollbar pointer-events-auto flex h-11 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-2xl p-1 shadow-lg"
                             >
                                 {activePresets.map((preset) => (
                                     <button
                                         key={preset.id}
                                         type="button"
                                         onClick={() => handleSelectPreset(preset)}
-                                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3 text-xs font-semibold whitespace-nowrap text-[var(--text-primary)] transition active:scale-95 active:bg-[var(--accent-soft)]"
+                                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl px-2 text-[11.5px] font-semibold whitespace-nowrap text-[var(--text-primary)] transition active:scale-95 active:bg-[var(--accent-soft)] ${
+                                            activePresets.length <= 3 ? "min-w-0 flex-1" : ""
+                                        }`}
                                     >
-                                        <span aria-hidden="true" className="text-[11px] text-[var(--accent)]">
+                                        <span
+                                            aria-hidden="true"
+                                            className="hidden text-[11px] text-[var(--accent)] min-[410px]:inline"
+                                        >
                                             ◎
                                         </span>
                                         <span>{preset.label}</span>
@@ -3615,7 +3633,7 @@ export function HouseTwinPage() {
                         <div
                             role="group"
                             aria-label="Curated camera views"
-                            className="sentinel-glass-bar no-scrollbar pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl p-1.5 shadow-lg"
+                            className="sentinel-canvas-hud no-scrollbar pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl p-1.5 shadow-lg"
                         >
                             <span className="hidden items-center gap-1 px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] sm:inline-flex">
                                 <Compass className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -3728,9 +3746,9 @@ export function HouseTwinPage() {
                 <div
                     role="region"
                     aria-label="3D House X-Ray Bar"
-                    className="sentinel-glass-bar pointer-events-auto absolute top-[62px] left-1/2 z-20 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-amber-400/50 px-3 py-2 shadow-xl md:top-[64px]"
+                    className="sentinel-canvas-hud pointer-events-auto absolute top-[62px] left-1/2 z-20 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-[var(--status-warn)]/50 px-3 py-2 shadow-xl md:top-[64px]"
                 >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warn)]">
                         {xrayMode === "shutoffs" ? (
                             <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                         ) : (

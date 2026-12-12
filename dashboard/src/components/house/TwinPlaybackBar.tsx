@@ -188,7 +188,7 @@ export function TwinPlaybackBar({
             {activeCardDet && !hoveredEvent && !isScrubbing && (
                 <div
                     aria-label={`Event preview: ${activeCardDet.label} on ${activeCardDet.cameraName}`}
-                    className={`sentinel-glass-sheet pointer-events-auto overflow-hidden rounded-2xl border border-[var(--border-strong)]/85 shadow-2xl transition-all ${
+                    className={`sentinel-canvas-hud pointer-events-auto overflow-hidden rounded-2xl border border-[var(--border-strong)]/85 shadow-2xl transition-all ${
                         isClipPlayingCard ? "w-[288px] sm:w-[320px]" : "w-[268px]"
                     }`}
                 >
@@ -242,7 +242,7 @@ export function TwinPlaybackBar({
                                             type="button"
                                             onClick={() => setClipMuted((m) => !m)}
                                             aria-label={clipMuted ? "Unmute clip" : "Mute clip"}
-                                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm transition hover:bg-black/85"
+                                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white transition hover:bg-black/90"
                                         >
                                             {clipMuted ? (
                                                 <VolumeX className="h-3 w-3" />
@@ -256,7 +256,7 @@ export function TwinPlaybackBar({
                                             type="button"
                                             onClick={onDismissClipEvent}
                                             aria-label="Close event clip preview"
-                                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm transition hover:bg-black/85"
+                                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white transition hover:bg-black/90"
                                         >
                                             <X className="h-3 w-3" />
                                         </button>
@@ -264,7 +264,7 @@ export function TwinPlaybackBar({
                                 </div>
 
                                 {/* Bottom Right Timestamp Pill */}
-                                <span className="absolute right-2 bottom-1.5 rounded-full bg-black/70 px-2 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm">
+                                <span className="absolute right-2 bottom-1.5 rounded-full bg-black/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
                                     {formatReplayClock(activeCardDet.timestampMs)}
                                 </span>
                             </div>
@@ -333,7 +333,7 @@ export function TwinPlaybackBar({
                 </div>
             )}
 
-            <div className="sentinel-glass-sheet pointer-events-auto w-full max-w-[680px] space-y-2 rounded-2xl border border-[var(--border-strong)]/80 px-3.5 py-2.5 shadow-2xl">
+            <div className="sentinel-canvas-hud pointer-events-auto w-full max-w-[680px] space-y-2 rounded-2xl border border-[var(--border-strong)]/80 px-3.5 py-2.5 shadow-2xl">
                 {/* Top Controls Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
@@ -412,7 +412,7 @@ export function TwinPlaybackBar({
                             title="Sync 3D sun & sky lighting to replay timestamp"
                             className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition ${
                                 syncSky
-                                    ? "border-amber-400/60 bg-amber-500/15 text-amber-200"
+                                    ? "border-[var(--status-warn)]/60 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                     : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                             }`}
                         >
@@ -422,7 +422,7 @@ export function TwinPlaybackBar({
                         <button
                             type="button"
                             onClick={onExitReplay}
-                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2.5 text-[10.5px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25"
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-[var(--status-ok)]/50 bg-[var(--status-ok-bg)] px-2.5 text-[10.5px] font-semibold text-[var(--status-ok)] transition hover:opacity-90"
                         >
                             <Radio className="h-3 w-3" />
                             <span>Live</span>
@@ -477,7 +477,7 @@ export function TwinPlaybackBar({
                                             style={{
                                                 left: `${Math.min(84, Math.max(16, hoveredEvent.leftPct))}%`,
                                             }}
-                                            className="pointer-events-none absolute bottom-full z-40 mb-14 w-56 -translate-x-1/2 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/96 shadow-2xl backdrop-blur-xl"
+                                            className="pointer-events-none absolute bottom-full z-40 mb-14 w-56 -translate-x-1/2 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl"
                                         >
                                             <div className="relative aspect-video w-full overflow-hidden bg-zinc-950">
                                                 {showHoverThumb ? (
@@ -503,7 +503,7 @@ export function TwinPlaybackBar({
                                                     <span>{hev.label}</span>
                                                 </span>
                                                 {hev.confidence ? (
-                                                    <span className="absolute right-2 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm">
+                                                    <span className="absolute right-2 bottom-1.5 rounded-full bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
                                                         {Math.round(hev.confidence)}%
                                                     </span>
                                                 ) : null}
@@ -531,7 +531,7 @@ export function TwinPlaybackBar({
                             {isScrubbing && (
                                 <div
                                     style={{ left: `${Math.min(88, Math.max(12, pct))}%` }}
-                                    className="sentinel-glass-bar pointer-events-none absolute -top-9 z-30 -translate-x-1/2 rounded-full px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--text-primary)] shadow-md"
+                                    className="sentinel-canvas-hud pointer-events-none absolute -top-9 z-30 -translate-x-1/2 rounded-full px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--text-primary)] shadow-md"
                                 >
                                     {formatReplayClock(cursorMs)}
                                 </div>

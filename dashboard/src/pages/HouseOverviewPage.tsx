@@ -407,35 +407,32 @@ export function HouseOverviewPage() {
             onClosePdf={() => setMediaTarget(null)}
         >
             <div className="min-w-0 space-y-4 pb-8 sm:space-y-5">
-                {/* Desktop Header */}
-                <div className="hidden sm:block">
-                    <PageHeader
-                        title="Home Resources"
-                        description="Major home equipment, maintenance todos, service manuals, history, and automations."
-                        actions={
-                            <>
-                                <Link to="/house/twin">
-                                    <Button size="sm" variant="primary">
-                                        <Box className="h-3.5 w-3.5" />
-                                        Open 3D House
-                                    </Button>
-                                </Link>
-                                <Link to="/house/manuals">
-                                    <Button size="sm" variant="secondary">
-                                        <BookOpen className="h-3.5 w-3.5" />
-                                        Manuals
-                                    </Button>
-                                </Link>
-                                <Link to="/house/electrical">
-                                    <Button size="sm" variant="secondary">
-                                        <Zap className="h-3.5 w-3.5" />
-                                        Breakers
-                                    </Button>
-                                </Link>
-                            </>
-                        }
-                    />
-                </div>
+                <PageHeader
+                    title="Home Resources"
+                    description="Major home equipment, maintenance todos, service manuals, history, and automations."
+                    actions={
+                        <>
+                            <Link to="/house/twin">
+                                <Button size="sm" variant="primary">
+                                    <Box className="h-3.5 w-3.5" />
+                                    Open 3D House
+                                </Button>
+                            </Link>
+                            <Link to="/house/manuals">
+                                <Button size="sm" variant="secondary">
+                                    <BookOpen className="h-3.5 w-3.5" />
+                                    Manuals
+                                </Button>
+                            </Link>
+                            <Link to="/house/electrical">
+                                <Button size="sm" variant="secondary">
+                                    <Zap className="h-3.5 w-3.5" />
+                                    Breakers
+                                </Button>
+                            </Link>
+                        </>
+                    }
+                />
 
                 <HouseSubNav />
 
@@ -597,34 +594,68 @@ export function HouseOverviewPage() {
                                         value={searchQuery}
                                         onChange={(e) => setSearchQuery(e.target.value)}
                                         aria-label="Search home devices, breakers, and PDF manuals"
-                                        placeholder="Search devices, model numbers, breakers, or manual text…"
+                                        placeholder="Search devices, models, or manuals…"
                                         className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 pl-10 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-10 sm:text-sm"
                                     />
                                 </div>
 
-                                <div className="no-scrollbar overflow-x-auto pb-0.5 md:shrink-0 md:pb-0">
+                                <div className="md:shrink-0">
                                     <SegmentedControl<OverviewTab>
                                         value={activeView}
                                         onChange={setActiveView}
                                         size="sm"
                                         tone="surface"
+                                        scrollable={false}
+                                        className="w-full md:w-auto"
                                         ariaLabel="Home resources view"
                                         options={[
-                                            { value: "devices", label: `Devices (${allAssets.length})` },
+                                            {
+                                                value: "devices",
+                                                label: (
+                                                    <span className="inline-flex items-center gap-1">
+                                                        <span>Devices</span>
+                                                        <span className="hidden font-mono text-[10.5px] opacity-75 sm:inline">
+                                                            ({allAssets.length})
+                                                        </span>
+                                                    </span>
+                                                ),
+                                            },
                                             {
                                                 value: "maintenance",
-                                                label:
-                                                    stats.overdue > 0
-                                                        ? `Todos (${stats.overdue}!)`
-                                                        : `Todos (${stats.activeTodos})`,
+                                                label: (
+                                                    <span className="inline-flex items-center gap-1">
+                                                        <span>Todos</span>
+                                                        <span className="hidden font-mono text-[10.5px] opacity-75 sm:inline">
+                                                            (
+                                                            {stats.overdue > 0
+                                                                ? `${stats.overdue}!`
+                                                                : stats.activeTodos}
+                                                            )
+                                                        </span>
+                                                    </span>
+                                                ),
                                             },
                                             {
                                                 value: "history",
-                                                label: `History (${overview.recent_maintenance.length})`,
+                                                label: (
+                                                    <span className="inline-flex items-center gap-1">
+                                                        <span>History</span>
+                                                        <span className="hidden font-mono text-[10.5px] opacity-75 sm:inline">
+                                                            ({overview.recent_maintenance.length})
+                                                        </span>
+                                                    </span>
+                                                ),
                                             },
                                             {
                                                 value: "checklist",
-                                                label: `Checks (${openQuestions.length})`,
+                                                label: (
+                                                    <span className="inline-flex items-center gap-1">
+                                                        <span>Checks</span>
+                                                        <span className="hidden font-mono text-[10.5px] opacity-75 sm:inline">
+                                                            ({openQuestions.length})
+                                                        </span>
+                                                    </span>
+                                                ),
                                             },
                                         ]}
                                     />
@@ -760,16 +791,16 @@ export function HouseOverviewPage() {
                             )}
                         </div>
 
-                        {/* System Filter Pills (clean single row on both mobile and desktop) */}
+                        {/* System Filter Pills (wraps cleanly on narrow mobile screens, single row on desktop) */}
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div
                                 aria-label="Filter by home system"
-                                className="no-scrollbar -mx-3.5 flex items-center gap-1.5 overflow-x-auto px-3.5 py-0.5 sm:mx-0 sm:px-0"
+                                className="flex flex-wrap items-center gap-1.5 py-0.5 sm:flex-nowrap sm:overflow-x-auto"
                             >
                                 <button
                                     type="button"
                                     onClick={() => setSelectedSystemId(null)}
-                                    className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-[0.97] ${
+                                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold whitespace-nowrap transition active:scale-[0.97] sm:h-9 sm:px-3.5 ${
                                         selectedSystemId === null
                                             ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -787,7 +818,7 @@ export function HouseOverviewPage() {
                                             key={s.system.id}
                                             type="button"
                                             onClick={() => setSelectedSystemId(active ? null : s.system.id)}
-                                            className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-[0.97] ${
+                                            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold whitespace-nowrap transition active:scale-[0.97] sm:h-9 sm:px-3.5 ${
                                                 active
                                                     ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

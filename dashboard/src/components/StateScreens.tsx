@@ -64,9 +64,9 @@ export function BootLoadingScreen({ status = "Connecting to local control planeâ
             <div className="relative flex flex-col items-center text-center">
                 <SentinelLogo size={76} animated />
 
-                <h1 className="mt-5 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">
+                <h2 className="mt-5 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">
                     Sentinel
-                </h1>
+                </h2>
                 <p className="mt-1 font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--text-muted)]">
                     Household Control Plane
                 </p>
@@ -237,7 +237,7 @@ export function ErrorSurface({
     };
 
     const card = (
-        <div className="relative w-full max-w-lg overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-7 shadow-[var(--shadow-md)] backdrop-blur-xl sm:p-8">
+        <div className="relative w-full max-w-lg overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-md)] sm:p-8">
             <div
                 aria-hidden="true"
                 className="pointer-events-none absolute -top-20 right-0 h-44 w-44 rounded-full opacity-[0.14] blur-[65px]"

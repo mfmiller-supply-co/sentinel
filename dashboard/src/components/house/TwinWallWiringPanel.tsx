@@ -131,7 +131,7 @@ export function TwinWallWiringPanel({
     return (
         <aside
             aria-label="Wall Wiring Studio"
-            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[64dvh] flex-col overflow-hidden rounded-2xl border border-sky-400/50 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[356px] ${
+            className={`sentinel-glass-sheet pointer-events-auto absolute inset-x-2.5 z-30 flex max-h-[64dvh] flex-col overflow-hidden rounded-2xl border border-[var(--status-info)]/50 shadow-2xl md:inset-x-auto md:top-[60px] md:bottom-4 md:max-h-none md:w-[356px] ${
                 fullscreen
                     ? "bottom-[max(0.75rem,env(safe-area-inset-bottom))] md:right-4"
                     : "bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] md:right-16"
@@ -145,7 +145,7 @@ export function TwinWallWiringPanel({
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-4 py-3">
                 <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                        <Plug className="h-4 w-4 shrink-0 text-sky-400" />
+                        <Plug className="h-4 w-4 shrink-0 text-[var(--status-info)]" />
                         <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
                             Wall Wiring Studio
                         </span>
@@ -177,7 +177,7 @@ export function TwinWallWiringPanel({
                             Target Wall
                         </span>
                         {selectedWall && (
-                            <span className="font-mono text-[10.5px] text-sky-300">
+                            <span className="font-mono text-[10.5px] text-[var(--status-info)]">
                                 {formatMetersAsInches(selectedWall.widthM)} W ×{" "}
                                 {formatMetersAsInches(selectedWall.heightM)} H
                             </span>
@@ -212,7 +212,7 @@ export function TwinWallWiringPanel({
                                     onClick={() => match && onSelectWall(match)}
                                     className={`h-7 cursor-pointer rounded-lg text-[11px] font-semibold capitalize transition disabled:opacity-35 ${
                                         active
-                                            ? "bg-sky-500 text-zinc-950 shadow-xs"
+                                            ? "bg-[var(--status-info)] text-[var(--accent-fg)] shadow-xs"
                                             : "bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
@@ -228,7 +228,7 @@ export function TwinWallWiringPanel({
                 <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/40 p-2.5">
                     <div className="flex items-center justify-between">
                         <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            <Grid3X3 className="h-3 w-3 text-amber-400" />
+                            <Grid3X3 className="h-3 w-3 text-[var(--status-warn)]" />
                             Grid Snap Lock
                         </span>
                         <span className="text-[10px] text-[var(--text-muted)]">
@@ -400,7 +400,7 @@ export function TwinWallWiringPanel({
                     <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/40 p-2.5">
                         <div className="flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <Cable className="h-3 w-3 text-amber-400" />
+                                <Cable className="h-3 w-3 text-[var(--status-warn)]" />
                                 Wire Routing ({fixturesOnWall.length} on wall)
                             </span>
                         </div>
@@ -420,7 +420,7 @@ export function TwinWallWiringPanel({
                                     onClick={() => onSetChaseLevel(opt.id)}
                                     className={`h-7 cursor-pointer rounded-lg text-[10.5px] font-semibold transition ${
                                         chaseLevel === opt.id
-                                            ? "bg-amber-500 text-zinc-950"
+                                            ? "bg-[var(--status-warn)] text-[var(--accent-fg)]"
                                             : "bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
@@ -470,8 +470,8 @@ export function TwinWallWiringPanel({
                                                 title="Toggle Estimated vs Verified"
                                                 className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded px-1.5 text-[10px] font-semibold ${
                                                     run.verificationTier === "verified"
-                                                        ? "bg-emerald-500/20 text-emerald-300"
-                                                        : "bg-zinc-700/60 text-zinc-300"
+                                                        ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                                        : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                                 }`}
                                             >
                                                 <CheckCircle2 className="h-3 w-3" />

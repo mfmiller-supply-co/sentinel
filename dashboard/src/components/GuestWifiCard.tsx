@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import QRCode from "qrcode";
 import { api, sentinelQueries, type Resource } from "../api/client";
+import { shellApi } from "../api/shellApi";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { Badge, Button, IosSwitch, ModalDialog, Section } from "./ui";
@@ -239,12 +240,35 @@ function parseWlansFromOutput(output: unknown): { guestWlanId: string | null; wl
 }
 
 function useGuestWifiData(enabled = true) {
+    const { data: authStatus, isLoading: authLoading } = useQuery({
+        queryKey: ["auth-status"],
+        queryFn: shellApi.authStatus,
+        staleTime: 60_000,
+    });
+    const isDemoMode = Boolean(authStatus?.demo_mode);
+
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const gateway = useMemo(() => findUniFiGateway(resources), [resources]);
+    const supportsGuestWifiCmd = useMemo(
+        () =>
+            Boolean(
+                gateway?.capabilities?.some(
+                    (c) =>
+                        Array.isArray(c.supported_commands) &&
+                        c.supported_commands.includes("network.get_guest_wifi"),
+                ),
+            ),
+        [gateway],
+    );
+    const canQueryLiveWlans = Boolean(gateway?.id) && authStatus?.demo_mode === false && supportsGuestWifiCmd;
+    const seededWlans = useMemo(
+        () => (gateway ? parseWlansFromOutput(gateway.state) : { guestWlanId: null, wlans: [] }),
+        [gateway],
+    );
 
     const wlanQuery = useQuery({
         queryKey: ["unifi-guest-wifi", gateway?.id],
-        enabled: enabled && Boolean(gateway?.id),
+        enabled: enabled && canQueryLiveWlans,
         staleTime: 60_000,
         retry: false,
         queryFn: async () => {
@@ -261,19 +285,24 @@ function useGuestWifiData(enabled = true) {
     const scheduleQuery = useQuery({
         queryKey: ["preference", "guest_wifi_schedule"],
         queryFn: () => api.getPreference("guest_wifi_schedule") as Promise<GuestWifiSchedulePref | null>,
-        enabled,
+        enabled: enabled && canQueryLiveWlans,
         staleTime: 15_000,
-        refetchInterval: enabled ? 30_000 : false,
+        refetchInterval: enabled && canQueryLiveWlans ? 30_000 : false,
     });
+
+    const resolvedWlans = wlanQuery.data?.wlans ?? seededWlans.wlans;
+    const resolvedGuestId = wlanQuery.data?.guestWlanId ?? seededWlans.guestWlanId;
 
     return {
         gateway,
-        wlans: wlanQuery.data?.wlans ?? [],
-        defaultGuestId: wlanQuery.data?.guestWlanId ?? null,
+        isDemoMode,
+        canQueryLiveWlans,
+        wlans: resolvedWlans,
+        defaultGuestId: resolvedGuestId,
         schedule: scheduleQuery.data ?? null,
-        isLoading: wlanQuery.isLoading,
+        isLoading: authLoading || (canQueryLiveWlans ? wlanQuery.isLoading : false),
         isFetching: wlanQuery.isFetching,
-        isError: wlanQuery.isError,
+        isError: canQueryLiveWlans ? wlanQuery.isError : false,
         error: wlanQuery.error,
         refetch: wlanQuery.refetch,
         refetchSchedule: scheduleQuery.refetch,
@@ -290,8 +319,18 @@ export function GuestWifiPassModal({
     initialWlanId?: string | null;
 }) {
     const qc = useQueryClient();
-    const { gateway, wlans, defaultGuestId, schedule, isLoading, isFetching, refetch, refetchSchedule } =
-        useGuestWifiData(open);
+    const {
+        gateway,
+        isDemoMode,
+        canQueryLiveWlans,
+        wlans,
+        defaultGuestId,
+        schedule,
+        isLoading,
+        isFetching,
+        refetch,
+        refetchSchedule,
+    } = useGuestWifiData(open);
     const [selectedId, setSelectedId] = useState<string | null>(initialWlanId ?? null);
     const [showPass, setShowPass] = useState(false);
     const [copied, setCopied] = useState(false);
@@ -557,7 +596,11 @@ export function GuestWifiPassModal({
             ) : !activeWlan ? (
                 <div className="space-y-3 py-6 text-center text-[13.5px] text-[var(--text-muted)]">
                     <WifiOff className="mx-auto h-8 w-8 opacity-60" />
-                    <p>No UniFi Wi-Fi networks found. Make sure your UniFi Network controller is synced.</p>
+                    <p>
+                        {isDemoMode || !canQueryLiveWlans
+                            ? "Live UniFi Guest Wi-Fi QR and WLAN management are disabled in read-only Demo Mode."
+                            : "No UniFi Wi-Fi networks found. Make sure your UniFi Network controller is synced."}
+                    </p>
                 </div>
             ) : (
                 <div className="space-y-4">
@@ -928,7 +971,8 @@ export function GuestWifiPassModal({
 
 export function GuestWifiCard() {
     const qc = useQueryClient();
-    const { gateway, wlans, defaultGuestId, isLoading, isError, refetch } = useGuestWifiData(true);
+    const { gateway, isDemoMode, canQueryLiveWlans, wlans, defaultGuestId, isLoading, isError, refetch } =
+        useGuestWifiData(true);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [passOpen, setPassOpen] = useState(false);
 
@@ -991,6 +1035,15 @@ export function GuestWifiCard() {
                     <div className="flex items-center gap-2.5 py-4 text-[13px] text-[var(--text-muted)]">
                         <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
                         <span>Loading Wi-Fi networks from {gateway.name}…</span>
+                    </div>
+                ) : !canQueryLiveWlans && !activeWlan ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-[13px] text-[var(--text-muted)]">
+                        <span>
+                            {isDemoMode
+                                ? "Live UniFi Guest Wi-Fi QR and WLAN controls are unavailable in read-only Demo Mode."
+                                : "Guest Wi-Fi management is unavailable on this gateway."}
+                        </span>
+                        <Badge tone="neutral">{isDemoMode ? "Demo Mode" : "Unavailable"}</Badge>
                     </div>
                 ) : isError || !activeWlan ? (
                     <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-[13px] text-[var(--text-muted)]">

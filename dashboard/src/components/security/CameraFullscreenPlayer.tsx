@@ -985,13 +985,13 @@ export function CameraFullscreenPlayer({
                             alt={`${cam.name} frame at ${formatClock(previewTs)}`}
                             className="h-full w-full object-contain"
                         />
-                        <div className="sentinel-glass-bar pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-3.5 py-1 font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
+                        <div className="sentinel-canvas-hud pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-3.5 py-1 font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
                             {formatClock(scrubTs)}
                         </div>
                         {!isScrubbing && (
                             <div className="absolute inset-x-3 bottom-3 flex flex-col items-center gap-2">
                                 {clipError && (
-                                    <div className="sentinel-glass-bar max-w-md rounded-2xl px-3.5 py-1.5 text-center text-[12px] font-medium text-[var(--status-warn)]">
+                                    <div className="sentinel-canvas-hud max-w-md rounded-2xl px-3.5 py-1.5 text-center text-[12px] font-medium text-[var(--status-warn)]">
                                         {clipError}
                                     </div>
                                 )}
@@ -1014,7 +1014,7 @@ export function CameraFullscreenPlayer({
                                                 setClipError(null);
                                                 setMode("live");
                                             }}
-                                            className="sentinel-glass-bar inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-[13px] font-semibold text-[var(--text-primary)] shadow-lg transition hover:brightness-110 active:scale-95"
+                                            className="sentinel-canvas-hud inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-[13px] font-semibold text-[var(--text-primary)] shadow-lg transition hover:brightness-110 active:scale-95"
                                         >
                                             <Radio className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                                             <span>Watch Live</span>
@@ -1159,7 +1159,7 @@ export function CameraFullscreenPlayer({
                             className="sentinel-glass-veil pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden"
                         >
                             <div className="sentinel-glass-sheen absolute inset-y-0 left-0 w-1/2" />
-                            <div className="sentinel-glass-bar relative flex items-center gap-2.5 rounded-full px-4 py-2 text-[13px] font-medium text-[var(--text-primary)]">
+                            <div className="sentinel-canvas-hud relative flex items-center gap-2.5 rounded-full px-4 py-2 text-[13px] font-medium text-[var(--text-primary)]">
                                 <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
                                 <span>Buffering clip…</span>
                             </div>
@@ -1167,7 +1167,7 @@ export function CameraFullscreenPlayer({
                     </div>
                 )}
 
-                {/* Floating Glassmorphic Dual-Lens PiP Window (Package Cam ↔ Main Lens Swap) */}
+                {/* Floating Dual-Lens PiP Window (Package Cam ↔ Main Lens Swap) */}
                 {mode === "live" && hasPackageCamera && (
                     <div
                         className="absolute right-4 bottom-4 z-30 sm:right-6 sm:bottom-6"
@@ -1177,7 +1177,7 @@ export function CameraFullscreenPlayer({
                             <button
                                 type="button"
                                 onClick={() => setPipCollapsed(false)}
-                                className="sentinel-glass-bar inline-flex cursor-pointer items-center gap-2 rounded-full px-3.5 py-2 text-[12px] font-semibold text-[var(--text-primary)] transition-all hover:border-[var(--accent)] active:scale-95"
+                                className="sentinel-canvas-hud inline-flex cursor-pointer items-center gap-2 rounded-full px-3.5 py-2 text-[12px] font-semibold text-[var(--text-primary)] transition-all hover:border-[var(--accent)] active:scale-95"
                             >
                                 <Package className="h-3.5 w-3.5 text-[var(--accent)]" />
                                 <span>
@@ -1227,7 +1227,7 @@ export function CameraFullscreenPlayer({
                                     onClick={() => setPipCollapsed(true)}
                                     aria-label="Hide picture-in-picture lens"
                                     title="Hide PiP"
-                                    className="sentinel-glass-bar absolute top-1.5 left-1.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] opacity-0 transition-opacity group-hover/pip:opacity-100 hover:text-[var(--text-primary)]"
+                                    className="sentinel-canvas-hud absolute top-1.5 left-1.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] opacity-0 transition-opacity group-hover/pip:opacity-100 hover:text-[var(--text-primary)]"
                                 >
                                     <X className="h-3 w-3" />
                                 </button>

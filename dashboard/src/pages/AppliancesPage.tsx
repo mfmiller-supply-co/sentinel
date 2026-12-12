@@ -250,11 +250,11 @@ export function AppliancesPage() {
         safetySensors.length;
 
     return (
-        <div className="w-full space-y-5 pb-8">
+        <div className="w-full space-y-5 pb-24 md:pb-8">
             {/* Clean Native Header Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 md:mb-6">
                 <div className="min-w-0">
-                    <h1 className="hidden text-[26px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
+                    <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                         Devices
                     </h1>
                     {summaryParts.length > 0 && (

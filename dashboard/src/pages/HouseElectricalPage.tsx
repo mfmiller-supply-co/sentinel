@@ -325,18 +325,16 @@ export function HouseElectricalPage() {
 
     return (
         <div className="min-w-0 w-full space-y-4 pb-8 sm:space-y-5">
-            <div className="hidden sm:block">
-                <PageHeader
-                    title="Breaker Panel"
-                    description="Interactive electrical panel — click any breaker to see specs and add or remove appliances, or tap any spare knockout to add a circuit."
-                    actions={
-                        <Button size="sm" variant="primary" onClick={openFirstFreeSlot}>
-                            <Plus className="h-3.5 w-3.5" />
-                            Add Breaker
-                        </Button>
-                    }
-                />
-            </div>
+            <PageHeader
+                title="Breaker Panel"
+                description="Interactive electrical panel — click any breaker to see specs and add or remove appliances, or tap any spare knockout to add a circuit."
+                actions={
+                    <Button size="sm" variant="primary" onClick={openFirstFreeSlot}>
+                        <Plus className="h-3.5 w-3.5" />
+                        Add Breaker
+                    </Button>
+                }
+            />
 
             <HouseSubNav />
 
@@ -475,7 +473,7 @@ export function HouseElectricalPage() {
                 >
                     <div>
                         <div className="text-[11px] font-medium text-[var(--text-muted)]">Live Draw</div>
-                        <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                        <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--text-primary)]">
                             {circuitLoads.total_live_watts >= 1000
                                 ? `${(circuitLoads.total_live_watts / 1000).toFixed(2)} kW`
                                 : `${Math.round(circuitLoads.total_live_watts)} W`}
@@ -483,14 +481,14 @@ export function HouseElectricalPage() {
                     </div>
                     <div>
                         <div className="text-[11px] font-medium text-[var(--text-muted)]">Live Cost / hr</div>
-                        <div className="mt-0.5 font-mono text-lg font-bold text-[var(--text-primary)]">
+                        <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--text-primary)]">
                             {circuitLoads.currency}
                             {circuitLoads.live_cost_per_hour.toFixed(2)}
                         </div>
                     </div>
                     <div>
                         <div className="text-[11px] font-medium text-[var(--text-muted)]">Est. Monthly</div>
-                        <div className="mt-0.5 font-mono text-lg font-bold text-[var(--accent)]">
+                        <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--accent)]">
                             {circuitLoads.currency}
                             {Math.round(circuitLoads.projected_monthly_usd)}
                             <span className="ml-1 text-[11px] font-normal text-[var(--text-muted)]">
@@ -503,7 +501,7 @@ export function HouseElectricalPage() {
                         <div className="text-[11px] font-medium text-[var(--text-muted)]">
                             Active Circuits
                         </div>
-                        <div className="mt-0.5 font-mono text-lg font-bold text-emerald-400">
+                        <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--status-ok)]">
                             {circuitLoads.active_circuits_count}
                             <span className="ml-1 text-xs font-normal text-[var(--text-muted)]">
                                 / {circuits.length}

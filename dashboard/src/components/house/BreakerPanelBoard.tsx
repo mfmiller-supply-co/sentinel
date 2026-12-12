@@ -44,21 +44,21 @@ export function ampHandlePalette(amps?: number | null): {
         return {
             text: "text-red-300",
             strip: "bg-red-500",
-            pill: "border-red-500/40 bg-red-500/15 text-red-400",
+            pill: "border-[var(--status-err)]/40 bg-[var(--status-err-bg)] text-[var(--status-err)]",
         };
     }
     if (amps >= 30) {
         return {
             text: "text-amber-200",
             strip: "bg-amber-400",
-            pill: "border-amber-500/40 bg-amber-500/15 text-amber-400",
+            pill: "border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] text-[var(--status-warn)]",
         };
     }
     if (amps >= 20) {
         return {
             text: "text-sky-200",
             strip: "bg-sky-400",
-            pill: "border-sky-500/40 bg-sky-500/15 text-sky-400",
+            pill: "border-[var(--status-info)]/40 bg-[var(--status-info-bg)] text-[var(--status-info)]",
         };
     }
     return {
@@ -278,7 +278,7 @@ function BreakerRow({
                     <span
                         className={`flex min-w-[26px] items-center justify-center rounded border px-1 py-0.5 font-mono text-[11px] font-bold ${
                             isTwoPole
-                                ? "border-amber-500/40 bg-amber-500/15 text-amber-500 dark:text-amber-300"
+                                ? "border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                 : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
                         }`}
                     >
@@ -305,10 +305,10 @@ function BreakerRow({
                                     .join(" · ")}
                                 className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                                     liveLoad.status === "high"
-                                        ? "bg-red-500/20 text-red-300"
+                                        ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                         : liveLoad.status === "elevated"
-                                          ? "bg-amber-500/20 text-amber-300"
-                                          : "bg-emerald-500/15 text-emerald-400"
+                                          ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                          : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                 }`}
                             >
                                 <Zap className="h-2.5 w-2.5" />
@@ -425,7 +425,7 @@ export function BreakerPanelBoard({
 
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-500 dark:text-amber-300">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] text-[var(--status-warn)]">
                             <Zap className="h-5 w-5" />
                         </div>
                         <div className="min-w-0">

@@ -225,9 +225,9 @@ export function SystemPage() {
     return (
         <div className="w-full min-w-0 space-y-5 pb-8">
             {/* Clean Native Settings Header + Segmented Tabs */}
-            <div className="flex min-w-0 flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex min-w-0 flex-col gap-3 md:pb-1 xl:flex-row xl:items-center xl:justify-between">
                 <div className="flex shrink-0 items-center gap-3">
-                    <h1 className="hidden text-[26px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
+                    <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                         Settings
                     </h1>
                     <Button size="sm" variant="secondary" onClick={() => setSetupGuideOpen(true)}>
@@ -236,7 +236,11 @@ export function SystemPage() {
                     </Button>
                 </div>
 
-                <div className="no-scrollbar flex max-w-full min-w-0 gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1">
+                <div
+                    role="tablist"
+                    aria-label="Settings sections"
+                    className="grid max-w-full min-w-0 grid-cols-2 gap-1 rounded-2xl bg-[var(--bg-subtle)] p-1 sm:flex sm:flex-wrap sm:items-center"
+                >
                     {(
                         [
                             { id: "household", label: "Household" },
@@ -251,8 +255,12 @@ export function SystemPage() {
                         <button
                             key={tab.id}
                             type="button"
+                            role="tab"
+                            aria-selected={activeTab === tab.id}
                             onClick={() => setActiveTab(tab.id)}
-                            className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-[13px] font-semibold whitespace-nowrap transition active:scale-[0.98] ${
+                            className={`inline-flex min-h-[44px] sm:min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 text-[13px] font-semibold whitespace-nowrap transition active:scale-[0.98] sm:justify-start sm:px-3.5 ${
+                                tab.id === "system" ? "col-span-2 sm:col-span-1" : ""
+                            } ${
                                 activeTab === tab.id
                                     ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
                                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

@@ -86,19 +86,19 @@ export function RuntimePage() {
                 <Section title="Device Freshness" subtitle="Live sync state across connected devices">
                     <div className="grid grid-cols-3 gap-2 text-center">
                         <div className="rounded-xl bg-[var(--status-ok-bg)]/60 p-3">
-                            <div className="font-mono text-lg font-semibold text-[var(--status-ok)]">
+                            <div className="font-mono text-lg font-semibold tabular-nums text-[var(--status-ok)]">
                                 {rt?.resource_freshness.fresh ?? 0}
                             </div>
                             <div className="text-[11px] font-medium text-[var(--text-secondary)]">Fresh</div>
                         </div>
                         <div className="rounded-xl bg-[var(--status-warn-bg)]/60 p-3">
-                            <div className="font-mono text-lg font-semibold text-[var(--status-warn)]">
+                            <div className="font-mono text-lg font-semibold tabular-nums text-[var(--status-warn)]">
                                 {rt?.resource_freshness.stale ?? 0}
                             </div>
                             <div className="text-[11px] font-medium text-[var(--text-secondary)]">Stale</div>
                         </div>
                         <div className="rounded-xl bg-[var(--bg-subtle)] p-3">
-                            <div className="font-mono text-lg font-semibold text-[var(--text-secondary)]">
+                            <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text-secondary)]">
                                 {rt?.resource_freshness.offline ?? 0}
                             </div>
                             <div className="text-[11px] font-medium text-[var(--text-muted)]">Offline</div>
@@ -110,19 +110,19 @@ export function RuntimePage() {
                     <div className="divide-y divide-[var(--border-subtle)] text-xs">
                         <div className="flex items-center justify-between py-2 first:pt-0">
                             <span className="text-[var(--text-secondary)]">Events processed</span>
-                            <span className="font-mono font-semibold text-[var(--text-primary)]">
+                            <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                                 {(rt?.event_throughput_total ?? 0).toLocaleString()}
                             </span>
                         </div>
                         <div className="flex items-center justify-between py-2">
                             <span className="text-[var(--text-secondary)]">Commands run</span>
-                            <span className="font-mono font-semibold text-[var(--text-primary)]">
+                            <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                                 {(rt?.command_throughput_total ?? 0).toLocaleString()}
                             </span>
                         </div>
                         <div className="flex items-center justify-between py-2 last:pb-0">
                             <span className="text-[var(--text-secondary)]">Automations (OK / Failed)</span>
-                            <span className="font-mono font-semibold text-[var(--text-primary)]">
+                            <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                                 {rt?.automation_stats.recent_succeeded ?? 0} /{" "}
                                 {rt?.automation_stats.recent_failed ?? 0}
                             </span>
@@ -186,7 +186,7 @@ export function RuntimePage() {
                                         </div>
                                     )}
                                 </div>
-                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                                     {new Date(task.last_transition_at).toLocaleTimeString()}
                                 </span>
                             </div>

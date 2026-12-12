@@ -225,10 +225,10 @@ export function ClimatePage() {
     const canReorder = thermostats.length > 1 || roomSensors.length > 1;
 
     return (
-        <div className="w-full min-w-0 space-y-5">
+        <div className="w-full min-w-0 space-y-5 pb-28 md:pb-10">
             {/* Page Title + Ambient Telemetry Strip */}
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5">
-                <h1 className="hidden text-2xl font-bold tracking-tight text-[var(--text-primary)] md:block sm:text-[28px]">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 md:mb-6">
+                <h1 className="hidden text-[24px] font-semibold tracking-tight text-[var(--text-primary)] md:block">
                     Climate
                 </h1>
                 <div className="no-scrollbar flex max-w-full min-w-0 w-full items-center gap-1.5 overflow-x-auto text-xs sm:w-auto">
@@ -326,7 +326,7 @@ export function ClimatePage() {
                 {/* Quick Comfort Settings + Reorder Toggle (full-width responsive) */}
                 {thermostats.length > 0 && tab === "controls" && (
                     <div className="flex w-full flex-wrap items-center gap-2 lg:flex-1 lg:justify-end">
-                        <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-[var(--bg-canvas)]/70 p-1 sm:flex sm:flex-initial sm:flex-wrap">
+                        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[var(--bg-canvas)]/70 p-1">
                             {comfortSettings.slice(0, 4).map((p) => {
                                 const Icon = getComfortIcon(p.icon);
                                 const firstThermostat = thermostats[0];
@@ -346,14 +346,14 @@ export function ClimatePage() {
                                         key={p.id}
                                         type="button"
                                         onClick={() => void applyComfortSetting(p)}
-                                        className={`inline-flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition active:scale-95 ${
+                                        className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition active:scale-95 ${
                                             activePreset === p.id
                                                 ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/70 hover:text-[var(--text-primary)]"
                                         }`}
                                     >
                                         <Icon className="h-3.5 w-3.5 shrink-0" />
-                                        <span className="truncate">
+                                        <span>
                                             {p.name}
                                             {badgeTemp}
                                         </span>

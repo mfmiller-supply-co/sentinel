@@ -277,8 +277,8 @@ export function TwinDeviceInspectorCard({
 
                             {/* Stream Overlay Controls */}
                             <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
-                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white">
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-ok)]" />
                                     <span>
                                         {transport === "h264"
                                             ? "LIVE · H.264"
@@ -291,12 +291,12 @@ export function TwinDeviceInspectorCard({
                                     type="button"
                                     onClick={() => setMuted((m) => !m)}
                                     aria-label={muted ? "Unmute camera audio" : "Mute camera audio"}
-                                    className="pointer-events-auto flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm transition hover:bg-black/85"
+                                    className="pointer-events-auto flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white transition hover:bg-black/90"
                                 >
                                     {muted ? (
                                         <VolumeX className="h-3.5 w-3.5" />
                                     ) : (
-                                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                                        <Volume2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                                     )}
                                 </button>
                             </div>
@@ -317,7 +317,7 @@ export function TwinDeviceInspectorCard({
                                 className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
                                 {pin.showFov ? (
-                                    <Eye className="h-3 w-3 text-emerald-400" />
+                                    <Eye className="h-3 w-3 text-[var(--status-ok)]" />
                                 ) : (
                                     <EyeOff className="h-3 w-3" />
                                 )}
@@ -329,9 +329,9 @@ export function TwinDeviceInspectorCard({
 
                 {/* Wi-Fi AP / Wall AP Live Telemetry & 3D RF Coverage Controls */}
                 {isWifiAp && (
-                    <div className="space-y-3 rounded-xl border border-sky-400/35 bg-sky-500/8 p-3">
+                    <div className="space-y-3 rounded-xl border border-[var(--status-info)]/35 bg-[var(--status-info-bg)] p-3">
                         <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-sky-300">
+                            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--status-info)]">
                                 <Wifi className="h-3.5 w-3.5" />
                                 <span>3D Wi-Fi Coverage</span>
                             </div>
@@ -341,7 +341,7 @@ export function TwinDeviceInspectorCard({
                                 className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
                                 {pin.showFov ? (
-                                    <Eye className="h-3 w-3 text-sky-400" />
+                                    <Eye className="h-3 w-3 text-[var(--status-info)]" />
                                 ) : (
                                     <EyeOff className="h-3 w-3" />
                                 )}
@@ -398,7 +398,7 @@ export function TwinDeviceInspectorCard({
                                 onClick={() => onUpdatePin({ mountStyle: "ceiling", showFov: true })}
                                 className={`h-7 cursor-pointer rounded-md text-[11px] font-semibold transition ${
                                     mountStyle === "ceiling"
-                                        ? "bg-sky-500/25 text-sky-300"
+                                        ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                 }`}
                             >
@@ -409,7 +409,7 @@ export function TwinDeviceInspectorCard({
                                 onClick={() => onUpdatePin({ mountStyle: "wall", showFov: true })}
                                 className={`h-7 cursor-pointer rounded-md text-[11px] font-semibold transition ${
                                     mountStyle === "wall"
-                                        ? "bg-sky-500/25 text-sky-300"
+                                        ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                 }`}
                             >
@@ -433,7 +433,7 @@ export function TwinDeviceInspectorCard({
                                         }
                                         className={`cursor-pointer rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
                                             active
-                                                ? "border-sky-400/70 bg-sky-500/20 text-sky-300"
+                                                ? "border-[var(--status-info)]/70 bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                                 : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
@@ -456,7 +456,7 @@ export function TwinDeviceInspectorCard({
                                     step={0.5}
                                     value={pin.rangeM}
                                     onChange={(e) => onUpdatePin({ rangeM: Number(e.target.value) })}
-                                    className="w-full accent-sky-400"
+                                    className="w-full accent-[var(--accent)]"
                                 />
                             </label>
 
@@ -475,7 +475,7 @@ export function TwinDeviceInspectorCard({
                                         step={1}
                                         value={Math.round(pin.yawDeg)}
                                         onChange={(e) => onUpdatePin({ yawDeg: Number(e.target.value) })}
-                                        className="w-full accent-sky-400"
+                                        className="w-full accent-[var(--accent)]"
                                     />
                                 </label>
                             )}
@@ -483,7 +483,7 @@ export function TwinDeviceInspectorCard({
 
                         <Link
                             to="/network"
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:underline"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--status-info)] hover:underline"
                         >
                             <Wifi className="h-3.5 w-3.5" />
                             <span>Open in Network</span>
@@ -575,9 +575,9 @@ export function TwinDeviceInspectorCard({
                         <div className="flex items-center gap-2.5">
                             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-canvas)]">
                                 {isLocked ? (
-                                    <Lock className="h-4 w-4 text-emerald-400" />
+                                    <Lock className="h-4 w-4 text-[var(--status-ok)]" />
                                 ) : (
-                                    <LockOpen className="h-4 w-4 text-amber-400" />
+                                    <LockOpen className="h-4 w-4 text-[var(--status-warn)]" />
                                 )}
                             </span>
                             <div>
@@ -629,7 +629,7 @@ export function TwinDeviceInspectorCard({
                                         }
                                         className={`cursor-pointer rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
                                             active
-                                                ? "border-emerald-400/70 bg-emerald-500/15 text-emerald-300"
+                                                ? "border-[var(--status-ok)]/70 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                 : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
@@ -718,9 +718,9 @@ export function TwinDeviceInspectorCard({
 
                 {/* Live 3D Presence & 4-Point Visual Ground Calibration (No AprilTags) */}
                 {isCamera && (
-                    <div className="space-y-2.5 rounded-xl border border-orange-500/30 bg-orange-500/6 p-3">
+                    <div className="space-y-2.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] p-3">
                         <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-orange-300">
+                            <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--accent)]">
                                 <Radar className="h-3.5 w-3.5" />
                                 3D Live Presence
                             </span>
@@ -756,8 +756,8 @@ export function TwinDeviceInspectorCard({
                         )}
 
                         {pickingImagePts ? (
-                            <div className="space-y-2 rounded-lg border border-orange-400/40 bg-[var(--bg-canvas)]/80 p-2.5">
-                                <div className="text-[11px] font-semibold text-orange-300">
+                            <div className="space-y-2 rounded-lg border border-[var(--accent)]/40 bg-[var(--bg-canvas)]/80 p-2.5">
+                                <div className="text-[11px] font-semibold text-[var(--accent)]">
                                     Step 1 of 2: Click 4 ground landmarks on the snapshot (
                                     {draftImagePts.length}/4)
                                 </div>
@@ -805,7 +805,7 @@ export function TwinDeviceInspectorCard({
                                                 key={k}
                                                 type="button"
                                                 onClick={() => onSimulateDetection(k)}
-                                                className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-2 py-0.5 text-[10.5px] font-medium capitalize text-[var(--text-secondary)] transition hover:border-orange-400/60 hover:text-[var(--text-primary)]"
+                                                className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 px-2 py-0.5 text-[10.5px] font-medium capitalize text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                                             >
                                                 {k}
                                             </button>
@@ -834,7 +834,7 @@ export function TwinDeviceInspectorCard({
                                             }}
                                             className="flex-1"
                                         >
-                                            <Target className="h-3.5 w-3.5 text-orange-400" />
+                                            <Target className="h-3.5 w-3.5 text-[var(--accent)]" />
                                             {hasCalibration
                                                 ? "Recalibrate Ground (4 pts)"
                                                 : "Calibrate Ground (4 pts)"}

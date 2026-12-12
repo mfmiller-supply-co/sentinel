@@ -203,7 +203,7 @@ function LightHeroControl({
             className="space-y-5 overflow-hidden rounded-[26px] border p-5 shadow-[var(--shadow-sm)] transition-all duration-300 sm:p-6"
             style={{
                 borderColor: !reachable
-                    ? "rgba(245,158,11,0.4)"
+                    ? "color-mix(in srgb, var(--status-warn) 42%, transparent)"
                     : effectiveOn
                       ? `rgba(${r},${g},${b},0.5)`
                       : "var(--border-subtle)",
@@ -224,9 +224,9 @@ function LightHeroControl({
                         style={
                             !reachable
                                 ? {
-                                      borderColor: "rgba(245,158,11,0.4)",
-                                      backgroundColor: "rgba(245,158,11,0.12)",
-                                      color: "#f59e0b",
+                                      borderColor: "color-mix(in srgb, var(--status-warn) 42%, transparent)",
+                                      backgroundColor: "var(--status-warn-bg)",
+                                      color: "var(--status-warn)",
                                   }
                                 : effectiveOn
                                   ? {
@@ -272,7 +272,7 @@ function LightHeroControl({
                                     title={`Wi-Fi: ${wifiInfo.displayLabel}${wifiInfo.vlan ? ` (VLAN ${wifiInfo.vlan})` : ""}${wifiInfo.ip ? ` · ${wifiInfo.ip}` : ""}`}
                                     className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
                                         wifiInfo.isIot
-                                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-400"
+                                            ? "border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)]"
                                     }`}
                                 >
@@ -1098,9 +1098,12 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-2">
                     <BackLink to={back.to} label={back.label} />
-                    <h1 className="truncate text-[24px] font-bold tracking-tight text-[var(--text-primary)]">
+                    <h1 className="hidden truncate text-[24px] font-bold tracking-tight text-[var(--text-primary)] md:block">
                         {resource.name}
                     </h1>
+                    <h2 className="truncate text-[20px] font-bold tracking-tight text-[var(--text-primary)] md:hidden">
+                        {resource.name}
+                    </h2>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2 pt-5">
@@ -1226,7 +1229,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                             key={m.id}
                                             style={{
                                                 borderColor: !mReachable
-                                                    ? "rgba(245,158,11,0.38)"
+                                                    ? "color-mix(in srgb, var(--status-warn) 38%, transparent)"
                                                     : mEffectiveOn
                                                       ? `rgba(${mr},${mg},${mb},0.46)`
                                                       : "var(--border-subtle)",
@@ -1264,7 +1267,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                                         {mReachable ? (
                                                             <Lamp className="h-4.5 w-4.5" />
                                                         ) : (
-                                                            <WifiOff className="h-4 w-4 text-amber-400" />
+                                                            <WifiOff className="h-4 w-4 text-[var(--status-warn)]" />
                                                         )}
                                                     </span>
                                                     <div className="min-w-0">
@@ -1288,7 +1291,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                                                 <span
                                                                     className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
                                                                         mWifi.isIot
-                                                                            ? "bg-emerald-500/15 text-emerald-400"
+                                                                            ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                                             : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
                                                                     }`}
                                                                 >

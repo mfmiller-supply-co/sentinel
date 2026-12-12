@@ -289,8 +289,8 @@ export function TwinAmbientGroupsTab({
     return (
         <div className="space-y-3">
             {/* Quick Create Group */}
-            <div className="space-y-2 rounded-xl border border-amber-500/25 bg-amber-500/6 p-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+            <div className="space-y-2 rounded-xl border border-[var(--status-warn)]/25 bg-[var(--status-warn-bg)] p-2.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--status-warn)]">
                     <Sparkles className="h-3.5 w-3.5" />
                     <span>Ambient &amp; Timer Light Groups</span>
                 </div>

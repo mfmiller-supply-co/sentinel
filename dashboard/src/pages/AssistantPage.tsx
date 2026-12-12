@@ -301,7 +301,7 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                     ) : trace.status === "warn" ? (
                         <Badge tone="warn">Fallback</Badge>
                     ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                     )}
                 </span>
             </button>
@@ -424,7 +424,7 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
                 {verdict === "verified_action" && (
                     <span
                         title="Sentinel verified that every device or state change completed deterministically."
-                        className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-400"
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-ok)]"
                     >
                         <ShieldCheck className="h-3 w-3" />
                         <span>{mutatingCount > 1 ? `Verified · ${mutatingCount} changes` : "Verified"}</span>
@@ -435,14 +435,14 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
                         title="Grounded in live Sentinel telemetry."
                         className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/65 px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]"
                     >
-                        <ShieldCheck className="h-3 w-3 text-emerald-400/90" />
+                        <ShieldCheck className="h-3 w-3 text-[var(--status-ok)]" />
                         <span>Grounded</span>
                     </span>
                 )}
                 {verdict === "approval_required" && (
                     <span
                         title="Guarded action paused until you tap Approve & Run."
-                        className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300"
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-warn)]"
                     >
                         <ShieldAlert className="h-3 w-3" />
                         <span>Approval Required</span>
@@ -451,7 +451,7 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
                 {verdict === "unverified_claim_caught" && (
                     <span
                         title="Sentinel guardrail caught a claimed action with zero executed commands."
-                        className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-rose-300"
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-err)]"
                     >
                         <ShieldAlert className="h-3 w-3" />
                         <span>Guardrail Notice</span>
@@ -1209,7 +1209,7 @@ export function AssistantPage() {
                                                     setConfirmDeleteId(s.id);
                                                 }}
                                                 aria-label={`Delete chat ${s.title}`}
-                                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)]/75 transition hover:bg-rose-500/12 hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100"
+                                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)]/75 transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] sm:opacity-0 sm:group-hover:opacity-100"
                                             >
                                                 <Trash2 className="h-3.5 w-3.5" />
                                             </button>
@@ -1229,7 +1229,7 @@ export function AssistantPage() {
     return (
         <div className="flex h-full min-h-0 w-full flex-col lg:gap-3">
             {/* Slim, Non-Overlapping Sub-Header Bar */}
-            <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/40 bg-[var(--bg-canvas)]/70 px-3 backdrop-blur-md lg:h-auto lg:border-0 lg:bg-transparent lg:px-0 lg:backdrop-blur-none">
+            <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/40 bg-[var(--bg-canvas)] px-3 lg:h-auto lg:border-0 lg:bg-transparent lg:px-0">
                 {/* Left: Conversations Drawer Trigger + Compact Auto-Shrinking Model Pill */}
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     <button
@@ -1433,7 +1433,7 @@ export function AssistantPage() {
                 </aside>
 
                 {/* Active Conversation Canvas */}
-                <section className="flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)]/80 lg:shadow-[var(--shadow-sm)] lg:backdrop-blur-md">
+                <section className="flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)] lg:shadow-[var(--shadow-sm)]">
                     <div
                         ref={scrollContainerRef}
                         onScroll={(e) => {
@@ -1635,12 +1635,12 @@ export function AssistantPage() {
                             </div>
                         )}
                         {(isListening || isTranscribing) && (
-                            <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center justify-between gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2 text-[12px] font-semibold text-rose-200">
+                            <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center justify-between gap-2 rounded-2xl border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] px-3.5 py-2 text-[12px] font-semibold text-[var(--status-err)]">
                                 <span className="inline-flex items-center gap-2">
                                     {isTranscribing ? (
                                         <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                                     ) : (
-                                        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-400" />
+                                        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--status-err)]" />
                                     )}
                                     <span>
                                         {isTranscribing
@@ -1652,7 +1652,7 @@ export function AssistantPage() {
                                     <button
                                         type="button"
                                         onClick={stopVoiceRecording}
-                                        className="rounded-full bg-rose-500/25 px-2.5 py-0.5 text-[11px] font-bold text-rose-100"
+                                        className="rounded-full bg-[var(--status-err)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--accent-fg)]"
                                     >
                                         Send
                                     </button>
@@ -1664,7 +1664,7 @@ export function AssistantPage() {
                                 e.preventDefault();
                                 void handleSend();
                             }}
-                            className={`mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-[24px] border bg-[var(--bg-surface)]/95 py-1.5 pr-1.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.18)] backdrop-blur-xl transition-colors focus-within:border-[var(--accent)]/65 ${
+                            className={`mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-[24px] border bg-[var(--bg-surface-solid)] py-1.5 pr-1.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.18)] transition-colors focus-within:border-[var(--accent)]/65 ${
                                 taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]/90"
                             }`}
                         >
@@ -1713,7 +1713,7 @@ export function AssistantPage() {
                                         aria-label={isListening ? "Stop voice input" : "Voice input"}
                                         className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 disabled:opacity-50 ${
                                             isListening
-                                                ? "animate-pulse bg-rose-500/25 text-rose-300 ring-2 ring-rose-400/40"
+                                                ? "animate-pulse bg-[var(--status-err-bg)] text-[var(--status-err)] ring-2 ring-[var(--status-err)]/40"
                                                 : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >

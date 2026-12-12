@@ -88,7 +88,7 @@ export function ResourcesPage() {
                                     key={k}
                                     type="button"
                                     onClick={() => setKindFilter(k)}
-                                    className={`shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                                    className={`min-h-[44px] sm:min-h-0 shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                                         active
                                             ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

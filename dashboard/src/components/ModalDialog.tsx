@@ -31,7 +31,7 @@ export function ModalDialog({
     open: boolean;
     onOpenChange: (open: boolean) => void;
     title: string;
-    description?: string;
+    description?: ReactNode;
     size?: ModalSize;
     mobileFullscreen?: boolean;
     footer?: ReactNode;
@@ -93,7 +93,10 @@ export function ModalDialog({
                                     {title}
                                 </Dialog.Title>
                                 {description && (
-                                    <Dialog.Description className="mt-1 text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs">
+                                    <Dialog.Description
+                                        render={<div />}
+                                        className="mt-1 text-[13.5px] leading-relaxed text-[var(--text-secondary)] sm:text-xs"
+                                    >
                                         {description}
                                     </Dialog.Description>
                                 )}
@@ -102,7 +105,7 @@ export function ModalDialog({
                                 type="button"
                                 onClick={swipe.dismissAnimated}
                                 aria-label="Close"
-                                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:w-8"
+                                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:w-8"
                             >
                                 <X className="h-5 w-5 sm:h-4 sm:w-4" />
                             </button>

@@ -796,7 +796,7 @@ function LifxWifiTransferPanel({
                                                 active
                                                     ? "bg-black/20 text-current"
                                                     : wifi.isIot
-                                                      ? "bg-emerald-500/15 text-emerald-400"
+                                                      ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                       : "bg-[var(--bg-canvas)] text-[var(--text-muted)]"
                                             }`}
                                         >
@@ -836,7 +836,7 @@ function LifxWifiTransferPanel({
                         <Wifi
                             className={`h-3.5 w-3.5 shrink-0 ${
                                 (activeOptimisticVlan?.isIot ?? targetBulbWifi?.isIot)
-                                    ? "text-emerald-400"
+                                    ? "text-[var(--status-ok)]"
                                     : "text-[var(--accent)]"
                             }`}
                         />
@@ -916,7 +916,7 @@ function LifxWifiTransferPanel({
                                             className={`rounded px-1 py-0.5 text-[9.5px] font-bold ${
                                                 active
                                                     ? "bg-black/20 text-current"
-                                                    : "bg-emerald-500/20 text-emerald-400"
+                                                    : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                             }`}
                                         >
                                             Current
@@ -940,7 +940,7 @@ function LifxWifiTransferPanel({
                     </Button>
 
                     {vlanResult && (
-                        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/12 p-2.5 text-xs text-emerald-200">
+                        <div className="rounded-xl border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] p-2.5 text-xs text-[var(--status-ok)]">
                             <div className="font-semibold">
                                 {vlanResult.reconnected
                                     ? `Moved to ${vlanResult.networkName}${vlanResult.vlan ? ` (VLAN ${vlanResult.vlan})` : ""}!`
@@ -1175,8 +1175,8 @@ function LifxWifiTransferPanel({
                             <div
                                 className={`rounded-xl border p-2.5 text-xs leading-relaxed ${
                                     result.acknowledged
-                                        ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-200"
-                                        : "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                                        ? "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                        : "border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                 }`}
                             >
                                 <p className="opacity-90">{result.note}</p>
@@ -1684,7 +1684,7 @@ export function LifxSetupModal({
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <Wifi
                                 className={`h-3.5 w-3.5 shrink-0 ${
-                                    editWifiInfo?.isIot ? "text-emerald-400" : "text-[var(--accent)]"
+                                    editWifiInfo?.isIot ? "text-[var(--status-ok)]" : "text-[var(--accent)]"
                                 }`}
                             />
                             {editWifiInfo ? (
@@ -1811,7 +1811,7 @@ export function LifxSetupModal({
                                                         className={`rounded px-1 py-0.5 text-[9.5px] font-bold ${
                                                             selected
                                                                 ? "bg-black/20 text-current"
-                                                                : "bg-emerald-500/20 text-emerald-400"
+                                                                : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                         }`}
                                                     >
                                                         Current
@@ -2050,7 +2050,7 @@ export function LifxSetupModal({
                                 <div className="space-y-3 rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/20 px-4 py-6 text-center">
                                     {alreadyAddedBulbs.length > 0 ? (
                                         <>
-                                            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
+                                            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--status-ok-bg)] text-[var(--status-ok)]">
                                                 <ShieldCheck className="h-6 w-6" />
                                             </div>
                                             <div>
@@ -2129,7 +2129,7 @@ export function LifxSetupModal({
                                                                     <span
                                                                         className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
                                                                             discWifi.isIot
-                                                                                ? "bg-emerald-500/15 text-emerald-400"
+                                                                                ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                                                 : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                                                         }`}
                                                                     >
@@ -2294,7 +2294,7 @@ export function LifxSetupModal({
                                                                     <span
                                                                         className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
                                                                             resWifi.isIot
-                                                                                ? "bg-emerald-500/15 text-emerald-400"
+                                                                                ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                                                 : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                                                         }`}
                                                                     >
@@ -2360,9 +2360,9 @@ export function LifxSetupModal({
 
                             {/* Immediately surface any newly detected bulb right below the scanner */}
                             {newBulbs.length > 0 ? (
-                                <div className="space-y-2.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/8 p-3">
+                                <div className="space-y-2.5 rounded-2xl border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)]/50 p-3">
                                     <div className="flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-ok)]">
                                             <CheckCircle2 className="h-4 w-4 shrink-0" />
                                             <span>
                                                 Found {newBulbs.length} new{" "}

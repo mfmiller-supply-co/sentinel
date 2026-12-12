@@ -420,9 +420,9 @@ export function HomeKitPage() {
                         {status ? (
                             <>
                                 {/* Authentic Apple HomeKit Setup Label */}
-                                <div className="mx-auto max-w-[228px] rounded-2xl border-2 border-[#18181b] bg-white p-3.5 text-center text-[#18181b] shadow-sm">
-                                    <div className="mb-2 flex items-center justify-center gap-2 border-b border-[#e5e7eb] pb-2">
-                                        <Home className="h-4.5 w-4.5 text-[#18181b]" />
+                                <div className="mx-auto max-w-[228px] rounded-2xl border-2 border-zinc-900 bg-white p-3.5 text-center text-zinc-900 shadow-sm">
+                                    <div className="mb-2 flex items-center justify-center gap-2 border-b border-zinc-200 pb-2">
+                                        <Home className="h-4.5 w-4.5 text-zinc-900" />
                                         <span className="font-mono text-lg font-bold tracking-[0.14em]">
                                             {status.setup_code}
                                         </span>

@@ -79,7 +79,7 @@ function CameraEventCard({ ev }: { ev: CameraEventCardData }) {
                             type="button"
                             onClick={() => setPlaying(false)}
                             aria-label="Close video clip"
-                            className="absolute top-2 right-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white backdrop-blur-md transition hover:bg-black/90"
+                            className="absolute top-2 right-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white transition hover:bg-black/90"
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>
@@ -105,14 +105,14 @@ function CameraEventCard({ ev }: { ev: CameraEventCardData }) {
                         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-black/35" />
 
                         {/* Detection Label Pill */}
-                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10.5px] font-semibold text-white backdrop-blur-md">
+                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[10.5px] font-semibold text-white">
                             <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
                             {ev.label}
                         </span>
 
                         {/* Duration Pill */}
                         {typeof ev.duration_secs === "number" && ev.duration_secs > 0 && (
-                            <span className="absolute top-2 right-2 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[10px] font-semibold text-white/90 backdrop-blur-md">
+                            <span className="absolute top-2 right-2 rounded-full bg-black/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-white/95">
                                 {ev.duration_secs}s
                             </span>
                         )}
@@ -125,7 +125,7 @@ function CameraEventCard({ ev }: { ev: CameraEventCardData }) {
                                 aria-label={`Play ${ev.label} clip from ${ev.camera_name}`}
                                 className="absolute inset-0 flex cursor-pointer items-center justify-center"
                             >
-                                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/30 bg-black/55 text-white shadow-lg backdrop-blur-md transition group-hover:scale-110 group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)]">
+                                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/30 bg-black/75 text-white shadow-lg transition group-hover:scale-110 group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-fg)]">
                                     <Play className="ml-0.5 h-5 w-5 fill-current" />
                                 </span>
                             </button>
@@ -197,7 +197,7 @@ function LiveSnapshotCard({ data }: { data: Record<string, unknown> }) {
                         onError={() => setImgFailed(true)}
                         className="h-full w-full object-cover"
                     />
-                    <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-semibold text-white backdrop-blur-md">
+                    <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-2.5 py-0.5 text-[10.5px] font-semibold text-white">
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                         LIVE · {camName}
                     </span>
@@ -276,7 +276,7 @@ function LightActionCard({ data }: { data: Record<string, unknown> }) {
                     <div
                         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
                             isOn
-                                ? "bg-amber-500/20 text-amber-400 shadow-[0_0_16px_rgba(245,158,11,0.25)]"
+                                ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                 : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                         }`}
                     >
@@ -458,7 +458,9 @@ function GuestWifiQrCard({ data }: { data: Record<string, unknown> }) {
                 <div className="flex items-center gap-1.5">
                     <span
                         className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                            enabled ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-300"
+                            enabled
+                                ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                : "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                         }`}
                     >
                         {enabled ? "Live" : "Paused"}
@@ -521,7 +523,7 @@ function GuestWifiQrCard({ data }: { data: Record<string, unknown> }) {
                                     className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--accent)]"
                                 >
                                     {copied ? (
-                                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                        <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                                     ) : (
                                         <Copy className="h-3.5 w-3.5" />
                                     )}
@@ -583,9 +585,9 @@ function ClimateCard({ thermostats }: { thermostats: ThermostatData[] }) {
                             <div
                                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                                     isHeat
-                                        ? "bg-orange-500/15 text-orange-400"
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                                         : isCool
-                                          ? "bg-sky-500/15 text-sky-400"
+                                          ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                           : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                 }`}
                             >
@@ -811,7 +813,7 @@ function ApplianceActionCard({ data }: { data: Record<string, unknown> }) {
                 <div
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                         isOn
-                            ? "bg-emerald-500/15 text-emerald-400"
+                            ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                             : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                     }`}
                 >
@@ -889,13 +891,13 @@ function NetworkStatusCard({ data }: { data: Record<string, unknown> }) {
                 </div>
                 <div
                     className={`rounded-xl px-2.5 py-2 ${
-                        offline.length > 0 ? "bg-amber-500/12" : "bg-emerald-500/12"
+                        offline.length > 0 ? "bg-[var(--status-warn-bg)]" : "bg-[var(--status-ok-bg)]"
                     }`}
                 >
                     <div className="text-[10px] font-medium text-[var(--text-muted)] uppercase">Health</div>
                     <div
                         className={`mt-0.5 font-mono text-[13px] font-bold ${
-                            offline.length > 0 ? "text-amber-400" : "text-emerald-400"
+                            offline.length > 0 ? "text-[var(--status-warn)]" : "text-[var(--status-ok)]"
                         }`}
                     >
                         {offline.length > 0 ? `${offline.length} Offline` : "All Online"}
@@ -903,7 +905,7 @@ function NetworkStatusCard({ data }: { data: Record<string, unknown> }) {
                 </div>
             </div>
             {offline.length > 0 && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-300">
+                <div className="rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--status-warn)]">
                     Offline gear: {offline.join(", ")}
                 </div>
             )}
@@ -976,7 +978,7 @@ function DailyBriefingCard({ data }: { data: Record<string, unknown> }) {
                 </div>
             </div>
             {offline.length > 0 && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-300">
+                <div className="rounded-xl border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--status-warn)]">
                     Offline ({offline.length}): {offline.slice(0, 4).join(", ")}
                 </div>
             )}
@@ -1085,11 +1087,11 @@ function TaskWorkflowCard({ data }: { data: Record<string, unknown> }) {
                             <div className="flex min-w-0 items-start gap-2">
                                 <span className="mt-0.5 shrink-0">
                                     {isErr ? (
-                                        <XCircle className="h-3.5 w-3.5 text-rose-400" />
+                                        <XCircle className="h-3.5 w-3.5 text-[var(--status-err)]" />
                                     ) : isWarn ? (
-                                        <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+                                        <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                                     ) : (
-                                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                                     )}
                                 </span>
                                 <div className="min-w-0">
@@ -1195,7 +1197,7 @@ function DeviceInventoryCard({ data }: { data: Record<string, unknown> }) {
                     let statusBadge: React.ReactNode = null;
                     if (isOffline) {
                         statusBadge = (
-                            <span className="shrink-0 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                            <span className="shrink-0 rounded-full bg-[var(--status-err-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--status-err)]">
                                 Offline
                             </span>
                         );
@@ -1210,7 +1212,7 @@ function DeviceInventoryCard({ data }: { data: Record<string, unknown> }) {
                             <span
                                 className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                                     d.on
-                                        ? "bg-indigo-500/15 text-indigo-300"
+                                        ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
                                         : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                 }`}
                             >
@@ -1222,7 +1224,7 @@ function DeviceInventoryCard({ data }: { data: Record<string, unknown> }) {
                             <span
                                 className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                                     d.on
-                                        ? "bg-amber-500/15 text-amber-300"
+                                        ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                                         : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                 }`}
                             >
@@ -1413,7 +1415,7 @@ function HatchActionCard({ data }: { data: Record<string, unknown> }) {
                 <div
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
                         isOn
-                            ? "bg-indigo-500/20 text-indigo-300 shadow-[0_0_16px_rgba(99,102,241,0.25)]"
+                            ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
                             : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                     }`}
                 >

@@ -64,7 +64,7 @@ export function FirewallPoliciesTab({
                                 key={f.id}
                                 type="button"
                                 onClick={() => onEffectFilterChange(f.id)}
-                                className={`h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[11.5px] font-semibold transition ${
+                                className={`min-h-[44px] sm:min-h-0 sm:h-8 shrink-0 cursor-pointer rounded-full border px-3 text-[11.5px] font-semibold transition ${
                                     effectFilter === f.id
                                         ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                         : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -139,10 +139,10 @@ export function FirewallAiTab({ aiPolicies, onOpenNewPolicy, renderPolicyRow }: 
                     ].map((g) => (
                         <div
                             key={g.title}
-                            className="rounded-2xl border border-emerald-500/25 bg-emerald-500/6 p-3.5"
+                            className="rounded-2xl border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)]/50 p-3.5"
                         >
                             <div className="flex items-center justify-between gap-2">
-                                <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                                <ShieldCheck className="h-4 w-4 text-[var(--status-ok)]" />
                                 <Badge tone="ok">{g.badge}</Badge>
                             </div>
                             <div className="mt-2 text-[13px] font-semibold text-[var(--text-primary)]">
@@ -186,8 +186,8 @@ export function FirewallAiTab({ aiPolicies, onOpenNewPolicy, renderPolicyRow }: 
             >
                 <div className="space-y-3">
                     {aiPolicies.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-violet-500/35 bg-violet-500/6 p-5 text-center">
-                            <Bot className="mx-auto h-6 w-6 text-violet-400" />
+                        <div className="rounded-2xl border border-dashed border-[var(--accent)]/35 bg-[var(--accent-soft)]/35 p-5 text-center">
+                            <Bot className="mx-auto h-6 w-6 text-[var(--accent)]" />
                             <div className="mt-1.5 text-[13.5px] font-semibold text-[var(--text-primary)]">
                                 No custom AI firewall rules yet
                             </div>
@@ -208,10 +208,10 @@ export function FirewallAiTab({ aiPolicies, onOpenNewPolicy, renderPolicyRow }: 
                                 key={bp.id}
                                 type="button"
                                 onClick={() => onOpenNewPolicy(bp.preset)}
-                                className="flex cursor-pointer flex-col justify-between gap-1.5 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 p-3 text-left transition hover:border-violet-400/60"
+                                className="flex cursor-pointer flex-col justify-between gap-1.5 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 p-3 text-left transition hover:border-[var(--accent)]/60"
                             >
                                 <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-300">
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)]">
                                         <Sparkles className="h-3 w-3" />
                                         {bp.badge}
                                     </span>

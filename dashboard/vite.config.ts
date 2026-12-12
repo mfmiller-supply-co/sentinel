@@ -71,9 +71,6 @@ export default defineConfig({
                     if (id.includes("/zod/")) {
                         return "vendor-zod";
                     }
-                    if (id.includes("@base-ui")) {
-                        return "vendor-dialog";
-                    }
                     if (id.includes("maplibre-gl")) {
                         return "vendor-map";
                     }
@@ -85,7 +82,8 @@ export default defineConfig({
                         id.includes("/react/") ||
                         id.includes("/scheduler/") ||
                         id.includes("/zustand/") ||
-                        id.includes("/use-sync-external-store/")
+                        id.includes("/use-sync-external-store/") ||
+                        id.includes("@base-ui")
                     ) {
                         return "vendor-core";
                     }

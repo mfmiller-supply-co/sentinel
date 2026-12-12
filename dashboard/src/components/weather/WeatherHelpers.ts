@@ -66,20 +66,23 @@ export function describeAqi(aqi?: number | null): {
     pct: number;
 } {
     if (typeof aqi !== "number" || !Number.isFinite(aqi)) {
-        return { label: "Unavailable", detail: "No AQI feed", color: "#94a3b8", pct: 0 };
+        return { label: "Unavailable", detail: "No AQI feed", color: "var(--text-muted)", pct: 0 };
     }
     const pct = Math.max(3, Math.min(98, (aqi / 250) * 100));
-    if (aqi <= 50) return { label: "Good", detail: "Clean air — ideal outdoors", color: "#22c55e", pct };
-    if (aqi <= 100) return { label: "Moderate", detail: "Acceptable for most people", color: "#eab308", pct };
+    if (aqi <= 50)
+        return { label: "Good", detail: "Clean air — ideal outdoors", color: "var(--status-ok)", pct };
+    if (aqi <= 100)
+        return { label: "Moderate", detail: "Acceptable for most people", color: "var(--status-warn)", pct };
     if (aqi <= 150)
         return {
             label: "Sensitive",
             detail: "Limit prolonged heavy exertion",
-            color: "#f97316",
+            color: "var(--accent)",
             pct,
         };
-    if (aqi <= 200) return { label: "Unhealthy", detail: "Reduce outdoor activity", color: "#ef4444", pct };
-    return { label: "Very Unhealthy", detail: "Stay indoors & filter air", color: "#a855f7", pct };
+    if (aqi <= 200)
+        return { label: "Unhealthy", detail: "Reduce outdoor activity", color: "var(--status-err)", pct };
+    return { label: "Very Unhealthy", detail: "Stay indoors & filter air", color: "var(--chart-4)", pct };
 }
 
 export function describeUv(uv?: number | null): {
@@ -89,14 +92,16 @@ export function describeUv(uv?: number | null): {
     pct: number;
 } {
     if (typeof uv !== "number" || !Number.isFinite(uv)) {
-        return { label: "—", advice: "Unavailable", color: "#94a3b8", pct: 0 };
+        return { label: "—", advice: "Unavailable", color: "var(--text-muted)", pct: 0 };
     }
     const pct = Math.max(3, Math.min(98, (uv / 11) * 100));
-    if (uv < 3) return { label: "Low", advice: "No protection needed", color: "#22c55e", pct };
-    if (uv < 6) return { label: "Moderate", advice: "Sunglasses & SPF 30+", color: "#eab308", pct };
-    if (uv < 8) return { label: "High", advice: "Seek shade midday · SPF 30+", color: "#f97316", pct };
-    if (uv < 11) return { label: "Very High", advice: "Extra sun protection needed", color: "#ef4444", pct };
-    return { label: "Extreme", advice: "Avoid direct sun 10a–4p", color: "#a855f7", pct };
+    if (uv < 3) return { label: "Low", advice: "No protection needed", color: "var(--status-ok)", pct };
+    if (uv < 6)
+        return { label: "Moderate", advice: "Sunglasses & SPF 30+", color: "var(--status-warn)", pct };
+    if (uv < 8) return { label: "High", advice: "Seek shade midday · SPF 30+", color: "var(--accent)", pct };
+    if (uv < 11)
+        return { label: "Very High", advice: "Extra sun protection needed", color: "var(--status-err)", pct };
+    return { label: "Extreme", advice: "Avoid direct sun 10a–4p", color: "var(--chart-4)", pct };
 }
 
 export function describeDewPoint(dpF?: number | null): {
@@ -106,15 +111,15 @@ export function describeDewPoint(dpF?: number | null): {
     color: string;
 } {
     if (typeof dpF !== "number" || !Number.isFinite(dpF)) {
-        return { label: "—", detail: "Unavailable", pct: 0, color: "#94a3b8" };
+        return { label: "—", detail: "Unavailable", pct: 0, color: "var(--text-muted)" };
     }
     const pct = Math.max(4, Math.min(96, ((dpF - 15) / 65) * 100));
-    if (dpF < 35) return { label: "Crisp", detail: "Very dry, crisp air", pct, color: "#38bdf8" };
-    if (dpF < 50) return { label: "Dry", detail: "Dry & comfortable", pct, color: "#22c55e" };
-    if (dpF < 60) return { label: "Ideal", detail: "Comfortable outdoors", pct, color: "#10b981" };
-    if (dpF < 66) return { label: "Noticeable", detail: "Slightly humid", pct, color: "#eab308" };
-    if (dpF < 72) return { label: "Muggy", detail: "Sticky & humid", pct, color: "#f97316" };
-    return { label: "Oppressive", detail: "Very heavy humidity", pct, color: "#ef4444" };
+    if (dpF < 35) return { label: "Crisp", detail: "Very dry, crisp air", pct, color: "var(--status-info)" };
+    if (dpF < 50) return { label: "Dry", detail: "Dry & comfortable", pct, color: "var(--status-ok)" };
+    if (dpF < 60) return { label: "Ideal", detail: "Comfortable outdoors", pct, color: "var(--chart-6)" };
+    if (dpF < 66) return { label: "Noticeable", detail: "Slightly humid", pct, color: "var(--status-warn)" };
+    if (dpF < 72) return { label: "Muggy", detail: "Sticky & humid", pct, color: "var(--accent)" };
+    return { label: "Oppressive", detail: "Very heavy humidity", pct, color: "var(--status-err)" };
 }
 
 export function describePressure(

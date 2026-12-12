@@ -60,7 +60,7 @@ export function NextHourPrecipCard({
         return (
             <div className="sentinel-surface-card flex items-center justify-between gap-3 rounded-2xl px-4 py-3">
                 <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--status-ok-bg)] text-[var(--status-ok)]">
                         <CloudRain className="h-4 w-4" />
                     </span>
                     <div className="min-w-0">
@@ -70,7 +70,7 @@ export function NextHourPrecipCard({
                         </p>
                     </div>
                 </div>
-                <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-emerald-400">
+                <span className="shrink-0 rounded-full border border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)] px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--status-ok)]">
                     0% precip
                 </span>
             </div>
@@ -78,10 +78,10 @@ export function NextHourPrecipCard({
     }
 
     return (
-        <section className="sentinel-surface-card space-y-3 rounded-3xl border border-sky-400/30 p-4 sm:p-5">
+        <section className="sentinel-surface-card space-y-3 rounded-3xl border border-[var(--status-info)]/30 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/18 text-sky-400">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--status-info-bg)] text-[var(--status-info)]">
                         <CloudRain className="h-4 w-4" />
                     </span>
                     <div>
@@ -89,7 +89,7 @@ export function NextHourPrecipCard({
                         <p className="text-[11.5px] text-[var(--text-muted)]">{summary.subline}</p>
                     </div>
                 </div>
-                <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-sky-400">
+                <span className="rounded-full bg-[var(--status-info-bg)] px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--status-info)]">
                     Next 2 Hours
                 </span>
             </div>
@@ -98,11 +98,11 @@ export function NextHourPrecipCard({
                 {summary.buckets.map((b, i) => {
                     const barColor =
                         b.intensity === "heavy"
-                            ? "#3b82f6"
+                            ? "var(--status-info)"
                             : b.intensity === "moderate"
-                              ? "#0ea5e9"
+                              ? "var(--chart-3)"
                               : b.intensity === "light"
-                                ? "#38bdf8"
+                                ? "var(--status-info)"
                                 : "var(--border-subtle)";
                     return (
                         <div key={`${b.label}-${i}`} className="flex flex-col items-center gap-1.5">
@@ -205,7 +205,7 @@ export function WindCompassCard({
         <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                    <Wind className="h-3.5 w-3.5 text-sky-400" />
+                    <Wind className="h-3.5 w-3.5 text-[var(--status-info)]" />
                     Wind
                 </span>
                 <span className="font-mono text-[var(--text-secondary)]">
@@ -301,17 +301,17 @@ export function WindCompassCard({
                                 y1="54"
                                 x2="40"
                                 y2="23"
-                                stroke="#38bdf8"
+                                stroke="var(--status-info)"
                                 strokeWidth="2.4"
                                 strokeLinecap="round"
                             />
-                            <polygon points="40,18 35.5,27 44.5,27" fill="#38bdf8" />
+                            <polygon points="40,18 35.5,27 44.5,27" fill="var(--status-info)" />
                             <circle
                                 cx="40"
                                 cy="40"
                                 r="3.5"
                                 fill="var(--bg-surface)"
-                                stroke="#38bdf8"
+                                stroke="var(--status-info)"
                                 strokeWidth="2"
                             />
                         </g>
@@ -343,17 +343,17 @@ export function BarometerGaugeCard({
         <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                    <Gauge className="h-3.5 w-3.5 text-violet-400" />
+                    <Gauge className="h-3.5 w-3.5 text-[var(--chart-4)]" />
                     Barometer
                 </span>
                 {trend && (
                     <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] capitalize text-[var(--text-secondary)]">
                         {trend === "rising" ? (
-                            <ArrowUp className="h-3 w-3 text-emerald-400" />
+                            <ArrowUp className="h-3 w-3 text-[var(--status-ok)]" />
                         ) : trend === "falling" ? (
-                            <ArrowDown className="h-3 w-3 text-amber-400" />
+                            <ArrowDown className="h-3 w-3 text-[var(--status-warn)]" />
                         ) : (
-                            <ArrowRight className="h-3 w-3 text-sky-400" />
+                            <ArrowRight className="h-3 w-3 text-[var(--status-info)]" />
                         )}
                         {trend}
                     </span>
@@ -389,9 +389,9 @@ export function BarometerGaugeCard({
                     />
                     <defs>
                         <linearGradient id="sentinelBaroGrad" x1="0" y1="0" x2="1" y2="0">
-                            <stop offset="0%" stopColor="#f59e0b" />
-                            <stop offset="50%" stopColor="#8b5cf6" />
-                            <stop offset="100%" stopColor="#10b981" />
+                            <stop offset="0%" stopColor="var(--status-warn)" />
+                            <stop offset="50%" stopColor="var(--chart-4)" />
+                            <stop offset="100%" stopColor="var(--status-ok)" />
                         </linearGradient>
                     </defs>
                     <line
@@ -427,7 +427,7 @@ export function AirQualityCard({ airQuality }: { airQuality?: WeatherAirQuality 
         <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                    <CloudSun className="h-3.5 w-3.5 text-emerald-400" />
+                    <CloudSun className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                     Air Quality
                 </span>
                 <span className="font-semibold" style={{ color: aqiInfo.color }}>
@@ -546,7 +546,7 @@ export function SolarMoonCard({
         <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                    <Sun className="h-3.5 w-3.5 text-amber-400" />
+                    <Sun className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                     Sun &amp; Moon
                 </span>
                 <span className="font-mono text-[var(--text-secondary)]">
@@ -575,26 +575,33 @@ export function SolarMoonCard({
                 <path
                     d="M 12 52 Q 100 -6 188 52"
                     fill="none"
-                    stroke="#f59e0b"
+                    stroke="var(--status-warn)"
                     strokeWidth="2.5"
                     strokeDasharray="220"
                     strokeDashoffset={220 * (1 - progress)}
                     strokeLinecap="round"
                 />
-                <circle cx={sunX} cy={sunY} r="7" fill="rgba(251, 191, 36, 0.28)" />
-                <circle cx={sunX} cy={sunY} r="4" fill="#fbbf24" stroke="#ffffff" strokeWidth="1.5" />
+                <circle cx={sunX} cy={sunY} r="7" fill="var(--status-warn)" fillOpacity="0.28" />
+                <circle
+                    cx={sunX}
+                    cy={sunY}
+                    r="4"
+                    fill="var(--status-warn)"
+                    stroke="var(--bg-surface)"
+                    strokeWidth="1.5"
+                />
             </svg>
 
             <div className="flex items-center justify-between text-[11.5px]">
                 <div className="flex items-center gap-1 text-[var(--text-secondary)]">
-                    <Sunrise className="h-3.5 w-3.5 text-amber-400" />
+                    <Sunrise className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                     <span className="font-mono font-semibold text-[var(--text-primary)]">
                         {formatIsoClock(sunrise)}
                     </span>
                 </div>
                 <span className="text-[10px] text-[var(--text-muted)]">Golden {goldenHour}</span>
                 <div className="flex items-center gap-1 text-[var(--text-secondary)]">
-                    <Sunset className="h-3.5 w-3.5 text-orange-400" />
+                    <Sunset className="h-3.5 w-3.5 text-[var(--accent)]" />
                     <span className="font-mono font-semibold text-[var(--text-primary)]">
                         {formatIsoClock(sunset)}
                     </span>
@@ -606,7 +613,7 @@ export function SolarMoonCard({
                     <MoonPhaseSvg phase={moon.phase} />
                     <div className="min-w-0">
                         <div className="flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)]">
-                            <Moon className="h-3 w-3 shrink-0 text-amber-200" />
+                            <Moon className="h-3 w-3 shrink-0 text-[var(--status-warn)]" />
                             <span className="truncate">{moon.name}</span>
                         </div>
                         <div className="text-[10.5px] text-[var(--text-muted)]">
@@ -635,7 +642,7 @@ export function HumidityComfortCard({
         <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                    <Droplets className="h-3.5 w-3.5 text-sky-400" />
+                    <Droplets className="h-3.5 w-3.5 text-[var(--status-info)]" />
                     Humidity
                 </span>
                 <span className="font-semibold" style={{ color: dpInfo.color }}>
@@ -694,7 +701,7 @@ export function UvVisibilityCard({
         <div className="sentinel-surface-card flex flex-col justify-between gap-2 rounded-2xl p-4">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                    <Eye className="h-3.5 w-3.5 text-amber-400" />
+                    <Eye className="h-3.5 w-3.5 text-[var(--status-warn)]" />
                     UV &amp; Visibility
                 </span>
                 <span className="font-semibold" style={{ color: uvInfo.color }}>
@@ -738,7 +745,7 @@ export function UvVisibilityCard({
                         </span>
                     ) : typeof precipIn === "number" ? (
                         <span className="inline-flex items-center gap-1 font-mono">
-                            <CloudDrizzle className="h-3 w-3 text-sky-400" />
+                            <CloudDrizzle className="h-3 w-3 text-[var(--status-info)]" />
                             {precipIn.toFixed(2)} in
                         </span>
                     ) : (

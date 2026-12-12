@@ -226,25 +226,29 @@ export function FirewallModals({ policyModal, enrollModal, qrModal, nginxModal }
                                         id: "allow",
                                         label: "Allow",
                                         sub: "Permit traffic",
-                                        activeCls: "border-emerald-500/70 bg-emerald-500/15 text-emerald-300",
+                                        activeCls:
+                                            "border-[var(--status-ok)]/70 bg-[var(--status-ok-bg)] text-[var(--status-ok)]",
                                     },
                                     {
                                         id: "deny",
                                         label: "Block",
                                         sub: "Drop & reject",
-                                        activeCls: "border-rose-500/70 bg-rose-500/15 text-rose-300",
+                                        activeCls:
+                                            "border-[var(--status-err)]/70 bg-[var(--status-err-bg)] text-[var(--status-err)]",
                                     },
                                     {
                                         id: "require_approval",
                                         label: "Approve",
                                         sub: "Require 1-tap OK",
-                                        activeCls: "border-amber-500/70 bg-amber-500/15 text-amber-300",
+                                        activeCls:
+                                            "border-[var(--status-warn)]/70 bg-[var(--status-warn-bg)] text-[var(--status-warn)]",
                                     },
                                     {
                                         id: "audit",
                                         label: "Audit",
                                         sub: "Allow + Log event",
-                                        activeCls: "border-sky-500/70 bg-sky-500/15 text-sky-300",
+                                        activeCls:
+                                            "border-[var(--status-info)]/70 bg-[var(--status-info-bg)] text-[var(--status-info)]",
                                     },
                                 ] as const
                             ).map((act) => (
@@ -630,7 +634,7 @@ export function FirewallModals({ policyModal, enrollModal, qrModal, nginxModal }
                                                 onClick={() => onToggleAiProvider(prov.id)}
                                                 className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
                                                     active
-                                                        ? "border-violet-400 bg-violet-500/20 text-violet-300"
+                                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                                         : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                                 }`}
                                             >
