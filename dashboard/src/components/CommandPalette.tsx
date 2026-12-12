@@ -135,6 +135,10 @@ export function CommandPalette({
     const swipe = useSwipeToDismiss({
         onDismiss: close,
         enabled: open,
+        enableDetents: true,
+        initialDetent: "large",
+        mediumPeekRatio: 0.16,
+        mobileOnly: true,
     });
 
     const setPopupRefs = useCallback(
@@ -735,12 +739,11 @@ export function CommandPalette({
         <Dialog.Root
             open={open}
             onOpenChange={(nextOpen) => {
-                if (!nextOpen) {
-                    setQuery("");
-                    setActiveChip(null);
-                    setActiveIdx(0);
+                if (nextOpen) {
+                    onOpenChange(true);
+                } else {
+                    swipe.dismissAnimated();
                 }
-                onOpenChange(nextOpen);
             }}
         >
             <Dialog.Portal>

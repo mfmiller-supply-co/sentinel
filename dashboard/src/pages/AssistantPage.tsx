@@ -1037,6 +1037,10 @@ export function AssistantPage() {
     const drawerSwipe = useSwipeToDismiss({
         onDismiss: closeMobileDrawer,
         enabled: mobileDrawerOpen,
+        enableDetents: true,
+        initialDetent: "medium",
+        mediumPeekRatio: 0.16,
+        mobileOnly: false,
     });
 
     const filteredSessionGroups = useMemo(() => {
@@ -1768,7 +1772,7 @@ export function AssistantPage() {
                     />
                     <div
                         ref={drawerSwipe.sheetRef}
-                        className="sentinel-sheet-in sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[84dvh] flex-col rounded-t-[26px] pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+                        className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[90dvh] flex-col rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))]"
                     >
                         {/* Drag Handle + Sleek Sheet Header */}
                         <div

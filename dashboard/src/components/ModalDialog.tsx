@@ -41,21 +41,40 @@ export function ModalDialog({
     const swipe = useSwipeToDismiss({
         onDismiss: closeModal,
         enabled: open,
+        enableDetents: !mobileFullscreen,
+        initialDetent: "large",
+        mediumPeekRatio: 0.18,
+        mobileOnly: true,
     });
 
     return (
-        <Dialog.Root open={open} onOpenChange={onOpenChange}>
+        <Dialog.Root
+            open={open}
+            onOpenChange={(next) => {
+                if (next) {
+                    onOpenChange(true);
+                } else {
+                    swipe.dismissAnimated();
+                }
+            }}
+        >
             <Dialog.Portal>
                 <Dialog.Backdrop
                     ref={swipe.overlayRef}
-                    className="sentinel-backdrop-in fixed inset-0 z-[85] bg-black/55 sm:backdrop-blur-[4px]"
+                    className="sentinel-backdrop-in fixed inset-0 z-[85] bg-black/55 backdrop-blur-[4px]"
                 />
                 <Dialog.Popup
                     ref={swipe.sheetRef}
+                    initialFocus={(openType) => {
+                        const isCoarse =
+                            openType === "touch" ||
+                            (typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches);
+                        return isCoarse ? false : undefined;
+                    }}
                     className={`sentinel-responsive-sheet-in sentinel-glass-sheet fixed right-0 bottom-0 left-0 z-[90] flex w-full max-w-[100vw] flex-col overflow-hidden rounded-t-[24px] sm:top-1/2 sm:right-auto sm:bottom-auto sm:left-1/2 sm:h-auto sm:max-h-[88dvh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/55 ${
                         mobileFullscreen
                             ? "h-[min(94dvh,calc(100dvh-env(safe-area-inset-top,0px)-8px))]"
-                            : "max-h-[min(90dvh,calc(100dvh-env(safe-area-inset-top,0px)-16px))]"
+                            : "max-h-[min(92dvh,calc(100dvh-env(safe-area-inset-top,0px)-16px))]"
                     } ${MODAL_SIZE_STYLES[size]}`}
                 >
                     {/* Swipe Handle + Pinned Header */}

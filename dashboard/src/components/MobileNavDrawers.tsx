@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { Dialog } from "@base-ui/react/dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -236,9 +237,19 @@ export function MobileNavDrawers({
     }, [canAccessPath, pinnedPaths]);
 
     const closeSheet = useCallback(() => onOpenChange(false), [onOpenChange]);
+    const closeQuickMenu = useCallback(() => onQuickMenuPathChange(null), [onQuickMenuPathChange]);
     const swipe = useSwipeToDismiss({
         onDismiss: closeSheet,
         enabled: open,
+        enableDetents: true,
+        initialDetent: "medium",
+        mediumPeekRatio: 0.16,
+        mobileOnly: false,
+    });
+    const quickSwipe = useSwipeToDismiss({
+        onDismiss: closeQuickMenu,
+        enabled: quickMenuPath !== null,
+        mobileOnly: false,
     });
 
     const isPathActive = (path: string, exact = false) => {
@@ -524,39 +535,62 @@ export function MobileNavDrawers({
 
     return (
         <>
-            {/* Long-Press Dock Tab Quick Actions Half-Sheet */}
-            {quickMenuPath && (
-                <div
-                    className="fixed inset-0 z-[75] md:hidden"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label={`${quickMenuMeta?.label ?? "Quick"} actions`}
-                >
-                    <div
-                        className="sentinel-backdrop-in fixed inset-0 bg-black/50 backdrop-blur-[2px]"
-                        onClick={() => onQuickMenuPathChange(null)}
-                        aria-hidden="true"
+            {/* Long-Press Dock Tab Quick Actions Sheet (Accessible Dialog + Swipe-to-Dismiss) */}
+            <Dialog.Root
+                open={quickMenuPath !== null}
+                onOpenChange={(next) => {
+                    if (!next) {
+                        quickSwipe.dismissAnimated();
+                    }
+                }}
+            >
+                <Dialog.Portal>
+                    <Dialog.Backdrop
+                        ref={quickSwipe.overlayRef}
+                        className="fixed inset-0 z-[75] bg-black/55 backdrop-blur-[4px] md:hidden"
                     />
-                    <div className="sentinel-sheet-in sentinel-glass-sheet fixed inset-x-3 bottom-[calc(max(0.8rem,env(safe-area-inset-bottom,0px))+4.75rem)] z-10 overflow-hidden rounded-[24px] p-3 shadow-2xl">
-                        <div className="mb-2 flex items-center justify-between px-2 pt-0.5">
-                            <div>
-                                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                                    {quickMenuMeta?.label ?? "Quick Actions"}
-                                </div>
-                                <div className="text-[11px] text-[var(--text-muted)]">
-                                    Long-press shortcut · tap an action
-                                </div>
+                    <Dialog.Popup
+                        ref={quickSwipe.sheetRef}
+                        initialFocus={(openType) => {
+                            const isCoarse =
+                                openType === "touch" ||
+                                (typeof window !== "undefined" &&
+                                    window.matchMedia("(pointer: coarse)").matches);
+                            return isCoarse ? false : undefined;
+                        }}
+                        className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-[76] flex max-h-[78dvh] flex-col overflow-hidden rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] md:hidden"
+                    >
+                        <div
+                            ref={quickSwipe.handleRef}
+                            style={{ touchAction: "none" }}
+                            className="shrink-0 cursor-grab select-none active:cursor-grabbing"
+                        >
+                            <div className="flex justify-center pt-3 pb-1.5" aria-hidden="true">
+                                <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => onQuickMenuPathChange(null)}
-                                aria-label="Close quick actions"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                            >
-                                <X className="h-4 w-4" />
-                            </button>
+                            <div className="flex items-center justify-between border-b border-[var(--border-subtle)]/70 px-5 pt-1 pb-3">
+                                <div>
+                                    <Dialog.Title className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
+                                        {quickMenuMeta?.label ?? "Quick Actions"}
+                                    </Dialog.Title>
+                                    <Dialog.Description className="text-[11.5px] text-[var(--text-muted)]">
+                                        Long-press shortcut · tap an action or swipe down
+                                    </Dialog.Description>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={quickSwipe.dismissAnimated}
+                                    aria-label="Close quick actions"
+                                    className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                >
+                                    <X className="h-5 w-5" />
+                                </button>
+                            </div>
                         </div>
-                        <div className="space-y-1.5">
+                        <div
+                            ref={quickSwipe.bodyRef}
+                            className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-5 pt-3.5 pb-6"
+                        >
                             {quickActions.map((act) => {
                                 const Icon = act.icon;
                                 return (
@@ -564,7 +598,7 @@ export function MobileNavDrawers({
                                         key={act.id}
                                         type="button"
                                         onClick={() => void act.onRun()}
-                                        className={`flex min-h-[50px] w-full cursor-pointer items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition active:scale-[0.98] ${
+                                        className={`flex min-h-[52px] w-full cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition active:scale-[0.98] ${
                                             act.tone === "danger"
                                                 ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
                                                 : act.tone === "accent"
@@ -584,10 +618,10 @@ export function MobileNavDrawers({
                                             <Icon className="h-4 w-4" />
                                         </span>
                                         <span className="min-w-0 flex-1">
-                                            <span className="block truncate text-[13.5px] font-semibold">
+                                            <span className="block truncate text-[14px] font-semibold">
                                                 {act.label}
                                             </span>
-                                            <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                                            <span className="block truncate text-[11.5px] text-[var(--text-muted)]">
                                                 {act.subtitle}
                                             </span>
                                         </span>
@@ -596,31 +630,42 @@ export function MobileNavDrawers({
                                 );
                             })}
                         </div>
-                    </div>
-                </div>
-            )}
+                    </Dialog.Popup>
+                </Dialog.Portal>
+            </Dialog.Root>
 
-            {/* Swipe-Down Native Bottom Sheet (Zero collision with Dynamic Island) */}
-            {open && (
-                <div
-                    className="fixed inset-0 z-[70] md:hidden"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label="Sentinel menu"
-                >
-                    <div
+            {/* Bidirectional iOS Detent Bottom Navigation Drawer (M.F. Miller Supply Co. architecture) */}
+            <Dialog.Root
+                open={open}
+                onOpenChange={(next) => {
+                    if (next) {
+                        onOpenChange(true);
+                    } else {
+                        swipe.dismissAnimated();
+                    }
+                }}
+            >
+                <Dialog.Portal>
+                    <Dialog.Backdrop
                         ref={swipe.overlayRef}
-                        className="sentinel-backdrop-in fixed inset-0 bg-black/55"
-                        onClick={swipe.dismissAnimated}
-                        aria-hidden="true"
+                        className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-[5px] md:hidden"
                     />
-                    <div
+                    <Dialog.Popup
                         ref={swipe.sheetRef}
-                        className="sentinel-sheet-in sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[88dvh] flex-col rounded-t-[24px] pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+                        data-testid="mobile-more-sheet"
+                        initialFocus={(openType) => {
+                            const isCoarse =
+                                openType === "touch" ||
+                                (typeof window !== "undefined" &&
+                                    window.matchMedia("(pointer: coarse)").matches);
+                            return isCoarse ? false : undefined;
+                        }}
+                        className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-[71] flex max-h-[92dvh] flex-col rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] md:hidden"
                     >
                         {/* Swipe Handle + Sheet Header */}
                         <div
                             ref={swipe.handleRef}
+                            data-testid="mobile-more-handle"
                             style={{ touchAction: "none" }}
                             className="shrink-0 cursor-grab select-none active:cursor-grabbing"
                         >
@@ -632,19 +677,19 @@ export function MobileNavDrawers({
                                 <div className="flex items-center gap-2.5">
                                     <SentinelLogo size={28} />
                                     <div>
-                                        <div className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)]">
+                                        <Dialog.Title className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
                                             Sentinel
-                                        </div>
-                                        <div className="text-[11.5px] text-[var(--text-muted)]">
-                                            Hold any dock tab for quick actions
-                                        </div>
+                                        </Dialog.Title>
+                                        <Dialog.Description className="text-[11.5px] text-[var(--text-muted)]">
+                                            Swipe up to expand · Swipe down to close
+                                        </Dialog.Description>
                                     </div>
                                 </div>
                                 <button
                                     type="button"
                                     onClick={swipe.dismissAnimated}
                                     aria-label="Close navigation menu"
-                                    className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[var(--bg-subtle)]/80 text-[var(--text-muted)] transition active:scale-95 hover:text-[var(--text-primary)]"
+                                    className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                                 >
                                     <X className="h-5 w-5" />
                                 </button>
@@ -654,7 +699,7 @@ export function MobileNavDrawers({
                         {/* Scrollable Editorial Body */}
                         <div
                             ref={swipe.bodyRef}
-                            className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4"
+                            className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 pt-4 pb-16"
                         >
                             {/* Search & Commands Bar */}
                             <button
@@ -727,6 +772,8 @@ export function MobileNavDrawers({
                                         setCustomizeOpen((v) => !v);
                                     }}
                                     className={`flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 text-[13px] font-semibold transition active:scale-95 ${
+                                        canAccessSection("network") ? "col-span-2" : ""
+                                    } ${
                                         customizeOpen
                                             ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-primary)]"
@@ -1044,9 +1091,9 @@ export function MobileNavDrawers({
                                 </button>
                             </div>
                         </div>
-                    </div>
-                </div>
-            )}
+                    </Dialog.Popup>
+                </Dialog.Portal>
+            </Dialog.Root>
         </>
     );
 }

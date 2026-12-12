@@ -94,6 +94,10 @@ export function NotificationCenterDrawer({
     const swipe = useSwipeToDismiss({
         onDismiss: onClose,
         enabled: open,
+        enableDetents: true,
+        initialDetent: "medium",
+        mediumPeekRatio: 0.16,
+        mobileOnly: true,
     });
 
     const { data: feed, isLoading } = useQuery({
@@ -120,11 +124,11 @@ export function NotificationCenterDrawer({
     useEffect(() => {
         if (!open) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
+            if (e.key === "Escape") swipe.dismissAnimated();
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [open, onClose]);
+    }, [open, swipe]);
 
     const items = useMemo(() => feed?.items ?? [], [feed]);
 
@@ -186,10 +190,10 @@ export function NotificationCenterDrawer({
                 className="sentinel-backdrop-in fixed inset-0 bg-black/45 backdrop-blur-[2px] sm:bg-black/20 sm:backdrop-blur-none"
             />
 
-            {/* Responsive Surface: Swipeable Bottom Sheet on Mobile, Floating Popover Card on Desktop */}
+            {/* Responsive Surface: Bidirectional Detent Bottom Sheet on Mobile, Floating Popover Card on Desktop */}
             <aside
                 ref={swipe.sheetRef}
-                className="sentinel-responsive-sheet-in sentinel-glass-sheet relative z-10 flex max-h-[82dvh] w-full flex-col rounded-t-[26px] border-t border-[var(--border-strong)]/70 shadow-2xl sm:max-h-[min(78dvh,640px)] sm:w-[400px] sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/75"
+                className="sentinel-responsive-sheet-in sentinel-glass-sheet relative z-10 flex max-h-[90dvh] w-full flex-col rounded-t-[24px] border-t border-[var(--border-strong)]/70 shadow-2xl sm:max-h-[min(78dvh,640px)] sm:w-[400px] sm:rounded-2xl sm:border sm:border-[var(--border-strong)]/75"
             >
                 {/* Swipeable Handle + Header + Filter Tabs Zone */}
                 <div ref={swipe.handleRef} className="shrink-0 touch-none select-none">
@@ -287,7 +291,7 @@ export function NotificationCenterDrawer({
                 {/* Notification Feed */}
                 <div
                     ref={swipe.bodyRef}
-                    className="flex-1 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-5"
+                    className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-16 sm:px-5 sm:pb-4"
                 >
                     {isLoading && items.length === 0 ? (
                         <div className="space-y-2.5 pt-2">

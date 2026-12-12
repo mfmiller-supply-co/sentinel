@@ -82,6 +82,10 @@ export function MobileQuickControlStrip() {
     const swipe = useSwipeToDismiss({
         onDismiss: closeSheet,
         enabled: sheet !== null,
+        enableDetents: true,
+        initialDetent: "medium",
+        mediumPeekRatio: 0.14,
+        mobileOnly: false,
     });
 
     const cmdMut = useMutation({
@@ -305,7 +309,7 @@ export function MobileQuickControlStrip() {
                     />
                     <div
                         ref={swipe.sheetRef}
-                        className="sentinel-sheet-in sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[76dvh] flex-col rounded-t-[26px] pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+                        className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[86dvh] flex-col rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))]"
                     >
                         <div
                             ref={swipe.handleRef}
@@ -340,7 +344,7 @@ export function MobileQuickControlStrip() {
 
                         <div
                             ref={swipe.bodyRef}
-                            className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4"
+                            className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 pt-4 pb-16"
                         >
                             {sheet === "lights" && (
                                 <>

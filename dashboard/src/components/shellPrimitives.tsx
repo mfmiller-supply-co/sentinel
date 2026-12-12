@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap, isLikelyIosTouchDevice, type HapticStyle } from "../pwa/nativeCapabilities";
 
@@ -23,6 +23,10 @@ export function StatusDot({ tone = "ok" }: { tone?: "ok" | "warn" | "err" | "mut
  */
 export function HapticTapButton({
     onClick,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onPointerCancel,
     disabled = false,
     className = "",
     style,
@@ -30,11 +34,16 @@ export function HapticTapButton({
     ariaCurrent,
     ariaExpanded,
     ariaHaspopup,
+    dataTestId,
     title,
     hapticStyle = "light",
     children,
 }: {
     onClick: () => void;
+    onPointerDown?: (e: ReactPointerEvent<HTMLElement>) => void;
+    onPointerMove?: (e: ReactPointerEvent<HTMLElement>) => void;
+    onPointerUp?: (e: ReactPointerEvent<HTMLElement>) => void;
+    onPointerCancel?: (e: ReactPointerEvent<HTMLElement>) => void;
     disabled?: boolean;
     className?: string;
     style?: CSSProperties;
@@ -42,6 +51,7 @@ export function HapticTapButton({
     ariaCurrent?: "page" | undefined;
     ariaExpanded?: boolean;
     ariaHaspopup?: "dialog" | "menu" | "listbox" | "tree" | "grid" | boolean;
+    dataTestId?: string;
     title?: string;
     hapticStyle?: HapticStyle;
     children: ReactNode;
@@ -58,8 +68,13 @@ export function HapticTapButton({
                 aria-current={ariaCurrent}
                 aria-expanded={ariaExpanded}
                 aria-haspopup={ariaHaspopup}
+                data-testid={dataTestId}
                 title={title}
                 style={style}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={onPointerCancel}
                 onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
@@ -105,8 +120,13 @@ export function HapticTapButton({
             aria-current={ariaCurrent}
             aria-expanded={ariaExpanded}
             aria-haspopup={ariaHaspopup}
+            data-testid={dataTestId}
             title={title}
             style={style}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerCancel}
             onClick={() => {
                 hapticTap(hapticStyle);
                 onClick();
