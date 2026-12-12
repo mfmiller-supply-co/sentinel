@@ -44,6 +44,8 @@ pub(crate) async fn serve_embedded_dashboard(headers: HeaderMap, uri: Uri) -> Re
     if let Some(asset) = DashboardAssets::get(candidate) {
         let content_type = if candidate == "manifest.webmanifest" {
             "application/manifest+json; charset=utf-8".to_string()
+        } else if candidate.ends_with(".wasm") {
+            "application/wasm".to_string()
         } else if candidate == "sw.js" || candidate.ends_with(".mjs") || candidate.ends_with(".js")
         {
             "application/javascript; charset=utf-8".to_string()
@@ -109,6 +111,7 @@ pub(crate) async fn serve_embedded_dashboard(headers: HeaderMap, uri: Uri) -> Re
         || path.ends_with(".png")
         || path.ends_with(".ico")
         || path.ends_with(".webmanifest")
+        || path.ends_with(".wasm")
         || path.ends_with(".woff2");
 
     if !path.starts_with("api/")

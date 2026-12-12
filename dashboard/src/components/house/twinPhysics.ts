@@ -5,6 +5,7 @@ import type {
     TwinRfEmitterSpec,
     TwinWallRecord,
 } from "./twinTypes";
+import { computeFloorRfHeatmapWasm, isTwinWasmReady } from "./twinWasm";
 
 export type RfBandKey = "2.4ghz" | "5ghz" | "6ghz";
 
@@ -255,13 +256,44 @@ export function computeFloorRfHeatmap(opts: {
         walls,
         barriers,
         band = "5ghz",
-        width = 112,
-        height = 40,
+        width = isTwinWasmReady() ? 144 : 112,
+        height = isTwinWasmReady() ? 56 : 40,
     } = opts;
     if (emitters.length === 0 || maxX - minX < 1 || maxY - minY < 1) return null;
 
-    const rgba = new Uint8ClampedArray(width * height * 4);
     const evalZ = zFloor + evalHeightAboveFloorM;
+    const wasmResult = computeFloorRfHeatmapWasm({
+        minX,
+        maxX,
+        minY,
+        maxY,
+        evalZ,
+        fspl1mDb: BAND_FSPL_1M_DB[band],
+        width,
+        height,
+        band,
+        defaultWallAtten: defaultWallAttenDb(band),
+        emitters,
+        walls,
+        barriers,
+    });
+    if (wasmResult) {
+        return {
+            width,
+            height,
+            rgba: wasmResult.rgba,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            zFloor,
+            band,
+            emitterCount: emitters.length,
+            strongCoveragePct: wasmResult.strongCoveragePct,
+        };
+    }
+
+    const rgba = new Uint8ClampedArray(width * height * 4);
     let strongCells = 0;
     const totalCells = width * height;
 

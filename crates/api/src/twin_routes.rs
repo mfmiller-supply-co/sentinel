@@ -33,6 +33,8 @@ const FLIGHTS_CACHE_TTL: StdDuration = StdDuration::from_secs(12);
 pub fn twin_router() -> Router<ApiState> {
     Router::new()
         .route("/twin/health", get(get_twin_health))
+        .route("/twin/bootstrap", get(get_twin_bootstrap))
+        .route("/twin/pack", get(get_twin_pack))
         .route("/twin/manifest", get(get_twin_manifest))
         .route("/twin/scene", get(get_twin_scene))
         .route("/twin/service-pages", get(get_twin_service_pages))
@@ -85,6 +87,37 @@ struct PutFileQuery {
 #[derive(Debug, Deserialize)]
 struct AssetQuery {
     r: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PackQuery {
+    floors: String,
+    r: Option<String>,
+}
+
+const SPACK_MAGIC: &[u8; 4] = b"STPK";
+const SPACK_VERSION: u32 = 1;
+const MAX_PACK_FLOORS: usize = 16;
+const MAX_PACK_CACHE_ENTRIES: usize = 16;
+const MAX_BOOTSTRAP_CACHE_ENTRIES: usize = 4;
+
+fn bootstrap_cache() -> &'static Mutex<HashMap<String, Bytes>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Bytes>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pack_cache() -> &'static Mutex<HashMap<String, (usize, Bytes)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (usize, Bytes)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn invalidate_twin_memory_caches() {
+    if let Ok(mut guard) = bootstrap_cache().lock() {
+        guard.clear();
+    }
+    if let Ok(mut guard) = pack_cache().lock() {
+        guard.clear();
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,6 +361,7 @@ async fn put_twin_release_file(
                     corr.clone(),
                 )
             })?;
+        invalidate_twin_memory_caches();
         activated = true;
     }
 
@@ -371,6 +405,461 @@ async fn load_active_json(
         )
     })?;
     Ok((release_id, val))
+}
+
+async fn read_optional_release_json(release_dir: &StdPath, rel_path: &str) -> Option<Value> {
+    let bytes = tokio::fs::read(release_dir.join(rel_path)).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Single-request bootstrap returning manifest, scene, service pages, walls, wiring, catalog,
+/// materials, and seasonal events in one Brotli-compressed response (replaces 8 serial/parallel
+/// metadata round trips on initial 3D Digital Twin load).
+async fn get_twin_bootstrap(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Response, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Observe) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Observe scope required".into(),
+            corr,
+        ));
+    }
+    let root = twin_root_dir(&state);
+    let Some(release_id) = read_active_release_id(&root).await else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "twin_not_published",
+            "No 3D Digital Twin release has been published yet. Push a .stwin bundle from Sentinel Studio.".into(),
+            corr,
+        ));
+    };
+
+    let etag = format!("\"{release_id}-bootstrap\"");
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|inm| inm.trim() == etag)
+    {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .header(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-cache"),
+            )
+            .body(Body::empty())
+            .map_err(|e| ApiError::internal(e.to_string(), corr));
+    }
+
+    let cache_key = format!("{}::{release_id}", root.display());
+    if let Ok(guard) = bootstrap_cache().lock()
+        && let Some(cached) = guard.get(&cache_key)
+    {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )
+            .header(header::ETAG, etag)
+            .header(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-cache"),
+            )
+            .body(Body::from(cached.clone()))
+            .map_err(|e| ApiError::internal(e.to_string(), corr));
+    }
+
+    let release_dir = root.join("releases").join(&release_id);
+    let (
+        manifest_bytes,
+        scene_bytes,
+        service_pages_opt,
+        walls_opt,
+        wiring_opt,
+        catalog_opt,
+        materials_opt,
+        events_opt,
+    ) = tokio::join!(
+        tokio::fs::read(release_dir.join("release_manifest.json")),
+        tokio::fs::read(release_dir.join("graph/scene.json")),
+        read_optional_release_json(&release_dir, "graph/service_pages.json"),
+        read_optional_release_json(&release_dir, "graph/walls.json"),
+        read_optional_release_json(&release_dir, "graph/wiring.json"),
+        read_optional_release_json(&release_dir, "graph/catalog.json"),
+        read_optional_release_json(&release_dir, "graph/materials.json"),
+        read_optional_release_json(&release_dir, "graph/events.json"),
+    );
+
+    let manifest_raw = manifest_bytes.map_err(|_| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "twin_artifact_missing",
+            format!("Active release '{release_id}' is missing 'release_manifest.json'"),
+            corr.clone(),
+        )
+    })?;
+    let manifest: Value = serde_json::from_slice(&manifest_raw)
+        .map_err(|e| ApiError::internal(format!("Corrupt twin manifest: {e}"), corr.clone()))?;
+
+    let scene_raw = scene_bytes.map_err(|_| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "twin_artifact_missing",
+            format!("Active release '{release_id}' is missing 'graph/scene.json'"),
+            corr.clone(),
+        )
+    })?;
+    let mut scene: Value = serde_json::from_slice(&scene_raw)
+        .map_err(|e| ApiError::internal(format!("Corrupt twin scene: {e}"), corr.clone()))?;
+    rewrite_scene_asset_urls(&mut scene, &release_id);
+
+    let service_pages = service_pages_opt.unwrap_or_else(|| json!({}));
+
+    let walls = match walls_opt {
+        Some(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("release_id".into(), Value::String(release_id.clone()));
+                obj.insert("present".into(), Value::Bool(true));
+            }
+            val
+        }
+        None => json!({ "present": false, "walls": [] }),
+    };
+
+    let wiring = match wiring_opt {
+        Some(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("release_id".into(), Value::String(release_id.clone()));
+                obj.insert("present".into(), Value::Bool(true));
+            }
+            val
+        }
+        None => json!({ "present": false, "wires": [] }),
+    };
+
+    let catalog = match catalog_opt {
+        Some(mut val) => {
+            rewrite_catalog_asset_urls(&mut val, &release_id);
+            val
+        }
+        None => json!({ "present": false, "items": [] }),
+    };
+
+    let materials = match materials_opt {
+        Some(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("release_id".into(), Value::String(release_id.clone()));
+                obj.insert("present".into(), Value::Bool(true));
+            }
+            val
+        }
+        None => json!({
+            "present": false,
+            "materials": {},
+            "room_surfaces": [],
+            "horizontal_barriers": [],
+            "rf_emitters": [],
+            "lighting_fixtures": []
+        }),
+    };
+
+    let events = match events_opt {
+        Some(mut val) => {
+            rewrite_events_asset_urls(&mut val, &release_id);
+            val
+        }
+        None => json!({ "present": false, "events": [] }),
+    };
+
+    let payload = json!({
+        "release_id": release_id,
+        "manifest": manifest,
+        "scene": scene,
+        "service_pages": service_pages,
+        "walls": walls,
+        "wiring": wiring,
+        "catalog": catalog,
+        "materials": materials,
+        "events": events,
+    });
+    let serialized = Bytes::from(serde_json::to_vec(&payload).map_err(|e| {
+        ApiError::internal(
+            format!("Failed serializing twin bootstrap: {e}"),
+            corr.clone(),
+        )
+    })?);
+
+    if let Ok(mut guard) = bootstrap_cache().lock() {
+        if guard.len() >= MAX_BOOTSTRAP_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(cache_key, serialized.clone());
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )
+        .header(header::ETAG, etag)
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        )
+        .body(Body::from(serialized))
+        .map_err(|e| ApiError::internal(e.to_string(), corr))
+}
+
+fn collect_floor_glb_paths(scene: &Value, requested_floors: &HashSet<String>) -> Vec<String> {
+    let mut room_floor: HashMap<&str, &str> = HashMap::new();
+    if let Some(rooms) = scene.get("rooms").and_then(Value::as_array) {
+        for r in rooms {
+            if let Some(id) = r.get("id").and_then(Value::as_str) {
+                let fl = r
+                    .get("parent_id")
+                    .or_else(|| r.get("floor_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("fl_main");
+                room_floor.insert(id, fl);
+            }
+        }
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut ordered: Vec<String> = Vec::new();
+
+    // 1. Structural room shells first so the client can render the house & yard immediately
+    if let Some(shells) = scene.get("room_shells").and_then(Value::as_array) {
+        for shell in shells {
+            let room_id = shell.get("room_id").and_then(Value::as_str).unwrap_or("");
+            let floor_id = shell
+                .get("floor_id")
+                .and_then(Value::as_str)
+                .or_else(|| room_floor.get(room_id).copied())
+                .unwrap_or("fl_main");
+            if !requested_floors.contains(floor_id) {
+                continue;
+            }
+            if let Some(raw) = shell.get("glb_url").and_then(Value::as_str) {
+                let rel = raw
+                    .split('?')
+                    .next()
+                    .unwrap_or(raw)
+                    .trim_start_matches("/api/v1/twin/assets/")
+                    .trim_start_matches("/assets/")
+                    .trim_start_matches('/');
+                if validate_relative_path(rel).is_ok() && seen.insert(rel.to_string()) {
+                    ordered.push(rel.to_string());
+                }
+            }
+        }
+    }
+
+    // 2. Equipment & landscape props second
+    if let Some(equipment) = scene.get("equipment").and_then(Value::as_array) {
+        for entry in equipment {
+            let room_id = entry
+                .get("asset")
+                .and_then(|a| a.get("room_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let floor_id = room_floor.get(room_id).copied().unwrap_or("fl_main");
+            if !requested_floors.contains(floor_id) {
+                continue;
+            }
+            let raw_opt = entry.get("model").and_then(|m| {
+                m.get("glb_relative_path")
+                    .or_else(|| m.get("glb_url"))
+                    .and_then(Value::as_str)
+            });
+            if let Some(raw) = raw_opt {
+                let rel = raw
+                    .split('?')
+                    .next()
+                    .unwrap_or(raw)
+                    .trim_start_matches("/api/v1/twin/assets/")
+                    .trim_start_matches("/assets/")
+                    .trim_start_matches('/');
+                if validate_relative_path(rel).is_ok() && seen.insert(rel.to_string()) {
+                    ordered.push(rel.to_string());
+                }
+            }
+        }
+    }
+
+    ordered
+}
+
+fn encode_spack_v1(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let total_bytes: usize = 12
+        + entries
+            .iter()
+            .map(|(p, b)| 2 + p.len() + 4 + b.len())
+            .sum::<usize>();
+    let mut out = Vec::with_capacity(total_bytes);
+    out.extend_from_slice(SPACK_MAGIC);
+    out.extend_from_slice(&SPACK_VERSION.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (rel_path, bytes) in entries {
+        let path_bytes = rel_path.as_bytes();
+        let path_len = u16::try_from(path_bytes.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&path_len.to_le_bytes());
+        out.extend_from_slice(&path_bytes[..usize::from(path_len)]);
+        let body_len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&body_len.to_le_bytes());
+        out.extend_from_slice(&bytes[..body_len as usize]);
+    }
+    out
+}
+
+/// Binary floor pack endpoint (`STPK` v1): bundles every GLB belonging to the requested floor(s)
+/// into a single immutable, shared-dictionary Brotli-compressed binary response so the browser
+/// fetches 1 request instead of 30–100+ individual GLB requests.
+async fn get_twin_pack(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<PackQuery>,
+) -> Result<Response, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(PermissionScope::Observe) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Observe scope required".into(),
+            corr,
+        ));
+    }
+
+    let mut floor_list: Vec<String> = Vec::new();
+    let mut floor_set: HashSet<String> = HashSet::new();
+    for raw in q.floors.split(',') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        validate_release_id(trimmed).map_err(|_| {
+            ApiError::bad_request(format!("Invalid floor id '{trimmed}'"), corr.clone())
+        })?;
+        if floor_set.insert(trimmed.to_string()) {
+            floor_list.push(trimmed.to_string());
+        }
+    }
+    if floor_list.is_empty() || floor_list.len() > MAX_PACK_FLOORS {
+        return Err(ApiError::bad_request(
+            "floors query must specify between 1 and 16 floor IDs",
+            corr,
+        ));
+    }
+    floor_list.sort();
+    let floors_key = floor_list.join(",");
+
+    let root = twin_root_dir(&state);
+    let release_id = match q.r.as_deref() {
+        Some(requested) => validate_release_id(requested)
+            .map_err(|m| ApiError::bad_request(m, corr.clone()))?
+            .to_string(),
+        None => read_active_release_id(&root).await.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "twin_not_published",
+                "No active 3D Digital Twin release published".into(),
+                corr.clone(),
+            )
+        })?,
+    };
+
+    let etag = format!("\"{release_id}-pack-{floors_key}\"");
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|inm| inm.trim() == etag)
+    {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .header(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            )
+            .body(Body::empty())
+            .map_err(|e| ApiError::internal(e.to_string(), corr));
+    }
+
+    let cache_key = format!("{}::{release_id}::{floors_key}", root.display());
+    if let Ok(guard) = pack_cache().lock()
+        && let Some((count, cached)) = guard.get(&cache_key)
+    {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/vnd.sentinel.twin-pack"),
+            )
+            .header(header::ETAG, etag)
+            .header(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            )
+            .header("x-twin-pack-entries", count.to_string())
+            .body(Body::from(cached.clone()))
+            .map_err(|e| ApiError::internal(e.to_string(), corr));
+    }
+
+    let release_dir = root.join("releases").join(&release_id);
+    let scene_bytes = tokio::fs::read(release_dir.join("graph/scene.json"))
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "twin_artifact_missing",
+                format!("Release '{release_id}' is missing 'graph/scene.json'"),
+                corr.clone(),
+            )
+        })?;
+    let scene: Value = serde_json::from_slice(&scene_bytes)
+        .map_err(|e| ApiError::internal(format!("Corrupt twin scene.json: {e}"), corr.clone()))?;
+
+    let rel_paths = collect_floor_glb_paths(&scene, &floor_set);
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(rel_paths.len());
+    for rel in rel_paths {
+        if let Ok(clean_rel) = validate_relative_path(&rel)
+            && let Ok(bytes) = tokio::fs::read(release_dir.join(&clean_rel)).await
+        {
+            entries.push((rel, bytes));
+        }
+    }
+
+    let entry_count = entries.len();
+    let packed = Bytes::from(encode_spack_v1(&entries));
+    if let Ok(mut guard) = pack_cache().lock() {
+        if guard.len() >= MAX_PACK_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(cache_key, (entry_count, packed.clone()));
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/vnd.sentinel.twin-pack"),
+        )
+        .header(header::ETAG, etag)
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        )
+        .header("x-twin-pack-entries", entry_count.to_string())
+        .body(Body::from(packed))
+        .map_err(|e| ApiError::internal(e.to_string(), corr))
 }
 
 async fn get_twin_manifest(
@@ -1642,5 +2131,54 @@ mod tests {
         assert_eq!(sanitize_library_category(Some("Seasonal")), "seasonal");
         assert_eq!(sanitize_library_category(Some("unknown")), "custom");
         assert_eq!(sanitize_library_source(Some("ios_scan")), "ios_scan");
+    }
+
+    #[test]
+    fn encodes_spack_v1_and_orders_shells_before_equipment() {
+        let scene = json!({
+            "rooms": [
+                { "id": "rm_site", "parent_id": "fl_site" },
+                { "id": "rm_ext", "parent_id": "fl_exterior" },
+                { "id": "rm_kit", "parent_id": "fl_ground" }
+            ],
+            "room_shells": [
+                { "room_id": "rm_site", "glb_url": "/api/v1/twin/assets/rooms/rm_site.glb?r=rel1" },
+                { "room_id": "rm_ext", "glb_url": "/assets/rooms/rm_ext.glb" },
+                { "room_id": "rm_kit", "glb_url": "/assets/rooms/rm_kit.glb" }
+            ],
+            "equipment": [
+                { "asset": { "room_id": "rm_site" }, "model": { "glb_relative_path": "models/tree.glb" } },
+                { "asset": { "room_id": "rm_kit" }, "model": { "glb_relative_path": "models/fridge.glb" } }
+            ]
+        });
+        let floors: HashSet<String> = ["fl_site".to_string(), "fl_exterior".to_string()]
+            .into_iter()
+            .collect();
+        let paths = collect_floor_glb_paths(&scene, &floors);
+        assert_eq!(
+            paths,
+            vec![
+                "rooms/rm_site.glb".to_string(),
+                "rooms/rm_ext.glb".to_string(),
+                "models/tree.glb".to_string()
+            ]
+        );
+
+        let entries = vec![
+            ("rooms/rm_site.glb".to_string(), b"glTF_SITE".to_vec()),
+            ("models/tree.glb".to_string(), b"glTF_TREE".to_vec()),
+        ];
+        let packed = encode_spack_v1(&entries);
+        assert_eq!(&packed[0..4], b"STPK");
+        assert_eq!(
+            u32::from_le_bytes([packed[4], packed[5], packed[6], packed[7]]),
+            1
+        );
+        assert_eq!(
+            u32::from_le_bytes([packed[8], packed[9], packed[10], packed[11]]),
+            2
+        );
+        let p0_len = u16::from_le_bytes([packed[12], packed[13]]) as usize;
+        assert_eq!(&packed[14..14 + p0_len], b"rooms/rm_site.glb");
     }
 }

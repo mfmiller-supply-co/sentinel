@@ -68,7 +68,7 @@ import {
     solveGroundHomography,
     type TwinCameraCalibrationPair,
 } from "../components/house/twinCameraPresence";
-import type { TwinAmbientLightRenderItem } from "../components/house/twinEngine";
+import { prefetchFloorsPack, type TwinAmbientLightRenderItem } from "../components/house/twinEngine";
 import {
     classifyNetworkRole,
     computeDevicePinFocusPose,
@@ -141,6 +141,7 @@ import {
     type TwinSeasonalEvent,
     type TwinWireDomain,
 } from "../components/house/twinTypes";
+import { initTwinWasm } from "../components/house/twinWasm";
 import { Button, EmptyState } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -459,6 +460,7 @@ export function HouseTwinPage() {
     }, [zenFullscreen, placingResourceId, placingLibraryAssetId, movingPlacedAssetId]);
 
     useEffect(() => {
+        void initTwinWasm();
         const id = window.setInterval(() => setClockMinute(Math.floor(Date.now() / 60_000)), 60_000);
         return () => window.clearInterval(id);
     }, []);
@@ -535,69 +537,41 @@ export function HouseTwinPage() {
     ]);
 
     const {
-        data: manifest,
+        data: bootstrap,
         isLoading: manifestLoading,
         error: manifestError,
     } = useQuery({
-        queryKey: ["twin-manifest"],
-        queryFn: twinApi.manifest,
+        queryKey: ["twin-bootstrap"],
+        queryFn: async () => {
+            const data = await twinApi.bootstrap();
+            // Kick off the single Brotli `.spack` download immediately so it overlaps with WebGL & PMREM init
+            if (data.release_id) {
+                const initFloors = initialPrefs.wallsCutaway
+                    ? [
+                          "fl_site",
+                          ...data.scene.floors
+                              .map((f) => f.id)
+                              .filter(
+                                  (id) => id !== "fl_site" && id !== "fl_exterior" && id !== "fl_framing",
+                              ),
+                      ]
+                    : ["fl_site", "fl_exterior"];
+                void prefetchFloorsPack(initFloors, data.release_id);
+            }
+            return data;
+        },
         retry: false,
         staleTime: 60_000,
     });
-
-    const { data: scene, isLoading: sceneLoading } = useQuery({
-        queryKey: ["twin-scene", manifest?.release_id],
-        queryFn: twinApi.scene,
-        enabled: Boolean(manifest),
-        staleTime: 60_000,
-    });
-
-    const { data: servicePagesRes } = useQuery({
-        queryKey: ["twin-service-pages", manifest?.release_id],
-        queryFn: twinApi.servicePages,
-        enabled: Boolean(manifest),
-        staleTime: 60_000,
-    });
-
-    const { data: stwinWallsRes } = useQuery({
-        queryKey: ["twin-walls", manifest?.release_id],
-        queryFn: twinApi.walls,
-        enabled: Boolean(manifest),
-        staleTime: 60_000,
-        retry: false,
-    });
-
-    const { data: stwinWiringRes } = useQuery({
-        queryKey: ["twin-wiring", manifest?.release_id],
-        queryFn: twinApi.wiring,
-        enabled: Boolean(manifest),
-        staleTime: 60_000,
-        retry: false,
-    });
-
-    const { data: stwinCatalogRes } = useQuery({
-        queryKey: ["twin-catalog", manifest?.release_id],
-        queryFn: twinApi.catalog,
-        enabled: Boolean(manifest),
-        staleTime: 60_000,
-        retry: false,
-    });
-
-    const { data: stwinMaterialsRes } = useQuery({
-        queryKey: ["twin-materials", manifest?.release_id],
-        queryFn: twinApi.materials,
-        enabled: Boolean(manifest),
-        staleTime: 60_000,
-        retry: false,
-    });
-
-    const { data: stwinEventsRes } = useQuery({
-        queryKey: ["twin-events", manifest?.release_id],
-        queryFn: twinApi.events,
-        enabled: Boolean(manifest),
-        staleTime: 60_000,
-        retry: false,
-    });
+    const manifest = bootstrap?.manifest;
+    const scene = bootstrap?.scene;
+    const sceneLoading = false;
+    const servicePagesRes = bootstrap?.service_pages;
+    const stwinWallsRes = bootstrap?.walls;
+    const stwinWiringRes = bootstrap?.wiring;
+    const stwinCatalogRes = bootstrap?.catalog;
+    const stwinMaterialsRes = bootstrap?.materials;
+    const stwinEventsRes = bootstrap?.events;
 
     const stwinEvents = useMemo<ReadonlyArray<TwinSeasonalEvent>>(
         () => stwinEventsRes?.events ?? [],

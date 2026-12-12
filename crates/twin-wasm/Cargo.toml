@@ -1,0 +1,16 @@
+[package]
+name = "sentinel-twin-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "WebAssembly acceleration kernels for Sentinel 3D Digital Twin (ITU-R P.2040 RF heatmap raytracing, static mesh vertex batch transforms, and STPK binary pack indexing)."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

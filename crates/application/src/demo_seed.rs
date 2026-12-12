@@ -471,8 +471,20 @@ impl AppService {
         }
 
         // 6. Seed 1:1 `twin_device_pins` mapping simulated resources to exact `.stwin` `ast_*` coordinates
+        type DemoPinSpec<'a> = (
+            &'a str,
+            &'a str,
+            [f64; 3],
+            &'a str,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            &'a str,
+        );
         let mut pins: Vec<Value> = Vec::new();
-        let pin_specs: &[(&str, &str, [f64; 3], &str, f64, f64, f64, f64, f64, &str)] = &[
+        let pin_specs: &[DemoPinSpec<'_>] = &[
             (
                 "light.kitchen_island_pendants",
                 "ast_kit_pendants",

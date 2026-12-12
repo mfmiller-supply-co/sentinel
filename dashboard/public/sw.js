@@ -1,9 +1,10 @@
-const CACHE_NAME = "sentinel-shell-v197";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v119";
+const CACHE_NAME = "sentinel-shell-v198";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-v120";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 const MAP_TILE_CACHE = "sentinel-map-tiles-v1";
 const RADAR_TILE_CACHE = "sentinel-radar-tiles-v1";
 const TWIN_ASSET_CACHE = "sentinel-twin-assets-v1";
+let lastPrunedTwinReleaseId = null;
 const RADAR_TILE_FRESH_MS = 150_000;
 const MAP_TILE_MAX_ENTRIES = 450;
 const RADAR_TILE_MAX_ENTRIES = 320;
@@ -64,12 +65,14 @@ function isStaticBasemapTile(url) {
 function isTwinImmutableAsset(url) {
     return (
         url.origin === self.location.origin &&
-        url.pathname.startsWith("/api/v1/twin/assets/") &&
+        (url.pathname.startsWith("/api/v1/twin/assets/") || url.pathname === "/api/v1/twin/pack") &&
         url.searchParams.has("r")
     );
 }
 
 async function pruneStaleTwinReleases(cache, activeReleaseId) {
+    if (!activeReleaseId || lastPrunedTwinReleaseId === activeReleaseId) return;
+    lastPrunedTwinReleaseId = activeReleaseId;
     try {
         const keys = await cache.keys();
         const stale = keys.filter((req) => {

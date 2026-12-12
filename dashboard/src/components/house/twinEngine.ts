@@ -2,7 +2,9 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { TwinAtmosphereState } from "./twinAtmosphere";
 import { gltfToBuildingZUp, type TwinDevicePin, type TwinSeason } from "./twinDevices";
 import { TwinEventsRig } from "./twinEventsRig";
@@ -53,6 +55,7 @@ import {
     type TwinWireDomain,
     type TwinWireRecord,
 } from "./twinTypes";
+import { initTwinWasm, isTwinWasmReady, transformVerticesWasm, unpackSpackV1 } from "./twinWasm";
 
 export interface CameraFlyCommand {
     seq: number;
@@ -183,16 +186,71 @@ export interface TwinEngineCallbacks {
     onContextLost?: () => void;
 }
 
-// ── Module-Level GLB Binary Cache & Instant-Return Frame Snapshot Cache ──────
+// ── Module-Level GLB Binary Cache, Floor-Pack Prefetcher & Instant-Return Frame Snapshot ──
 
 let cachedGlbReleaseId: string | null = null;
 const glbBufferCache = new Map<string, Promise<ArrayBuffer>>();
+const packedFloorSets = new Map<string, Promise<void>>();
+const floorPackPopulated = new Set<string>();
 
-function fetchGlbArrayBuffer(url: string, releaseId: string | undefined): Promise<ArrayBuffer> {
+function resetGlbCachesIfReleaseChanged(releaseId: string | undefined): void {
     if (releaseId && cachedGlbReleaseId !== releaseId) {
         glbBufferCache.clear();
+        packedFloorSets.clear();
+        floorPackPopulated.clear();
         cachedGlbReleaseId = releaseId;
     }
+}
+
+/**
+ * Fetches all GLBs for the requested floor(s) in ONE Brotli-compressed `STPK` binary pack
+ * and seeds `glbBufferCache`, replacing 30–100+ individual HTTP requests with 1 request.
+ */
+export function prefetchFloorsPack(
+    floorIds: ReadonlyArray<string>,
+    releaseId: string | undefined,
+): Promise<void> {
+    if (!releaseId || floorIds.length === 0) return Promise.resolve();
+    resetGlbCachesIfReleaseChanged(releaseId);
+
+    const missing = Array.from(new Set(floorIds.filter((f) => f && !floorPackPopulated.has(f)))).sort();
+    if (missing.length === 0) return Promise.resolve();
+
+    const key = missing.join(",");
+    const existing = packedFloorSets.get(key);
+    if (existing) return existing;
+
+    const packUrl = `/api/v1/twin/pack?floors=${encodeURIComponent(key)}&r=${encodeURIComponent(releaseId)}`;
+    const req = fetch(packUrl, { credentials: "same-origin" })
+        .then((res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.arrayBuffer();
+        })
+        .then((buf) => {
+            const entries = unpackSpackV1(buf);
+            for (const entry of entries) {
+                const fullUrl = resolveTwinAssetUrl(entry.path, releaseId);
+                if (!glbBufferCache.has(fullUrl)) {
+                    glbBufferCache.set(fullUrl, Promise.resolve(entry.buffer));
+                }
+            }
+            for (const fl of missing) {
+                floorPackPopulated.add(fl);
+            }
+        })
+        .catch(() => {
+            // Silently fall back to individual `/api/v1/twin/assets/...` fetches on any error
+            if (packedFloorSets.get(key) === req) {
+                packedFloorSets.delete(key);
+            }
+        });
+
+    packedFloorSets.set(key, req);
+    return req;
+}
+
+function fetchGlbArrayBuffer(url: string, releaseId: string | undefined): Promise<ArrayBuffer> {
+    resetGlbCachesIfReleaseChanged(releaseId);
     const existing = glbBufferCache.get(url);
     if (existing) return existing;
 
@@ -209,6 +267,183 @@ function fetchGlbArrayBuffer(url: string, releaseId: string | undefined): Promis
     });
     glbBufferCache.set(url, req);
     return req;
+}
+
+/**
+ * Merges static sibling meshes inside a room/exterior/framing shell by material so
+ * 274 exterior meshes (sharing 8 materials) collapse into ~8–12 GPU draw calls.
+ * Preserves special interactive meshes (window glass for per-room night glow, SiteTerrain).
+ */
+function batchStaticShellMeshes(
+    root: THREE.Object3D,
+    excludedMeshes: ReadonlySet<THREE.Mesh>,
+    roomIdForUserData: string | undefined,
+    assetIdForUserData?: string,
+): void {
+    root.updateMatrixWorld(true);
+
+    interface BatchBucket {
+        material: THREE.Material;
+        castShadow: boolean;
+        meshes: THREE.Mesh[];
+        hasNormal: boolean;
+        hasUv: boolean;
+        hasColor: boolean;
+        hasIndexed: boolean;
+        hasNonIndexed: boolean;
+    }
+
+    const buckets = new Map<string, BatchBucket>();
+    const matIds = new Map<THREE.Material, number>();
+    let nextMatId = 1;
+
+    root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        if (!obj.visible || obj.name === "SiteTerrain" || excludedMeshes.has(obj)) return;
+        if (Array.isArray(obj.material) || !obj.material) return;
+        if (obj instanceof THREE.SkinnedMesh) return;
+        const geom = obj.geometry;
+        if (!geom || geom.morphAttributes?.position) return;
+        const pos = geom.getAttribute("position");
+        if (!pos || !(pos instanceof THREE.BufferAttribute) || pos.itemSize !== 3) return;
+
+        const norm = geom.getAttribute("normal");
+        const uv = geom.getAttribute("uv");
+        const color = geom.getAttribute("color");
+        const hasNormal = Boolean(norm && norm instanceof THREE.BufferAttribute && norm.itemSize === 3);
+        const hasUv = Boolean(uv && uv instanceof THREE.BufferAttribute && uv.itemSize === 2);
+        const hasColor = Boolean(color && color instanceof THREE.BufferAttribute);
+        const colorSize = hasColor && color ? color.itemSize : 0;
+
+        let mid = matIds.get(obj.material);
+        if (mid === undefined) {
+            mid = nextMatId++;
+            matIds.set(obj.material, mid);
+        }
+        const key = `${mid}:${obj.castShadow ? 1 : 0}:${hasNormal ? 1 : 0}:${hasUv ? 1 : 0}:${colorSize}`;
+        let bucket = buckets.get(key);
+        if (!bucket) {
+            bucket = {
+                material: obj.material,
+                castShadow: obj.castShadow,
+                meshes: [],
+                hasNormal,
+                hasUv,
+                hasColor,
+                hasIndexed: false,
+                hasNonIndexed: false,
+            };
+            buckets.set(key, bucket);
+        }
+        if (geom.index) bucket.hasIndexed = true;
+        else bucket.hasNonIndexed = true;
+        bucket.meshes.push(obj);
+    });
+
+    const normalMat = new THREE.Matrix3();
+    const mat4Buf = new Float32Array(16);
+    const normMat3Buf = new Float32Array(9);
+
+    for (const bucket of buckets.values()) {
+        if (bucket.meshes.length < 2) continue;
+
+        const mustUnindex = bucket.hasIndexed && bucket.hasNonIndexed;
+        const prepared: THREE.BufferGeometry[] = [];
+        let ok = true;
+
+        for (const mesh of bucket.meshes) {
+            const src = mustUnindex && mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry;
+            const g = new THREE.BufferGeometry();
+
+            const srcPos = src.getAttribute("position") as THREE.BufferAttribute;
+            const posCopy = new Float32Array(srcPos.count * 3);
+            for (let i = 0; i < srcPos.count; i += 1) {
+                posCopy[i * 3] = srcPos.getX(i);
+                posCopy[i * 3 + 1] = srcPos.getY(i);
+                posCopy[i * 3 + 2] = srcPos.getZ(i);
+            }
+
+            let normCopy: Float32Array | null = null;
+            if (bucket.hasNormal) {
+                const srcNorm = src.getAttribute("normal") as THREE.BufferAttribute;
+                normCopy = new Float32Array(srcNorm.count * 3);
+                for (let i = 0; i < srcNorm.count; i += 1) {
+                    normCopy[i * 3] = srcNorm.getX(i);
+                    normCopy[i * 3 + 1] = srcNorm.getY(i);
+                    normCopy[i * 3 + 2] = srcNorm.getZ(i);
+                }
+            }
+
+            mat4Buf.set(mesh.matrixWorld.elements);
+            normalMat.getNormalMatrix(mesh.matrixWorld);
+            normMat3Buf.set(normalMat.elements);
+
+            const usedWasm = transformVerticesWasm(posCopy, normCopy, mat4Buf, normCopy ? normMat3Buf : null);
+            g.setAttribute("position", new THREE.BufferAttribute(posCopy, 3));
+            if (normCopy) {
+                g.setAttribute("normal", new THREE.BufferAttribute(normCopy, 3));
+            }
+            if (!usedWasm) {
+                g.applyMatrix4(mesh.matrixWorld);
+            }
+
+            if (bucket.hasUv) {
+                const srcUv = src.getAttribute("uv") as THREE.BufferAttribute;
+                const uvCopy = new Float32Array(srcUv.count * 2);
+                for (let i = 0; i < srcUv.count; i += 1) {
+                    uvCopy[i * 2] = srcUv.getX(i);
+                    uvCopy[i * 2 + 1] = srcUv.getY(i);
+                }
+                g.setAttribute("uv", new THREE.BufferAttribute(uvCopy, 2));
+            }
+            if (bucket.hasColor) {
+                const srcCol = src.getAttribute("color") as THREE.BufferAttribute;
+                const itemSize = srcCol.itemSize;
+                const colCopy = new Float32Array(srcCol.count * itemSize);
+                for (let i = 0; i < srcCol.count; i += 1) {
+                    colCopy[i * itemSize] = srcCol.getX(i);
+                    if (itemSize >= 2) colCopy[i * itemSize + 1] = srcCol.getY(i);
+                    if (itemSize >= 3) colCopy[i * itemSize + 2] = srcCol.getZ(i);
+                    if (itemSize >= 4) colCopy[i * itemSize + 3] = srcCol.getW(i);
+                }
+                g.setAttribute("color", new THREE.BufferAttribute(colCopy, itemSize));
+            }
+
+            if (!mustUnindex && src.index) {
+                const idxArr = src.index.array;
+                const idxCopy =
+                    idxArr instanceof Uint32Array ? new Uint32Array(idxArr) : new Uint16Array(idxArr);
+                g.setIndex(new THREE.BufferAttribute(idxCopy, 1));
+            }
+            if (src !== mesh.geometry) {
+                src.dispose();
+            }
+            prepared.push(g);
+        }
+
+        const merged = ok ? mergeGeometries(prepared, false) : null;
+        for (const g of prepared) g.dispose();
+        if (!merged) continue;
+
+        const batchedMesh = new THREE.Mesh(merged, bucket.material);
+        batchedMesh.name = `batched:${bucket.material.name || "shell"}`;
+        batchedMesh.castShadow = bucket.castShadow;
+        batchedMesh.receiveShadow = true;
+        if (roomIdForUserData) {
+            batchedMesh.userData.twinRoomId = roomIdForUserData;
+        }
+        if (assetIdForUserData) {
+            batchedMesh.userData.twinAssetId = assetIdForUserData;
+        }
+        batchedMesh.updateMatrix();
+        batchedMesh.matrixAutoUpdate = false;
+        root.add(batchedMesh);
+
+        for (const orig of bucket.meshes) {
+            orig.parent?.remove(orig);
+            orig.geometry.dispose();
+        }
+    }
 }
 
 interface CachedTwinFrameSnapshot {
@@ -693,7 +928,9 @@ export class TwinEngine {
     };
     private readonly dioramaMinCamY: number;
     private readonly sceneData: TwinSceneResponse;
-    private readonly floorLoadTasks = new Map<string, Array<() => Promise<void>>>();
+    private readonly floorShellTasks = new Map<string, Array<() => Promise<void>>>();
+    private readonly floorEquipTasks = new Map<string, Array<() => Promise<void>>>();
+    private readonly floorShellState = new Map<string, "idle" | "loading" | "done">();
     private readonly floorLoadState = new Map<string, "idle" | "loading" | "done">();
     private readonly groundYCache = new Map<string, number>();
     private readonly labelVisibleCache = new Map<string, boolean>();
@@ -702,6 +939,7 @@ export class TwinEngine {
     private lightHaloTex: THREE.CanvasTexture | null = null;
     private wiresBuilt = false;
     private idlePrewarmTimer: number | null = null;
+    private wifiHeatmapTimer: number | null = null;
     private visibleLoadTotal = 0;
     private visibleLoadDone = 0;
     private viewportWidth = 800;
@@ -950,6 +1188,8 @@ export class TwinEngine {
         this.swappedLibraryGroup.name = "twin:swapped_library";
         this.scene.add(this.swappedLibraryGroup);
         this.libraryLoader.setWithCredentials(true);
+        this.libraryLoader.setMeshoptDecoder(MeshoptDecoder);
+        void initTwinWasm();
 
         const transformControls = new TransformControls(perspCam, renderer.domElement);
         transformControls.setSize(0.75);
@@ -1154,7 +1394,7 @@ export class TwinEngine {
             this.syncWallWiring();
         }
         if (wifiHeatmapChanged) {
-            this.syncWifiRfHeatmap();
+            this.scheduleWifiRfHeatmap();
         }
         if (seasonChanged) {
             this.syncSeasonalFoliage();
@@ -1828,6 +2068,25 @@ export class TwinEngine {
         for (const rig of this.seasonalFoliageRigs.values()) {
             this.applySeasonalFoliageToRig(rig, season);
         }
+    }
+
+    private scheduleWifiRfHeatmap(): void {
+        if (this.disposed) return;
+        if (this.wifiHeatmapTimer !== null) {
+            window.clearTimeout(this.wifiHeatmapTimer);
+            this.wifiHeatmapTimer = null;
+        }
+        if (!this.viewState.showWifiCoverage) {
+            this.syncWifiRfHeatmap();
+            return;
+        }
+        const delayMs = this.firstFrameEmitted ? 24 : 120;
+        this.wifiHeatmapTimer = window.setTimeout(() => {
+            this.wifiHeatmapTimer = null;
+            if (this.disposed) return;
+            this.syncWifiRfHeatmap();
+            this.scheduleRender(false);
+        }, delayMs);
     }
 
     private syncWifiRfHeatmap(): void {
@@ -3135,6 +3394,10 @@ export class TwinEngine {
             window.clearTimeout(this.idlePrewarmTimer);
             this.idlePrewarmTimer = null;
         }
+        if (this.wifiHeatmapTimer !== null) {
+            window.clearTimeout(this.wifiHeatmapTimer);
+            this.wifiHeatmapTimer = null;
+        }
         window.cancelAnimationFrame(this.rafId);
         this.resizeObs.disconnect();
         this.themeObserver.disconnect();
@@ -3278,6 +3541,7 @@ export class TwinEngine {
     private prepareFloorLoadTasks(sceneData: TwinSceneResponse, roomFloorById: Map<string, string>): void {
         const loader = new GLTFLoader();
         loader.setWithCredentials(true);
+        loader.setMeshoptDecoder(MeshoptDecoder);
 
         const parseCachedGlb = (url: string): Promise<{ scene: THREE.Group }> =>
             fetchGlbArrayBuffer(url, sceneData.release_id).then(
@@ -3287,14 +3551,29 @@ export class TwinEngine {
                             reject(new Error("disposed"));
                             return;
                         }
-                        loader.parse(buf.slice(0), "", resolve, reject);
+                        loader.parse(buf, "", resolve, reject);
                     }),
             );
 
-        const enqueueFloorTask = (floorId: string, task: () => Promise<void>) => {
-            const list = this.floorLoadTasks.get(floorId) ?? [];
+        const enqueueShellTask = (floorId: string, task: () => Promise<void>) => {
+            const list = this.floorShellTasks.get(floorId) ?? [];
             list.push(task);
-            this.floorLoadTasks.set(floorId, list);
+            this.floorShellTasks.set(floorId, list);
+            if (!this.floorShellState.has(floorId)) {
+                this.floorShellState.set(floorId, "idle");
+            }
+            if (!this.floorLoadState.has(floorId)) {
+                this.floorLoadState.set(floorId, "idle");
+            }
+        };
+
+        const enqueueEquipTask = (floorId: string, task: () => Promise<void>) => {
+            const list = this.floorEquipTasks.get(floorId) ?? [];
+            list.push(task);
+            this.floorEquipTasks.set(floorId, list);
+            if (!this.floorShellState.has(floorId)) {
+                this.floorShellState.set(floorId, "idle");
+            }
             if (!this.floorLoadState.has(floorId)) {
                 this.floorLoadState.set(floorId, "idle");
             }
@@ -3304,7 +3583,7 @@ export class TwinEngine {
             const floorId = shell.floor_id ?? roomFloorById.get(shell.room_id) ?? "fl_main";
             const bucket = this.ensureFloorBucket(floorId);
             const url = resolveTwinAssetUrl(shell.glb_url, sceneData.release_id);
-            enqueueFloorTask(floorId, async () => {
+            enqueueShellTask(floorId, async () => {
                 try {
                     const gltf = await parseCachedGlb(url);
                     if (this.disposed) {
@@ -3324,6 +3603,7 @@ export class TwinEngine {
                         matIndex: number;
                         mat: THREE.MeshStandardMaterial;
                     }> = [];
+                    const windowCandidateMeshes = new Set<THREE.Mesh>();
                     root.traverse((obj) => {
                         if (isInteriorRoom && shell.room_id) {
                             obj.userData.twinRoomId = shell.room_id;
@@ -3355,6 +3635,7 @@ export class TwinEngine {
                                         /window.*glass|glass.*lite|sidelight.*glass/i.test(matAndMeshName);
                                     if (isWindowMat) {
                                         windowCandidates.push({ mesh: obj, matIndex: mi, mat: m });
+                                        windowCandidateMeshes.add(obj);
                                     } else {
                                         if (isExteriorSurface && m instanceof THREE.MeshStandardMaterial) {
                                             attachExteriorWeatherShader(m, this.weatherRig.surfaceUniforms);
@@ -3372,6 +3653,12 @@ export class TwinEngine {
                         obj.updateMatrix();
                         obj.matrixAutoUpdate = false;
                     });
+                    // Collapse static sibling meshes by material (e.g. 274 exterior meshes -> ~10 GPU draw calls)
+                    batchStaticShellMeshes(
+                        root,
+                        windowCandidateMeshes,
+                        isInteriorRoom ? shell.room_id : undefined,
+                    );
                     bucket.roomsGroup.add(root);
                     if (shell.room_id) {
                         this.roomShellRoots.set(shell.room_id, root);
@@ -3468,7 +3755,7 @@ export class TwinEngine {
             }
 
             const url = resolveTwinAssetUrl(rawGlb, sceneData.release_id);
-            enqueueFloorTask(floorId, async () => {
+            enqueueEquipTask(floorId, async () => {
                 try {
                     const gltf = await parseCachedGlb(url);
                     if (this.disposed) {
@@ -3476,11 +3763,33 @@ export class TwinEngine {
                         return;
                     }
                     const isExteriorEq = floorId === "fl_site" || floorId === "fl_exterior";
+                    let parsedSpecs: Record<string, unknown> | null = null;
+                    if (eq.asset.specs_json) {
+                        try {
+                            parsedSpecs = JSON.parse(eq.asset.specs_json) as Record<string, unknown>;
+                        } catch {
+                            parsedSpecs = null;
+                        }
+                    }
+                    const isFoliageRig =
+                        parsedSpecs?.rig_target === "seasonal_foliage" &&
+                        Boolean(parsedSpecs?.seasonal_states) &&
+                        typeof parsedSpecs?.seasonal_states === "object";
+                    const foliagePrefix =
+                        typeof parsedSpecs?.foliage_mesh_prefix === "string" &&
+                        parsedSpecs.foliage_mesh_prefix
+                            ? parsedSpecs.foliage_mesh_prefix.toLowerCase()
+                            : "treefoliage";
+                    const excludedEqMeshes = new Set<THREE.Mesh>();
+
                     gltf.scene.traverse((obj) => {
                         obj.userData.twinAssetId = eq.asset.id;
                         if (obj instanceof THREE.Mesh) {
                             obj.castShadow = shouldCastShadow;
                             obj.receiveShadow = true;
+                            if (isFoliageRig && obj.name.toLowerCase().startsWith(foliagePrefix)) {
+                                excludedEqMeshes.add(obj);
+                            }
                             if (isExteriorEq) {
                                 const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                                 for (const m of mats) {
@@ -3493,40 +3802,31 @@ export class TwinEngine {
                         obj.updateMatrix();
                         obj.matrixAutoUpdate = false;
                     });
+                    // Merge static sub-meshes within the equipment GLB by material (e.g. 22 eaves bulbs -> 1 draw call)
+                    batchStaticShellMeshes(gltf.scene, excludedEqMeshes, undefined, eq.asset.id);
                     holder.add(gltf.scene);
 
                     // Register `.stwin` 4-season botanical tree rig (`rig_target: "seasonal_foliage"`)
-                    if (eq.asset.specs_json) {
-                        try {
-                            const specs = JSON.parse(eq.asset.specs_json) as Record<string, unknown>;
-                            if (
-                                specs.rig_target === "seasonal_foliage" &&
-                                specs.seasonal_states &&
-                                typeof specs.seasonal_states === "object"
-                            ) {
-                                this.registerSeasonalFoliageRig(
-                                    eq.asset.id,
-                                    gltf.scene,
-                                    {
-                                        trunkMesh:
-                                            typeof specs.trunk_mesh === "string" && specs.trunk_mesh
-                                                ? specs.trunk_mesh
-                                                : "TreeTrunk",
-                                        foliageMeshPrefix:
-                                            typeof specs.foliage_mesh_prefix === "string" &&
-                                            specs.foliage_mesh_prefix
-                                                ? specs.foliage_mesh_prefix
-                                                : "TreeFoliage",
-                                        states: specs.seasonal_states as Partial<
-                                            Record<TwinSeason, SeasonalFoliageStateSpec>
-                                        >,
-                                    },
-                                    isExteriorEq,
-                                );
-                            }
-                        } catch {
-                            // ignore non-JSON specs
-                        }
+                    if (isFoliageRig && parsedSpecs) {
+                        this.registerSeasonalFoliageRig(
+                            eq.asset.id,
+                            gltf.scene,
+                            {
+                                trunkMesh:
+                                    typeof parsedSpecs.trunk_mesh === "string" && parsedSpecs.trunk_mesh
+                                        ? parsedSpecs.trunk_mesh
+                                        : "TreeTrunk",
+                                foliageMeshPrefix:
+                                    typeof parsedSpecs.foliage_mesh_prefix === "string" &&
+                                    parsedSpecs.foliage_mesh_prefix
+                                        ? parsedSpecs.foliage_mesh_prefix
+                                        : "TreeFoliage",
+                                states: parsedSpecs.seasonal_states as Partial<
+                                    Record<TwinSeason, SeasonalFoliageStateSpec>
+                                >,
+                            },
+                            isExteriorEq,
+                        );
                     }
 
                     if (this.viewState.selectedAssetId === eq.asset.id) {
@@ -3541,11 +3841,18 @@ export class TwinEngine {
             });
         }
 
-        if (this.floorLoadTasks.size === 0) {
+        if (this.floorShellTasks.size === 0 && this.floorEquipTasks.size === 0) {
             this.meshesReady = true;
             this.callbacks.onLoadProgress?.(1, 1);
             this.scheduleRender(true);
         }
+    }
+
+    private floorHasAnyTasks(floorId: string): boolean {
+        return (
+            (this.floorShellTasks.get(floorId)?.length ?? 0) > 0 ||
+            (this.floorEquipTasks.get(floorId)?.length ?? 0) > 0
+        );
     }
 
     private desiredImmediateFloors(): string[] {
@@ -3584,28 +3891,33 @@ export class TwinEngine {
 
     private ensureFloorsLoadedForView(): void {
         const wanted = this.desiredImmediateFloors();
-        let startedAny = false;
-        for (const floorId of wanted) {
-            if (this.floorLoadState.get(floorId) === "idle") {
-                startedAny = true;
-                void this.loadFloorBucket(floorId, 6, true);
+        const idleWanted = wanted.filter((f) => this.floorLoadState.get(f) === "idle");
+
+        if (idleWanted.length > 0) {
+            // Fetch ALL needed floors in ONE single Brotli-compressed `.spack` binary request!
+            const packPromise = prefetchFloorsPack(idleWanted, this.sceneData.release_id);
+            for (const floorId of idleWanted) {
+                void this.loadFloorBucket(floorId, 6, true, packPromise);
             }
+            return;
         }
-        if (!startedAny) {
-            const allImmediateDone = wanted.every(
-                (f) => !this.floorLoadTasks.has(f) || this.floorLoadState.get(f) === "done",
+
+        const allImmediateShellsDone = wanted.every(
+            (f) => (this.floorShellTasks.get(f)?.length ?? 0) === 0 || this.floorShellState.get(f) === "done",
+        );
+        if (allImmediateShellsDone && !this.meshesReady) {
+            this.meshesReady = true;
+            this.callbacks.onLoadProgress?.(
+                Math.max(1, this.visibleLoadDone),
+                Math.max(1, this.visibleLoadTotal),
             );
-            if (allImmediateDone && !this.meshesReady) {
-                this.meshesReady = true;
-                this.callbacks.onLoadProgress?.(
-                    Math.max(1, this.visibleLoadDone),
-                    Math.max(1, this.visibleLoadTotal),
-                );
-                this.scheduleRender(true);
-            }
-            if (this.visibleLoadTotal > 0 && this.visibleLoadDone >= this.visibleLoadTotal) {
-                this.scheduleIdleFloorPrewarm();
-            }
+            this.scheduleRender(true);
+        }
+        const allImmediateDone = wanted.every(
+            (f) => !this.floorHasAnyTasks(f) || this.floorLoadState.get(f) === "done",
+        );
+        if (allImmediateDone) {
+            this.scheduleIdleFloorPrewarm();
         }
     }
 
@@ -3613,65 +3925,108 @@ export class TwinEngine {
         floorId: string,
         concurrency: number,
         trackProgress: boolean,
+        sharedPackPromise?: Promise<void>,
     ): Promise<void> {
         const state = this.floorLoadState.get(floorId);
         if (state && state !== "idle") return;
-        const tasks = this.floorLoadTasks.get(floorId);
-        if (!tasks || tasks.length === 0) {
+        const shellTasks = this.floorShellTasks.get(floorId) ?? [];
+        const equipTasks = this.floorEquipTasks.get(floorId) ?? [];
+        const totalTasks = shellTasks.length + equipTasks.length;
+        if (totalTasks === 0) {
+            this.floorShellState.set(floorId, "done");
             this.floorLoadState.set(floorId, "done");
             return;
         }
 
+        this.floorShellState.set(floorId, "loading");
         this.floorLoadState.set(floorId, "loading");
         if (trackProgress) {
-            this.visibleLoadTotal += tasks.length;
+            this.visibleLoadTotal += totalTasks;
             this.callbacks.onLoadProgress?.(this.visibleLoadDone, this.visibleLoadTotal);
         }
 
-        let cursor = 0;
-        let completedInBucket = 0;
-        const runWorker = async () => {
-            while (!this.disposed && cursor < tasks.length) {
-                // During background pre-warm, yield politely while the user is actively dragging/panning
-                if (!trackProgress && this.isInteracting) {
-                    await new Promise((r) => window.setTimeout(r, 120));
-                    continue;
-                }
-                const idx = cursor;
-                cursor += 1;
-                const task = tasks[idx];
-                if (task) await task();
-                completedInBucket += 1;
-                if (trackProgress) {
-                    this.visibleLoadDone += 1;
-                    if (!this.disposed) {
-                        this.callbacks.onLoadProgress?.(this.visibleLoadDone, this.visibleLoadTotal);
-                    }
-                }
-                // Only render intermediate streaming frames AFTER the initial splash has cleared;
-                // during initial load, hold rendering so GLBs parse faster and the first frame is complete.
-                if (
-                    !this.disposed &&
-                    this.meshesReady &&
-                    (completedInBucket === 1 || completedInBucket % 8 === 0)
-                ) {
-                    this.scheduleRender(false);
-                }
-            }
-        };
-
-        const workerCount = Math.min(concurrency, tasks.length);
-        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        // Wait for the single binary `.spack` floor pack (if any) so every GLB parses from RAM with 0 extra RTTs!
+        await (sharedPackPromise ?? prefetchFloorsPack([floorId], this.sceneData.release_id));
         if (this.disposed) return;
 
-        this.floorLoadState.set(floorId, "done");
+        // Stage 1: Parse & mount structural shells FIRST (terrain + exterior shell / room shells)
+        for (const shellTask of shellTasks) {
+            if (this.disposed) return;
+            await shellTask();
+            if (trackProgress) {
+                this.visibleLoadDone += 1;
+                if (!this.disposed) {
+                    this.callbacks.onLoadProgress?.(this.visibleLoadDone, this.visibleLoadTotal);
+                }
+            }
+        }
+        if (this.disposed) return;
+
+        this.floorShellState.set(floorId, "done");
         this.groundYCache.clear();
         if (floorId === "fl_site") {
             this.weatherRig.snapPuddlesToTerrain((gx, gz, fy) => this.snapGroundY(gx, gz, fy));
         }
 
+        // Progressive First Paint: as soon as all structural shells for the active view are mounted,
+        // dismiss the loading splash immediately and stream trees/furniture/props smoothly in the background!
+        const allImmediateShellsDone = this.desiredImmediateFloors().every(
+            (f) => (this.floorShellTasks.get(f)?.length ?? 0) === 0 || this.floorShellState.get(f) === "done",
+        );
+        if (allImmediateShellsDone && !this.meshesReady) {
+            this.meshesReady = true;
+            this.syncInteriorWindowGlow();
+            this.applyClimateRoomTints();
+            this.scheduleRender(true);
+        }
+
+        // Stage 2: Stream equipment & landscape props in frame-budgeted slices so camera orbit stays 60 FPS!
+        if (equipTasks.length > 0) {
+            let cursor = 0;
+            let completedEquip = 0;
+            let sliceStart = performance.now();
+            const runWorker = async () => {
+                while (!this.disposed && cursor < equipTasks.length) {
+                    if (!trackProgress && this.isInteracting) {
+                        await new Promise((r) => window.setTimeout(r, 120));
+                        sliceStart = performance.now();
+                        continue;
+                    }
+                    // Yield back to the browser paint loop every ~10ms so camera orbit/zoom never stutters
+                    if (this.meshesReady && performance.now() - sliceStart > 10) {
+                        await new Promise((r) => window.setTimeout(r, 0));
+                        sliceStart = performance.now();
+                        if (this.disposed) return;
+                    }
+                    const idx = cursor;
+                    cursor += 1;
+                    const task = equipTasks[idx];
+                    if (task) await task();
+                    completedEquip += 1;
+                    if (trackProgress) {
+                        this.visibleLoadDone += 1;
+                        if (!this.disposed) {
+                            this.callbacks.onLoadProgress?.(this.visibleLoadDone, this.visibleLoadTotal);
+                        }
+                    }
+                    if (
+                        !this.disposed &&
+                        this.meshesReady &&
+                        (completedEquip === 1 || completedEquip % 8 === 0)
+                    ) {
+                        this.scheduleRender(false);
+                    }
+                }
+            };
+            const workerCount = Math.min(concurrency, equipTasks.length);
+            await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        }
+        if (this.disposed) return;
+
+        this.floorLoadState.set(floorId, "done");
+
         const allImmediateDone = this.desiredImmediateFloors().every(
-            (f) => !this.floorLoadTasks.has(f) || this.floorLoadState.get(f) === "done",
+            (f) => !this.floorHasAnyTasks(f) || this.floorLoadState.get(f) === "done",
         );
         if (allImmediateDone) {
             this.meshesReady = true;
@@ -3679,6 +4034,7 @@ export class TwinEngine {
             this.syncInteriorWindowGlow();
             this.syncXrayOverlay();
             this.applyClimateRoomTints();
+            this.scheduleWifiRfHeatmap();
             this.scheduleIdleFloorPrewarm();
         }
         this.scheduleRender(true);
@@ -3759,7 +4115,7 @@ export class TwinEngine {
                             reject(new Error("stale"));
                             return;
                         }
-                        this.libraryLoader.parse(buf.slice(0), "", resolve, reject);
+                        this.libraryLoader.parse(buf, "", resolve, reject);
                     }),
             )
             .then((gltf) => {
@@ -4544,6 +4900,9 @@ export class TwinEngine {
             }
             this.skyRig.updateFrame(activeCam, now);
             this.renderer.render(this.scene, activeCam);
+            this.renderer.domElement.dataset.drawCalls = String(this.renderer.info.render.calls);
+            this.renderer.domElement.dataset.triangles = String(this.renderer.info.render.triangles);
+            this.renderer.domElement.dataset.wasmActive = isTwinWasmReady() ? "1" : "0";
             this.postRenderCaptureSink?.(this.renderer.domElement);
             if (camMoved || this.labelsDirty) {
                 this.projectLabels(activeCam);

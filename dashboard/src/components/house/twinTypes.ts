@@ -747,8 +747,21 @@ export interface TwinEventsResponse {
     events: TwinSeasonalEvent[];
 }
 
+export interface TwinBootstrapResponse {
+    release_id: string;
+    manifest: TwinReleaseManifest;
+    scene: TwinSceneResponse;
+    service_pages: TwinServicePagesResponse;
+    walls: TwinWallsResponse;
+    wiring: TwinWiringResponse;
+    catalog: TwinCatalogResponse;
+    materials: TwinMaterialsResponse;
+    events: TwinEventsResponse;
+}
+
 export const twinApi = {
     health: () => apiFetch<{ ok: boolean; active_release_id: string | null }>("/api/v1/twin/health"),
+    bootstrap: () => apiFetch<TwinBootstrapResponse>("/api/v1/twin/bootstrap"),
     manifest: () => apiFetch<TwinReleaseManifest>("/api/v1/twin/manifest"),
     scene: () => apiFetch<TwinSceneResponse>("/api/v1/twin/scene"),
     servicePages: () => apiFetch<TwinServicePagesResponse>("/api/v1/twin/service-pages"),
