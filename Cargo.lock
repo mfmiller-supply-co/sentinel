@@ -3156,7 +3156,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -3167,7 +3166,6 @@ dependencies = [
  "anyhow",
  "clap",
  "reqwest",
- "sentinel-core",
  "serde",
  "serde_json",
  "tokio",
@@ -3347,7 +3345,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tracing",
  "uuid",
  "zeroize",
 ]

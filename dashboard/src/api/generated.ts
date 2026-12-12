@@ -958,6 +958,7 @@ export interface components {
         };
         AuthStatusResponse: {
             authenticated: boolean;
+            demo_mode?: boolean;
             has_passkeys: boolean;
             session?: components["schemas"]["AuthSessionInfo"] | null;
             setup_required: boolean;

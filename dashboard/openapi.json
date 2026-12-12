@@ -1772,6 +1772,9 @@
           "authenticated": {
             "type": "boolean"
           },
+          "demo_mode": {
+            "type": "boolean"
+          },
           "has_passkeys": {
             "type": "boolean"
           },

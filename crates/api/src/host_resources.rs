@@ -387,6 +387,7 @@ fn read_host_uptime_seconds() -> Option<u64> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
