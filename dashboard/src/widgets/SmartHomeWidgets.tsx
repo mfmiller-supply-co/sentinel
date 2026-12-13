@@ -256,9 +256,9 @@ export function LightsControlWidget() {
 
     const cmdMut = useMutation({
         mutationFn: api.executeCommand,
-        onMutate: async (req) => {
+        onMutate: (req) => {
             if (!req.resource_id) return undefined;
-            await qc.cancelQueries({ queryKey: ["resources"] });
+            void qc.cancelQueries({ queryKey: ["resources"] });
             const previous = qc.getQueryData<Resource[]>(["resources"]);
             qc.setQueryData<Resource[]>(["resources"], (old) =>
                 applyOptimisticLightCommand(old, {
@@ -633,9 +633,9 @@ export function SmartOutletsWidget() {
 
     const cmdMut = useMutation({
         mutationFn: api.executeCommand,
-        onMutate: async (req) => {
+        onMutate: (req) => {
             if (!req.resource_id) return undefined;
-            await qc.cancelQueries({ queryKey: ["resources"] });
+            void qc.cancelQueries({ queryKey: ["resources"] });
             const previous = qc.getQueryData<Resource[]>(["resources"]);
             qc.setQueryData<Resource[]>(["resources"], (old) =>
                 applyOptimisticLightCommand(old, {

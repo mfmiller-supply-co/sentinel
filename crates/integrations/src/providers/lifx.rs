@@ -1322,7 +1322,7 @@ impl IntegrationProvider for LifxProvider {
             .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
         let source: u32 = 0x5345_4e55;
 
-        let mut poll_tick = tokio::time::interval(Duration::from_secs(2));
+        let mut poll_tick = tokio::time::interval(Duration::from_secs(4));
         poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         poll_tick.tick().await;
 
@@ -1346,11 +1346,11 @@ impl IntegrationProvider for LifxProvider {
                         || last_state.values().any(|sig| !sig.5)
                         || (!cfg.target_ips.is_empty() && cached_list.len() < cfg.target_ips.len());
                     let should_rediscover = cached_list.is_empty()
-                        || (has_offline_or_missing && rediscover_counter.is_multiple_of(5))
-                        || rediscover_counter.is_multiple_of(8);
+                        || (has_offline_or_missing && rediscover_counter.is_multiple_of(4))
+                        || rediscover_counter.is_multiple_of(22);
 
-                    // Fast 10s rediscovery while any bulb is offline/moving VLANs (16s when all healthy)
-                    // so manual wall-switch power cycles and DHCP/VLAN IP changes recover automatically!
+                    // Fast ~16s rediscovery only while any bulb is offline/moving VLANs (~88s when
+                    // all bulbs are healthy) so Wi-Fi bulbs are not flooded with broadcast sweeps.
                     if should_rediscover {
                         if let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 800).await {
                             for mut b in fresh {
@@ -1694,7 +1694,7 @@ impl IntegrationProvider for LifxProvider {
         input: &Value,
     ) -> IntegrationResult<ProviderCommandResult> {
         let cfg: LifxConfig = serde_json::from_value(config.clone()).unwrap_or_default();
-        let duration_ms = cfg.transition_ms.unwrap_or(220);
+        let duration_ms = cfg.transition_ms.unwrap_or(100);
         let source: u32 = 0x5345_4e56;
 
         // Resolve target bulb(s): either a single `light:<serial>` or a `group:<gid>` room!
@@ -1812,6 +1812,39 @@ impl IntegrationProvider for LifxProvider {
                 .and_then(|m| m.get(external_resource_id).cloned())
             {
                 target_eps.push(ep);
+            } else if let Some(hint) = input.get("_sentinel_bulb_hint")
+                && let (Some(serial), Some(ip_s)) = (
+                    hint.get("serial").and_then(Value::as_str),
+                    hint.get("ip").and_then(Value::as_str),
+                )
+                && let Ok(ip) = ip_s.parse::<Ipv4Addr>()
+                && let Some(target) = serial_to_target(serial)
+            {
+                let port = hint
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .unwrap_or(LIFX_PORT);
+                let label = hint
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or(serial)
+                    .to_string();
+                let ep = LifxBulbEndpoint {
+                    serial: serial.to_string(),
+                    target,
+                    addr: SocketAddr::V4(SocketAddrV4::new(ip, port)),
+                    hue: 0,
+                    sat: 0,
+                    bri: 65535,
+                    kelvin: 3500,
+                    power: 0,
+                    label,
+                    group_id: String::new(),
+                    group_label: String::new(),
+                };
+                self.cache_bulb(ep.clone());
+                target_eps.push(ep);
             } else {
                 let _ = self
                     .discover_and_sync(IntegrationInstanceId::new(), config)
@@ -1856,7 +1889,7 @@ impl IntegrationProvider for LifxProvider {
                         ep.target,
                         source,
                         10,
-                        true,
+                        false,
                         false,
                         &payload,
                     );
@@ -1905,7 +1938,7 @@ impl IntegrationProvider for LifxProvider {
                             ep.target,
                             source,
                             11,
-                            true,
+                            false,
                             false,
                             &c_payload,
                         );
@@ -1920,7 +1953,7 @@ impl IntegrationProvider for LifxProvider {
                         ep.target,
                         source,
                         12,
-                        true,
+                        false,
                         false,
                         &p_payload,
                     );
@@ -1979,7 +2012,7 @@ impl IntegrationProvider for LifxProvider {
                         ep.target,
                         source,
                         13,
-                        true,
+                        false,
                         false,
                         &c_payload,
                     );
@@ -1994,7 +2027,7 @@ impl IntegrationProvider for LifxProvider {
                         ep.target,
                         source,
                         14,
-                        true,
+                        false,
                         false,
                         &p_payload,
                     );
@@ -2056,7 +2089,7 @@ impl IntegrationProvider for LifxProvider {
                         ep.target,
                         source,
                         15,
-                        true,
+                        false,
                         false,
                         &c_payload,
                     );
@@ -2071,7 +2104,7 @@ impl IntegrationProvider for LifxProvider {
                         ep.target,
                         source,
                         16,
-                        true,
+                        false,
                         false,
                         &p_payload,
                     );
@@ -2118,14 +2151,14 @@ impl IntegrationProvider for LifxProvider {
                     c_payload.extend_from_slice(&sat_u16.to_le_bytes());
                     c_payload.extend_from_slice(&bri_u16.to_le_bytes());
                     c_payload.extend_from_slice(&kelvin.to_le_bytes());
-                    c_payload.extend_from_slice(&400u32.to_le_bytes());
+                    c_payload.extend_from_slice(&200u32.to_le_bytes());
                     let cpkt = build_lifx_packet(
                         MSG_SET_COLOR,
                         false,
                         ep.target,
                         source,
                         17,
-                        true,
+                        false,
                         false,
                         &c_payload,
                     );
@@ -2133,14 +2166,14 @@ impl IntegrationProvider for LifxProvider {
 
                     let mut p_payload = Vec::with_capacity(6);
                     p_payload.extend_from_slice(&65535u16.to_le_bytes());
-                    p_payload.extend_from_slice(&400u32.to_le_bytes());
+                    p_payload.extend_from_slice(&200u32.to_le_bytes());
                     let ppkt = build_lifx_packet(
                         MSG_SET_LIGHT_POWER,
                         false,
                         ep.target,
                         source,
                         18,
-                        true,
+                        false,
                         false,
                         &p_payload,
                     );

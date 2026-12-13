@@ -386,8 +386,8 @@ export class SentinelWsClient {
                     void this.queryClient.invalidateQueries({ queryKey: ["audit"] });
                 }
                 if (msg.event.event_type === "command.completed") {
-                    // command_progress WS frames already update ["command-executions"] live in-place
-                    void this.queryClient.invalidateQueries({ queryKey: ["audit"] });
+                    // command_progress WS frames update ["command-executions"] live in-place,
+                    // and audit.recorded already invalidates ["audit"] without a duplicate refetch.
                 }
                 if (msg.event.event_type === "discovery.device_found") {
                     void this.queryClient.invalidateQueries({ queryKey: ["discovered-devices"] });

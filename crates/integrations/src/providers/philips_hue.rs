@@ -39,9 +39,26 @@ fn build_hue_client() -> IntegrationResult<reqwest::Client> {
     reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .tcp_nodelay(true)
-        .pool_idle_timeout(Duration::from_secs(90))
-        .pool_max_idle_per_host(4)
+        .pool_idle_timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(2)
+        .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))
+}
+
+/// Dedicated HTTP/1.1 client for interactive Hue commands so light toggles never
+/// share an HTTP/2 stream or pool with background polling GETs and never hang on
+/// Hue Bridge's aggressive idle keep-alive timeouts.
+fn build_hue_command_client() -> IntegrationResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .http1_only()
+        .tcp_nodelay(true)
+        .pool_idle_timeout(Duration::from_secs(12))
+        .pool_max_idle_per_host(2)
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))
 }
@@ -251,9 +268,10 @@ type HueLightSnapshotMap = Arc<Mutex<HashMap<String, (bool, Option<i64>)>>>;
 
 #[derive(Debug, Clone)]
 pub struct PhilipsHueProvider {
-    /// Persistent pooled HTTPS client so Hue Bridge commands reuse warm TLS keep-alive
-    /// sockets (~5–15ms) instead of repeating full TLS handshakes (200–400ms) on every tap.
+    /// Persistent HTTPS client for background catalog sync and SSE reconciliation.
     http_client: reqwest::Client,
+    /// Dedicated HTTP/1.1 low-latency client exclusively for interactive light commands.
+    cmd_client: reqwest::Client,
     /// Tracks recent `on` commands per Hue `external_id` so stale ~1s delayed
     /// Hue `light` or `grouped_light` SSE echoes from an earlier toggle cannot revert a newer command.
     recent_commands: Arc<Mutex<HashMap<String, (Instant, bool)>>>,
@@ -277,10 +295,45 @@ impl PhilipsHueProvider {
     pub fn new() -> Self {
         Self {
             http_client: build_hue_client().unwrap_or_else(|_| reqwest::Client::new()),
+            cmd_client: build_hue_command_client().unwrap_or_else(|_| reqwest::Client::new()),
             recent_commands: Arc::new(Mutex::new(HashMap::new())),
             room_members: Arc::new(Mutex::new(HashMap::new())),
             light_to_groups: Arc::new(Mutex::new(HashMap::new())),
             last_known: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn put_v2_command(
+        &self,
+        host: &str,
+        api_key: &str,
+        path: &str,
+        payload: &Value,
+    ) -> IntegrationResult<reqwest::Response> {
+        let url = format!("https://{host}/clip/v2/resource/{path}");
+        match self
+            .cmd_client
+            .put(&url)
+            .header("hue-application-key", api_key)
+            .json(payload)
+            .send()
+            .await
+        {
+            Ok(resp) => Ok(resp),
+            Err(first_err)
+                if first_err.is_connect() || first_err.is_request() || first_err.is_body() =>
+            {
+                // Retry once on a fresh TCP/TLS connection if the Hue Bridge dropped an idle keep-alive socket.
+                self.cmd_client
+                    .put(&url)
+                    .header("hue-application-key", api_key)
+                    .header("Connection", "close")
+                    .json(payload)
+                    .send()
+                    .await
+                    .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))
+            }
+            Err(e) => Err(IntegrationError::ConnectionFailed(e.to_string())),
         }
     }
 
@@ -1130,7 +1183,7 @@ impl IntegrationProvider for PhilipsHueProvider {
 
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
-        let mut reconcile_tick = tokio::time::interval(Duration::from_secs(8));
+        let mut reconcile_tick = tokio::time::interval(Duration::from_secs(45));
         reconcile_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         reconcile_tick.tick().await; // skip immediate tick at t=0
         let mut last_sse_bytes = Instant::now();
@@ -1768,13 +1821,14 @@ impl IntegrationProvider for PhilipsHueProvider {
                 .get("scene_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| IntegrationError::InvalidConfig("missing 'scene_id'".into()))?;
-            let resp = client
-                .put(format!("https://{host}/clip/v2/resource/scene/{scene_id}"))
-                .header("hue-application-key", &cfg.api_key)
-                .json(&json!({"recall": {"action": "active"}}))
-                .send()
-                .await
-                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+            let resp = self
+                .put_v2_command(
+                    &host,
+                    &cfg.api_key,
+                    &format!("scene/{scene_id}"),
+                    &json!({"recall": {"action": "active", "duration": 200}}),
+                )
+                .await?;
             if !resp.status().is_success() {
                 return Err(IntegrationError::Upstream(format!(
                     "Hue scene recall returned HTTP {}",
@@ -1798,6 +1852,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                     .and_then(Value::as_bool)
                     .ok_or_else(|| IntegrationError::InvalidConfig("missing 'on'".into()))?;
                 body.insert("on".into(), json!({"on": on}));
+                body.insert("dynamics".into(), json!({"duration": 100}));
                 patch.insert("on".into(), json!(on));
             }
             "light.set_brightness" => {
@@ -1810,6 +1865,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                 if brightness > 0 {
                     body.insert("dimming".into(), json!({"brightness": brightness as f64}));
                 }
+                body.insert("dynamics".into(), json!({"duration": 100}));
                 patch.insert("on".into(), json!(brightness > 0));
                 patch.insert("brightness".into(), json!(brightness));
             }
@@ -1830,6 +1886,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                     body.insert("dimming".into(), json!({"brightness": b as f64}));
                     patch.insert("brightness".into(), json!(b));
                 }
+                body.insert("dynamics".into(), json!({"duration": 120}));
                 patch.insert("on".into(), json!(true));
                 patch.insert("color_mode".into(), json!("ct"));
                 patch.insert("mirek".into(), json!(mirek));
@@ -1857,6 +1914,7 @@ impl IntegrationProvider for PhilipsHueProvider {
                     body.insert("dimming".into(), json!({"brightness": b as f64}));
                     patch.insert("brightness".into(), json!(b));
                 }
+                body.insert("dynamics".into(), json!({"duration": 120}));
                 patch.insert("on".into(), json!(true));
                 patch.insert("color_mode".into(), json!("xy"));
                 patch.insert("xy".into(), json!({"x": x, "y": y}));
@@ -1870,13 +1928,14 @@ impl IntegrationProvider for PhilipsHueProvider {
             self.record_cascaded_command(external_resource_id, on);
         }
 
-        let resp = client
-            .put(format!("https://{host}/clip/v2/resource/{rtype}/{rid}"))
-            .header("hue-application-key", &cfg.api_key)
-            .json(&Value::Object(body))
-            .send()
-            .await
-            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
+        let resp = self
+            .put_v2_command(
+                &host,
+                &cfg.api_key,
+                &format!("{rtype}/{rid}"),
+                &Value::Object(body),
+            )
+            .await?;
 
         let status = resp.status();
         let resp_body = resp.json::<Value>().await.ok();

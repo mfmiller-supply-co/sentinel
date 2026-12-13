@@ -22,6 +22,7 @@ import { api, sentinelQueries, type Resource } from "../api/client";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { applyOptimisticLightCommand } from "./LightControls";
 import { HapticTapButton, IosSwitch } from "./ui";
 
 type QuickSheetKind = "lights" | "climate" | "hatch" | "cameras" | "scenes" | null;
@@ -103,11 +104,24 @@ export function MobileQuickControlStrip() {
                 command_name: command,
                 input,
             }),
-        onSuccess: () => {
-            void qc.invalidateQueries({ queryKey: ["resources"] });
+        onMutate: (vars) => {
+            void qc.cancelQueries({ queryKey: ["resources"] });
+            const previous = qc.getQueryData<Resource[]>(["resources"]);
+            qc.setQueryData<Resource[]>(["resources"], (old) =>
+                applyOptimisticLightCommand(old, {
+                    command_name: vars.command,
+                    resource_id: vars.resourceId,
+                    input: vars.input,
+                }),
+            );
+            return { previous };
         },
-        onError: (err) => {
+        onError: (err, _vars, ctx) => {
+            if (ctx?.previous) {
+                qc.setQueryData(["resources"], ctx.previous);
+            }
             toast.err(err instanceof Error ? err.message : "Command failed");
+            void qc.invalidateQueries({ queryKey: ["resources"] });
         },
     });
 

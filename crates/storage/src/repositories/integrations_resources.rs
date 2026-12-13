@@ -613,6 +613,54 @@ impl Store {
             .await
     }
 
+    pub async fn update_resource_states_batch(
+        &self,
+        updates: Vec<(ResourceId, Value)>,
+    ) -> StorageResult<Vec<Resource>> {
+        if updates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now_str = fmt_dt(Utc::now());
+        self.db
+            .run(move |conn| {
+                conn.transaction::<_, StorageError, _>(|tx| {
+                    let mut out = Vec::with_capacity(updates.len());
+                    for (id, state_patch) in updates {
+                        let id_str = id.to_string();
+                        let Some(existing_state_str): Option<String> = resources::table
+                            .filter(resources::id.eq(&id_str))
+                            .select(resources::state_json)
+                            .first(tx)
+                            .optional()?
+                        else {
+                            continue;
+                        };
+                        let mut merged: Value = serde_json::from_str(&existing_state_str)?;
+                        if let (Some(base), Some(patch)) =
+                            (merged.as_object_mut(), state_patch.as_object())
+                        {
+                            for (k, v) in patch {
+                                base.insert(k.clone(), v.clone());
+                            }
+                        } else {
+                            merged = state_patch;
+                        }
+                        let merged_str = serde_json::to_string(&merged)?;
+                        diesel::update(resources::table.filter(resources::id.eq(&id_str)))
+                            .set((
+                                resources::state_json.eq(&merged_str),
+                                resources::last_seen_at.eq(Some(&now_str)),
+                                resources::updated_at.eq(&now_str),
+                            ))
+                            .execute(tx)?;
+                        out.push(load_resource_by_id_sync(tx, &id_str)?);
+                    }
+                    Ok(out)
+                })
+            })
+            .await
+    }
+
     pub async fn set_resource_apple_home_mode(
         &self,
         id: ResourceId,
@@ -636,6 +684,27 @@ impl Store {
 
     pub async fn list_resources(&self) -> StorageResult<Vec<Resource>> {
         self.db.run(load_all_resources_sync).await
+    }
+
+    pub async fn list_resources_by_instance(
+        &self,
+        instance_id: IntegrationInstanceId,
+    ) -> StorageResult<Vec<Resource>> {
+        let inst_str = instance_id.to_string();
+        self.db
+            .run(move |conn| load_resources_by_instance_sync(conn, &inst_str))
+            .await
+    }
+
+    pub async fn find_resource_by_external_id(
+        &self,
+        instance_id: IntegrationInstanceId,
+        external_id: String,
+    ) -> StorageResult<Option<Resource>> {
+        let inst_str = instance_id.to_string();
+        self.db
+            .run(move |conn| load_resource_by_external_id_sync(conn, &inst_str, &external_id))
+            .await
     }
 
     pub async fn get_resource(&self, id: ResourceId) -> StorageResult<Resource> {
@@ -931,4 +1000,66 @@ fn load_resource_by_id_sync(conn: &mut SqliteConnection, id_str: &str) -> Storag
         .optional()?
         .ok_or_else(|| StorageError::NotFound(format!("resource {id_str}")))?;
     row_to_resource(row)
+}
+
+fn load_resources_by_instance_sync(
+    conn: &mut SqliteConnection,
+    inst_str: &str,
+) -> StorageResult<Vec<Resource>> {
+    let rows: Vec<ResourceRow> = resources::table
+        .filter(resources::integration_instance_id.eq(inst_str))
+        .select((
+            resources::id,
+            resources::integration_instance_id,
+            resources::external_id,
+            resources::name,
+            resources::kind,
+            resources::manufacturer,
+            resources::model,
+            resources::firmware_version,
+            resources::health,
+            resources::trust_state,
+            resources::apple_home_mode,
+            resources::capabilities_json,
+            resources::state_json,
+            resources::metadata_json,
+            resources::last_seen_at,
+            resources::created_at,
+            resources::updated_at,
+        ))
+        .order(resources::name.asc())
+        .load(conn)?;
+    rows.into_iter().map(row_to_resource).collect()
+}
+
+fn load_resource_by_external_id_sync(
+    conn: &mut SqliteConnection,
+    inst_str: &str,
+    external_id: &str,
+) -> StorageResult<Option<Resource>> {
+    let row: Option<ResourceRow> = resources::table
+        .filter(resources::integration_instance_id.eq(inst_str))
+        .filter(resources::external_id.eq(external_id))
+        .select((
+            resources::id,
+            resources::integration_instance_id,
+            resources::external_id,
+            resources::name,
+            resources::kind,
+            resources::manufacturer,
+            resources::model,
+            resources::firmware_version,
+            resources::health,
+            resources::trust_state,
+            resources::apple_home_mode,
+            resources::capabilities_json,
+            resources::state_json,
+            resources::metadata_json,
+            resources::last_seen_at,
+            resources::created_at,
+            resources::updated_at,
+        ))
+        .first(conn)
+        .optional()?;
+    row.map(row_to_resource).transpose()
 }

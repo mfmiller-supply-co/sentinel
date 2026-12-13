@@ -619,13 +619,15 @@ async fn supervise_integration(
 
         let provider_source = format!("integration:{}", inst.provider_key);
         while let Some(ev) = rx.recv().await {
-            let resources = app.store().list_resources().await.unwrap_or_default();
-            let matched_resource = ev.external_resource_id.as_deref().and_then(|ext| {
-                resources
-                    .iter()
-                    .find(|r| r.integration_instance_id == instance_id && r.external_id == ext)
-                    .cloned()
-            });
+            let matched_resource = match ev.external_resource_id.as_deref() {
+                Some(ext) => app
+                    .store()
+                    .find_resource_by_external_id(instance_id, ext.to_string())
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
             let is_ephemeral_telemetry = ev.event_type == "network.telemetry_updated";
             let mut payload = ev.payload;
             if let Some(ref res) = matched_resource

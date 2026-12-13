@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { api, type Resource } from "../../api/client";
 import { toast } from "../../store/toastStore";
+import { applyOptimisticLightCommand } from "../LightControls";
 import { cameraSnapshotUrl } from "../SmoothCameraSnapshot";
 import type { LiveTransportMode } from "../LiveCameraPlayer";
 import { Badge, Button } from "../ui";
@@ -124,17 +125,30 @@ export function TwinDeviceInspectorCard({
 
     const handleQuickToggle = async () => {
         if (toggling) return;
+        const nextOn = !isOn;
         setToggling(true);
+        void queryClient.cancelQueries({ queryKey: ["resources"] });
+        const previous = queryClient.getQueryData<Resource[]>(["resources"]);
+        queryClient.setQueryData<Resource[]>(["resources"], (old) =>
+            applyOptimisticLightCommand(old, {
+                command_name: "switch.set_state",
+                resource_id: resource.id,
+                input: { on: nextOn },
+            }),
+        );
         try {
             await api.executeCommand({
                 command_name: "switch.set_state",
                 resource_id: resource.id,
-                input: { on: !isOn },
+                input: { on: nextOn },
             });
-            void queryClient.invalidateQueries({ queryKey: ["resources"] });
-            toast.ok(`${resource.name} turned ${isOn ? "off" : "on"}`);
+            toast.ok(`${resource.name} turned ${nextOn ? "on" : "off"}`);
         } catch (err) {
+            if (previous) {
+                queryClient.setQueryData(["resources"], previous);
+            }
             toast.err(err instanceof Error ? err.message : "Could not send command");
+            void queryClient.invalidateQueries({ queryKey: ["resources"] });
         } finally {
             setToggling(false);
         }
@@ -142,15 +156,27 @@ export function TwinDeviceInspectorCard({
 
     const handleCommitBrightness = async (nextBri: number) => {
         setBriDraft(null);
+        void queryClient.cancelQueries({ queryKey: ["resources"] });
+        const previous = queryClient.getQueryData<Resource[]>(["resources"]);
+        queryClient.setQueryData<Resource[]>(["resources"], (old) =>
+            applyOptimisticLightCommand(old, {
+                command_name: "light.set_brightness",
+                resource_id: resource.id,
+                input: { brightness: nextBri },
+            }),
+        );
         try {
             await api.executeCommand({
-                command_name: "light.set_state",
+                command_name: "light.set_brightness",
                 resource_id: resource.id,
-                input: { on: nextBri > 0, brightness: nextBri },
+                input: { brightness: nextBri },
             });
-            void queryClient.invalidateQueries({ queryKey: ["resources"] });
         } catch (err) {
+            if (previous) {
+                queryClient.setQueryData(["resources"], previous);
+            }
             toast.err(err instanceof Error ? err.message : "Could not adjust brightness");
+            void queryClient.invalidateQueries({ queryKey: ["resources"] });
         }
     };
 

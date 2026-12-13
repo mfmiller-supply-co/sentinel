@@ -1199,15 +1199,25 @@ export function LightsPage() {
 
     const setCozyEvening = async () => {
         setMasterBusy(true);
+        const reachableRoomResources = unifiedRooms
+            .filter((u) => u.memberLights.length === 0 || u.memberLights.some((m) => isLightReachable(m)))
+            .flatMap((u) => u.rooms);
+        const reachableUnassigned = unassignedLights.filter((l) => isLightReachable(l));
         const reachableLights = lights.filter((l) => isLightReachable(l));
-        if (reachableLights.length === 0) {
+        // Dispatch to room groups + unassigned bulbs rather than blasting every individual bulb
+        // concurrently so Hue Bridge Zigbee queues never saturate on whole-home presets.
+        const targets =
+            reachableRoomResources.length > 0
+                ? [...reachableRoomResources, ...reachableUnassigned]
+                : reachableLights;
+        if (targets.length === 0) {
             toast.info("All lights are currently unreachable (no power)");
             setMasterBusy(false);
             return;
         }
         qc.setQueryData<Resource[]>(["resources"], (old) => {
             let next = old;
-            for (const l of reachableLights) {
+            for (const l of targets) {
                 next = applyOptimisticLightCommand(next, {
                     command_name: hasCap(l, "color_temp_control")
                         ? "light.set_color_temp"
@@ -1221,7 +1231,7 @@ export function LightsPage() {
             return next;
         });
         await Promise.allSettled(
-            reachableLights.map((l) => {
+            targets.map((l) => {
                 if (hasCap(l, "color_temp_control")) {
                     return api.executeCommand({
                         command_name: "light.set_color_temp",

@@ -286,9 +286,9 @@ export function QuickControlsWidget({
 
     const cmdMut = useMutation({
         mutationFn: api.executeCommand,
-        onMutate: async (req) => {
+        onMutate: (req) => {
             if (!req.resource_id) return undefined;
-            await qc.cancelQueries({ queryKey: ["resources"] });
+            void qc.cancelQueries({ queryKey: ["resources"] });
             const previous = qc.getQueryData<Resource[]>(["resources"]);
             qc.setQueryData<Resource[]>(["resources"], (old) =>
                 applyOptimisticLightCommand(old, {
@@ -304,9 +304,6 @@ export function QuickControlsWidget({
                 qc.setQueryData(["resources"], ctx.previous);
             }
             toast.err(err instanceof Error ? err.message : "Device command failed");
-            void qc.invalidateQueries({ queryKey: ["resources"] });
-        },
-        onSuccess: () => {
             void qc.invalidateQueries({ queryKey: ["resources"] });
         },
     });

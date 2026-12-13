@@ -319,46 +319,65 @@ impl AppService {
                 self.runtime
                     .emit_command_progress(stored_exec.clone())
                     .await;
-                self.store
-                    .save_command_execution(&stored_exec)
-                    .await
-                    .map_err(map_storage)?;
+                // Release the per-resource lock before persisting telemetry/audit rows so rapid
+                // back-to-back light taps never queue behind audit/event SQLite writes.
+                drop(_resource_guard);
 
-                self.record_audit(
-                    actor,
-                    &exec.command_name,
-                    "command",
-                    Some(exec.id.to_string()),
-                    "succeeded",
-                    exec.correlation_id,
-                    json!({
-                        "resource_id": exec.resource_id,
-                        "resource_name": target_resource.as_ref().map(|r| r.name.as_str()),
-                        "input": exec.input_redacted,
-                        "status": exec.status,
-                    }),
-                )
-                .await;
+                if stored_exec.idempotency_key.is_some() {
+                    self.store
+                        .save_command_execution(&stored_exec)
+                        .await
+                        .map_err(map_storage)?;
+                }
 
-                self.events
-                    .publish(
-                        DomainEvent::new(
-                            "command.completed",
-                            format!("user:{}", actor.label),
-                            exec.resource_id,
+                let bg_app = self.clone();
+                let bg_actor = actor.clone();
+                let bg_exec = stored_exec;
+                let bg_res_name = target_resource.as_ref().map(|r| r.name.clone());
+                let bg_output = output;
+                tokio::spawn(async move {
+                    if bg_exec.idempotency_key.is_none()
+                        && let Err(err) = bg_app.store.save_command_execution(&bg_exec).await
+                    {
+                        tracing::warn!(error = %err, "failed to persist command execution");
+                    }
+                    bg_app
+                        .record_audit(
+                            &bg_actor,
+                            &bg_exec.command_name,
+                            "command",
+                            Some(bg_exec.id.to_string()),
+                            "succeeded",
+                            bg_exec.correlation_id,
                             json!({
-                                "execution_id": exec.id,
-                                "command_name": exec.command_name,
-                                "actor_label": actor.label,
-                                "resource_name": target_resource.as_ref().map(|r| r.name.as_str()),
-                                "input": exec.input_redacted,
-                                "status": exec.status,
-                                "output": output,
+                                "resource_id": bg_exec.resource_id,
+                                "resource_name": bg_res_name.as_deref(),
+                                "input": bg_exec.input_redacted,
+                                "status": bg_exec.status,
                             }),
                         )
-                        .with_correlation(exec.correlation_id),
-                    )
-                    .await;
+                        .await;
+                    bg_app
+                        .events
+                        .publish(
+                            DomainEvent::new(
+                                "command.completed",
+                                format!("user:{}", bg_actor.label),
+                                bg_exec.resource_id,
+                                json!({
+                                    "execution_id": bg_exec.id,
+                                    "command_name": bg_exec.command_name,
+                                    "actor_label": bg_actor.label,
+                                    "resource_name": bg_res_name.as_deref(),
+                                    "input": bg_exec.input_redacted,
+                                    "status": bg_exec.status,
+                                    "output": bg_output,
+                                }),
+                            )
+                            .with_correlation(bg_exec.correlation_id),
+                        )
+                        .await;
+                });
                 Ok(exec)
             }
             Some(Ok(Err(err))) => {
@@ -582,8 +601,35 @@ impl AppService {
                 // For LIFX rooms (`LightGroup`), pass authoritative member light endpoints from
                 // Sentinel's DB so bulbs whose UDP GetGroup reply timed out (e.g. lifx_group_confirmed=false)
                 // are ALWAYS included in room toggles, dimming, color, and scene commands.
+                // For individual LIFX bulbs (`Light`), also attach a lightweight IP/serial hint so a cold
+                // in-memory bulb cache never stalls on a multi-second LAN discovery sweep.
                 let mut effective_input = request.input.clone();
                 if provider_key == "lifx"
+                    && res.kind == ResourceKind::Light
+                    && let Some(obj) = effective_input.as_object_mut()
+                {
+                    let serial = res
+                        .metadata
+                        .get("lifx_serial")
+                        .and_then(Value::as_str)
+                        .or_else(|| res.external_id.strip_prefix("light:"));
+                    let ip = res
+                        .metadata
+                        .get("lifx_ip")
+                        .and_then(Value::as_str)
+                        .or_else(|| res.state.get("ip").and_then(Value::as_str));
+                    if let (Some(serial), Some(ip)) = (serial, ip) {
+                        obj.insert(
+                            "_sentinel_bulb_hint".into(),
+                            json!({
+                                "serial": serial,
+                                "ip": ip,
+                                "port": res.metadata.get("lifx_port").and_then(Value::as_u64),
+                                "label": res.name,
+                            }),
+                        );
+                    }
+                } else if provider_key == "lifx"
                     && res.kind == ResourceKind::LightGroup
                     && let Some(obj) = effective_input.as_object_mut()
                 {
@@ -607,9 +653,13 @@ impl AppService {
                         .to_string();
                     let room_name_lower = res.name.trim().to_ascii_lowercase();
 
-                    if let Ok(all_resources) = self.store.list_resources().await {
+                    if let Ok(instance_resources) = self
+                        .store
+                        .list_resources_by_instance(res.integration_instance_id)
+                        .await
+                    {
                         let mut members_meta = Vec::new();
-                        for r in all_resources {
+                        for r in instance_resources {
                             if r.integration_instance_id != res.integration_instance_id
                                 || r.kind != ResourceKind::Light
                             {
@@ -686,17 +736,22 @@ impl AppService {
                         )
                         .await;
                     }
-                    self.events
-                        .publish(
-                            DomainEvent::new(
-                                "resource.state_changed",
-                                format!("integration:{provider_key}"),
-                                Some(res.id),
-                                json!({"state_patch": patch, "previous_state": prev_state}),
+                    let events = self.events.clone();
+                    let res_id = res.id;
+                    let corr_id = request.correlation_id;
+                    tokio::spawn(async move {
+                        events
+                            .publish(
+                                DomainEvent::new(
+                                    "resource.state_changed",
+                                    format!("integration:{provider_key}"),
+                                    Some(res_id),
+                                    json!({"state_patch": patch, "previous_state": prev_state}),
+                                )
+                                .with_correlation(corr_id),
                             )
-                            .with_correlation(request.correlation_id),
-                        )
-                        .await;
+                            .await;
+                    });
                 }
                 Ok((result.confirmed, merged_state, result.output))
             }
@@ -727,7 +782,11 @@ impl AppService {
         if updated.kind == ResourceKind::LightGroup && !cascade_group_to_members {
             return;
         }
-        let Ok(all_resources) = self.store.list_resources().await else {
+        let Ok(all_resources) = self
+            .store
+            .list_resources_by_instance(updated.integration_instance_id)
+            .await
+        else {
             return;
         };
 
@@ -764,15 +823,20 @@ impl AppService {
             }
             let member_patch_val = Value::Object(member_patch);
 
-            for r in all_resources {
-                if r.integration_instance_id == updated.integration_instance_id
-                    && member_set.contains(r.external_id.as_str())
-                    && r.health != ResourceHealth::Unreachable
-                    && let Ok(updated_member) = self
-                        .store
-                        .update_resource_state(r.id, member_patch_val.clone(), None)
-                        .await
-                {
+            let batch_updates: Vec<(ResourceId, Value)> = all_resources
+                .into_iter()
+                .filter(|r| {
+                    r.integration_instance_id == updated.integration_instance_id
+                        && member_set.contains(r.external_id.as_str())
+                        && r.health != ResourceHealth::Unreachable
+                })
+                .map(|r| (r.id, member_patch_val.clone()))
+                .collect();
+
+            if let Ok(updated_members) =
+                self.store.update_resource_states_batch(batch_updates).await
+            {
+                for updated_member in updated_members {
                     self.runtime
                         .record_observed_resource(&updated_member, correlation_id, true)
                         .await;
