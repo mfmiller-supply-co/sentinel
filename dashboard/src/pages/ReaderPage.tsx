@@ -42,6 +42,7 @@ import {
     removeOfflineArticle,
     saveOfflineArticle,
 } from "../components/ReaderExtras";
+import { VirtualList } from "../components/VirtualList";
 import { Badge, Button, EmptyState, Kbd, ModalDialog } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -188,6 +189,7 @@ export function ReaderPage() {
     const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
     const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const articleListScrollRef = useRef<HTMLDivElement | null>(null);
     const desktopArticleScrollRef = useRef<HTMLDivElement | null>(null);
     const mobileArticleScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -1145,7 +1147,7 @@ export function ReaderPage() {
                         </div>
 
                         {/* Article Cards List */}
-                        <div className="min-h-[260px] flex-1 divide-y divide-[var(--border-subtle)]/65 overflow-y-auto">
+                        <div ref={articleListScrollRef} className="min-h-[260px] flex-1 overflow-y-auto">
                             {isLoading ? (
                                 <div className="flex items-center justify-center gap-2 py-16 text-xs text-[var(--text-muted)]">
                                     <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
@@ -1219,122 +1221,133 @@ export function ReaderPage() {
                                     )}
                                 </div>
                             ) : (
-                                articles.map((art) => {
-                                    const isSelected = displayedArticle?.id === art.id;
-                                    const thumb = extractFirstImage(art.sanitized_html);
-                                    const feedName =
-                                        art.feed_title || domainFromUrl(art.url) || "Subscription";
-                                    const rel = formatRelativeTime(art.published_at ?? art.created_at, nowMs);
-                                    return (
-                                        <div
-                                            key={art.id}
-                                            className={`group relative transition-colors ${
-                                                isSelected
-                                                    ? "bg-[var(--accent-soft)]/70"
-                                                    : "hover:bg-[var(--bg-hover)]/65"
-                                            }`}
-                                        >
-                                            <button
-                                                type="button"
-                                                onClick={() => openArticle(art, true)}
-                                                className="flex w-full cursor-pointer items-start gap-3 px-4 py-3.5 text-left active:bg-[var(--bg-hover)]"
+                                <VirtualList
+                                    items={articles}
+                                    estimateSize={112}
+                                    scrollElementRef={articleListScrollRef}
+                                    getItemKey={(art) => art.id}
+                                    itemClassName="border-b border-[var(--border-subtle)]/65 last:border-b-0"
+                                    renderItem={(art) => {
+                                        const isSelected = displayedArticle?.id === art.id;
+                                        const thumb = extractFirstImage(art.sanitized_html);
+                                        const feedName =
+                                            art.feed_title || domainFromUrl(art.url) || "Subscription";
+                                        const rel = formatRelativeTime(
+                                            art.published_at ?? art.created_at,
+                                            nowMs,
+                                        );
+                                        return (
+                                            <div
+                                                className={`group relative transition-colors ${
+                                                    isSelected
+                                                        ? "bg-[var(--accent-soft)]/70"
+                                                        : "hover:bg-[var(--bg-hover)]/65"
+                                                }`}
                                             >
-                                                <div className="min-w-0 flex-1 space-y-1">
-                                                    {/* Feed Source + Relative Time + Unread Dot */}
-                                                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                                                        {!art.is_read && (
-                                                            <span
-                                                                className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]"
-                                                                aria-label="Unread"
-                                                            />
-                                                        )}
-                                                        <span className="truncate font-semibold text-[var(--text-secondary)]">
-                                                            {feedName}
-                                                        </span>
-                                                        {rel && (
-                                                            <>
-                                                                <span>·</span>
-                                                                <span className="shrink-0 font-mono text-[10.5px]">
-                                                                    {rel}
-                                                                </span>
-                                                            </>
-                                                        )}
-                                                        {art.is_saved && (
-                                                            <Bookmark className="ml-auto h-3.5 w-3.5 shrink-0 fill-[var(--accent)] text-[var(--accent)]" />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openArticle(art, true)}
+                                                    className="flex w-full cursor-pointer items-start gap-3 px-4 py-3.5 text-left active:bg-[var(--bg-hover)]"
+                                                >
+                                                    <div className="min-w-0 flex-1 space-y-1">
+                                                        {/* Feed Source + Relative Time + Unread Dot */}
+                                                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                                            {!art.is_read && (
+                                                                <span
+                                                                    className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]"
+                                                                    aria-label="Unread"
+                                                                />
+                                                            )}
+                                                            <span className="truncate font-semibold text-[var(--text-secondary)]">
+                                                                {feedName}
+                                                            </span>
+                                                            {rel && (
+                                                                <>
+                                                                    <span>·</span>
+                                                                    <span className="shrink-0 font-mono text-[10.5px]">
+                                                                        {rel}
+                                                                    </span>
+                                                                </>
+                                                            )}
+                                                            {art.is_saved && (
+                                                                <Bookmark className="ml-auto h-3.5 w-3.5 shrink-0 fill-[var(--accent)] text-[var(--accent)]" />
+                                                            )}
+                                                        </div>
+
+                                                        {/* Title */}
+                                                        <div
+                                                            className={`line-clamp-2 text-[14.5px] leading-snug sm:text-[13.5px] ${
+                                                                art.is_read
+                                                                    ? "font-medium text-[var(--text-secondary)]"
+                                                                    : "font-bold text-[var(--text-primary)]"
+                                                            }`}
+                                                        >
+                                                            {art.title}
+                                                        </div>
+
+                                                        {/* Clean 2-line preview snippet */}
+                                                        {art.summary && (
+                                                            <p className="line-clamp-2 text-[12px] leading-relaxed text-[var(--text-muted)]">
+                                                                {art.summary}
+                                                            </p>
                                                         )}
                                                     </div>
 
-                                                    {/* Title */}
-                                                    <div
-                                                        className={`line-clamp-2 text-[14.5px] leading-snug sm:text-[13.5px] ${
-                                                            art.is_read
-                                                                ? "font-medium text-[var(--text-secondary)]"
-                                                                : "font-bold text-[var(--text-primary)]"
-                                                        }`}
-                                                    >
-                                                        {art.title}
-                                                    </div>
-
-                                                    {/* Clean 2-line preview snippet */}
-                                                    {art.summary && (
-                                                        <p className="line-clamp-2 text-[12px] leading-relaxed text-[var(--text-muted)]">
-                                                            {art.summary}
-                                                        </p>
+                                                    {/* Crisp Square Thumbnail when article includes imagery */}
+                                                    {thumb && (
+                                                        <img
+                                                            src={thumb}
+                                                            alt=""
+                                                            loading="lazy"
+                                                            referrerPolicy="no-referrer"
+                                                            className="mt-0.5 h-16 w-16 shrink-0 rounded-xl border border-[var(--border-subtle)]/70 object-cover bg-[var(--bg-subtle)]"
+                                                        />
                                                     )}
+                                                </button>
+
+                                                {/* Quick Desktop Hover Actions */}
+                                                <div className="pointer-events-none absolute top-2.5 right-2.5 hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 opacity-0 shadow-sm transition group-hover:pointer-events-auto group-hover:opacity-100 lg:flex">
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            markArticleMut.mutate({
+                                                                id: art.id,
+                                                                patch: { is_read: !art.is_read },
+                                                            });
+                                                        }}
+                                                        title={art.is_read ? "Mark unread" : "Mark read"}
+                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                    >
+                                                        <Check className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            markArticleMut.mutate({
+                                                                id: art.id,
+                                                                patch: { is_saved: !art.is_saved },
+                                                            });
+                                                        }}
+                                                        title={
+                                                            art.is_saved ? "Remove bookmark" : "Save article"
+                                                        }
+                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                                                    >
+                                                        <Bookmark
+                                                            className={`h-3.5 w-3.5 ${
+                                                                art.is_saved
+                                                                    ? "fill-[var(--accent)] text-[var(--accent)]"
+                                                                    : ""
+                                                            }`}
+                                                        />
+                                                    </button>
                                                 </div>
-
-                                                {/* Crisp Square Thumbnail when article includes imagery */}
-                                                {thumb && (
-                                                    <img
-                                                        src={thumb}
-                                                        alt=""
-                                                        loading="lazy"
-                                                        referrerPolicy="no-referrer"
-                                                        className="mt-0.5 h-16 w-16 shrink-0 rounded-xl border border-[var(--border-subtle)]/70 object-cover bg-[var(--bg-subtle)]"
-                                                    />
-                                                )}
-                                            </button>
-
-                                            {/* Quick Desktop Hover Actions */}
-                                            <div className="pointer-events-none absolute top-2.5 right-2.5 hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 opacity-0 shadow-sm transition group-hover:pointer-events-auto group-hover:opacity-100 lg:flex">
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        markArticleMut.mutate({
-                                                            id: art.id,
-                                                            patch: { is_read: !art.is_read },
-                                                        });
-                                                    }}
-                                                    title={art.is_read ? "Mark unread" : "Mark read"}
-                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                                >
-                                                    <Check className="h-3.5 w-3.5" />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        markArticleMut.mutate({
-                                                            id: art.id,
-                                                            patch: { is_saved: !art.is_saved },
-                                                        });
-                                                    }}
-                                                    title={art.is_saved ? "Remove bookmark" : "Save article"}
-                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                                                >
-                                                    <Bookmark
-                                                        className={`h-3.5 w-3.5 ${
-                                                            art.is_saved
-                                                                ? "fill-[var(--accent)] text-[var(--accent)]"
-                                                                : ""
-                                                        }`}
-                                                    />
-                                                </button>
                                             </div>
-                                        </div>
-                                    );
-                                })
+                                        );
+                                    }}
+                                />
                             )}
                         </div>
                     </section>

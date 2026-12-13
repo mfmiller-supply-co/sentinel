@@ -1003,6 +1003,12 @@ select:focus-visible {
     pointer-events: none;
 }
 
+/* Skip layout/paint for off-screen grid cards while preserving smooth scroll sizing */
+.sentinel-cv-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 200px;
+}
+
 .sentinel-glass-sheen {
     background: linear-gradient(
         90deg,

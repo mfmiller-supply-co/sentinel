@@ -320,7 +320,7 @@ export function CameraDetectionsGallery({
                                 key={`${clip.camera.id}-${clip.id}`}
                                 type="button"
                                 onClick={() => onSelectClip(clip.camera, clip.startMs, clip.id)}
-                                className="sentinel-surface-card group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl text-left transition hover:border-[var(--accent)]/65 active:scale-[0.98]"
+                                className="sentinel-surface-card sentinel-cv-card group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl text-left transition hover:border-[var(--accent)]/65 active:scale-[0.98]"
                             >
                                 <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-terminal)]">
                                     {clip.hasThumbnail ? (

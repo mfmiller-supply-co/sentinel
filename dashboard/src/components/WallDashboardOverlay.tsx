@@ -829,6 +829,8 @@ export function WallDashboardOverlay({
                                                     src={posterUrl}
                                                     alt=""
                                                     aria-hidden="true"
+                                                    loading="lazy"
+                                                    decoding="async"
                                                     draggable={false}
                                                     className="absolute inset-0 h-full w-full object-cover"
                                                 />
@@ -840,6 +842,7 @@ export function WallDashboardOverlay({
                                                     muted
                                                     fallbackQuality="mobile"
                                                     fit="cover"
+                                                    autoPauseOffscreen
                                                 />
                                             </>
                                         ) : (

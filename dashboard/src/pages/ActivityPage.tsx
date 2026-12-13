@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -18,6 +18,7 @@ import {
     Workflow,
 } from "lucide-react";
 import { api, sentinelQueries, type AuditRecord, type CommandExecution, type Resource } from "../api/client";
+import { VirtualList } from "../components/VirtualList";
 import { Badge, Button, PageHeader, Section, healthTone } from "../components/ui";
 
 function asObj(v: unknown): Record<string, unknown> {
@@ -227,40 +228,62 @@ export function ActivityPage() {
         queryFn: () => api.listAudit(200),
     });
 
-    const resourceById = new Map(resources.map((r) => [r.id, r]));
+    const resourceById = useMemo(() => new Map(resources.map((r) => [r.id, r])), [resources]);
     const q = searchFilter.trim().toLowerCase();
 
     // Build distinct actor chips from household accounts + audit/command actors
-    const actorCounts = new Map<string, number>();
-    for (const u of users) actorCounts.set(u.username, 0);
-    for (const a of audit) {
-        actorCounts.set(a.actor_label, (actorCounts.get(a.actor_label) ?? 0) + 1);
-    }
-    const actorChips = [...actorCounts.entries()].sort((a, b) => b[1] - a[1]);
+    const actorChips = useMemo(() => {
+        const actorCounts = new Map<string, number>();
+        for (const u of users) actorCounts.set(u.username, 0);
+        for (const a of audit) {
+            actorCounts.set(a.actor_label, (actorCounts.get(a.actor_label) ?? 0) + 1);
+        }
+        return [...actorCounts.entries()].sort((a, b) => b[1] - a[1]);
+    }, [users, audit]);
 
-    const filteredAudit = audit.filter((rec) => {
-        if (selectedActor !== "all" && rec.actor_label !== selectedActor) return false;
-        if (!q) return true;
-        const desc = describeAuditRecord(rec, resourceById);
-        return (
-            rec.actor_label.toLowerCase().includes(q) ||
-            rec.action.toLowerCase().includes(q) ||
-            desc.headline.toLowerCase().includes(q) ||
-            rec.correlation_id.toLowerCase().includes(q)
-        );
-    });
+    const filteredAudit = useMemo(
+        () =>
+            audit.filter((rec) => {
+                if (selectedActor !== "all" && rec.actor_label !== selectedActor) return false;
+                if (!q) return true;
+                const desc = describeAuditRecord(rec, resourceById);
+                return (
+                    rec.actor_label.toLowerCase().includes(q) ||
+                    rec.action.toLowerCase().includes(q) ||
+                    desc.headline.toLowerCase().includes(q) ||
+                    rec.correlation_id.toLowerCase().includes(q)
+                );
+            }),
+        [audit, selectedActor, q, resourceById],
+    );
 
-    const filteredCommands = executions.filter((cmd) => {
-        if (selectedActor !== "all" && cmd.actor_label !== selectedActor) return false;
-        if (!q) return true;
-        const desc = describeCommand(cmd, resourceById);
-        return (
-            cmd.actor_label.toLowerCase().includes(q) ||
-            cmd.command_name.toLowerCase().includes(q) ||
-            desc.toLowerCase().includes(q) ||
-            cmd.correlation_id.toLowerCase().includes(q)
-        );
-    });
+    const filteredCommands = useMemo(
+        () =>
+            executions.filter((cmd) => {
+                if (selectedActor !== "all" && cmd.actor_label !== selectedActor) return false;
+                if (!q) return true;
+                const desc = describeCommand(cmd, resourceById);
+                return (
+                    cmd.actor_label.toLowerCase().includes(q) ||
+                    cmd.command_name.toLowerCase().includes(q) ||
+                    desc.toLowerCase().includes(q) ||
+                    cmd.correlation_id.toLowerCase().includes(q)
+                );
+            }),
+        [executions, selectedActor, q, resourceById],
+    );
+
+    const filteredEvents = useMemo(
+        () =>
+            events.filter(
+                (e) =>
+                    !q ||
+                    e.event_type.toLowerCase().includes(q) ||
+                    e.source.toLowerCase().includes(q) ||
+                    (e.correlation_id ?? "").toLowerCase().includes(q),
+            ),
+        [events, q],
+    );
 
     return (
         <div className="w-full space-y-5 pb-8">
@@ -344,20 +367,21 @@ export function ActivityPage() {
                     </div>
                 }
             >
-                {tab === "user_activity" && (
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                        {filteredAudit.length === 0 ? (
-                            <p className="py-8 text-center text-xs text-[var(--text-muted)]">
-                                No matching user activity yet.
-                            </p>
-                        ) : (
-                            filteredAudit.map((rec) => {
+                {tab === "user_activity" &&
+                    (filteredAudit.length === 0 ? (
+                        <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+                            No matching user activity yet.
+                        </p>
+                    ) : (
+                        <VirtualList
+                            items={filteredAudit}
+                            estimateSize={60}
+                            getItemKey={(rec) => rec.id}
+                            itemClassName="border-b border-[var(--border-subtle)] last:border-b-0"
+                            renderItem={(rec) => {
                                 const desc = describeAuditRecord(rec, resourceById);
                                 return (
-                                    <div
-                                        key={rec.id}
-                                        className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs first:pt-0 last:pb-0"
-                                    >
+                                    <div className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
                                         <div className="flex min-w-0 items-center gap-3">
                                             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]">
                                                 <ActionIcon kind={desc.icon} action={rec.action} />
@@ -393,18 +417,18 @@ export function ActivityPage() {
                                         </div>
                                     </div>
                                 );
-                            })
-                        )}
-                    </div>
-                )}
+                            }}
+                        />
+                    ))}
 
                 {tab === "commands" && (
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                        {filteredCommands.map((cmd) => (
-                            <div
-                                key={cmd.id}
-                                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
-                            >
+                    <VirtualList
+                        items={filteredCommands}
+                        estimateSize={46}
+                        getItemKey={(cmd) => cmd.id}
+                        itemClassName="border-b border-[var(--border-subtle)] last:border-b-0"
+                        renderItem={(cmd) => (
+                            <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)]">
                                         {cmd.actor_label}
@@ -429,64 +453,58 @@ export function ActivityPage() {
                                     </span>
                                 </div>
                             </div>
-                        ))}
-                    </div>
+                        )}
+                    />
                 )}
 
                 {tab === "events" && (
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                        {events
-                            .filter(
-                                (e) =>
-                                    !q ||
-                                    e.event_type.toLowerCase().includes(q) ||
-                                    e.source.toLowerCase().includes(q) ||
-                                    (e.correlation_id ?? "").toLowerCase().includes(q),
-                            )
-                            .map((ev) => (
-                                <div
-                                    key={ev.id}
-                                    className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
-                                >
-                                    <div>
-                                        <span className="font-mono font-medium text-[var(--text-primary)]">
-                                            {ev.event_type}
+                    <VirtualList
+                        items={filteredEvents}
+                        estimateSize={44}
+                        getItemKey={(ev) => ev.id}
+                        itemClassName="border-b border-[var(--border-subtle)] last:border-b-0"
+                        renderItem={(ev) => (
+                            <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                                <div>
+                                    <span className="font-mono font-medium text-[var(--text-primary)]">
+                                        {ev.event_type}
+                                    </span>
+                                    <span className="ml-2 text-[var(--text-muted)]">{ev.source}</span>
+                                    {ev.correlation_id && (
+                                        <span className="ml-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                            corr:{ev.correlation_id.slice(0, 8)}
                                         </span>
-                                        <span className="ml-2 text-[var(--text-muted)]">{ev.source}</span>
-                                        {ev.correlation_id && (
-                                            <span className="ml-2 font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                corr:{ev.correlation_id.slice(0, 8)}
-                                            </span>
-                                        )}
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                        <Badge
-                                            tone={
-                                                ev.severity === "warning"
-                                                    ? "warn"
-                                                    : ev.severity === "critical"
-                                                      ? "err"
-                                                      : "neutral"
-                                            }
-                                        >
-                                            {ev.severity}
-                                        </Badge>
-                                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                            {new Date(ev.timestamp).toLocaleTimeString()}
-                                        </span>
-                                    </div>
+                                    )}
                                 </div>
-                            ))}
-                    </div>
+                                <div className="flex items-center gap-2">
+                                    <Badge
+                                        tone={
+                                            ev.severity === "warning"
+                                                ? "warn"
+                                                : ev.severity === "critical"
+                                                  ? "err"
+                                                  : "neutral"
+                                        }
+                                    >
+                                        {ev.severity}
+                                    </Badge>
+                                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                        {new Date(ev.timestamp).toLocaleTimeString()}
+                                    </span>
+                                </div>
+                            </div>
+                        )}
+                    />
                 )}
 
                 {tab === "audit" && (
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                        {filteredAudit.map((rec) => (
-                            <div
-                                key={rec.id}
-                                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
-                            >
+                    <VirtualList
+                        items={filteredAudit}
+                        estimateSize={44}
+                        getItemKey={(rec) => rec.id}
+                        itemClassName="border-b border-[var(--border-subtle)] last:border-b-0"
+                        renderItem={(rec) => (
+                            <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                                 <div>
                                     <span className="font-mono font-medium">{rec.action}</span>
                                     <span className="ml-2 text-[var(--text-muted)]">
@@ -502,8 +520,8 @@ export function ActivityPage() {
                                     </span>
                                 </div>
                             </div>
-                        ))}
-                    </div>
+                        )}
+                    />
                 )}
             </Section>
         </div>

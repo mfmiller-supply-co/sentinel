@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export type CameraLens = "main" | "package";
 
@@ -14,6 +14,9 @@ export function cameraSnapshotUrl(cameraId: string, lens: CameraLens = "main", c
 /**
  * Double-buffered camera tile image: loads the next snapshot off-screen and swaps
  * atomically on decode so camera tiles refresh smoothly with zero flicker.
+ *
+ * Viewport-gated by default (`autoPauseOffscreen = true`): off-screen camera tiles
+ * do not fetch an initial snapshot or poll until they intersect the viewport.
  */
 export function SmoothCameraSnapshot({
     cameraId,
@@ -21,6 +24,7 @@ export function SmoothCameraSnapshot({
     alt,
     refreshIntervalMs = 3_500,
     paused = false,
+    autoPauseOffscreen = true,
     manualTick = 0,
     aspectClassName = "aspect-video",
     className = "",
@@ -30,10 +34,38 @@ export function SmoothCameraSnapshot({
     alt: string;
     refreshIntervalMs?: number;
     paused?: boolean;
+    autoPauseOffscreen?: boolean;
     manualTick?: number;
     aspectClassName?: string;
     className?: string;
 }) {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const canObserve = autoPauseOffscreen && typeof IntersectionObserver !== "undefined";
+    const [isInView, setIsInView] = useState(() => !canObserve);
+    const [hasEnteredView, setHasEnteredView] = useState(() => !canObserve);
+
+    useEffect(() => {
+        if (!canObserve) return;
+        const node = containerRef.current;
+        if (!node) return;
+        const obs = new IntersectionObserver(
+            (entries) => {
+                const entry = entries[0];
+                if (!entry) return;
+                setIsInView(entry.isIntersecting);
+                if (entry.isIntersecting) {
+                    setHasEnteredView(true);
+                }
+            },
+            { rootMargin: "120px" },
+        );
+        obs.observe(node);
+        return () => obs.disconnect();
+    }, [canObserve]);
+
+    const effectivelyPaused = paused || (canObserve && !isInView);
+    const shouldLoadImage = !canObserve || hasEnteredView;
+
     const baseUrl = cameraSnapshotUrl(cameraId, lens);
     const [mountTs, setMountTs] = useState(() => Date.now());
     const [latest, setLatest] = useState<{ base: string; src: string } | null>(null);
@@ -41,21 +73,21 @@ export function SmoothCameraSnapshot({
     const [errorRetries, setErrorRetries] = useState(0);
 
     const initialSrc = cameraSnapshotUrl(cameraId, lens, mountTs);
-    const activeSrc = !paused && latest && latest.base === baseUrl ? latest.src : initialSrc;
+    const activeSrc = !effectivelyPaused && latest && latest.base === baseUrl ? latest.src : initialSrc;
     const loaded = loadedBase === baseUrl;
 
-    // Auto-retry initial poster load on transient 502/network hiccups even when paused
+    // Auto-retry initial poster load on transient 502/network hiccups when in view
     useEffect(() => {
-        if (loaded || errorRetries === 0) return;
+        if (!shouldLoadImage || loaded || errorRetries === 0) return;
         const delayMs = Math.min(8_000, 1_200 * errorRetries);
         const timer = window.setTimeout(() => {
             setMountTs(Date.now());
         }, delayMs);
         return () => window.clearTimeout(timer);
-    }, [loaded, errorRetries]);
+    }, [shouldLoadImage, loaded, errorRetries]);
 
     useEffect(() => {
-        if (paused) return;
+        if (effectivelyPaused) return;
         const onVisible = () => {
             if (document.visibilityState === "visible") {
                 setMountTs(Date.now());
@@ -63,10 +95,10 @@ export function SmoothCameraSnapshot({
         };
         document.addEventListener("visibilitychange", onVisible);
         return () => document.removeEventListener("visibilitychange", onVisible);
-    }, [paused]);
+    }, [effectivelyPaused]);
 
     useEffect(() => {
-        if (paused) return;
+        if (effectivelyPaused || !shouldLoadImage) return;
         let cancelled = false;
         let inFlight = false;
         const sep = baseUrl.includes("?") ? "&" : "?";
@@ -97,29 +129,35 @@ export function SmoothCameraSnapshot({
             cancelled = true;
             window.clearInterval(id);
         };
-    }, [baseUrl, manualTick, paused, refreshIntervalMs]);
+    }, [baseUrl, manualTick, effectivelyPaused, shouldLoadImage, refreshIntervalMs]);
 
     return (
-        <div className={`relative w-full overflow-hidden bg-[var(--bg-terminal)] ${aspectClassName}`}>
+        <div
+            ref={containerRef}
+            className={`relative w-full overflow-hidden bg-[var(--bg-terminal)] ${aspectClassName}`}
+        >
             {!loaded && <div className="sentinel-shimmer absolute inset-0 opacity-70" />}
-            <img
-                src={activeSrc}
-                alt={alt}
-                draggable={false}
-                decoding="async"
-                onLoad={() => {
-                    setLoadedBase(baseUrl);
-                    setErrorRetries(0);
-                }}
-                onError={() => {
-                    if (!loaded) {
-                        setErrorRetries((n) => n + 1);
-                    }
-                }}
-                className={`pointer-events-none h-full w-full select-none object-cover transition-opacity duration-150 ${
-                    loaded ? "opacity-100" : "opacity-0"
-                } ${className}`}
-            />
+            {shouldLoadImage && (
+                <img
+                    src={activeSrc}
+                    alt={alt}
+                    draggable={false}
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={() => {
+                        setLoadedBase(baseUrl);
+                        setErrorRetries(0);
+                    }}
+                    onError={() => {
+                        if (!loaded) {
+                            setErrorRetries((n) => n + 1);
+                        }
+                    }}
+                    className={`pointer-events-none h-full w-full select-none object-cover transition-opacity duration-150 ${
+                        loaded ? "opacity-100" : "opacity-0"
+                    } ${className}`}
+                />
+            )}
         </div>
     );
 }

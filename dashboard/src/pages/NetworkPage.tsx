@@ -37,6 +37,7 @@ import { GuestWifiCard } from "../components/GuestWifiCard";
 import { HouseholdPresenceCard, extractUniFiClients } from "../components/HouseholdPresenceCard";
 import { NetworkTelemetryChartCard } from "../components/NetworkTelemetryChartCard";
 import { RollingNumber } from "../components/RollingNumber";
+import { VirtualList } from "../components/VirtualList";
 import { Badge, Button, EmptyState, StatusDot } from "../components/ui";
 
 function resolveCssColor(varName: string, fallback: string): string {
@@ -709,48 +710,47 @@ export function NetworkPage() {
                             Waiting for next UniFi client sync…
                         </p>
                     ) : (
-                        <div className="divide-y divide-[var(--border-subtle)]/60">
-                            {activeClients
-                                .filter((c) => {
-                                    const q = clientSearch.trim().toLowerCase();
-                                    return (
-                                        !q ||
-                                        c.name.toLowerCase().includes(q) ||
-                                        c.ip.includes(q) ||
-                                        c.mac.includes(q)
-                                    );
-                                })
-                                .map((c) => (
-                                    <div
-                                        key={c.mac}
-                                        className="flex items-center justify-between gap-3 py-2.5 text-[13px]"
-                                    >
-                                        <div className="flex min-w-0 items-center gap-2.5">
-                                            <Wifi
-                                                className={`h-4 w-4 shrink-0 ${
-                                                    c.is_wired
-                                                        ? "text-[var(--text-muted)]"
-                                                        : "text-[var(--accent)]"
-                                                }`}
-                                            />
-                                            <div className="min-w-0">
-                                                <div className="truncate font-medium text-[var(--text-primary)]">
-                                                    {c.name}
-                                                </div>
-                                                <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                                                    {c.ip || c.mac}
-                                                    {c.essid ? ` · ${c.essid}` : c.is_wired ? " · Wired" : ""}
-                                                </div>
+                        <VirtualList
+                            items={activeClients.filter((c) => {
+                                const q = clientSearch.trim().toLowerCase();
+                                return (
+                                    !q ||
+                                    c.name.toLowerCase().includes(q) ||
+                                    c.ip.includes(q) ||
+                                    c.mac.includes(q)
+                                );
+                            })}
+                            estimateSize={54}
+                            getItemKey={(c) => c.mac}
+                            itemClassName="border-b border-[var(--border-subtle)]/60 last:border-b-0"
+                            renderItem={(c) => (
+                                <div className="flex items-center justify-between gap-3 py-2.5 text-[13px]">
+                                    <div className="flex min-w-0 items-center gap-2.5">
+                                        <Wifi
+                                            className={`h-4 w-4 shrink-0 ${
+                                                c.is_wired
+                                                    ? "text-[var(--text-muted)]"
+                                                    : "text-[var(--accent)]"
+                                            }`}
+                                        />
+                                        <div className="min-w-0">
+                                            <div className="truncate font-medium text-[var(--text-primary)]">
+                                                {c.name}
+                                            </div>
+                                            <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                                                {c.ip || c.mac}
+                                                {c.essid ? ` · ${c.essid}` : c.is_wired ? " · Wired" : ""}
                                             </div>
                                         </div>
-                                        {c.signal !== null && c.signal !== undefined && (
-                                            <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)]">
-                                                {c.signal} dBm
-                                            </span>
-                                        )}
                                     </div>
-                                ))}
-                        </div>
+                                    {c.signal !== null && c.signal !== undefined && (
+                                        <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)]">
+                                            {c.signal} dBm
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                        />
                     )}
                 </section>
             )}

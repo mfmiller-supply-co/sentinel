@@ -119,7 +119,7 @@ export function ResourcesPage() {
                                 key={r.id}
                                 to="/resources/$resourceId"
                                 params={{ resourceId: r.id }}
-                                className="sentinel-surface-card group flex flex-col justify-between gap-3 rounded-2xl p-4 transition hover:border-[var(--accent)] active:scale-[0.99]"
+                                className="sentinel-surface-card sentinel-cv-card group flex flex-col justify-between gap-3 rounded-2xl p-4 transition hover:border-[var(--accent)] active:scale-[0.99]"
                             >
                                 <div className="flex items-start justify-between gap-2.5">
                                     <div className="flex min-w-0 items-center gap-3">

@@ -598,7 +598,9 @@ export function LiveCameraPlayer({
     const [standbySlotId, setStandbySlotId] = useState<number | null>(null);
     const [firstFramePainted, setFirstFramePainted] = useState(false);
     const [mjpegReady, setMjpegReady] = useState(false);
-    const [isInView, setIsInView] = useState(true);
+    const [isInView, setIsInView] = useState(
+        () => !autoPauseOffscreen || typeof IntersectionObserver === "undefined",
+    );
     const observerRef = useRef<HTMLDivElement | null>(null);
     const nextSlotIdRef = useRef(2);
     const lastRecoveryRef = useRef(0);
