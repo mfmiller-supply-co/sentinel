@@ -151,6 +151,8 @@ describe("Camera experience upgrades (detections strip, controls sheet, timeline
         ];
         const onPlayEvent = vi.fn();
         const onSelectWindowHours = vi.fn();
+        const onChangeTimelineFilter = vi.fn();
+        const onJumpLive = vi.fn();
 
         const { container, rerender } = render(
             <CameraTimelineScrubber
@@ -167,8 +169,9 @@ describe("Camera experience upgrades (detections strip, controls sheet, timeline
                 timelineError={null}
                 effectiveClipEventId="evt-vert-1"
                 onSelectWindowHours={onSelectWindowHours}
-                onChangeTimelineFilter={vi.fn()}
+                onChangeTimelineFilter={onChangeTimelineFilter}
                 onJumpDetection={vi.fn()}
+                onJumpLive={onJumpLive}
                 onScrubStart={vi.fn()}
                 onScrubMove={vi.fn()}
                 onScrubEnd={vi.fn()}
@@ -179,10 +182,19 @@ describe("Camera experience upgrades (detections strip, controls sheet, timeline
         expect(container.querySelector('[data-timeline-orientation="vertical"]')).not.toBeNull();
         expect(screen.getByRole("slider", { name: "Scroll vertical camera timeline" })).toBeTruthy();
 
-        // Range dropdown switches cleanly to 15m precision window
+        // Floating range popover switches cleanly to 15m precision window
         fireEvent.click(screen.getByRole("button", { name: "Change timeline range" }));
         fireEvent.click(screen.getByRole("button", { name: "15m" }));
         expect(onSelectWindowHours).toHaveBeenCalledWith(0.25);
+
+        // Floating filter popover switches cleanly to Person
+        fireEvent.click(screen.getByRole("button", { name: "Filter timeline detections" }));
+        fireEvent.click(screen.getByRole("button", { name: "Person" }));
+        expect(onChangeTimelineFilter).toHaveBeenCalledWith("person");
+
+        // Floating Jump-to-Live button works when scrolled away from NOW
+        fireEvent.click(screen.getByRole("button", { name: "Jump to Live view" }));
+        expect(onJumpLive).toHaveBeenCalledTimes(1);
 
         // Tapping the inline detection card plays the clip
         const personBtn = screen.getByAltText(/Person at /i).closest("button");
