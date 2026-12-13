@@ -2,20 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as R
 import { useQuery } from "@tanstack/react-query";
 import {
     ArrowLeftRight,
+    ArrowUpDown,
+    Bookmark,
     Camera,
-    ChevronDown,
     ChevronLeft,
     ChevronRight,
-    ChevronUp,
     Clock,
     Download,
     History,
     MessageSquare,
+    MoreHorizontal,
     Package,
     Pause,
     PictureInPicture2,
     Play,
     Radio,
+    RefreshCw,
+    Repeat,
     RotateCcw,
     Share2,
     SlidersHorizontal,
@@ -33,7 +36,7 @@ import { CameraBookmarkModal } from "../CameraBookmarkModal";
 import { CameraHardwareDrawer } from "../CameraQuickControls";
 import { LiveCameraPlayer, type LiveStreamTelemetry, type LiveTransportMode } from "../LiveCameraPlayer";
 import { SmoothCameraSnapshot, cameraSnapshotUrl, type CameraLens } from "../SmoothCameraSnapshot";
-import { CameraTimelineScrubber } from "./CameraTimelineScrubber";
+import { CameraTimelineScrubber, TIMELINE_ORIENTATION_PREF_KEY } from "./CameraTimelineScrubber";
 import { InPlayerIntercomBar } from "./InPlayerIntercomBar";
 import {
     eventAppearance,
@@ -139,7 +142,28 @@ export function CameraFullscreenPlayer({
     const [clipEnded, setClipEnded] = useState(false);
     const [clipTime, setClipTime] = useState(0);
     const [clipDuration, setClipDuration] = useState(0);
-    const [timelineDrawerOpen, setTimelineDrawerOpen] = useState(() => !initialTimestampMs);
+    const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
+    const [timelineOrientation, setTimelineOrientation] = useState<"vertical" | "horizontal">(() => {
+        if (typeof window === "undefined") return "vertical";
+        try {
+            const saved = window.localStorage.getItem(TIMELINE_ORIENTATION_PREF_KEY);
+            return saved === "horizontal" ? "horizontal" : "vertical";
+        } catch {
+            return "vertical";
+        }
+    });
+    const toggleTimelineOrientation = useCallback(() => {
+        hapticTap("light");
+        setTimelineOrientation((prev) => {
+            const next = prev === "vertical" ? "horizontal" : "vertical";
+            try {
+                window.localStorage.setItem(TIMELINE_ORIENTATION_PREF_KEY, next);
+            } catch {
+                // ignore storage errors
+            }
+            return next;
+        });
+    }, []);
     const [savingClip, setSavingClip] = useState(false);
     const [clipAutoRetried, setClipAutoRetried] = useState(false);
     const [preferMatchedEvent, setPreferMatchedEvent] = useState(false);
@@ -434,6 +458,12 @@ export function CameraFullscreenPlayer({
         windowStart,
     ]);
 
+    // Keep the scrubber playhead and scroll position synced to the currently playing clip
+    // whenever the user isn't actively dragging/scrolling the timeline.
+    const displayScrubTs = isScrubbing
+        ? scrubTs
+        : (effectiveClip?.targetMs ?? effectiveClip?.start ?? scrubTs);
+
     const clipUrl = effectiveClip
         ? `/api/v1/resources/${encodeURIComponent(cam.id)}/clip?start=${effectiveClip.start}&end=${effectiveClip.end}`
         : null;
@@ -682,7 +712,7 @@ export function CameraFullscreenPlayer({
         hapticTap();
         const snapUrl =
             mode === "timeline"
-                ? `/api/v1/resources/${encodeURIComponent(cam.id)}/snapshot-at?ts=${previewTs}`
+                ? `/api/v1/resources/${encodeURIComponent(cam.id)}/snapshot-at?ts=${isScrubbing ? previewTs : displayScrubTs}`
                 : cameraSnapshotUrl(cam.id, activeLens);
         try {
             const resp = await fetch(snapUrl, { credentials: "same-origin" });
@@ -717,113 +747,147 @@ export function CameraFullscreenPlayer({
 
     return (
         <div className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-            {/* Solid Top Control Bar (zero backdrop-blur for smooth iOS video decoding) */}
-            <div className="shrink-0 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:px-5">
-                <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-                    {/* Row 1: Close + Camera Name/Status + Live/Timeline Pill */}
-                    <div className="flex min-w-0 items-center justify-between gap-2.5">
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                            <button
-                                type="button"
-                                onClick={onClose}
-                                aria-label="Close camera player"
-                                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
-                            >
-                                <X className="h-4.5 w-4.5" />
-                            </button>
-                            <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                    <span className="truncate text-[15px] font-semibold leading-tight text-[var(--text-primary)]">
-                                        {cam.name}
-                                    </span>
-                                    {allCameras.length > 1 && onSelectCamera && (
-                                        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] p-0.5">
-                                            <button
-                                                type="button"
-                                                onClick={() => stepCamera(-1)}
-                                                aria-label="Previous camera"
-                                                title="Previous camera"
-                                                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-90"
-                                            >
-                                                <ChevronLeft className="h-3.5 w-3.5" />
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => stepCamera(1)}
-                                                aria-label="Next camera"
-                                                title="Next camera"
-                                                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-90"
-                                            >
-                                                <ChevronRight className="h-3.5 w-3.5" />
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-                                <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11.5px] text-[var(--text-muted)]">
-                                    {mode === "live" ? (
-                                        <>
-                                            <span
-                                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                                    streamReady
-                                                        ? "bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]"
-                                                        : "animate-pulse bg-[var(--accent)]"
-                                                }`}
-                                            />
-                                            <span className="truncate">
-                                                {streamReady
-                                                    ? transport === "h264"
-                                                        ? activeLens === "package"
-                                                            ? "Live · Package"
-                                                            : "Live · H.264"
-                                                        : quality === "hd"
-                                                          ? "Live HD"
-                                                          : "Live"
-                                                    : "Connecting…"}
+            {/* Single Clean Top Header Bar (zero stacked pill clutter, zero backdrop-blur) */}
+            <div className="shrink-0 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:px-5">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="Close camera player"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:w-9"
+                        >
+                            <X className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
+                        </button>
+                        <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                                <span className="truncate text-[14.5px] font-semibold leading-tight text-[var(--text-primary)] sm:text-[15px]">
+                                    {cam.name}
+                                </span>
+                                {allCameras.length > 1 && onSelectCamera && (
+                                    <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] p-0.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => stepCamera(-1)}
+                                            aria-label="Previous camera"
+                                            title="Previous camera"
+                                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-90"
+                                        >
+                                            <ChevronLeft className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => stepCamera(1)}
+                                            aria-label="Next camera"
+                                            title="Next camera"
+                                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-90"
+                                        >
+                                            <ChevronRight className="h-3.5 w-3.5" />
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--text-muted)]">
+                                {mode === "live" ? (
+                                    <>
+                                        <span
+                                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                                streamReady
+                                                    ? "bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]"
+                                                    : "animate-pulse bg-[var(--accent)]"
+                                            }`}
+                                        />
+                                        <span className="truncate">
+                                            {streamReady
+                                                ? transport === "h264"
+                                                    ? activeLens === "package"
+                                                        ? "Live · Package"
+                                                        : "Live · H.264"
+                                                    : quality === "hd"
+                                                      ? "Live HD"
+                                                      : "Live"
+                                                : "Connecting…"}
+                                        </span>
+                                        {streamReady && telemetry && transport === "h264" && (
+                                            <span className="hidden shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] sm:inline">
+                                                · {(telemetry.latencyMs / 1000).toFixed(1)}s
+                                                {telemetry.fps > 0 ? ` · ${telemetry.fps}fps` : ""}
+                                                {telemetry.kbps > 0
+                                                    ? ` · ${
+                                                          telemetry.kbps >= 1000
+                                                              ? `${(telemetry.kbps / 1000).toFixed(1)}M`
+                                                              : `${telemetry.kbps}k`
+                                                      }`
+                                                    : ""}
                                             </span>
-                                            {streamReady && telemetry && transport === "h264" && (
-                                                <span className="hidden shrink-0 font-mono text-[11px] text-[var(--text-muted)] sm:inline">
-                                                    · {(telemetry.latencyMs / 1000).toFixed(1)}s
-                                                    {telemetry.fps > 0 ? ` · ${telemetry.fps}fps` : ""}
-                                                    {telemetry.kbps > 0
-                                                        ? ` · ${
-                                                              telemetry.kbps >= 1000
-                                                                  ? `${(telemetry.kbps / 1000).toFixed(1)}M`
-                                                                  : `${telemetry.kbps}k`
-                                                          }`
-                                                        : ""}
-                                                </span>
-                                            )}
-                                            {zoom > 1 && (
-                                                <span className="shrink-0 font-mono font-semibold text-[var(--accent)]">
-                                                    · {zoom.toFixed(1)}×
-                                                </span>
-                                            )}
-                                        </>
-                                    ) : (
-                                        <>
-                                            <Clock className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                                            <span className="truncate font-mono text-[var(--text-secondary)]">
-                                                {isScrubbing
-                                                    ? formatClock(scrubTs)
-                                                    : effectiveClip
-                                                      ? effectiveClip.label
-                                                      : formatClock(scrubTs)}
+                                        )}
+                                        {zoom > 1 && (
+                                            <span className="shrink-0 font-mono font-semibold text-[var(--accent)]">
+                                                · {zoom.toFixed(1)}×
                                             </span>
-                                        </>
-                                    )}
-                                </div>
+                                        )}
+                                    </>
+                                ) : (
+                                    <>
+                                        <Clock className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                        <span className="truncate font-mono text-[var(--text-secondary)]">
+                                            {isScrubbing
+                                                ? formatClock(scrubTs)
+                                                : effectiveClip
+                                                  ? effectiveClip.label
+                                                  : formatClock(displayScrubTs)}
+                                        </span>
+                                    </>
+                                )}
                             </div>
                         </div>
+                    </div>
 
-                        {/* Live / Timeline Segmented Pill (stays pinned on Row 1 on mobile/tablet) */}
-                        <div className="flex shrink-0 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5 lg:hidden">
+                    <div className="flex shrink-0 items-center gap-1.5">
+                        {/* Desktop Live Zoom Controls */}
+                        {mode === "live" && (
+                            <div className="hidden items-center gap-1 lg:flex">
+                                <button
+                                    type="button"
+                                    onClick={() => setZoom((z) => Math.max(1, +(z - 0.5).toFixed(1)))}
+                                    aria-label="Zoom out"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                                >
+                                    <ZoomOut className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setZoom((z) => Math.min(5, +(z + 0.5).toFixed(1)))}
+                                    aria-label="Zoom in"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                                >
+                                    <ZoomIn className="h-3.5 w-3.5" />
+                                </button>
+                                {zoom > 1 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setZoom(1);
+                                            setPan({ x: 0, y: 0 });
+                                        }}
+                                        aria-label="Reset zoom"
+                                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
+                                    >
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                    </button>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Live / Timeline Segmented Switcher */}
+                        <div className="flex shrink-0 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5">
                             <button
                                 type="button"
                                 onClick={() => {
                                     setStreamReady(false);
                                     setMode("live");
                                 }}
-                                className={`flex min-h-[30px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11.5px] font-semibold transition-colors sm:px-2.5 sm:text-[12px] ${
+                                className={`flex min-h-[28px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-colors sm:min-h-[30px] sm:px-3 sm:text-[12px] ${
                                     mode === "live"
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -839,7 +903,7 @@ export function CameraFullscreenPlayer({
                                         setAnchorNow(Date.now());
                                         setMode("timeline");
                                     }}
-                                    className={`flex min-h-[30px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11.5px] font-semibold transition-colors sm:px-2.5 sm:text-[12px] ${
+                                    className={`flex min-h-[28px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-colors sm:min-h-[30px] sm:px-3 sm:text-[12px] ${
                                         mode === "timeline"
                                             ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -851,209 +915,16 @@ export function CameraFullscreenPlayer({
                             )}
                         </div>
                     </div>
-
-                    {/* Row 2 on mobile/tablet, right-aligned cluster on desktop */}
-                    <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto lg:justify-end">
-                        <div className="flex items-center gap-1.5">
-                            {((mode === "live" && transport === "h264") ||
-                                (mode === "timeline" && Boolean(clipUrl))) && (
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        setMuted((m) => {
-                                            const next = !m;
-                                            setDefaultMuted(next);
-                                            return next;
-                                        })
-                                    }
-                                    aria-label={muted ? "Unmute camera audio" : "Mute camera audio"}
-                                    title={muted ? "Unmute audio" : "Mute audio"}
-                                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:px-3 sm:text-[12px] ${
-                                        muted
-                                            ? "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                            : "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
-                                    }`}
-                                >
-                                    {muted ? (
-                                        <VolumeX className="h-3.5 w-3.5" />
-                                    ) : (
-                                        <Volume2 className="h-3.5 w-3.5" />
-                                    )}
-                                    <span className="lg:hidden">{muted ? "Muted" : "Audio"}</span>
-                                </button>
-                            )}
-
-                            {mode === "live" && transport === "mjpeg" && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setStreamReady(false);
-                                        toggleQuality();
-                                    }}
-                                    title="Toggle stream quality"
-                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:px-3 sm:text-[11.5px]"
-                                >
-                                    {quality === "hd" ? "HD" : "FAST"}
-                                </button>
-                            )}
-
-                            {supportsMessages && onOpenMessages && (
-                                <button
-                                    type="button"
-                                    onClick={() => onOpenMessages("screen")}
-                                    aria-label={`Message or speak on ${cam.name}`}
-                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px]"
-                                >
-                                    <MessageSquare className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span>Message</span>
-                                </button>
-                            )}
-
-                            {mode === "timeline" && clipUrl ? (
-                                <button
-                                    type="button"
-                                    disabled={savingClip}
-                                    onClick={() => void handleShareClip()}
-                                    aria-label={`Save or share ${cam.name} video clip`}
-                                    title="Save / Share MP4 Clip"
-                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px]"
-                                >
-                                    <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span>{savingClip ? "Saving…" : "Save Clip"}</span>
-                                </button>
-                            ) : mode === "live" && supportsTimeline ? (
-                                <button
-                                    type="button"
-                                    disabled={savingClip}
-                                    onClick={() => void handleSaveLast30s()}
-                                    aria-label={`Save last 30 seconds from ${cam.name}`}
-                                    title="Save / Share last 30s MP4 clip"
-                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px]"
-                                >
-                                    <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span>{savingClip ? "Saving…" : "Save 30s"}</span>
-                                </button>
-                            ) : null}
-
-                            <button
-                                type="button"
-                                onClick={() => void handleShareSnapshot()}
-                                aria-label={`Share or save ${cam.name} snapshot`}
-                                title="Share or save snapshot"
-                                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px] lg:w-9 lg:justify-center lg:px-0"
-                            >
-                                <Share2 className="h-3.5 w-3.5" />
-                                <span className="lg:hidden">Photo</span>
-                            </button>
-
-                            {cameraResource && (
-                                <button
-                                    type="button"
-                                    onClick={() => setControlsOpen((o) => !o)}
-                                    aria-label={`Hardware settings for ${cam.name}`}
-                                    title="Camera controls (IR, HDR, Privacy, Snooze)"
-                                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px] lg:w-9 lg:justify-center lg:px-0 ${
-                                        controlsOpen
-                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
-                                            : "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                                    <span className="lg:hidden">Controls</span>
-                                </button>
-                            )}
-
-                            {mode === "live" && transport === "h264" && liveVideoEl && (
-                                <button
-                                    type="button"
-                                    onClick={handlePiP}
-                                    aria-label="Picture in Picture"
-                                    title="Picture in Picture"
-                                    className="hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95 sm:flex"
-                                >
-                                    <PictureInPicture2 className="h-4 w-4" />
-                                </button>
-                            )}
-                        </div>
-
-                        {/* Desktop Live / Timeline + Zoom Controls */}
-                        <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
-                            <div className="flex rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5">
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setStreamReady(false);
-                                        setMode("live");
-                                    }}
-                                    className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
-                                        mode === "live"
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    <Radio className="h-3.5 w-3.5" />
-                                    <span>Live</span>
-                                </button>
-                                {supportsTimeline && (
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setAnchorNow(Date.now());
-                                            setMode("timeline");
-                                        }}
-                                        className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
-                                            mode === "timeline"
-                                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        <History className="h-3.5 w-3.5" />
-                                        <span>Timeline</span>
-                                    </button>
-                                )}
-                            </div>
-
-                            {mode === "live" && (
-                                <div className="flex items-center gap-1">
-                                    <button
-                                        type="button"
-                                        onClick={() => setZoom((z) => Math.max(1, +(z - 0.5).toFixed(1)))}
-                                        aria-label="Zoom out"
-                                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
-                                    >
-                                        <ZoomOut className="h-4 w-4" />
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setZoom((z) => Math.min(5, +(z + 0.5).toFixed(1)))}
-                                        aria-label="Zoom in"
-                                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
-                                    >
-                                        <ZoomIn className="h-4 w-4" />
-                                    </button>
-                                    {zoom > 1 && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setZoom(1);
-                                                setPan({ x: 0, y: 0 });
-                                            }}
-                                            aria-label="Reset zoom"
-                                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
-                                        >
-                                            <RotateCcw className="h-4 w-4" />
-                                        </button>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    </div>
                 </div>
             </div>
 
-            {/* Video / Live Viewport with Instant Poster Underlay + True Pinch-to-Zoom */}
+            {/* Video / Live Viewport (Full-Bleed 16:9 in Vertical Timeline, Full Flex in Live / Horizontal) */}
             <div
-                className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-terminal)] select-none"
+                className={`relative flex items-center justify-center overflow-hidden bg-black select-none ${
+                    mode === "timeline" && timelineOrientation === "vertical"
+                        ? "aspect-video max-h-[38dvh] w-full shrink-0 lg:max-h-[45dvh]"
+                        : "min-h-0 flex-1"
+                }`}
                 style={mode === "live" ? { touchAction: "none" } : undefined}
                 onTouchStart={handleTouchStart}
                 onTouchMove={handleTouchMove}
@@ -1135,7 +1006,17 @@ export function CameraFullscreenPlayer({
                     <div className="relative flex h-full w-full items-center justify-center">
                         <img
                             src={scrubPreviewUrl}
-                            alt={`${cam.name} frame at ${formatClock(previewTs)}`}
+                            alt=""
+                            aria-hidden="true"
+                            onError={(e) => {
+                                const img = e.currentTarget;
+                                if (!img.dataset.fallbackApplied) {
+                                    img.dataset.fallbackApplied = "1";
+                                    img.src = posterUrl;
+                                } else {
+                                    img.style.display = "none";
+                                }
+                            }}
                             className="h-full w-full object-contain"
                         />
                         <div className="sentinel-canvas-hud pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-3.5 py-1 font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
@@ -1183,6 +1064,15 @@ export function CameraFullscreenPlayer({
                             src={clipPosterUrl}
                             alt=""
                             aria-hidden="true"
+                            onError={(e) => {
+                                const img = e.currentTarget;
+                                if (!img.dataset.fallbackApplied) {
+                                    img.dataset.fallbackApplied = "1";
+                                    img.src = posterUrl;
+                                } else {
+                                    img.style.display = "none";
+                                }
+                            }}
                             className="h-full w-full object-contain"
                         />
                         <video
@@ -1502,123 +1392,248 @@ export function CameraFullscreenPlayer({
                 <InPlayerIntercomBar cameraId={cam.id} cameraName={cam.name} />
             )}
 
-            {/* Clean Below-Video Clip Playback Bar (never overlaps the video frame!) */}
-            {mode === "timeline" && clipUrl && !isScrubbing && !clipError && (
-                <div
-                    className={`shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3.5 py-2 sm:px-5 ${
-                        timelineDrawerOpen ? "" : "pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
-                    }`}
-                >
-                    <div className="flex items-center gap-2.5">
-                        <button
-                            type="button"
-                            onClick={toggleClipPlayback}
-                            aria-label={clipEnded ? "Replay clip" : clipPaused ? "Play clip" : "Pause clip"}
-                            title={clipEnded ? "Replay clip" : clipPaused ? "Play" : "Pause"}
-                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition hover:brightness-110 active:scale-95"
-                        >
-                            {clipEnded ? (
-                                <RotateCcw className="h-3.5 w-3.5" />
-                            ) : clipPaused ? (
-                                <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
-                            ) : (
-                                <Pause className="h-3.5 w-3.5 fill-current" />
-                            )}
-                        </button>
+            {/* Clean Thumb-Reachable Bottom Action Dock in Live Mode */}
+            {mode === "live" && (
+                <div className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] sm:px-5">
+                    <div className="mx-auto flex max-w-xl items-center justify-around gap-1.5">
+                        {transport === "h264" && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setMuted((m) => {
+                                        const next = !m;
+                                        setDefaultMuted(next);
+                                        return next;
+                                    });
+                                }}
+                                aria-label={muted ? "Unmute camera audio" : "Mute camera audio"}
+                                className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition active:scale-95 ${
+                                    muted
+                                        ? "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                        : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                }`}
+                            >
+                                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                                <span>{muted ? "Muted" : "Audio"}</span>
+                            </button>
+                        )}
 
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                            {formatClipSec(clipTime)}
-                        </span>
+                        {transport === "mjpeg" && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setStreamReady(false);
+                                    toggleQuality();
+                                }}
+                                title="Toggle stream quality"
+                                className="inline-flex h-9 cursor-pointer items-center rounded-full bg-[var(--bg-subtle)] px-3 font-mono text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                {quality === "hd" ? "HD" : "FAST"}
+                            </button>
+                        )}
 
-                        <input
-                            type="range"
-                            min={0}
-                            max={clipDuration > 0 ? clipDuration : 1}
-                            step={0.1}
-                            value={Math.min(clipTime, clipDuration > 0 ? clipDuration : 1)}
-                            onChange={(e) => {
-                                const next = Number(e.target.value);
-                                setClipTime(next);
-                                if (clipVideoRef.current && Number.isFinite(next)) {
-                                    clipVideoRef.current.currentTime = next;
-                                }
-                            }}
-                            aria-label="Seek within clip"
-                            className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
-                        />
-
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                            {formatClipSec(clipDuration)}
-                        </span>
-
-                        {!timelineDrawerOpen && (
-                            <div className="hidden items-center gap-1 sm:flex">
-                                <button
-                                    type="button"
-                                    onClick={() => seekClipBy(-10)}
-                                    className="h-7 cursor-pointer rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2 font-mono text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-                                >
-                                    −10s
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => seekClipBy(10)}
-                                    className="h-7 cursor-pointer rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2 font-mono text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-                                >
-                                    +10s
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        setClipSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : s === 4 ? 8 : 1))
-                                    }
-                                    title="Playback speed"
-                                    className="h-7 cursor-pointer rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-                                >
-                                    {clipSpeed}×
-                                </button>
-                            </div>
+                        {supportsTimeline && (
+                            <button
+                                type="button"
+                                disabled={savingClip}
+                                onClick={() => void handleSaveLast30s()}
+                                aria-label={`Save last 30 seconds from ${cam.name}`}
+                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)] active:scale-95 disabled:opacity-50"
+                            >
+                                <Download className="h-4 w-4 text-[var(--accent)]" />
+                                <span>{savingClip ? "Saving…" : "Save 30s"}</span>
+                            </button>
                         )}
 
                         <button
                             type="button"
-                            onClick={() => setTimelineDrawerOpen((o) => !o)}
-                            aria-expanded={timelineDrawerOpen}
-                            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
-                                timelineDrawerOpen
-                                    ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
+                            onClick={() => void handleShareSnapshot()}
+                            aria-label={`Share or save ${cam.name} snapshot`}
+                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] active:scale-95"
                         >
-                            <span>
-                                {timelineDrawerOpen
-                                    ? "Hide"
-                                    : filteredTimelineEvents.length > 0
-                                      ? `Timeline (${filteredTimelineEvents.length})`
-                                      : "Timeline"}
-                            </span>
-                            {timelineDrawerOpen ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                            ) : (
-                                <ChevronUp className="h-3.5 w-3.5" />
-                            )}
+                            <Share2 className="h-4 w-4" />
+                            <span>Photo</span>
                         </button>
+
+                        {supportsMessages && onOpenMessages && (
+                            <button
+                                type="button"
+                                onClick={() => onOpenMessages("screen")}
+                                aria-label={`Message or speak on ${cam.name}`}
+                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)] active:scale-95"
+                            >
+                                <MessageSquare className="h-4 w-4 text-[var(--accent)]" />
+                                <span className="hidden sm:inline">Message</span>
+                            </button>
+                        )}
+
+                        {cameraResource && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setControlsOpen(true);
+                                }}
+                                aria-label={`Hardware settings for ${cam.name}`}
+                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <SlidersHorizontal className="h-4 w-4" />
+                                <span className="hidden sm:inline">Controls</span>
+                            </button>
+                        )}
+
+                        {transport === "h264" && liveVideoEl && (
+                            <button
+                                type="button"
+                                onClick={handlePiP}
+                                aria-label="Picture in Picture"
+                                title="Picture in Picture"
+                                className="hidden h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] active:scale-95 sm:flex"
+                            >
+                                <PictureInPicture2 className="h-4 w-4" />
+                            </button>
+                        )}
                     </div>
                 </div>
             )}
 
-            {/* Bottom Interactive Timeline Scrubber & Detection Events Strip (collapsible on notification clips) */}
-            {mode === "timeline" && (timelineDrawerOpen || !clipUrl || Boolean(clipError) || isScrubbing) && (
+            {/* Slim 44px Edge-to-Edge Clip Transport Bar in Timeline Mode */}
+            {mode === "timeline" && (
+                <div className="flex h-11 shrink-0 items-center gap-2 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 sm:px-4">
+                    {clipUrl && !isScrubbing && !clipError ? (
+                        <>
+                            <button
+                                type="button"
+                                onClick={toggleClipPlayback}
+                                aria-label={
+                                    clipEnded ? "Replay clip" : clipPaused ? "Play clip" : "Pause clip"
+                                }
+                                title={clipEnded ? "Replay clip" : clipPaused ? "Play" : "Pause"}
+                                className="flex h-7.5 w-7.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition hover:brightness-110 active:scale-95"
+                            >
+                                {clipEnded ? (
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                ) : clipPaused ? (
+                                    <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                                ) : (
+                                    <Pause className="h-3.5 w-3.5 fill-current" />
+                                )}
+                            </button>
+
+                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-secondary)]">
+                                {formatClipSec(clipTime)}
+                            </span>
+
+                            <input
+                                type="range"
+                                min={0}
+                                max={clipDuration > 0 ? clipDuration : 1}
+                                step={0.1}
+                                value={Math.min(clipTime, clipDuration > 0 ? clipDuration : 1)}
+                                onChange={(e) => {
+                                    const next = Number(e.target.value);
+                                    setClipTime(next);
+                                    if (clipVideoRef.current && Number.isFinite(next)) {
+                                        clipVideoRef.current.currentTime = next;
+                                    }
+                                }}
+                                aria-label="Seek within clip"
+                                className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
+                            />
+
+                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                {formatClipSec(clipDuration)}
+                            </span>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setClipSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : s === 4 ? 8 : 1));
+                                }}
+                                aria-label={`Playback speed ${clipSpeed}x`}
+                                title="Cycle playback speed"
+                                className={`flex h-7 min-w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-semibold transition active:scale-95 ${
+                                    clipSpeed > 1
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {clipSpeed}×
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setMuted((m) => {
+                                        const next = !m;
+                                        setDefaultMuted(next);
+                                        return next;
+                                    });
+                                }}
+                                aria-label={muted ? "Unmute camera audio" : "Mute camera audio"}
+                                title={muted ? "Unmute audio" : "Mute audio"}
+                                className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition active:scale-95 ${
+                                    muted
+                                        ? "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                        : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                }`}
+                            >
+                                {muted ? (
+                                    <VolumeX className="h-3.5 w-3.5" />
+                                ) : (
+                                    <Volume2 className="h-3.5 w-3.5" />
+                                )}
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled={savingClip}
+                                onClick={() => void handleShareClip()}
+                                aria-label={`Save or share ${cam.name} video clip`}
+                                title="Save / Share MP4 Clip"
+                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--accent)] active:scale-95 disabled:opacity-40"
+                            >
+                                <Download
+                                    className={`h-3.5 w-3.5 ${savingClip ? "animate-pulse text-[var(--accent)]" : ""}`}
+                                />
+                            </button>
+                        </>
+                    ) : (
+                        <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-[11.5px] text-[var(--text-muted)]">
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                            <span className="truncate tabular-nums">{formatClock(displayScrubTs)}</span>
+                        </div>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            setToolsSheetOpen(true);
+                        }}
+                        aria-label="Timeline and camera tools"
+                        title="More tools"
+                        className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] active:scale-95"
+                    >
+                        <MoreHorizontal className="h-4 w-4" />
+                    </button>
+                </div>
+            )}
+
+            {/* Full-Bleed Edge-to-Edge Interactive Timeline Scrubber */}
+            {mode === "timeline" && (
                 <CameraTimelineScrubber
                     cameraId={cam.id}
                     windowHours={windowHours}
                     windowStart={windowStart}
                     windowEnd={windowEnd}
-                    scrubTs={scrubTs}
+                    scrubTs={displayScrubTs}
                     isScrubbing={isScrubbing}
                     timelineFilter={timelineFilter}
-                    clipSpeed={clipSpeed}
-                    autoPlayNext={autoPlayNext}
+                    orientation={timelineOrientation}
                     filteredTimelineEvents={filteredTimelineEvents}
                     timelineLoading={timelineLoading}
                     timelineError={timelineError}
@@ -1632,15 +1647,7 @@ export function CameraFullscreenPlayer({
                         setScrubTs(now - Math.min(60_000, hours * 300_000));
                     }}
                     onChangeTimelineFilter={setTimelineFilter}
-                    onChangeClipSpeed={setClipSpeed}
-                    onToggleAutoPlayNext={() => setAutoPlayNext((v) => !v)}
                     onJumpDetection={jumpDetection}
-                    onSeekClipBy={seekClipBy}
-                    onOpenBookmark={() => setBookmarkOpen(true)}
-                    onRefreshTimeline={() => {
-                        setAnchorNow(Date.now());
-                        void refetchTimeline();
-                    }}
                     onScrubStart={handleScrubStart}
                     onScrubMove={handleScrubMove}
                     onScrubEnd={handleScrubEnd}
@@ -1650,12 +1657,238 @@ export function CameraFullscreenPlayer({
                 />
             )}
 
+            {/* Clean Bottom Sheet for Secondary Timeline & Camera Tools (`⋯`) */}
+            {toolsSheetOpen && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Timeline and camera tools"
+                    className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 sm:items-center"
+                    onClick={() => setToolsSheetOpen(false)}
+                >
+                    <div
+                        className="w-full max-w-md rounded-t-3xl border border-[var(--border-strong)]/80 bg-[var(--bg-surface-solid)] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] shadow-2xl sm:rounded-3xl"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="mb-3 flex items-center justify-between">
+                            <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                                Timeline &amp; Camera Tools
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setToolsSheetOpen(false)}
+                                aria-label="Close tools"
+                                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+
+                        {/* Playback Speed + ±10s Seek Quick Row */}
+                        <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)] p-2">
+                            <div className="flex items-center gap-1">
+                                {([1, 2, 4, 8] as const).map((spd) => (
+                                    <button
+                                        key={spd}
+                                        type="button"
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            setClipSpeed(spd);
+                                        }}
+                                        className={`h-7 cursor-pointer rounded-lg px-2 font-mono text-[11.5px] font-semibold transition ${
+                                            clipSpeed === spd
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                                        }`}
+                                    >
+                                        {spd}×
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="flex items-center gap-1">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        seekClipBy(-10);
+                                        setToolsSheetOpen(false);
+                                    }}
+                                    className="h-7 cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2 font-mono text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                >
+                                    −10s
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        seekClipBy(10);
+                                        setToolsSheetOpen(false);
+                                    }}
+                                    className="h-7 cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2 font-mono text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                >
+                                    +10s
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    toggleTimelineOrientation();
+                                    setToolsSheetOpen(false);
+                                }}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65 px-3 py-2.5 text-left transition hover:border-[var(--border-strong)] active:scale-[0.98]"
+                            >
+                                <ArrowUpDown className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                                <div className="min-w-0">
+                                    <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                        {timelineOrientation === "vertical"
+                                            ? "Horizontal Rail"
+                                            : "Vertical Scrubber"}
+                                    </div>
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        Switch layout
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setAutoPlayNext((v) => !v);
+                                }}
+                                className={`flex cursor-pointer items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left transition active:scale-[0.98] ${
+                                    autoPlayNext
+                                        ? "border-[var(--accent)]/50 bg-[var(--accent-soft)]/50"
+                                        : "border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65"
+                                }`}
+                            >
+                                <Repeat
+                                    className={`h-4 w-4 shrink-0 ${
+                                        autoPlayNext ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+                                    }`}
+                                />
+                                <div className="min-w-0">
+                                    <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                        Auto-Play Next
+                                    </div>
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        {autoPlayNext ? "Enabled" : "Off"}
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setToolsSheetOpen(false);
+                                    void handleShareSnapshot();
+                                }}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65 px-3 py-2.5 text-left transition hover:border-[var(--border-strong)] active:scale-[0.98]"
+                            >
+                                <Share2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                                <div className="min-w-0">
+                                    <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                        Save Photo
+                                    </div>
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        Snapshot frame
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setToolsSheetOpen(false);
+                                    setBookmarkOpen(true);
+                                }}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65 px-3 py-2.5 text-left transition hover:border-[var(--border-strong)] active:scale-[0.98]"
+                            >
+                                <Bookmark className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                                <div className="min-w-0">
+                                    <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                        Bookmark
+                                    </div>
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        Save timestamp
+                                    </div>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setAnchorNow(Date.now());
+                                    void refetchTimeline();
+                                    setToolsSheetOpen(false);
+                                }}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65 px-3 py-2.5 text-left transition hover:border-[var(--border-strong)] active:scale-[0.98]"
+                            >
+                                <RefreshCw className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                                <div className="min-w-0">
+                                    <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                        Refresh Events
+                                    </div>
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        Reload timeline
+                                    </div>
+                                </div>
+                            </button>
+
+                            {cameraResource && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setToolsSheetOpen(false);
+                                        setControlsOpen(true);
+                                    }}
+                                    className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65 px-3 py-2.5 text-left transition hover:border-[var(--border-strong)] active:scale-[0.98]"
+                                >
+                                    <SlidersHorizontal className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                                    <div className="min-w-0">
+                                        <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                            Camera Controls
+                                        </div>
+                                        <div className="text-[10.5px] text-[var(--text-muted)]">
+                                            IR, HDR, Snooze
+                                        </div>
+                                    </div>
+                                </button>
+                            )}
+
+                            {supportsMessages && onOpenMessages && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setToolsSheetOpen(false);
+                                        onOpenMessages("screen");
+                                    }}
+                                    className="col-span-2 flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65 px-3 py-2.5 text-left transition hover:border-[var(--border-strong)] active:scale-[0.98]"
+                                >
+                                    <MessageSquare className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                                    <div className="min-w-0">
+                                        <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                            Doorbell Screen &amp; Voice Message
+                                        </div>
+                                        <div className="text-[10.5px] text-[var(--text-muted)]">
+                                            Display text or play chime message
+                                        </div>
+                                    </div>
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
             <CameraBookmarkModal
                 open={bookmarkOpen}
                 onOpenChange={setBookmarkOpen}
                 cameras={[{ id: cam.id, name: cam.name }]}
                 defaultCameraId={cam.id}
-                timestampMs={scrubTs}
+                timestampMs={displayScrubTs}
             />
         </div>
     );

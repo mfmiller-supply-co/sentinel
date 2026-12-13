@@ -136,7 +136,7 @@ describe("Camera experience upgrades (detections strip, controls sheet, timeline
         }
     });
 
-    it("renders the UniFi Protect-style vertical scrubber timeline by default and toggles to horizontal rail", () => {
+    it("renders the edge-to-edge vertical scrubber timeline, range dropdown, and horizontal rail mode", () => {
         const now = Date.now();
         const events: CameraTimelineEvent[] = [
             {
@@ -150,29 +150,25 @@ describe("Camera experience upgrades (detections strip, controls sheet, timeline
             },
         ];
         const onPlayEvent = vi.fn();
+        const onSelectWindowHours = vi.fn();
 
-        const { container } = render(
+        const { container, rerender } = render(
             <CameraTimelineScrubber
                 cameraId="cam-driveway"
-                windowHours={1}
-                windowStart={now - 3_600_000}
+                windowHours={6}
+                windowStart={now - 6 * 3_600_000}
                 windowEnd={now}
-                scrubTs={now - 60_000}
+                scrubTs={now - 10 * 60_000}
                 isScrubbing={false}
                 timelineFilter="all"
-                clipSpeed={1}
-                autoPlayNext={true}
+                orientation="vertical"
                 filteredTimelineEvents={events}
                 timelineLoading={false}
                 timelineError={null}
-                onSelectWindowHours={vi.fn()}
+                effectiveClipEventId="evt-vert-1"
+                onSelectWindowHours={onSelectWindowHours}
                 onChangeTimelineFilter={vi.fn()}
-                onChangeClipSpeed={vi.fn()}
-                onToggleAutoPlayNext={vi.fn()}
                 onJumpDetection={vi.fn()}
-                onSeekClipBy={vi.fn()}
-                onOpenBookmark={vi.fn()}
-                onRefreshTimeline={vi.fn()}
                 onScrubStart={vi.fn()}
                 onScrubMove={vi.fn()}
                 onScrubEnd={vi.fn()}
@@ -182,6 +178,11 @@ describe("Camera experience upgrades (detections strip, controls sheet, timeline
 
         expect(container.querySelector('[data-timeline-orientation="vertical"]')).not.toBeNull();
         expect(screen.getByRole("slider", { name: "Scroll vertical camera timeline" })).toBeTruthy();
+
+        // Range dropdown switches cleanly to 15m precision window
+        fireEvent.click(screen.getByRole("button", { name: "Change timeline range" }));
+        fireEvent.click(screen.getByRole("button", { name: "15m" }));
+        expect(onSelectWindowHours).toHaveBeenCalledWith(0.25);
 
         // Tapping the inline detection card plays the clip
         const personBtn = screen.getByAltText(/Person at /i).closest("button");
@@ -194,10 +195,30 @@ describe("Camera experience upgrades (detections strip, controls sheet, timeline
             events[0]?.end_ms,
         );
 
-        // Toggle to horizontal rail and back
-        fireEvent.click(screen.getByRole("button", { name: "Switch to compact horizontal rail" }));
+        // Horizontal rail fallback still renders when selected from the tools sheet
+        rerender(
+            <CameraTimelineScrubber
+                cameraId="cam-driveway"
+                windowHours={6}
+                windowStart={now - 6 * 3_600_000}
+                windowEnd={now}
+                scrubTs={now - 10 * 60_000}
+                isScrubbing={false}
+                timelineFilter="all"
+                orientation="horizontal"
+                filteredTimelineEvents={events}
+                timelineLoading={false}
+                timelineError={null}
+                effectiveClipEventId="evt-vert-1"
+                onSelectWindowHours={onSelectWindowHours}
+                onChangeTimelineFilter={vi.fn()}
+                onJumpDetection={vi.fn()}
+                onScrubStart={vi.fn()}
+                onScrubMove={vi.fn()}
+                onScrubEnd={vi.fn()}
+                onPlayEvent={onPlayEvent}
+            />,
+        );
         expect(container.querySelector('[data-timeline-orientation="horizontal"]')).not.toBeNull();
-        fireEvent.click(screen.getByRole("button", { name: "Switch to vertical scrubber timeline" }));
-        expect(container.querySelector('[data-timeline-orientation="vertical"]')).not.toBeNull();
     });
 });
