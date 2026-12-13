@@ -1,17 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { LiveResourceState, Resource } from "../api/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { api, type LiveResourceState, type Resource } from "../api/client";
 import { mergeLiveStateIntoResource } from "../api/wsClient";
 import {
     LuminousBrightnessBar,
     applyOptimisticLightCommand,
+    getLightBadgeContrastInk,
     hsvToRgb,
     resolveLightRgb,
     rgbToHsv,
 } from "../components/LightControls";
+import { MobileThumbControlPlane } from "../components/MobileThumbControlPlane";
 import { IosSwitch } from "../components/ui";
 import { extractSmartLightState } from "../components/house/twinDevices";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
+
+vi.mock("@tanstack/react-router", () => ({
+    Link: ({ children, ...props }: { children?: React.ReactNode; [key: string]: unknown }) => (
+        <a {...props}>{children}</a>
+    ),
+    useNavigate: () => vi.fn(),
+}));
 
 function makeResource(overrides: Partial<Resource>): Resource {
     return {
@@ -332,6 +342,175 @@ describe("LightControls color & optimistic state robustness", () => {
             });
             expect(screen.getByTestId("val").textContent).toBe("true");
         } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("resolves actively colored member bulbs inside light_groups and picks WCAG-safe badge ink", () => {
+        const whiteBulb = makeResource({
+            id: "bulb-white",
+            external_id: "light:w1",
+            state: { on: true, brightness: 80, color_mode: "ct", color_temp_k: 2700, reachable: true },
+        });
+        const oceanBulb = makeResource({
+            id: "bulb-ocean",
+            external_id: "light:c1",
+            capabilities: [
+                {
+                    kind: "color_control",
+                    supported_commands: ["light.set_color"],
+                    supported_events: [],
+                },
+            ],
+            state: {
+                on: true,
+                brightness: 90,
+                color_mode: "hs",
+                hue: 205,
+                saturation: 90,
+                // Stale xy should be ignored when color_mode is "hs"
+                xy: { x: 0.68, y: 0.31 },
+                reachable: true,
+            },
+        });
+        const room = makeResource({
+            id: "room-living",
+            kind: "light_group",
+            external_id: "group:living",
+            name: "Living Room",
+            state: { on: true, brightness: 85 },
+            metadata: { member_light_external_ids: ["light:w1", "light:c1"] },
+        });
+
+        const [r, g, b] = resolveLightRgb(room, [whiteBulb, oceanBulb]);
+        expect(b).toBeGreaterThan(200);
+        expect(b).toBeGreaterThan(r + 120);
+        expect(g).toBeGreaterThan(r + 80);
+
+        // Bright daylight white gets dark ink; deep saturated blue gets white ink
+        expect(getLightBadgeContrastInk([226, 239, 255])).toBe("rgb(14, 15, 18)");
+        expect(getLightBadgeContrastInk([28, 52, 235])).toBe("rgb(255, 255, 255)");
+    });
+
+    it("renders live RGB colors on Home light tiles and supports orb-tap toggle, card-tap drawer, and long-press drawer", async () => {
+        vi.useFakeTimers();
+        vi.advanceTimersByTime(500);
+        const execSpy = vi.spyOn(api, "executeCommand").mockResolvedValue({
+            id: "cmd-1",
+            actor_id: "test",
+            actor_label: "Test",
+            command_name: "switch.set_state",
+            correlation_id: "corr-1",
+            created_at: "2026-12-13T00:00:00Z",
+            status: "succeeded",
+            transport: "dashboard",
+            input_redacted: {},
+            output: {},
+            resource_id: "light-ocean",
+        });
+        const scenesSpy = vi.spyOn(api, "listUnifiedScenes").mockResolvedValue([]);
+
+        try {
+            const oceanLight = makeResource({
+                id: "light-ocean",
+                external_id: "light:ocean",
+                name: "Ocean Lamp",
+                capabilities: [
+                    { kind: "switchable", supported_commands: ["switch.set_state"], supported_events: [] },
+                    { kind: "dimmable", supported_commands: ["light.set_brightness"], supported_events: [] },
+                    { kind: "color_control", supported_commands: ["light.set_color"], supported_events: [] },
+                    {
+                        kind: "color_temp_control",
+                        supported_commands: ["light.set_color_temp"],
+                        supported_events: [],
+                    },
+                ],
+                state: {
+                    on: true,
+                    brightness: 72,
+                    color_mode: "hs",
+                    hue: 205,
+                    saturation: 92,
+                    reachable: true,
+                },
+            });
+
+            const qc = new QueryClient({
+                defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+            });
+            qc.setQueryData(["resources"], [oceanLight]);
+            qc.setQueryData(["unified-scenes"], []);
+
+            const { container } = render(
+                <QueryClientProvider client={qc}>
+                    <MobileThumbControlPlane workspaceName="Home" onRunWholeHomeScene={vi.fn()} />
+                </QueryClientProvider>,
+            );
+
+            // Tile must reflect the bulb's real blue/cyan RGB color, not hardcoded amber
+            const tile = container.querySelector('[data-light-tile="light-ocean"]');
+            expect(tile).not.toBeNull();
+            const parts = (tile?.getAttribute("data-light-rgb") ?? "0,0,0").split(",").map(Number);
+            const r = parts[0] ?? 0;
+            const g = parts[1] ?? 0;
+            const b = parts[2] ?? 0;
+            expect(b).toBeGreaterThan(200);
+            expect(b).toBeGreaterThan(r + 140);
+            expect(g).toBeGreaterThan(r + 80);
+
+            // 1. Quick tap on the left bulb orb toggles ON/OFF without opening the drawer
+            const orbBtn = screen.getByRole("button", { name: "Turn off Ocean Lamp" });
+            await act(async () => {
+                fireEvent.click(orbBtn);
+                await Promise.resolve();
+            });
+            expect(execSpy).toHaveBeenCalledWith({
+                resource_id: "light-ocean",
+                command_name: "switch.set_state",
+                input: { on: false },
+            });
+            expect(screen.queryByRole("dialog", { name: "Adjust Ocean Lamp" })).toBeNull();
+
+            // 2. Tap on the card body opens the LightControlDrawer with brightness + color controls
+            const cardBodyBtn = screen.getByRole("button", { name: "Adjust Ocean Lamp" });
+            fireEvent.click(cardBodyBtn);
+            expect(screen.getByRole("dialog", { name: "Adjust Ocean Lamp" })).toBeTruthy();
+            expect(screen.getByRole("slider", { name: "Ocean Lamp brightness" })).toBeTruthy();
+
+            // Close drawer via close button (swipe.dismissAnimated runs after its 220ms exit transition)
+            fireEvent.click(screen.getByRole("button", { name: "Close light controls" }));
+            act(() => {
+                vi.advanceTimersByTime(320);
+            });
+            expect(screen.queryByRole("dialog", { name: "Adjust Ocean Lamp" })).toBeNull();
+
+            // 3. Long-pressing the orb opens the drawer without issuing another toggle command
+            execSpy.mockClear();
+            const toggleBtnAfter = screen.getByRole("button", { name: /Turn (on|off) Ocean Lamp/i });
+            dispatchPointer(toggleBtnAfter, "pointerdown", {
+                pointerId: 5,
+                pointerType: "touch",
+                clientX: 40,
+                clientY: 40,
+            });
+            act(() => {
+                vi.advanceTimersByTime(450);
+            });
+            dispatchPointer(toggleBtnAfter, "pointerup", {
+                pointerId: 5,
+                pointerType: "touch",
+                clientX: 40,
+                clientY: 40,
+            });
+            await act(async () => {
+                fireEvent.click(toggleBtnAfter);
+                await Promise.resolve();
+            });
+            expect(execSpy).not.toHaveBeenCalled();
+            expect(screen.getByRole("dialog", { name: "Adjust Ocean Lamp" })).toBeTruthy();
+        } finally {
+            execSpy.mockRestore();
+            scenesSpy.mockRestore();
             vi.useRealTimers();
         }
     });

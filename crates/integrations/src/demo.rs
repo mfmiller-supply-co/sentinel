@@ -476,11 +476,10 @@ fn light_resource(
         default_apple_home_mode: AppleHomeMode::NativeDirect,
         capabilities: vec![
             Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
-            Capability::new(CapabilityKind::Dimmable).with_commands([
-                "light.set_brightness",
-                "light.set_color_temp",
-                "light.set_color",
-            ]),
+            Capability::new(CapabilityKind::Dimmable).with_commands(["light.set_brightness"]),
+            Capability::new(CapabilityKind::ColorTempControl)
+                .with_commands(["light.set_color_temp"]),
+            Capability::new(CapabilityKind::ColorControl).with_commands(["light.set_color"]),
         ],
         state,
         metadata: BTreeMap::from([
@@ -547,6 +546,8 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
             supported_capabilities: vec![
                 CapabilityKind::Switchable,
                 CapabilityKind::Dimmable,
+                CapabilityKind::ColorTempControl,
+                CapabilityKind::ColorControl,
                 CapabilityKind::TemperatureSensing,
                 CapabilityKind::HumiditySensing,
                 CapabilityKind::Streamable,
@@ -1025,15 +1026,34 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 } else {
                     "#e4f1ff"
                 };
-                json!({ "color_temp_k": kelvin, "color_hex": hex, "on": true })
+                json!({
+                    "color_mode": "ct",
+                    "color_temp_k": kelvin,
+                    "color_hex": hex,
+                    "xy": Value::Null,
+                    "on": true
+                })
             }
             "light.set_color" => {
-                let hex = input
-                    .get("hex")
-                    .or_else(|| input.get("color_hex"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("#ff9e44");
-                json!({ "color_hex": hex, "on": true })
+                let mut map = serde_json::Map::new();
+                map.insert("on".into(), json!(true));
+                if let (Some(h), Some(s)) = (
+                    input.get("hue").and_then(Value::as_f64),
+                    input.get("saturation").and_then(Value::as_f64),
+                ) {
+                    map.insert("color_mode".into(), json!("hs"));
+                    map.insert("hue".into(), json!(h.rem_euclid(360.0).round()));
+                    map.insert("saturation".into(), json!(s.clamp(0.0, 100.0).round()));
+                    map.insert("xy".into(), Value::Null);
+                } else {
+                    let hex = input
+                        .get("hex")
+                        .or_else(|| input.get("color_hex"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("#ff9e44");
+                    map.insert("color_hex".into(), json!(hex));
+                }
+                Value::Object(map)
             }
             "climate.set_target_temperature" => {
                 let mut map = serde_json::Map::new();

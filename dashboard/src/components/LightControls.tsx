@@ -72,14 +72,17 @@ export function applyOptimisticLightCommand(
         if (typeof input.color_temp_k === "number") {
             patchFields.color_temp_k = input.color_temp_k;
             patchFields.color_mode = "ct";
+            patchFields.xy = null;
         }
         if (typeof input.hue === "number") {
             patchFields.hue = input.hue;
             patchFields.color_mode = "hs";
+            patchFields.xy = null;
         }
         if (typeof input.saturation === "number") {
             patchFields.saturation = input.saturation;
             patchFields.color_mode = "hs";
+            patchFields.xy = null;
         }
         if (typeof input.brightness === "number" && input.brightness > 0) {
             patchFields.brightness = input.brightness;
@@ -105,14 +108,17 @@ export function applyOptimisticLightCommand(
     if (typeof patchFields.color_temp_k === "number") {
         memberCascadePatch.color_temp_k = patchFields.color_temp_k;
         memberCascadePatch.color_mode = "ct";
+        memberCascadePatch.xy = null;
     }
     if (typeof patchFields.hue === "number") {
         memberCascadePatch.hue = patchFields.hue;
         memberCascadePatch.color_mode = "hs";
+        memberCascadePatch.xy = null;
     }
     if (typeof patchFields.saturation === "number") {
         memberCascadePatch.saturation = patchFields.saturation;
         memberCascadePatch.color_mode = "hs";
+        memberCascadePatch.xy = null;
     }
 
     const afterDirect = resources.map((r) => {
@@ -192,12 +198,82 @@ function cieXyToRgb(x: number, y: number): [number, number, number] {
     return [gamma(rLin), gamma(gLin), gamma(bLin)];
 }
 
+const KELVIN_STOPS: ReadonlyArray<readonly [number, readonly [number, number, number]]> = [
+    [2000, [255, 138, 48]],
+    [2700, [255, 186, 108]],
+    [3500, [255, 218, 168]],
+    [4500, [255, 240, 218]],
+    [5600, [226, 239, 255]],
+    [6500, [198, 226, 255]],
+];
+
 function kelvinToRgb(k: number): [number, number, number] {
-    if (k <= 2300) return [255, 148, 66];
-    if (k <= 2900) return [255, 186, 108];
-    if (k <= 3800) return [255, 218, 168];
-    if (k <= 4800) return [255, 240, 218];
-    return [210, 234, 255];
+    const first = KELVIN_STOPS[0];
+    const last = KELVIN_STOPS[KELVIN_STOPS.length - 1];
+    if (!first || !last) return [255, 186, 108];
+    if (k <= first[0]) {
+        const [r, g, b] = first[1];
+        return [r, g, b];
+    }
+    for (let i = 1; i < KELVIN_STOPS.length; i++) {
+        const prev = KELVIN_STOPS[i - 1];
+        const next = KELVIN_STOPS[i];
+        if (!prev || !next) continue;
+        const [k1, c1] = prev;
+        const [k2, c2] = next;
+        if (k <= k2) {
+            const t = (k - k1) / (k2 - k1);
+            return [
+                Math.round(c1[0] + (c2[0] - c1[0]) * t),
+                Math.round(c1[1] + (c2[1] - c1[1]) * t),
+                Math.round(c1[2] + (c2[2] - c1[2]) * t),
+            ];
+        }
+    }
+    const [r, g, b] = last[1];
+    return [r, g, b];
+}
+
+/**
+ * Computes WCAG-optimal dark or light foreground ink for solid light-colored icon badges
+ * so glyphs stay high-contrast across warm white, daylight, and deep saturated colors.
+ */
+export function getLightBadgeContrastInk(rgb: [number, number, number]): string {
+    const toLinear = (c: number) => {
+        const s = Math.max(0, Math.min(255, c)) / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const luminance = 0.2126 * toLinear(rgb[0]) + 0.7152 * toLinear(rgb[1]) + 0.0722 * toLinear(rgb[2]);
+    return luminance > 0.185 ? "rgb(14, 15, 18)" : "rgb(255, 255, 255)";
+}
+
+/** Resolves the member individual lights belonging to a `light_group` resource. */
+export function getLightGroupMembers(group: Resource, allLights: Resource[]): Resource[] {
+    if ((group.kind as string) !== "light_group") return [];
+    const meta = (group.metadata ?? {}) as Record<string, unknown>;
+    const extIds = Array.isArray(meta.member_light_external_ids)
+        ? (meta.member_light_external_ids as string[])
+        : [];
+    if (extIds.length > 0) {
+        const matched = allLights.filter(
+            (l) =>
+                l.integration_instance_id === group.integration_instance_id && extIds.includes(l.external_id),
+        );
+        if (matched.length > 0) return matched;
+    }
+    // Fallback: match lights tagged with the same room/group label on the same integration
+    const targetName = group.name.trim().toLowerCase();
+    if (!targetName) return [];
+    return allLights.filter((l) => {
+        if (l.integration_instance_id !== group.integration_instance_id) return false;
+        const lm = (l.metadata ?? {}) as Record<string, unknown>;
+        const roomLabel =
+            (typeof lm.hue_room === "string" && lm.hue_room) ||
+            (typeof lm.room_name === "string" && lm.room_name) ||
+            (typeof lm.group_label === "string" && lm.group_label) ||
+            "";
+        return roomLabel.trim().toLowerCase() === targetName;
+    });
 }
 
 export function hsvToRgb(hueDeg: number, satPct: number): [number, number, number] {
@@ -268,6 +344,12 @@ export function resolveLightRgb(resource: Resource, allLights?: Resource[]): [nu
         if (colorMode === "xy" && xy && typeof xy.x === "number" && typeof xy.y === "number") {
             return cieXyToRgb(xy.x, xy.y);
         }
+        if (colorMode === "hs" && hue !== null && sat !== null) {
+            if (sat <= 3 && k !== null) {
+                return kelvinToRgb(k);
+            }
+            return hsvToRgb(hue, sat);
+        }
         if (hue !== null && sat !== null && sat > 8) {
             return hsvToRgb(hue, sat);
         }
@@ -294,30 +376,49 @@ export function resolveLightRgb(resource: Resource, allLights?: Resource[]): [nu
         return null;
     };
 
+    const isActivelyColored = (item: Resource): boolean => {
+        const st = asState(item);
+        const mode = typeof st.color_mode === "string" ? st.color_mode : null;
+        if (mode === "xy") {
+            const xy = st.xy as { x?: unknown; y?: unknown } | undefined;
+            return Boolean(xy && typeof xy.x === "number" && typeof xy.y === "number");
+        }
+        if (mode === "hs") {
+            const sat = asNum(st.saturation);
+            return sat !== null && sat > 8;
+        }
+        return false;
+    };
+
     const direct = fromSingle(resource);
-    if (direct) return direct;
 
     if (allLights && (resource.kind as string) === "light_group") {
-        const meta = (resource.metadata ?? {}) as Record<string, unknown>;
-        const extIds = Array.isArray(meta.member_light_external_ids)
-            ? (meta.member_light_external_ids as string[])
-            : [];
-        if (extIds.length > 0) {
-            const members = allLights.filter(
-                (l) =>
-                    l.integration_instance_id === resource.integration_instance_id &&
-                    extIds.includes(l.external_id),
+        const members = getLightGroupMembers(resource, allLights);
+        if (members.length > 0) {
+            const litMembers = members.filter(
+                (m) => isLightReachable(m) && asBool(asState(m).on) === true && fromSingle(m) !== null,
             );
-            const lit =
-                members.find(
-                    (m) => isLightReachable(m) && asBool(asState(m).on) === true && fromSingle(m) !== null,
-                ) ?? members.find((m) => fromSingle(m) !== null);
-            if (lit) {
-                const c = fromSingle(lit);
+            const litPreferred =
+                litMembers.find(isActivelyColored) ??
+                litMembers.find((m) => hasCap(m, "color_control")) ??
+                litMembers[0];
+            if (litPreferred) {
+                const c = fromSingle(litPreferred);
+                if (c) return c;
+            }
+            if (direct) return direct;
+            const fallbackMember =
+                members.find((m) => hasCap(m, "color_control") && fromSingle(m) !== null) ??
+                members.find((m) => fromSingle(m) !== null);
+            if (fallbackMember) {
+                const c = fromSingle(fallbackMember);
                 if (c) return c;
             }
         }
     }
+
+    if (direct) return direct;
+
     return [250, 189, 47];
 }
 

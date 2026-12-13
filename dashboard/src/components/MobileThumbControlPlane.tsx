@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -21,9 +21,21 @@ import {
     Video,
 } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
+import { recordTouchTapStart, shouldSuppressTouchClick, trackTouchTapMove } from "../lib/touchScrollGuard";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
-import { applyOptimisticLightCommand, asBool, asNum, asState, isLightReachable } from "./LightControls";
+import {
+    applyOptimisticLightCommand,
+    asBool,
+    asNum,
+    asState,
+    getLightBadgeContrastInk,
+    getLightGroupMembers,
+    isLightGroupReachable,
+    isLightReachable,
+    resolveLightRgb,
+} from "./LightControls";
+import { LightControlDrawer } from "./LightControlDrawer";
 import { SmoothCameraSnapshot } from "./SmoothCameraSnapshot";
 import {
     MobileQuickControlStrip,
@@ -45,6 +57,197 @@ function isHatchResource(r: Resource): boolean {
 
 function asStr(v: unknown): string | null {
     return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+}
+
+const LONG_PRESS_MS = 400;
+
+/**
+ * Tactile Home Light/Room tile matching each bulb's real live RGB/Kelvin color.
+ * - Tap the illuminated bulb orb on the left for an instant 1-tap ON/OFF toggle.
+ * - Tap the card body OR long-press the orb to open the full brightness/color adjustment drawer.
+ */
+function HomeLightTile({
+    tile,
+    individualLights,
+    onToggle,
+    onOpenDrawer,
+}: {
+    tile: Resource;
+    individualLights: Resource[];
+    onToggle: (resourceId: string, nextOn: boolean) => void;
+    onOpenDrawer: (resourceId: string) => void;
+}) {
+    const longPressTimerRef = useRef<number | null>(null);
+    const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
+    const suppressNextClickRef = useRef(false);
+
+    const clearLongPress = useCallback(() => {
+        if (longPressTimerRef.current !== null) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+        }
+        pressOriginRef.current = null;
+    }, []);
+
+    useEffect(() => clearLongPress, [clearLongPress]);
+
+    const st = asState(tile);
+    const isGroup = String(tile.kind) === "light_group";
+    const groupMembers = isGroup ? getLightGroupMembers(tile, individualLights) : [];
+    const reachable = isGroup ? isLightGroupReachable(tile, individualLights) : isLightReachable(tile);
+    const litMembers = groupMembers.filter((m) => isLightReachable(m) && asBool(asState(m).on) === true);
+    const isOn = !reachable
+        ? false
+        : groupMembers.length > 0
+          ? litMembers.length > 0
+          : asBool(st.on) === true;
+    const bri =
+        groupMembers.length > 0 && litMembers.length > 0
+            ? Math.round(
+                  litMembers.reduce((sum, m) => sum + (asNum(asState(m).brightness) ?? 100), 0) /
+                      litMembers.length,
+              )
+            : asNum(st.brightness);
+
+    const rgb = resolveLightRgb(tile, individualLights);
+    const [r, g, b] = rgb;
+    const badgeInk = getLightBadgeContrastInk(rgb);
+    const glowOpacity = isOn ? Math.max(0.14, ((bri ?? 100) / 100) * 0.24) : 0;
+
+    return (
+        <div
+            data-light-tile={tile.id}
+            data-light-rgb={`${r},${g},${b}`}
+            className={`relative flex min-h-[68px] items-center overflow-hidden rounded-2xl border transition-colors ${
+                !reachable ? "border-dashed opacity-70" : ""
+            } ${!isOn ? "border-[var(--border-subtle)] bg-[var(--bg-surface)]" : ""}`}
+            style={
+                isOn
+                    ? {
+                          borderColor: `rgba(${r},${g},${b},0.52)`,
+                          background: `radial-gradient(ellipse at 14% 12%, rgba(${r},${g},${b},${glowOpacity.toFixed(2)}), transparent 74%), var(--bg-surface)`,
+                      }
+                    : undefined
+            }
+        >
+            {/* Subtle bottom brightness edge bar tinted to the light's exact live color */}
+            {isOn && (
+                <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-0 left-0 h-[2.5px] opacity-90 transition-all duration-200"
+                    style={{
+                        width: `${Math.max(10, Math.min(100, Math.round(bri ?? 100)))}%`,
+                        backgroundColor: `rgb(${r},${g},${b})`,
+                    }}
+                />
+            )}
+
+            {/* Left Orb Button: quick press toggles ON/OFF, long press opens adjustment drawer */}
+            <button
+                type="button"
+                disabled={!reachable}
+                aria-pressed={isOn}
+                aria-label={`${isOn ? "Turn off" : "Turn on"} ${tile.name}`}
+                style={{ WebkitTouchCallout: "none" }}
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                    recordTouchTapStart(e);
+                    if (!reachable) return;
+                    suppressNextClickRef.current = false;
+                    pressOriginRef.current = { x: e.clientX, y: e.clientY };
+                    clearLongPress();
+                    longPressTimerRef.current = window.setTimeout(() => {
+                        longPressTimerRef.current = null;
+                        suppressNextClickRef.current = true;
+                        hapticTap("medium");
+                        onOpenDrawer(tile.id);
+                    }, LONG_PRESS_MS);
+                }}
+                onPointerMove={(e) => {
+                    trackTouchTapMove(e);
+                    const origin = pressOriginRef.current;
+                    if (!origin) return;
+                    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 8) {
+                        clearLongPress();
+                    }
+                }}
+                onPointerUp={clearLongPress}
+                onPointerCancel={clearLongPress}
+                onPointerLeave={clearLongPress}
+                onClick={(e) => {
+                    if (suppressNextClickRef.current) {
+                        suppressNextClickRef.current = false;
+                        return;
+                    }
+                    if (shouldSuppressTouchClick(e) || !reachable) return;
+                    hapticTap("light");
+                    onToggle(tile.id, !isOn);
+                }}
+                className="flex shrink-0 cursor-pointer select-none items-center justify-center py-2.5 pr-1.5 pl-2.5 transition active:scale-90 disabled:cursor-default"
+            >
+                <span
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border transition-all"
+                    style={
+                        isOn
+                            ? {
+                                  borderColor: `rgba(${r},${g},${b},0.75)`,
+                                  backgroundColor: `rgb(${r},${g},${b})`,
+                                  color: badgeInk,
+                                  boxShadow: `0 0 16px rgba(${r},${g},${b},0.38)`,
+                              }
+                            : {
+                                  borderColor: "transparent",
+                                  backgroundColor: "var(--bg-subtle)",
+                                  color: "var(--text-muted)",
+                              }
+                    }
+                >
+                    <Lightbulb className="h-4.5 w-4.5" />
+                </span>
+            </button>
+
+            {/* Right Body Button: tap opens LightControlDrawer for brightness, temp, color & scenes */}
+            <button
+                type="button"
+                aria-label={`Adjust ${tile.name}`}
+                onPointerDown={recordTouchTapStart}
+                onPointerMove={trackTouchTapMove}
+                onClick={(e) => {
+                    if (shouldSuppressTouchClick(e)) return;
+                    hapticTap("light");
+                    onOpenDrawer(tile.id);
+                }}
+                className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-1 py-2.5 pr-2.5 pl-1 text-left transition active:opacity-75"
+            >
+                <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-semibold leading-snug text-[var(--text-primary)]">
+                        {tile.name}
+                    </span>
+                    <span
+                        className={`mt-0.5 block truncate font-mono text-[11px] tabular-nums ${
+                            !reachable
+                                ? "text-[var(--status-err)]"
+                                : isOn
+                                  ? "font-semibold text-[var(--text-secondary)]"
+                                  : "text-[var(--text-muted)]"
+                        }`}
+                    >
+                        {!reachable
+                            ? "No Power"
+                            : isOn
+                              ? bri !== null
+                                  ? `On · ${Math.round(bri)}%`
+                                  : "On"
+                              : "Off"}
+                    </span>
+                </span>
+                <ChevronRight
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60"
+                />
+            </button>
+        </div>
+    );
 }
 
 /**
@@ -72,6 +275,7 @@ export function MobileThumbControlPlane({
     const navigate = useNavigate();
     const qc = useQueryClient();
     const [activeSheet, setActiveSheet] = useState<QuickSheetKind>(null);
+    const [editingLightId, setEditingLightId] = useState<string | null>(null);
     const [showAllLights, setShowAllLights] = useState(false);
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
@@ -134,8 +338,18 @@ export function MobileThumbControlPlane({
         [individualLights],
     );
     const litTileCount = useMemo(
-        () => lightTiles.filter((l) => isLightReachable(l) && asBool(asState(l).on) === true).length,
-        [lightTiles],
+        () =>
+            lightTiles.filter((l) => {
+                if (String(l.kind) === "light_group") {
+                    const members = getLightGroupMembers(l, individualLights);
+                    if (members.length > 0) {
+                        return members.some((m) => isLightReachable(m) && asBool(asState(m).on) === true);
+                    }
+                    return isLightGroupReachable(l, individualLights) && asBool(asState(l).on) === true;
+                }
+                return isLightReachable(l) && asBool(asState(l).on) === true;
+            }).length,
+        [lightTiles, individualLights],
     );
     const anyLit = litIndividualCount > 0 || litTileCount > 0;
 
@@ -331,7 +545,7 @@ export function MobileThumbControlPlane({
                 </div>
             )}
 
-            {/* 3. Thumb-Zone Direct Light / Room Toggles (1 tap = instant hardware toggle!) */}
+            {/* 3. Thumb-Zone Light / Room Controls (tap orb = toggle, tap card or long-press = adjust drawer) */}
             {lightTiles.length > 0 && (
                 <div className="space-y-2">
                     <div className="flex items-center justify-between px-0.5">
@@ -352,66 +566,21 @@ export function MobileThumbControlPlane({
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                        {visibleLights.map((tile) => {
-                            const st = asState(tile);
-                            const reachable = isLightReachable(tile);
-                            const isOn = reachable && asBool(st.on) === true;
-                            const bri = asNum(st.brightness);
-                            return (
-                                <button
-                                    key={tile.id}
-                                    type="button"
-                                    disabled={!reachable}
-                                    aria-pressed={isOn}
-                                    onClick={() => {
-                                        if (!reachable) return;
-                                        hapticTap("light");
-                                        cmdMut.mutate({
-                                            resourceId: tile.id,
-                                            command: "switch.set_state",
-                                            input: { on: !isOn },
-                                        });
-                                    }}
-                                    className={`flex min-h-[66px] cursor-pointer items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left transition active:scale-[0.97] disabled:opacity-50 ${
-                                        isOn
-                                            ? "border-[var(--status-warn)]/50 bg-[var(--status-warn-bg)]"
-                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                                    }`}
-                                >
-                                    <span
-                                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                                            isOn
-                                                ? "bg-[var(--status-warn)] text-[var(--accent-fg)] shadow-xs"
-                                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                                        }`}
-                                    >
-                                        <Lightbulb className="h-4.5 w-4.5" />
-                                    </span>
-                                    <span className="min-w-0 flex-1">
-                                        <span className="block truncate text-[13px] font-semibold leading-snug text-[var(--text-primary)]">
-                                            {tile.name}
-                                        </span>
-                                        <span
-                                            className={`mt-0.5 block truncate font-mono text-[11px] tabular-nums ${
-                                                !reachable
-                                                    ? "text-[var(--status-err)]"
-                                                    : isOn
-                                                      ? "font-semibold text-[var(--status-warn)]"
-                                                      : "text-[var(--text-muted)]"
-                                            }`}
-                                        >
-                                            {!reachable
-                                                ? "No Power"
-                                                : isOn
-                                                  ? bri !== null
-                                                      ? `On · ${Math.round(bri)}%`
-                                                      : "On"
-                                                  : "Off"}
-                                        </span>
-                                    </span>
-                                </button>
-                            );
-                        })}
+                        {visibleLights.map((tile) => (
+                            <HomeLightTile
+                                key={tile.id}
+                                tile={tile}
+                                individualLights={individualLights}
+                                onToggle={(resourceId, nextOn) => {
+                                    cmdMut.mutate({
+                                        resourceId,
+                                        command: "switch.set_state",
+                                        input: { on: nextOn },
+                                    });
+                                }}
+                                onOpenDrawer={(resourceId) => setEditingLightId(resourceId)}
+                            />
+                        ))}
                     </div>
 
                     {hasMoreLights && (
@@ -602,6 +771,13 @@ export function MobileThumbControlPlane({
                 controlledSheet={activeSheet}
                 onControlledSheetChange={setActiveSheet}
                 hideTriggerBar
+            />
+
+            {/* Per-Room / Per-Light Adjustment Drawer (Brightness, Color Temp, RGB Canvas, Scenes & Lamps) */}
+            <LightControlDrawer
+                resourceId={editingLightId}
+                resources={resources}
+                onClose={() => setEditingLightId(null)}
             />
         </div>
     );

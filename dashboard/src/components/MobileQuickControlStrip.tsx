@@ -27,7 +27,8 @@ import { api, sentinelQueries, type Resource } from "../api/client";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
-import { applyOptimisticLightCommand } from "./LightControls";
+import { applyOptimisticLightCommand, getLightBadgeContrastInk, resolveLightRgb } from "./LightControls";
+import { LightControlDrawer } from "./LightControlDrawer";
 import { HapticTapButton, IosSwitch } from "./ui";
 
 export type QuickSheetKind = "lights" | "climate" | "hatch" | "cameras" | "scenes" | null;
@@ -90,6 +91,7 @@ export function MobileQuickControlStrip({
     const navigate = useNavigate();
     const qc = useQueryClient();
     const [internalSheet, setInternalSheet] = useState<QuickSheetKind>(null);
+    const [adjustingLightId, setAdjustingLightId] = useState<string | null>(null);
     const sheet = controlledSheet !== undefined ? controlledSheet : internalSheet;
     const setSheet = useCallback(
         (next: QuickSheetKind) => {
@@ -248,40 +250,59 @@ export function MobileQuickControlStrip({
                 <div data-ptr-ignore="true" className="space-y-2.5 md:hidden">
                     {/* 2-Column Tactile Home Control Tiles (Apple Home-inspired glanceable grid) */}
                     <div className="grid grid-cols-2 gap-2">
-                        {lights.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={() => openSheet("lights")}
-                                className={`sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98] ${
-                                    lightsOn.length > 0 ? "border-[var(--status-warn)]/45" : ""
-                                }`}
-                            >
-                                <span
-                                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                                        lightsOn.length > 0
-                                            ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
-                                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                                    }`}
-                                >
-                                    <Lightbulb className="h-4.5 w-4.5" />
-                                </span>
-                                <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                                        Lights
-                                    </span>
-                                    <span
-                                        className={`block truncate font-mono text-[11.5px] tabular-nums ${
-                                            lightsOn.length > 0
-                                                ? "font-semibold text-[var(--status-warn)]"
-                                                : "text-[var(--text-muted)]"
-                                        }`}
+                        {lights.length > 0 &&
+                            (() => {
+                                const sampleLit = lightsOn[0] ?? null;
+                                const sampleRgb = sampleLit ? resolveLightRgb(sampleLit, lights) : null;
+                                const sampleInk = sampleRgb ? getLightBadgeContrastInk(sampleRgb) : null;
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={() => openSheet("lights")}
+                                        className="sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98]"
+                                        style={
+                                            sampleRgb
+                                                ? {
+                                                      borderColor: `rgba(${sampleRgb[0]},${sampleRgb[1]},${sampleRgb[2]},0.48)`,
+                                                  }
+                                                : undefined
+                                        }
                                     >
-                                        {lightsOn.length > 0 ? `${lightsOn.length} On` : "All Off"}
-                                    </span>
-                                </span>
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
-                            </button>
-                        )}
+                                        <span
+                                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                                                !sampleRgb
+                                                    ? "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                    : ""
+                                            }`}
+                                            style={
+                                                sampleRgb && sampleInk
+                                                    ? {
+                                                          backgroundColor: `rgb(${sampleRgb[0]},${sampleRgb[1]},${sampleRgb[2]})`,
+                                                          color: sampleInk,
+                                                      }
+                                                    : undefined
+                                            }
+                                        >
+                                            <Lightbulb className="h-4.5 w-4.5" />
+                                        </span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                                Lights
+                                            </span>
+                                            <span
+                                                className={`block truncate font-mono text-[11.5px] tabular-nums ${
+                                                    lightsOn.length > 0
+                                                        ? "font-semibold text-[var(--text-secondary)]"
+                                                        : "text-[var(--text-muted)]"
+                                                }`}
+                                            >
+                                                {lightsOn.length > 0 ? `${lightsOn.length} On` : "All Off"}
+                                            </span>
+                                        </span>
+                                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                                    </button>
+                                );
+                            })()}
 
                         {primaryThermostat && (
                             <button
@@ -545,23 +566,70 @@ export function MobileQuickControlStrip({
                                                 const st = stateOf(light);
                                                 const isOn = asBool(st.on);
                                                 const bri = asNum(st.brightness);
+                                                const rgb = resolveLightRgb(light, lights);
+                                                const [r, g, b] = rgb;
+                                                const ink = getLightBadgeContrastInk(rgb);
                                                 return (
                                                     <div
                                                         key={light.id}
-                                                        className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3.5 py-2.5"
+                                                        className="flex items-center justify-between gap-3 rounded-2xl border px-3 py-2.5 transition"
+                                                        style={
+                                                            isOn
+                                                                ? {
+                                                                      borderColor: `rgba(${r},${g},${b},0.46)`,
+                                                                      background: `linear-gradient(95deg, rgba(${r},${g},${b},0.14), transparent 70%), var(--bg-canvas)`,
+                                                                  }
+                                                                : {
+                                                                      borderColor: "var(--border-subtle)",
+                                                                      backgroundColor: "var(--bg-canvas)",
+                                                                  }
+                                                        }
                                                     >
-                                                        <div className="min-w-0">
-                                                            <div className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
-                                                                {light.name}
-                                                            </div>
-                                                            <div className="text-[11px] text-[var(--text-muted)]">
-                                                                {isOn
-                                                                    ? bri !== null
-                                                                        ? `On · ${Math.round(bri)}%`
-                                                                        : "On"
-                                                                    : "Off"}
-                                                            </div>
-                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                hapticTap("light");
+                                                                setAdjustingLightId(light.id);
+                                                            }}
+                                                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                                                        >
+                                                            <span
+                                                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors"
+                                                                style={
+                                                                    isOn
+                                                                        ? {
+                                                                              borderColor: `rgba(${r},${g},${b},0.75)`,
+                                                                              backgroundColor: `rgb(${r},${g},${b})`,
+                                                                              color: ink,
+                                                                              boxShadow: `0 0 12px rgba(${r},${g},${b},0.32)`,
+                                                                          }
+                                                                        : {
+                                                                              borderColor:
+                                                                                  "var(--border-subtle)",
+                                                                              backgroundColor:
+                                                                                  "var(--bg-subtle)",
+                                                                              color: "var(--text-muted)",
+                                                                          }
+                                                                }
+                                                            >
+                                                                <Lightbulb className="h-4 w-4" />
+                                                            </span>
+                                                            <span className="min-w-0 flex-1">
+                                                                <span className="flex items-center gap-1">
+                                                                    <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+                                                                        {light.name}
+                                                                    </span>
+                                                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                                                                </span>
+                                                                <span className="block text-[11px] text-[var(--text-muted)]">
+                                                                    {isOn
+                                                                        ? bri !== null
+                                                                            ? `On · ${Math.round(bri)}%`
+                                                                            : "On"
+                                                                        : "Off"}
+                                                                </span>
+                                                            </span>
+                                                        </button>
                                                         <IosSwitch
                                                             size="sm"
                                                             checked={isOn}
@@ -908,6 +976,11 @@ export function MobileQuickControlStrip({
                     </div>
                 </div>
             )}
+            <LightControlDrawer
+                resourceId={adjustingLightId}
+                resources={resources}
+                onClose={() => setAdjustingLightId(null)}
+            />
         </>
     );
 }
