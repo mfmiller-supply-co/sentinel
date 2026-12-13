@@ -3,15 +3,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
     ArrowRight,
+    ChevronRight,
+    Flame,
     Lightbulb,
     Minus,
     Moon,
+    MoonStar,
     Network,
+    Plane,
     Play,
     Plus,
     Power,
     Sparkles,
     Square,
+    Sun,
     Thermometer,
     Video,
     Volume2,
@@ -25,7 +30,7 @@ import { toast } from "../store/toastStore";
 import { applyOptimisticLightCommand } from "./LightControls";
 import { HapticTapButton, IosSwitch } from "./ui";
 
-type QuickSheetKind = "lights" | "climate" | "hatch" | "cameras" | "scenes" | null;
+export type QuickSheetKind = "lights" | "climate" | "hatch" | "cameras" | "scenes" | null;
 
 function asBool(v: unknown): boolean {
     return v === true;
@@ -67,10 +72,35 @@ function isHatchDevice(r: Resource): boolean {
  * Live status pills at the top of Home that pop compact half-sheets right under your thumb
  * for 3-second actions (kill lights, nudge thermostat ±1°, control Hatch, peek cameras, run scenes).
  */
-export function MobileQuickControlStrip() {
+export type WholeHomeSceneMode = "morning" | "cozy" | "goodnight" | "away";
+
+export function MobileQuickControlStrip({
+    onRunWholeHomeScene,
+    sceneBusy = null,
+    controlledSheet,
+    onControlledSheetChange,
+    hideTriggerBar = false,
+}: {
+    onRunWholeHomeScene?: (mode: WholeHomeSceneMode) => void;
+    sceneBusy?: string | null;
+    controlledSheet?: QuickSheetKind;
+    onControlledSheetChange?: (next: QuickSheetKind) => void;
+    hideTriggerBar?: boolean;
+} = {}) {
     const navigate = useNavigate();
     const qc = useQueryClient();
-    const [sheet, setSheet] = useState<QuickSheetKind>(null);
+    const [internalSheet, setInternalSheet] = useState<QuickSheetKind>(null);
+    const sheet = controlledSheet !== undefined ? controlledSheet : internalSheet;
+    const setSheet = useCallback(
+        (next: QuickSheetKind) => {
+            if (onControlledSheetChange) {
+                onControlledSheetChange(next);
+            } else {
+                setInternalSheet(next);
+            }
+        },
+        [onControlledSheetChange],
+    );
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: scenes = [] } = useQuery({
@@ -79,7 +109,7 @@ export function MobileQuickControlStrip() {
         staleTime: 30_000,
     });
 
-    const closeSheet = useCallback(() => setSheet(null), []);
+    const closeSheet = useCallback(() => setSheet(null), [setSheet]);
     const swipe = useSwipeToDismiss({
         onDismiss: closeSheet,
         enabled: sheet !== null,
@@ -125,8 +155,9 @@ export function MobileQuickControlStrip() {
         },
     });
 
+    // Strictly include actual lighting resources (never generic `switch` resources like water shutoff valves!)
     const lights = useMemo(
-        () => resources.filter((r) => r.kind === "light" || r.kind === "switch"),
+        () => resources.filter((r) => String(r.kind) === "light" || String(r.kind) === "floodlight"),
         [resources],
     );
     const lightsOn = useMemo(
@@ -213,95 +244,216 @@ export function MobileQuickControlStrip() {
 
     return (
         <>
-            <div data-ptr-ignore="true" className="flex flex-wrap items-center gap-1.5 md:hidden">
-                {lights.length > 0 && (
-                    <button
-                        type="button"
-                        onClick={() => openSheet("lights")}
-                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition active:scale-95 ${
-                            lightsOn.length > 0
-                                ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                        }`}
-                    >
-                        <Lightbulb
-                            className={`h-3.5 w-3.5 ${lightsOn.length > 0 ? "text-[var(--status-warn)]" : "text-[var(--text-muted)]"}`}
-                        />
-                        <span>{lightsOn.length > 0 ? `${lightsOn.length} Lights On` : "Lights Off"}</span>
-                    </button>
-                )}
-
-                {primaryThermostat && (
-                    <button
-                        type="button"
-                        onClick={() => openSheet("climate")}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
-                    >
-                        <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span className="font-mono tabular-nums">
-                            {currentTemp !== null ? `${Math.round(currentTemp)}°` : "Climate"}
-                        </span>
-                        {targetTemp !== null && (
-                            <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                                → {Math.round(targetTemp)}°
-                            </span>
+            {!hideTriggerBar && (
+                <div data-ptr-ignore="true" className="space-y-2.5 md:hidden">
+                    {/* 2-Column Tactile Home Control Tiles (Apple Home-inspired glanceable grid) */}
+                    <div className="grid grid-cols-2 gap-2">
+                        {lights.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => openSheet("lights")}
+                                className={`sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98] ${
+                                    lightsOn.length > 0 ? "border-[var(--status-warn)]/45" : ""
+                                }`}
+                            >
+                                <span
+                                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                                        lightsOn.length > 0
+                                            ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                    }`}
+                                >
+                                    <Lightbulb className="h-4.5 w-4.5" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        Lights
+                                    </span>
+                                    <span
+                                        className={`block truncate font-mono text-[11.5px] tabular-nums ${
+                                            lightsOn.length > 0
+                                                ? "font-semibold text-[var(--status-warn)]"
+                                                : "text-[var(--text-muted)]"
+                                        }`}
+                                    >
+                                        {lightsOn.length > 0 ? `${lightsOn.length} On` : "All Off"}
+                                    </span>
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                            </button>
                         )}
-                    </button>
-                )}
 
-                {primaryHatch && (
-                    <button
-                        type="button"
-                        onClick={() => openSheet("hatch")}
-                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition active:scale-95 ${
-                            hatchOn
-                                ? "border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                        }`}
-                    >
-                        <Moon className="h-3.5 w-3.5" />
-                        <span className="max-w-[120px] truncate">
-                            {hatchPlaying ? `${hatchSound} · ${hatchVol}%` : hatchOn ? "Hatch On" : "Hatch"}
-                        </span>
-                    </button>
-                )}
+                        {primaryThermostat && (
+                            <button
+                                type="button"
+                                onClick={() => openSheet("climate")}
+                                className="sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98]"
+                            >
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                    <Thermometer className="h-4.5 w-4.5" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        Climate
+                                    </span>
+                                    <span className="block truncate font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
+                                        {currentTemp !== null ? `${Math.round(currentTemp)}°` : "Live"}
+                                        {targetTemp !== null ? ` → ${Math.round(targetTemp)}°` : ""}
+                                    </span>
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                            </button>
+                        )}
 
-                {cameras.length > 0 && (
-                    <button
-                        type="button"
-                        onClick={() => openSheet("cameras")}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
-                    >
-                        <Video className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                        <span>{cameras.length} Cams</span>
-                    </button>
-                )}
+                        {cameras.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => openSheet("cameras")}
+                                className="sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98]"
+                            >
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--status-ok-bg)] text-[var(--status-ok)]">
+                                    <Video className="h-4.5 w-4.5" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        Cameras
+                                    </span>
+                                    <span className="block truncate font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
+                                        {cameras.length} Live
+                                    </span>
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                            </button>
+                        )}
 
-                {scenes.length > 0 && (
-                    <button
-                        type="button"
-                        onClick={() => openSheet("scenes")}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
-                    >
-                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Scenes</span>
-                    </button>
-                )}
+                        {primaryHatch ? (
+                            <button
+                                type="button"
+                                onClick={() => openSheet("hatch")}
+                                className={`sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98] ${
+                                    hatchOn ? "border-[var(--accent)]/45" : ""
+                                }`}
+                            >
+                                <span
+                                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                                        hatchOn
+                                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                    }`}
+                                >
+                                    <Moon className="h-4.5 w-4.5" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        Hatch
+                                    </span>
+                                    <span className="block truncate font-mono text-[11.5px] text-[var(--text-secondary)]">
+                                        {hatchPlaying
+                                            ? `${hatchSound} · ${hatchVol}%`
+                                            : hatchOn
+                                              ? "On"
+                                              : "Off"}
+                                    </span>
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                            </button>
+                        ) : scenes.length > 0 ? (
+                            <button
+                                type="button"
+                                onClick={() => openSheet("scenes")}
+                                className="sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98]"
+                            >
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                    <Sparkles className="h-4.5 w-4.5" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        Scenes
+                                    </span>
+                                    <span className="block truncate font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
+                                        {scenes.length} ready
+                                    </span>
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                            </button>
+                        ) : totalClients > 0 ? (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    void navigate({ to: "/network" });
+                                }}
+                                className="sentinel-surface-card flex min-h-[64px] cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition active:scale-[0.98]"
+                            >
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--status-info-bg)] text-[var(--status-info)]">
+                                    <Network className="h-4.5 w-4.5" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        Network
+                                    </span>
+                                    <span className="block truncate font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
+                                        {totalClients} online
+                                    </span>
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/60" />
+                            </button>
+                        ) : null}
+                    </div>
 
-                {totalClients > 0 && (
-                    <button
-                        type="button"
-                        onClick={() => {
-                            hapticTap("light");
-                            void navigate({ to: "/network" });
-                        }}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition active:scale-95"
-                    >
-                        <Network className="h-3.5 w-3.5 text-[var(--status-info)]" />
-                        <span className="font-mono tabular-nums">{totalClients} LAN</span>
-                    </button>
-                )}
-            </div>
+                    {/* Single-Row Horizontal Modes & Scenes Rail (never wraps into multi-row clutter) */}
+                    {((onRunWholeHomeScene && (thermostats.length > 0 || lights.length > 0)) ||
+                        (primaryHatch && scenes.length > 0)) && (
+                        <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+                            {onRunWholeHomeScene &&
+                                (thermostats.length > 0 || lights.length > 0) &&
+                                (
+                                    [
+                                        { id: "morning", label: "Morning", Icon: Sun },
+                                        { id: "cozy", label: "Cozy", Icon: Flame },
+                                        { id: "goodnight", label: "Goodnight", Icon: MoonStar },
+                                        { id: "away", label: "Away", Icon: Plane },
+                                    ] as const
+                                ).map(({ id, label, Icon }) => (
+                                    <button
+                                        key={id}
+                                        type="button"
+                                        disabled={sceneBusy !== null}
+                                        onClick={() => {
+                                            hapticTap("medium");
+                                            onRunWholeHomeScene(id);
+                                        }}
+                                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold whitespace-nowrap transition active:scale-95 disabled:opacity-50 ${
+                                            sceneBusy === id
+                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                        }`}
+                                    >
+                                        <Icon
+                                            className={`h-3.5 w-3.5 ${
+                                                sceneBusy === id
+                                                    ? "text-[var(--accent-fg)]"
+                                                    : "text-[var(--accent)]"
+                                            }`}
+                                        />
+                                        {label}
+                                    </button>
+                                ))}
+
+                            {primaryHatch && scenes.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => openSheet("scenes")}
+                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold whitespace-nowrap text-[var(--text-secondary)] transition active:scale-95"
+                                >
+                                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    Scenes
+                                </button>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* Compact Half-Sheet under your thumb */}
             {sheet && (
@@ -386,7 +538,8 @@ export function MobileQuickControlStrip() {
                                         </div>
                                     </div>
                                     <div className="space-y-2">
-                                        {[...lightsOn, ...lights.filter((l) => !asBool(stateOf(l).on))]
+                                        {[...lights]
+                                            .sort((a, b) => a.name.localeCompare(b.name))
                                             .slice(0, 12)
                                             .map((light) => {
                                                 const st = stateOf(light);
@@ -433,10 +586,12 @@ export function MobileQuickControlStrip() {
                                     {thermostats.map((th) => {
                                         const st = stateOf(th);
                                         const cur =
+                                            asNum(st.current_temp_f) ??
                                             asNum(st.temperature_f) ??
                                             asNum(st.current_temperature_f) ??
                                             asNum(st.temperature);
                                         const tgt =
+                                            asNum(st.target_temp_f) ??
                                             asNum(st.target_temperature_f) ??
                                             asNum(st.heat_setpoint_f) ??
                                             asNum(st.cool_setpoint_f) ??
@@ -471,9 +626,9 @@ export function MobileQuickControlStrip() {
                                                         onClick={() => {
                                                             cmdMut.mutate({
                                                                 resourceId: th.id,
-                                                                command: "climate.set_temperature",
+                                                                command: "climate.set_target_temperature",
                                                                 input: {
-                                                                    temperature_f: Math.max(
+                                                                    target_temp_f: Math.max(
                                                                         55,
                                                                         roundedTgt - 1,
                                                                     ),
@@ -491,9 +646,9 @@ export function MobileQuickControlStrip() {
                                                         onClick={() => {
                                                             cmdMut.mutate({
                                                                 resourceId: th.id,
-                                                                command: "climate.set_temperature",
+                                                                command: "climate.set_target_temperature",
                                                                 input: {
-                                                                    temperature_f: Math.min(
+                                                                    target_temp_f: Math.min(
                                                                         82,
                                                                         roundedTgt + 1,
                                                                     ),

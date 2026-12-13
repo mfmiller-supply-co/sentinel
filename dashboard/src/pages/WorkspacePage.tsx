@@ -47,7 +47,7 @@ import {
 import { UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
 import { DailyBriefingCard } from "../components/DailyBriefingCard";
 import { DecemberWrappedBanner } from "../components/DecemberWrappedBanner";
-import { MobileQuickControlStrip } from "../components/MobileQuickControlStrip";
+import { MobileThumbControlPlane } from "../components/MobileThumbControlPlane";
 import { RouteSkeleton } from "../components/StateScreens";
 import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
 import { Badge, Button, ModalDialog } from "../components/ui";
@@ -426,7 +426,7 @@ function SortableWidgetCard({
                 } ${
                     editMode
                         ? "border-b border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/45 px-3 py-2 sm:px-3.5"
-                        : "px-4 pt-3.5 pb-1.5 sm:px-4.5"
+                        : "px-3.5 pt-3 pb-1 sm:px-4.5 sm:pt-3.5 sm:pb-1.5"
                 }`}
             >
                 <div className="flex min-w-0 items-center gap-2">
@@ -488,7 +488,7 @@ function SortableWidgetCard({
             </div>
 
             <div
-                className={`sentinel-card-body flex flex-1 flex-col px-4 pb-4 sm:px-4.5 ${
+                className={`sentinel-card-body flex flex-1 flex-col px-3.5 pb-3.5 sm:px-4.5 sm:pb-4 ${
                     editMode ? "pt-3" : "pt-1.5"
                 } ${isDragging ? "pointer-events-none invisible select-none" : ""}`}
             >
@@ -527,6 +527,7 @@ export function WorkspacePage() {
         widget: WidgetInstance;
     } | null>(null);
     const [sceneBusy, setSceneBusy] = useState<string | null>(null);
+    const [mobileWidgetsOpen, setMobileWidgetsOpen] = useState(false);
     const [draftHeroItems, setDraftHeroItems] = useState<HeroWidgetItem[] | null>(null);
     const { data: discoveredDevices = [] } = useQuery(sentinelQueries.discoveredDevices());
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
@@ -896,7 +897,8 @@ export function WorkspacePage() {
                 );
             }
         } else if (mode === "cozy") {
-            for (const lt of lights) {
+            const cozyTargets = lightGroups.length > 0 ? lightGroups : lights;
+            for (const lt of cozyTargets) {
                 const st =
                     typeof lt.state === "object" && lt.state !== null
                         ? (lt.state as Record<string, unknown>)
@@ -1210,85 +1212,87 @@ export function WorkspacePage() {
                     </div>
                 </div>
 
-                {/* Customizable Top Hero Widget Row: Workspace Brand + Flip Calendar + Weather */}
+                {/* Customizable Top Hero Widget Row: Desktop always visible; Mobile visible in Customize mode */}
                 {visibleHeroItems.length > 0 && (
-                    <DragDropProvider
-                        sensors={WORKSPACE_DND_SENSORS}
-                        onDragOver={(event) => {
-                            if (!editMode || !isSortableOperation(event.operation)) return;
-                            const currentIds = visibleHeroItems.map((h) => h.widget.id);
-                            const nextIds = move(currentIds, event);
-                            const byId = new Map(visibleHeroItems.map((h) => [h.widget.id, h]));
-                            const nextVisible = nextIds
-                                .map((id) => byId.get(id))
-                                .filter((it): it is HeroWidgetItem => Boolean(it));
-                            const hiddenOnes = heroItems.filter((i) => i.hidden);
-                            setDraftHeroItems([
-                                ...nextVisible.map((it, i) => ({
-                                    ...it,
-                                    widget: { ...it.widget, order: i },
-                                })),
-                                ...hiddenOnes,
-                            ]);
-                        }}
-                        onDragEnd={(event) => {
-                            if (!editMode) return;
-                            if (event.canceled) {
-                                setDraftHeroItems(null);
-                                return;
-                            }
-                            if (draftHeroItems) {
-                                saveHeroItems(draftHeroItems);
-                                setDraftHeroItems(null);
-                            }
-                        }}
-                    >
-                        <div className="grid grid-cols-12 gap-2 sm:gap-2.5 md:gap-3">
-                            {visibleHeroItems.map((item, idx) => (
-                                <SortableHeroWidgetCard
-                                    key={item.widget.id}
-                                    item={item}
-                                    index={idx}
-                                    total={visibleHeroItems.length}
-                                    editMode={editMode}
-                                    workspaceName={activeWorkspace.name}
-                                    onMove={(delta) => {
-                                        const realIdx = heroItems.findIndex(
-                                            (h) => h.widget.id === item.widget.id,
-                                        );
-                                        if (realIdx >= 0) moveHeroItem(realIdx, delta);
-                                    }}
-                                    onConfigure={() =>
-                                        setEditingWidget({
-                                            sectionId: HERO_SECTION_ID,
-                                            widget: item.widget,
-                                        })
-                                    }
-                                    onToggleHidden={() => toggleHeroItemHidden(item.widget.id)}
-                                />
-                            ))}
-                        </div>
-                        <DragOverlay dropAnimation={WORKSPACE_DROP_ANIMATION}>
-                            {(source) => {
-                                const found = heroItems.find((h) => h.widget.id === String(source.id));
-                                const w = found?.widget;
-                                const meta = w ? getWidgetMeta(w.widget_type) : null;
-                                const Icon = meta?.icon ?? GripVertical;
-                                return (
-                                    <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl">
-                                        <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                        <Icon className="h-4 w-4 text-[var(--accent)]" />
-                                        <span>{w?.title || meta?.name || "Header Widget"}</span>
-                                        {w && (
-                                            <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)]">
-                                                {w.col_span}/12
-                                            </span>
-                                        )}
-                                    </div>
-                                );
+                    <div className={editMode ? "block" : "hidden md:block"}>
+                        <DragDropProvider
+                            sensors={WORKSPACE_DND_SENSORS}
+                            onDragOver={(event) => {
+                                if (!editMode || !isSortableOperation(event.operation)) return;
+                                const currentIds = visibleHeroItems.map((h) => h.widget.id);
+                                const nextIds = move(currentIds, event);
+                                const byId = new Map(visibleHeroItems.map((h) => [h.widget.id, h]));
+                                const nextVisible = nextIds
+                                    .map((id) => byId.get(id))
+                                    .filter((it): it is HeroWidgetItem => Boolean(it));
+                                const hiddenOnes = heroItems.filter((i) => i.hidden);
+                                setDraftHeroItems([
+                                    ...nextVisible.map((it, i) => ({
+                                        ...it,
+                                        widget: { ...it.widget, order: i },
+                                    })),
+                                    ...hiddenOnes,
+                                ]);
                             }}
-                        </DragOverlay>
-                    </DragDropProvider>
+                            onDragEnd={(event) => {
+                                if (!editMode) return;
+                                if (event.canceled) {
+                                    setDraftHeroItems(null);
+                                    return;
+                                }
+                                if (draftHeroItems) {
+                                    saveHeroItems(draftHeroItems);
+                                    setDraftHeroItems(null);
+                                }
+                            }}
+                        >
+                            <div className="grid grid-cols-12 gap-2 sm:gap-2.5 md:gap-3">
+                                {visibleHeroItems.map((item, idx) => (
+                                    <SortableHeroWidgetCard
+                                        key={item.widget.id}
+                                        item={item}
+                                        index={idx}
+                                        total={visibleHeroItems.length}
+                                        editMode={editMode}
+                                        workspaceName={activeWorkspace.name}
+                                        onMove={(delta) => {
+                                            const realIdx = heroItems.findIndex(
+                                                (h) => h.widget.id === item.widget.id,
+                                            );
+                                            if (realIdx >= 0) moveHeroItem(realIdx, delta);
+                                        }}
+                                        onConfigure={() =>
+                                            setEditingWidget({
+                                                sectionId: HERO_SECTION_ID,
+                                                widget: item.widget,
+                                            })
+                                        }
+                                        onToggleHidden={() => toggleHeroItemHidden(item.widget.id)}
+                                    />
+                                ))}
+                            </div>
+                            <DragOverlay dropAnimation={WORKSPACE_DROP_ANIMATION}>
+                                {(source) => {
+                                    const found = heroItems.find((h) => h.widget.id === String(source.id));
+                                    const w = found?.widget;
+                                    const meta = w ? getWidgetMeta(w.widget_type) : null;
+                                    const Icon = meta?.icon ?? GripVertical;
+                                    return (
+                                        <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl">
+                                            <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                            <Icon className="h-4 w-4 text-[var(--accent)]" />
+                                            <span>{w?.title || meta?.name || "Header Widget"}</span>
+                                            {w && (
+                                                <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)]">
+                                                    {w.col_span}/12
+                                                </span>
+                                            )}
+                                        </div>
+                                    );
+                                }}
+                            </DragOverlay>
+                        </DragDropProvider>
+                    </div>
                 )}
 
                 {editMode && hiddenHeroItems.length > 0 && (
@@ -1309,22 +1313,28 @@ export function WorkspacePage() {
                 )}
             </div>
 
-            {/* Seasonal December Annual Home Wrapped Spotlight */}
-            {!editMode && <DecemberWrappedBanner />}
+            {/* Thumb-First Mobile Control Plane (1-tap rooms/lights, inline climate +/-, live cameras, modes) */}
+            {!editMode && (
+                <MobileThumbControlPlane
+                    workspaceName={activeWorkspace.name}
+                    brandConfig={
+                        heroItems.find((h) => h.widget.widget_type === "workspace_brand")?.widget.config
+                    }
+                    onRunWholeHomeScene={(mode) => void runWholeHomeScene(mode)}
+                    sceneBusy={sceneBusy}
+                />
+            )}
 
-            {/* Thumb-First Mobile Control Center Strip (Home mobile quick half-sheets) */}
-            {!editMode && <MobileQuickControlStrip />}
-
-            {/* Live Household Telemetry Strip (Desktop only — Mobile uses MobileQuickControlStrip above) + 1-Tap Whole-Home Modes */}
+            {/* Desktop Live Household Telemetry Strip + 1-Tap Whole-Home Modes */}
             {!editMode &&
                 (thermostats.length > 0 ||
                     lights.length > 0 ||
                     cameras.length > 0 ||
                     netDevices.length > 0 ||
                     automations.length > 0) && (
-                    <div className="space-y-2 md:flex md:flex-wrap md:items-center md:justify-between md:gap-2 md:space-y-0">
+                    <div className="hidden flex-wrap items-center justify-between gap-2 md:flex">
                         {/* Desktop: Sleek Single-Line Telemetry Pills */}
-                        <div className="no-scrollbar hidden items-center gap-2 overflow-x-auto py-0.5 md:flex">
+                        <div className="no-scrollbar flex items-center gap-2 overflow-x-auto py-0.5">
                             {thermostats.length > 0 && (
                                 <button
                                     type="button"
@@ -1453,257 +1463,302 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {/* Streamlined Collapsible Daily Briefing (Unified Scenes live in MobileQuickControlStrip & Quick Controls) */}
-            {!editMode && <DailyBriefingCard />}
             {!editMode && (
                 <div className="hidden md:block">
                     <UnifiedScenesStrip compact />
                 </div>
             )}
-            {!editMode && <UpcomingMaintenanceCard variant="compact" />}
 
-            {/* Modern @dnd-kit/react Drag-and-Drop Workspace Grid */}
-            <DragDropProvider
-                sensors={WORKSPACE_DND_SENSORS}
-                onDragOver={(event) => {
-                    if (!editMode || !isSortableOperation(event.operation)) return;
-                    const updatedMap = move(sectionWidgetMap, event);
-                    const nextSections = activeWorkspace.sections.map((sec) => ({
-                        ...sec,
-                        widgets: (updatedMap[sec.id] ?? sec.widgets).map((w, idx) => ({
-                            ...w,
-                            order: idx,
-                        })),
-                    }));
-                    setDraftWorkspace({ ...activeWorkspace, sections: nextSections });
-                }}
-                onDragEnd={(event) => {
-                    if (!editMode || event.canceled) return;
-                    commitWorkspace(activeWorkspace);
-                }}
-            >
-                <div className="space-y-5">
-                    {activeWorkspace.sections.map((section, sectionIdx) => {
-                        const moveSectionBy = (delta: -1 | 1) => {
-                            const targetIdx = sectionIdx + delta;
-                            if (targetIdx < 0 || targetIdx >= activeWorkspace.sections.length) return;
-                            const next = [...activeWorkspace.sections];
-                            const cur = next[sectionIdx];
-                            const swap = next[targetIdx];
-                            if (!cur || !swap) return;
-                            next[sectionIdx] = swap;
-                            next[targetIdx] = cur;
-                            commitWorkspace({
-                                ...activeWorkspace,
-                                sections: next.map((s, idx) => ({ ...s, order: idx })),
-                            });
-                        };
-                        return (
-                            <section key={section.id} className="min-w-0 space-y-2.5">
-                                {(editMode || activeWorkspace.sections.length > 1) &&
-                                    (editMode ? (
-                                        <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1.5">
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    commitWorkspace({
-                                                        ...activeWorkspace,
-                                                        sections: activeWorkspace.sections.map((s) =>
-                                                            s.id === section.id
-                                                                ? { ...s, collapsed: !s.collapsed }
-                                                                : s,
-                                                        ),
-                                                    })
-                                                }
-                                                aria-label={
-                                                    section.collapsed ? "Expand section" : "Collapse section"
-                                                }
-                                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                                            >
-                                                {section.collapsed ? (
-                                                    <ChevronRight className="h-4 w-4" />
-                                                ) : (
-                                                    <ChevronDown className="h-4 w-4" />
-                                                )}
-                                            </button>
+            {/* Mobile Collapsible Drawer Trigger for Full Workspace Widgets (keeps Mobile Home calm & thumb-focused) */}
+            {!editMode && activeWorkspace.sections.length > 0 && (
+                <div className="md:hidden">
+                    <button
+                        type="button"
+                        onClick={() => setMobileWidgetsOpen((v) => !v)}
+                        aria-expanded={mobileWidgetsOpen}
+                        className="sentinel-surface-card flex h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-2xl px-3.5 text-[13px] font-semibold text-[var(--text-secondary)] transition active:scale-[0.99]"
+                    >
+                        <span>Workspace Widgets</span>
+                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
+                            <span>
+                                {activeWorkspace.sections.reduce((acc, s) => acc + s.widgets.length, 0)}{" "}
+                                widgets
+                            </span>
+                            <ChevronDown
+                                className={`h-4 w-4 transition-transform ${mobileWidgetsOpen ? "rotate-180" : ""}`}
+                            />
+                        </span>
+                    </button>
+                </div>
+            )}
 
-                                            <input
-                                                value={section.title}
-                                                aria-label="Section title"
-                                                placeholder="Section name"
-                                                onChange={(e) =>
-                                                    setDraftWorkspace({
-                                                        ...activeWorkspace,
-                                                        sections: activeWorkspace.sections.map((s) =>
-                                                            s.id === section.id
-                                                                ? { ...s, title: e.target.value }
-                                                                : s,
-                                                        ),
-                                                    })
-                                                }
-                                                onBlur={() => commitWorkspace(activeWorkspace)}
-                                                className="h-8 min-w-0 flex-1 rounded-lg bg-transparent px-1.5 text-[12.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-primary)] transition placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-canvas)]/70 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                                            />
-
-                                            <div className="flex shrink-0 items-center gap-1">
-                                                {activeWorkspace.sections.length > 1 && (
-                                                    <div className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-0.5">
-                                                        <button
-                                                            type="button"
-                                                            disabled={sectionIdx === 0}
-                                                            onClick={() => moveSectionBy(-1)}
-                                                            title="Move section up"
-                                                            aria-label={`Move ${section.title || "section"} up`}
-                                                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                                                        >
-                                                            <ArrowUp className="h-3.5 w-3.5" />
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            disabled={
-                                                                sectionIdx ===
-                                                                activeWorkspace.sections.length - 1
-                                                            }
-                                                            onClick={() => moveSectionBy(1)}
-                                                            title="Move section down"
-                                                            aria-label={`Move ${section.title || "section"} down`}
-                                                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                                                        >
-                                                            <ArrowDown className="h-3.5 w-3.5" />
-                                                        </button>
-                                                    </div>
-                                                )}
+            {/* Modern @dnd-kit/react Drag-and-Drop Workspace Grid (always visible on Desktop & Edit mode; expandable on Mobile) */}
+            <div className={editMode || mobileWidgetsOpen ? "block" : "hidden md:block"}>
+                <DragDropProvider
+                    sensors={WORKSPACE_DND_SENSORS}
+                    onDragOver={(event) => {
+                        if (!editMode || !isSortableOperation(event.operation)) return;
+                        const updatedMap = move(sectionWidgetMap, event);
+                        const nextSections = activeWorkspace.sections.map((sec) => ({
+                            ...sec,
+                            widgets: (updatedMap[sec.id] ?? sec.widgets).map((w, idx) => ({
+                                ...w,
+                                order: idx,
+                            })),
+                        }));
+                        setDraftWorkspace({ ...activeWorkspace, sections: nextSections });
+                    }}
+                    onDragEnd={(event) => {
+                        if (!editMode || event.canceled) return;
+                        commitWorkspace(activeWorkspace);
+                    }}
+                >
+                    <div className="space-y-5">
+                        {activeWorkspace.sections.map((section, sectionIdx) => {
+                            const moveSectionBy = (delta: -1 | 1) => {
+                                const targetIdx = sectionIdx + delta;
+                                if (targetIdx < 0 || targetIdx >= activeWorkspace.sections.length) return;
+                                const next = [...activeWorkspace.sections];
+                                const cur = next[sectionIdx];
+                                const swap = next[targetIdx];
+                                if (!cur || !swap) return;
+                                next[sectionIdx] = swap;
+                                next[targetIdx] = cur;
+                                commitWorkspace({
+                                    ...activeWorkspace,
+                                    sections: next.map((s, idx) => ({ ...s, order: idx })),
+                                });
+                            };
+                            return (
+                                <section key={section.id} className="min-w-0 space-y-2.5">
+                                    {(editMode || activeWorkspace.sections.length > 1) &&
+                                        (editMode ? (
+                                            <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-2.5 py-1.5">
                                                 <button
                                                     type="button"
-                                                    onClick={() => setAddWidgetSectionId(section.id)}
-                                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
+                                                    onClick={() =>
+                                                        commitWorkspace({
+                                                            ...activeWorkspace,
+                                                            sections: activeWorkspace.sections.map((s) =>
+                                                                s.id === section.id
+                                                                    ? { ...s, collapsed: !s.collapsed }
+                                                                    : s,
+                                                            ),
+                                                        })
+                                                    }
+                                                    aria-label={
+                                                        section.collapsed
+                                                            ? "Expand section"
+                                                            : "Collapse section"
+                                                    }
+                                                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                                                 >
-                                                    <Plus className="h-3.5 w-3.5" />
-                                                    <span className="hidden xs:inline sm:inline">Widget</span>
+                                                    {section.collapsed ? (
+                                                        <ChevronRight className="h-4 w-4" />
+                                                    ) : (
+                                                        <ChevronDown className="h-4 w-4" />
+                                                    )}
                                                 </button>
-                                                {activeWorkspace.sections.length > 1 && (
+
+                                                <input
+                                                    value={section.title}
+                                                    aria-label="Section title"
+                                                    placeholder="Section name"
+                                                    onChange={(e) =>
+                                                        setDraftWorkspace({
+                                                            ...activeWorkspace,
+                                                            sections: activeWorkspace.sections.map((s) =>
+                                                                s.id === section.id
+                                                                    ? { ...s, title: e.target.value }
+                                                                    : s,
+                                                            ),
+                                                        })
+                                                    }
+                                                    onBlur={() => commitWorkspace(activeWorkspace)}
+                                                    className="h-8 min-w-0 flex-1 rounded-lg bg-transparent px-1.5 text-[12.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-primary)] transition placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-canvas)]/70 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                                                />
+
+                                                <div className="flex shrink-0 items-center gap-1">
+                                                    {activeWorkspace.sections.length > 1 && (
+                                                        <div className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-0.5">
+                                                            <button
+                                                                type="button"
+                                                                disabled={sectionIdx === 0}
+                                                                onClick={() => moveSectionBy(-1)}
+                                                                title="Move section up"
+                                                                aria-label={`Move ${section.title || "section"} up`}
+                                                                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                                                            >
+                                                                <ArrowUp className="h-3.5 w-3.5" />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                disabled={
+                                                                    sectionIdx ===
+                                                                    activeWorkspace.sections.length - 1
+                                                                }
+                                                                onClick={() => moveSectionBy(1)}
+                                                                title="Move section down"
+                                                                aria-label={`Move ${section.title || "section"} down`}
+                                                                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                                                            >
+                                                                <ArrowDown className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        </div>
+                                                    )}
                                                     <button
                                                         type="button"
-                                                        aria-label={`Delete ${section.title || "section"}`}
-                                                        onClick={() =>
-                                                            commitWorkspace({
-                                                                ...activeWorkspace,
-                                                                sections: activeWorkspace.sections
-                                                                    .filter((s) => s.id !== section.id)
-                                                                    .map((s, idx) => ({ ...s, order: idx })),
-                                                            })
-                                                        }
-                                                        className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)] transition hover:border-[var(--status-err)]/50 hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] active:scale-95"
+                                                        onClick={() => setAddWidgetSectionId(section.id)}
+                                                        className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] active:scale-95"
                                                     >
-                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                        <Plus className="h-3.5 w-3.5" />
+                                                        <span className="hidden xs:inline sm:inline">
+                                                            Widget
+                                                        </span>
                                                     </button>
-                                                )}
+                                                    {activeWorkspace.sections.length > 1 && (
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`Delete ${section.title || "section"}`}
+                                                            onClick={() =>
+                                                                commitWorkspace({
+                                                                    ...activeWorkspace,
+                                                                    sections: activeWorkspace.sections
+                                                                        .filter((s) => s.id !== section.id)
+                                                                        .map((s, idx) => ({
+                                                                            ...s,
+                                                                            order: idx,
+                                                                        })),
+                                                                })
+                                                            }
+                                                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)] transition hover:border-[var(--status-err)]/50 hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] active:scale-95"
+                                                        >
+                                                            <Trash2 className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </div>
-                                        </div>
-                                    ) : (
-                                        <div className="flex items-center gap-2.5">
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    commitWorkspace({
-                                                        ...activeWorkspace,
-                                                        sections: activeWorkspace.sections.map((s) =>
-                                                            s.id === section.id
-                                                                ? { ...s, collapsed: !s.collapsed }
-                                                                : s,
-                                                        ),
-                                                    })
-                                                }
-                                                className="flex min-h-[28px] shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                            >
-                                                {section.collapsed ? (
-                                                    <ChevronRight className="h-3.5 w-3.5" />
-                                                ) : (
-                                                    <ChevronDown className="h-3.5 w-3.5" />
-                                                )}
-                                                <span>{section.title}</span>
-                                            </button>
-                                            <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
-                                        </div>
-                                    ))}
-
-                                {!section.collapsed && (
-                                    <div className="grid grid-cols-12 items-start gap-4">
-                                        {section.widgets.map((widget, index) => (
-                                            <SortableWidgetCard
-                                                key={widget.id}
-                                                widget={widget}
-                                                index={index}
-                                                sectionId={section.id}
-                                                editMode={editMode}
-                                                onConfigureWidget={() =>
-                                                    setEditingWidget({ sectionId: section.id, widget })
-                                                }
-                                                onRequestAddApp={() => {
-                                                    setQuickAddError(null);
-                                                    setQuickAddApp(createEmptyLauncherApp());
-                                                }}
-                                                onUpdateWidget={(updated) =>
-                                                    commitWorkspace({
-                                                        ...activeWorkspace,
-                                                        sections: activeWorkspace.sections.map((s) =>
-                                                            s.id === section.id
-                                                                ? {
-                                                                      ...s,
-                                                                      widgets: s.widgets.map((w) =>
-                                                                          w.id === updated.id ? updated : w,
-                                                                      ),
-                                                                  }
-                                                                : s,
-                                                        ),
-                                                    })
-                                                }
-                                                onDeleteWidget={(wid) =>
-                                                    commitWorkspace({
-                                                        ...activeWorkspace,
-                                                        sections: activeWorkspace.sections.map((s) =>
-                                                            s.id === section.id
-                                                                ? {
-                                                                      ...s,
-                                                                      widgets: s.widgets.filter(
-                                                                          (w) => w.id !== wid,
-                                                                      ),
-                                                                  }
-                                                                : s,
-                                                        ),
-                                                    })
-                                                }
-                                            />
+                                        ) : (
+                                            <div className="flex items-center gap-2.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        commitWorkspace({
+                                                            ...activeWorkspace,
+                                                            sections: activeWorkspace.sections.map((s) =>
+                                                                s.id === section.id
+                                                                    ? { ...s, collapsed: !s.collapsed }
+                                                                    : s,
+                                                            ),
+                                                        })
+                                                    }
+                                                    className="flex min-h-[28px] shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                                >
+                                                    {section.collapsed ? (
+                                                        <ChevronRight className="h-3.5 w-3.5" />
+                                                    ) : (
+                                                        <ChevronDown className="h-3.5 w-3.5" />
+                                                    )}
+                                                    <span>{section.title}</span>
+                                                </button>
+                                                <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
+                                            </div>
                                         ))}
-                                    </div>
-                                )}
-                            </section>
-                        );
-                    })}
-                </div>
-                <DragOverlay dropAnimation={WORKSPACE_DROP_ANIMATION}>
-                    {(source) => {
-                        const widget = activeWorkspace.sections
-                            .flatMap((s) => s.widgets)
-                            .find((w) => w.id === String(source.id));
-                        const meta = widget ? getWidgetMeta(widget.widget_type) : null;
-                        const Icon = meta?.icon ?? GripVertical;
-                        const title = widget ? widget.title || meta?.name || "Widget" : "Widget";
-                        return (
-                            <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl">
-                                <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                <Icon className="h-4 w-4 text-[var(--accent)]" />
-                                <span>{title}</span>
-                                {widget && (
-                                    <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)]">
-                                        {widget.col_span}/12
-                                    </span>
-                                )}
-                            </div>
-                        );
-                    }}
-                </DragOverlay>
-            </DragDropProvider>
+
+                                    {!section.collapsed && (
+                                        <div className="grid grid-cols-12 items-start gap-4">
+                                            {section.widgets.map((widget, index) => (
+                                                <SortableWidgetCard
+                                                    key={widget.id}
+                                                    widget={widget}
+                                                    index={index}
+                                                    sectionId={section.id}
+                                                    editMode={editMode}
+                                                    onConfigureWidget={() =>
+                                                        setEditingWidget({ sectionId: section.id, widget })
+                                                    }
+                                                    onRequestAddApp={() => {
+                                                        setQuickAddError(null);
+                                                        setQuickAddApp(createEmptyLauncherApp());
+                                                    }}
+                                                    onUpdateWidget={(updated) =>
+                                                        commitWorkspace({
+                                                            ...activeWorkspace,
+                                                            sections: activeWorkspace.sections.map((s) =>
+                                                                s.id === section.id
+                                                                    ? {
+                                                                          ...s,
+                                                                          widgets: s.widgets.map((w) =>
+                                                                              w.id === updated.id
+                                                                                  ? updated
+                                                                                  : w,
+                                                                          ),
+                                                                      }
+                                                                    : s,
+                                                            ),
+                                                        })
+                                                    }
+                                                    onDeleteWidget={(wid) =>
+                                                        commitWorkspace({
+                                                            ...activeWorkspace,
+                                                            sections: activeWorkspace.sections.map((s) =>
+                                                                s.id === section.id
+                                                                    ? {
+                                                                          ...s,
+                                                                          widgets: s.widgets.filter(
+                                                                              (w) => w.id !== wid,
+                                                                          ),
+                                                                      }
+                                                                    : s,
+                                                            ),
+                                                        })
+                                                    }
+                                                />
+                                            ))}
+                                        </div>
+                                    )}
+                                </section>
+                            );
+                        })}
+                    </div>
+                    <DragOverlay dropAnimation={WORKSPACE_DROP_ANIMATION}>
+                        {(source) => {
+                            const widget = activeWorkspace.sections
+                                .flatMap((s) => s.widgets)
+                                .find((w) => w.id === String(source.id));
+                            const meta = widget ? getWidgetMeta(widget.widget_type) : null;
+                            const Icon = meta?.icon ?? GripVertical;
+                            const title = widget ? widget.title || meta?.name || "Widget" : "Widget";
+                            return (
+                                <div className="pointer-events-none inline-flex scale-[1.03] items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-2xl">
+                                    <GripVertical className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    <Icon className="h-4 w-4 text-[var(--accent)]" />
+                                    <span>{title}</span>
+                                    {widget && (
+                                        <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)]">
+                                            {widget.col_span}/12
+                                        </span>
+                                    )}
+                                </div>
+                            );
+                        }}
+                    </DragOverlay>
+                </DragDropProvider>
+            </div>
+
+            {/* Quiet Today & Upkeep Section (below primary controls & widgets so Home opens straight to actions) */}
+            {!editMode && (
+                <section aria-label="Today and upkeep" className="space-y-2.5 pt-1">
+                    <div className="px-1 text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--text-muted)]">
+                        Today &amp; Upkeep
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                        <DailyBriefingCard />
+                        <UpcomingMaintenanceCard variant="compact" />
+                    </div>
+                    <DecemberWrappedBanner />
+                </section>
+            )}
 
             {/* Mobile bottom-of-page thumb-friendly Customize pill (iOS Today View pattern) */}
             {!editMode && (
