@@ -90,7 +90,14 @@ export function CameraFullscreenPlayer({
     const [pan, setPan] = useState({ x: 0, y: 0 });
     const [dragging, setDragging] = useState<{ x: number; y: number } | null>(null);
     const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
-    const lastTapRef = useRef<number>(0);
+    const swipeRef = useRef<{ x: number; y: number; time: number } | null>(null);
+    const jumpDetectionRef = useRef<(delta: -1 | 1) => void>(() => {});
+    const lastTapRef = useRef<{ time: number; x: number }>({ time: 0, x: 0 });
+    const [seekHud, setSeekHud] = useState<{ label: string; side: "left" | "right" } | null>(null);
+    const seekHudTimerRef = useRef<number | null>(null);
+    const [autoPlayNext, setAutoPlayNext] = useState(true);
+    const [upNextEvent, setUpNextEvent] = useState<CameraTimelineEvent | null>(null);
+    const upNextTimerRef = useRef<number | null>(null);
 
     // Timeline & scrubbing state
     const [anchorNow, setAnchorNow] = useState<number>(() => Date.now());
@@ -154,20 +161,26 @@ export function CameraFullscreenPlayer({
     }, [clipSpeed]);
 
     const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
-        if (mode !== "live") return;
-        if (e.touches.length === 2) {
+        if (e.touches.length === 2 && mode === "live") {
             const t0 = e.touches[0];
             const t1 = e.touches[1];
             if (!t0 || !t1) return;
             const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
             pinchRef.current = { dist, startZoom: zoom };
+            swipeRef.current = null;
             setDragging(null);
+            return;
+        }
+        if (e.touches.length === 1 && zoom <= 1.02 && !isScrubbing) {
+            const t = e.touches[0];
+            if (t) {
+                swipeRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+            }
         }
     };
 
     const handleTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
-        if (mode !== "live") return;
-        if (e.touches.length === 2 && pinchRef.current) {
+        if (mode === "live" && e.touches.length === 2 && pinchRef.current) {
             const t0 = e.touches[0];
             const t1 = e.touches[1];
             if (!t0 || !t1) return;
@@ -184,6 +197,24 @@ export function CameraFullscreenPlayer({
     const handleTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
         if (e.touches.length < 2) {
             pinchRef.current = null;
+        }
+        const sw = swipeRef.current;
+        swipeRef.current = null;
+        if (sw && e.changedTouches.length === 1 && zoom <= 1.02 && !isScrubbing) {
+            const end = e.changedTouches[0];
+            if (end) {
+                const dx = end.clientX - sw.x;
+                const dy = end.clientY - sw.y;
+                const dt = Date.now() - sw.time;
+                if (dt < 500 && Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+                    if (mode === "live") {
+                        stepCamera(dx < 0 ? 1 : -1);
+                    } else {
+                        // Swipe left = newer/next detection, swipe right = older/previous detection
+                        jumpDetectionRef.current(dx < 0 ? 1 : -1);
+                    }
+                }
+            }
         }
     };
 
@@ -239,6 +270,19 @@ export function CameraFullscreenPlayer({
         }
     }, [liveVideoEl]);
 
+    // Pre-warm active camera + immediate neighbors so swiping left/right starts H.264 near-instantly
+    useEffect(() => {
+        if (mode !== "live") return;
+        const ids = new Set<string>([cam.id]);
+        if (allCameras.length > 1 && camIndex >= 0) {
+            const prev = allCameras[(camIndex - 1 + allCameras.length) % allCameras.length];
+            const next = allCameras[(camIndex + 1) % allCameras.length];
+            if (prev) ids.add(prev.id);
+            if (next) ids.add(next.id);
+        }
+        void api.warmCameras(Array.from(ids)).catch(() => undefined);
+    }, [allCameras, cam.id, camIndex, mode]);
+
     useEffect(() => {
         return () => {
             if (scrubTimerRef.current !== null) {
@@ -247,6 +291,12 @@ export function CameraFullscreenPlayer({
             if (clipRetryTimerRef.current !== null) {
                 window.clearTimeout(clipRetryTimerRef.current);
             }
+            if (seekHudTimerRef.current !== null) {
+                window.clearTimeout(seekHudTimerRef.current);
+            }
+            if (upNextTimerRef.current !== null) {
+                window.clearTimeout(upNextTimerRef.current);
+            }
         };
     }, []);
 
@@ -254,9 +304,10 @@ export function CameraFullscreenPlayer({
         if (scrubTimerRef.current !== null) {
             window.clearTimeout(scrubTimerRef.current);
         }
+        // 320ms debounce prevents spawning a storm of ffmpeg snapshot extractions during fast drags
         scrubTimerRef.current = window.setTimeout(() => {
             setPreviewTs(ts);
-        }, 140);
+        }, 320);
     }, []);
 
     const playAroundTimestamp = useCallback(
@@ -387,12 +438,78 @@ export function CameraFullscreenPlayer({
         ? `/api/v1/resources/${encodeURIComponent(cam.id)}/clip?start=${effectiveClip.start}&end=${effectiveClip.end}`
         : null;
 
+    // Instant scrub preview: prefer a matching detection's cached Protect thumbnail (0ms ffmpeg!)
+    const scrubPreviewUrl = useMemo(() => {
+        const toleranceMs = Math.max(20_000, Math.round((windowEnd - windowStart) * 0.015));
+        for (const ev of filteredTimelineEvents) {
+            if (!ev.has_thumbnail) continue;
+            const end = ev.end_ms ?? ev.start_ms + 15_000;
+            if (scrubTs >= ev.start_ms - toleranceMs && scrubTs <= end + toleranceMs) {
+                return `/api/v1/resources/${encodeURIComponent(cam.id)}/events/${encodeURIComponent(ev.id)}/thumbnail`;
+            }
+        }
+        return `/api/v1/resources/${encodeURIComponent(cam.id)}/snapshot-at?ts=${previewTs}`;
+    }, [cam.id, filteredTimelineEvents, previewTs, scrubTs, windowEnd, windowStart]);
+
+    // Instant clip poster: use Protect's pre-generated event thumbnail when available so loading a clip
+    // NEVER triggers a competing /snapshot-at MP4 export + ffmpeg decode against the NVR!
+    const clipPosterUrl = useMemo(() => {
+        if (effectiveClip?.eventId) {
+            const matched = timelineEvents.find((ev) => ev.id === effectiveClip.eventId);
+            if (!matched || matched.has_thumbnail) {
+                return `/api/v1/resources/${encodeURIComponent(cam.id)}/events/${encodeURIComponent(effectiveClip.eventId)}/thumbnail`;
+            }
+        }
+        return `/api/v1/resources/${encodeURIComponent(cam.id)}/snapshot-at?ts=${effectiveClip?.start ?? previewTs}`;
+    }, [cam.id, effectiveClip, previewTs, timelineEvents]);
+
+    // 1-Byte server ClipCache pre-warming for Prev & Next detection clips once current clip is playing
+    useEffect(() => {
+        if (
+            mode !== "timeline" ||
+            !clipReady ||
+            !effectiveClip?.eventId ||
+            filteredTimelineEvents.length < 2
+        ) {
+            return;
+        }
+        const curIdx = filteredTimelineEvents.findIndex((e) => e.id === effectiveClip.eventId);
+        if (curIdx < 0) return;
+        const neighbors = [filteredTimelineEvents[curIdx - 1], filteredTimelineEvents[curIdx + 1]].filter(
+            (ev): ev is CameraTimelineEvent => Boolean(ev),
+        );
+        if (neighbors.length === 0) return;
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => {
+            for (const ev of neighbors) {
+                const start = Math.floor(Math.max(windowStart, ev.start_ms - 1_500));
+                const rawEnd =
+                    ev.end_ms && ev.end_ms > ev.start_ms ? ev.end_ms + 3_000 : ev.start_ms + 25_000;
+                const safeEnd = Math.max(windowEnd, ev.start_ms + 12_000);
+                const end = Math.floor(
+                    Math.min(safeEnd, Math.min(start + 45_000, Math.max(start + 12_000, rawEnd))),
+                );
+                const url = `/api/v1/resources/${encodeURIComponent(cam.id)}/clip?start=${start}&end=${end}`;
+                void fetch(url, {
+                    headers: { Range: "bytes=0-0" },
+                    credentials: "same-origin",
+                    signal: ctrl.signal,
+                }).catch(() => undefined);
+            }
+        }, 450);
+        return () => {
+            window.clearTimeout(timer);
+            ctrl.abort();
+        };
+    }, [cam.id, clipReady, effectiveClip?.eventId, filteredTimelineEvents, mode, windowEnd, windowStart]);
+
     const [prevClipUrl, setPrevClipUrl] = useState(clipUrl);
     if (clipUrl !== prevClipUrl) {
         setPrevClipUrl(clipUrl);
         setClipReady(false);
         setClipPaused(false);
         setClipEnded(false);
+        setUpNextEvent(null);
         setClipTime(0);
         setClipDuration(0);
     }
@@ -437,6 +554,10 @@ export function CameraFullscreenPlayer({
         [effectiveClip, filteredTimelineEvents, playAroundTimestamp],
     );
 
+    useEffect(() => {
+        jumpDetectionRef.current = jumpDetection;
+    }, [jumpDetection]);
+
     const seekClipBy = useCallback(
         (deltaSeconds: number) => {
             const v = clipVideoRef.current;
@@ -445,6 +566,14 @@ export function CameraFullscreenPlayer({
             } else {
                 playAroundTimestamp(scrubTs + deltaSeconds * 1_000);
             }
+            if (seekHudTimerRef.current !== null) {
+                window.clearTimeout(seekHudTimerRef.current);
+            }
+            setSeekHud({
+                label: deltaSeconds > 0 ? `+${deltaSeconds}s` : `${deltaSeconds}s`,
+                side: deltaSeconds > 0 ? "right" : "left",
+            });
+            seekHudTimerRef.current = window.setTimeout(() => setSeekHud(null), 650);
         },
         [playAroundTimestamp, scrubTs],
     );
@@ -504,12 +633,13 @@ export function CameraFullscreenPlayer({
         return () => window.removeEventListener("keydown", onKey);
     }, [jumpDetection, mode, onClose, seekClipBy, setDefaultMuted, supportsTimeline]);
 
-    const handleShareClip = async () => {
-        if (!clipUrl || savingClip) return;
+    const handleShareClip = async (customUrl?: string, customLabel?: string) => {
+        const targetUrl = customUrl ?? clipUrl;
+        if (!targetUrl || savingClip) return;
         hapticTap();
         setSavingClip(true);
         try {
-            const resp = await fetch(clipUrl, { credentials: "same-origin" });
+            const resp = await fetch(targetUrl, { credentials: "same-origin" });
             if (!resp.ok) throw new Error(`Clip HTTP ${resp.status}`);
             const blob = await resp.blob();
             const safeName = cam.name
@@ -519,7 +649,7 @@ export function CameraFullscreenPlayer({
             const filename = `${safeName || "camera"}-clip-${new Date(effectiveClip?.start ?? Date.now()).toISOString().replace(/[:.]/g, "-")}.mp4`;
             const file = new File([blob], filename, { type: "video/mp4" });
             const outcome = await shareNativeOrCopy({
-                title: `${cam.name} Clip`,
+                title: `${cam.name} ${customLabel ?? "Clip"}`,
                 text: `Recorded clip from Sentinel (${cam.name})`,
                 files: [file],
             });
@@ -539,6 +669,13 @@ export function CameraFullscreenPlayer({
         } finally {
             setSavingClip(false);
         }
+    };
+
+    const handleSaveLast30s = async () => {
+        const end = Math.floor(Date.now() - 1_500);
+        const start = end - 30_000;
+        const url = `/api/v1/resources/${encodeURIComponent(cam.id)}/clip?start=${start}&end=${end}`;
+        await handleShareClip(url, "Last 30s");
     };
 
     const handleShareSnapshot = async () => {
@@ -580,8 +717,8 @@ export function CameraFullscreenPlayer({
 
     return (
         <div className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-            {/* Themed Optical-Glass Top Control Bar (2 clean rows on mobile/tablet, unified on desktop) */}
-            <div className="shrink-0 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/92 px-3 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-xl sm:px-5">
+            {/* Solid Top Control Bar (zero backdrop-blur for smooth iOS video decoding) */}
+            <div className="shrink-0 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:px-5">
                 <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
                     {/* Row 1: Close + Camera Name/Status + Live/Timeline Pill */}
                     <div className="flex min-w-0 items-center justify-between gap-2.5">
@@ -772,7 +909,7 @@ export function CameraFullscreenPlayer({
                                 </button>
                             )}
 
-                            {mode === "timeline" && clipUrl && (
+                            {mode === "timeline" && clipUrl ? (
                                 <button
                                     type="button"
                                     disabled={savingClip}
@@ -782,9 +919,21 @@ export function CameraFullscreenPlayer({
                                     className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px]"
                                 >
                                     <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span>{savingClip ? "Saving…" : "Save"}</span>
+                                    <span>{savingClip ? "Saving…" : "Save Clip"}</span>
                                 </button>
-                            )}
+                            ) : mode === "live" && supportsTimeline ? (
+                                <button
+                                    type="button"
+                                    disabled={savingClip}
+                                    onClick={() => void handleSaveLast30s()}
+                                    aria-label={`Save last 30 seconds from ${cam.name}`}
+                                    title="Save / Share last 30s MP4 clip"
+                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] active:scale-95 disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-[12px]"
+                                >
+                                    <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    <span>{savingClip ? "Saving…" : "Save 30s"}</span>
+                                </button>
+                            ) : null}
 
                             <button
                                 type="button"
@@ -931,7 +1080,11 @@ export function CameraFullscreenPlayer({
                 onPointerLeave={() => setDragging(null)}
             >
                 {controlsOpen && cameraResource && (
-                    <CameraHardwareDrawer camera={cameraResource} onClose={() => setControlsOpen(false)} />
+                    <CameraHardwareDrawer
+                        camera={cameraResource}
+                        mode="sheet"
+                        onClose={() => setControlsOpen(false)}
+                    />
                 )}
                 {mode === "live" ? (
                     <div
@@ -939,10 +1092,10 @@ export function CameraFullscreenPlayer({
                             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                             cursor: zoom > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
                         }}
-                        onClick={() => {
+                        onClick={(e) => {
                             const now = Date.now();
-                            const isDoubleTap = now - lastTapRef.current < 300;
-                            lastTapRef.current = now;
+                            const isDoubleTap = now - lastTapRef.current.time < 300;
+                            lastTapRef.current = { time: now, x: e.clientX };
                             if (!isDoubleTap && zoom === 1) return;
                             if (isDoubleTap) {
                                 setZoom((z) => {
@@ -981,7 +1134,7 @@ export function CameraFullscreenPlayer({
                 ) : isScrubbing || !clipUrl || clipError ? (
                     <div className="relative flex h-full w-full items-center justify-center">
                         <img
-                            src={`/api/v1/resources/${encodeURIComponent(cam.id)}/snapshot-at?ts=${previewTs}`}
+                            src={scrubPreviewUrl}
                             alt={`${cam.name} frame at ${formatClock(previewTs)}`}
                             className="h-full w-full object-contain"
                         />
@@ -1027,7 +1180,7 @@ export function CameraFullscreenPlayer({
                 ) : (
                     <div className="relative h-full w-full">
                         <img
-                            src={`/api/v1/resources/${encodeURIComponent(cam.id)}/snapshot-at?ts=${effectiveClip?.start ?? previewTs}`}
+                            src={clipPosterUrl}
                             alt=""
                             aria-hidden="true"
                             className="h-full w-full object-contain"
@@ -1040,7 +1193,21 @@ export function CameraFullscreenPlayer({
                             muted={muted}
                             playsInline
                             preload="auto"
-                            onClick={toggleClipPlayback}
+                            onClick={(e) => {
+                                const now = Date.now();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                                const isDoubleTap =
+                                    now - lastTapRef.current.time < 280 &&
+                                    Math.abs(e.clientX - lastTapRef.current.x) < 70;
+                                lastTapRef.current = { time: now, x: e.clientX };
+                                if (isDoubleTap && (relX < 0.35 || relX > 0.65)) {
+                                    hapticTap("light");
+                                    seekClipBy(relX < 0.35 ? -10 : 10);
+                                    return;
+                                }
+                                toggleClipPlayback();
+                            }}
                             onLoadedMetadata={() => {
                                 const v = clipVideoRef.current;
                                 if (!v || !clipUrl || !effectiveClip) return;
@@ -1084,6 +1251,38 @@ export function CameraFullscreenPlayer({
                             onEnded={() => {
                                 setClipPaused(true);
                                 setClipEnded(true);
+                                if (
+                                    autoPlayNext &&
+                                    effectiveClip?.eventId &&
+                                    filteredTimelineEvents.length > 1
+                                ) {
+                                    const curIdx = filteredTimelineEvents.findIndex(
+                                        (e) => e.id === effectiveClip.eventId,
+                                    );
+                                    // Advance to the next newer detection (or older if already at newest)
+                                    const nextEv =
+                                        curIdx > 0
+                                            ? filteredTimelineEvents[curIdx - 1]
+                                            : curIdx >= 0 && curIdx + 1 < filteredTimelineEvents.length
+                                              ? filteredTimelineEvents[curIdx + 1]
+                                              : null;
+                                    if (nextEv) {
+                                        setUpNextEvent(nextEv);
+                                        if (upNextTimerRef.current !== null) {
+                                            window.clearTimeout(upNextTimerRef.current);
+                                        }
+                                        upNextTimerRef.current = window.setTimeout(() => {
+                                            setUpNextEvent(null);
+                                            const app = eventAppearance(nextEv);
+                                            playAroundTimestamp(
+                                                nextEv.start_ms,
+                                                `${app.label} • ${formatClock(nextEv.start_ms)}`,
+                                                nextEv.id,
+                                                nextEv.end_ms,
+                                            );
+                                        }, 2_200);
+                                    }
+                                }
                             }}
                             onLoadedData={() => {
                                 setClipReady(true);
@@ -1164,6 +1363,67 @@ export function CameraFullscreenPlayer({
                                 <span>Buffering clip…</span>
                             </div>
                         </div>
+
+                        {seekHud && (
+                            <div
+                                aria-live="polite"
+                                className={`sentinel-canvas-hud pointer-events-none absolute top-1/2 z-30 -translate-y-1/2 rounded-full px-3.5 py-1.5 font-mono text-[13px] font-bold text-[var(--text-primary)] shadow-lg ${
+                                    seekHud.side === "left" ? "left-6" : "right-6"
+                                }`}
+                            >
+                                {seekHud.label}
+                            </div>
+                        )}
+
+                        {upNextEvent && (
+                            <div className="sentinel-canvas-hud absolute inset-x-4 bottom-4 z-30 mx-auto flex max-w-sm items-center justify-between gap-2.5 rounded-2xl border border-[var(--accent)]/55 px-3.5 py-2.5 shadow-xl">
+                                <div className="min-w-0">
+                                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--accent)]">
+                                        Up Next
+                                    </div>
+                                    <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                        {eventAppearance(upNextEvent).label} ·{" "}
+                                        {formatClock(upNextEvent.start_ms)}
+                                    </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (upNextTimerRef.current !== null) {
+                                                window.clearTimeout(upNextTimerRef.current);
+                                            }
+                                            const target = upNextEvent;
+                                            setUpNextEvent(null);
+                                            const app = eventAppearance(target);
+                                            playAroundTimestamp(
+                                                target.start_ms,
+                                                `${app.label} • ${formatClock(target.start_ms)}`,
+                                                target.id,
+                                                target.end_ms,
+                                            );
+                                        }}
+                                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] active:scale-95"
+                                    >
+                                        <Play className="h-3 w-3 fill-current" />
+                                        Play
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label="Cancel auto-play next"
+                                        onClick={() => {
+                                            if (upNextTimerRef.current !== null) {
+                                                window.clearTimeout(upNextTimerRef.current);
+                                            }
+                                            setUpNextEvent(null);
+                                        }}
+                                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                    >
+                                        <X className="h-3.5 w-3.5" />
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -1245,7 +1505,7 @@ export function CameraFullscreenPlayer({
             {/* Clean Below-Video Clip Playback Bar (never overlaps the video frame!) */}
             {mode === "timeline" && clipUrl && !isScrubbing && !clipError && (
                 <div
-                    className={`shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)]/95 px-3.5 py-2 backdrop-blur-xl sm:px-5 ${
+                    className={`shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3.5 py-2 sm:px-5 ${
                         timelineDrawerOpen ? "" : "pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
                     }`}
                 >
@@ -1358,6 +1618,7 @@ export function CameraFullscreenPlayer({
                     isScrubbing={isScrubbing}
                     timelineFilter={timelineFilter}
                     clipSpeed={clipSpeed}
+                    autoPlayNext={autoPlayNext}
                     filteredTimelineEvents={filteredTimelineEvents}
                     timelineLoading={timelineLoading}
                     timelineError={timelineError}
@@ -1372,6 +1633,7 @@ export function CameraFullscreenPlayer({
                     }}
                     onChangeTimelineFilter={setTimelineFilter}
                     onChangeClipSpeed={setClipSpeed}
+                    onToggleAutoPlayNext={() => setAutoPlayNext((v) => !v)}
                     onJumpDetection={jumpDetection}
                     onSeekClipBy={seekClipBy}
                     onOpenBookmark={() => setBookmarkOpen(true)}

@@ -1,7 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellOff, Eye, EyeOff, Moon, Sparkles, Sun, Volume2, X } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { ArrowUpRight, BellOff, Eye, EyeOff, Moon, Sparkles, Sun, Volume2, X } from "lucide-react";
 import { api, type Resource } from "../api/client";
+import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 
 export const CAMERA_SNOOZE_PREF_KEY = "camera_alert_snooze";
@@ -57,6 +61,29 @@ export function useCameraSnoozeMap() {
         }
     };
 
+    const setSnoozeForCameras = (cameraIds: string[], minutes: number) => {
+        if (cameraIds.length === 0) return;
+        const next = { ...snoozeMap };
+        if (minutes <= 0) {
+            for (const id of cameraIds) {
+                delete next[id];
+            }
+            setSnoozeMut.mutate(next);
+            toast.info("All camera alerts resumed");
+        } else {
+            const until = Date.now() + minutes * 60_000;
+            for (const id of cameraIds) {
+                next[id] = until;
+            }
+            setSnoozeMut.mutate(next);
+            toast.ok(
+                `Snoozed ${cameraIds.length} ${cameraIds.length === 1 ? "camera" : "cameras"} for ${
+                    minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`
+                }`,
+            );
+        }
+    };
+
     const getSnoozeRemainingMin = (cameraId: string, nowMs = Date.now()): number => {
         const until = snoozeMap[cameraId];
         if (!until || until <= nowMs) return 0;
@@ -66,6 +93,7 @@ export function useCameraSnoozeMap() {
     return {
         snoozeMap,
         setSnoozeForCamera,
+        setSnoozeForCameras,
         getSnoozeRemainingMin,
         isSaving: setSnoozeMut.isPending,
     };
@@ -137,7 +165,16 @@ export function QuickVoiceReplyStrip({
     );
 }
 
-export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; onClose: () => void }) {
+export function CameraHardwareDrawer({
+    camera,
+    onClose,
+    mode = "sheet",
+}: {
+    camera: Resource;
+    onClose: () => void;
+    /** `"sheet"` renders a thumb-friendly portaled iOS bottom sheet on mobile and centered/anchored sheet on desktop; `"popover"` anchors inside a fullscreen player. */
+    mode?: "sheet" | "popover";
+}) {
     const qc = useQueryClient();
     const { setSnoozeForCamera, getSnoozeRemainingMin } = useCameraSnoozeMap();
     const st = (typeof camera.state === "object" && camera.state !== null ? camera.state : {}) as Record<
@@ -154,6 +191,24 @@ export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; on
     const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
     const displayVol = volumeDraft ?? serverVol;
     const snoozeMin = getSnoozeRemainingMin(camera.id);
+
+    const swipe = useSwipeToDismiss({
+        onDismiss: onClose,
+        enabled: mode === "sheet",
+        enableDetents: false,
+        mobileOnly: false,
+    });
+
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                onClose();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [onClose]);
 
     const cmdMut = useMutation({
         mutationFn: (payload: { command_name: string; input: Record<string, unknown>; label: string }) =>
@@ -173,21 +228,56 @@ export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; on
         },
     });
 
-    return (
-        <div className="sentinel-elevated-panel absolute top-3 right-3 z-40 w-[min(92vw,340px)] space-y-3.5 rounded-2xl p-4 text-[var(--text-primary)]">
-            <div className="flex items-center justify-between gap-2">
-                <div>
-                    <div className="text-[13.5px] font-semibold">Camera Controls</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">{camera.name}</div>
+    const controlsBody = (
+        <div className="space-y-3.5 text-[var(--text-primary)]">
+            {/* Snooze Alerts — surfaced FIRST since it's the #1 everyday action */}
+            <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11.5px]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                        <BellOff className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        Snooze Alerts
+                    </span>
+                    {snoozeMin > 0 && (
+                        <span className="font-mono text-[11px] font-semibold text-[var(--status-warn)]">
+                            {snoozeMin}m left
+                        </span>
+                    )}
                 </div>
-                <button
-                    type="button"
-                    onClick={onClose}
-                    aria-label="Close camera controls"
-                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                    <X className="h-3.5 w-3.5" />
-                </button>
+                <div className="grid grid-cols-5 gap-1 rounded-xl bg-[var(--bg-canvas)]/75 p-1">
+                    {(
+                        [
+                            { mins: 0, label: "Off" },
+                            { mins: 15, label: "15m" },
+                            { mins: 30, label: "30m" },
+                            { mins: 60, label: "1h" },
+                            { mins: 240, label: "4h" },
+                        ] as const
+                    ).map((opt) => {
+                        const active =
+                            opt.mins === 0
+                                ? snoozeMin === 0
+                                : snoozeMin > 0 && Math.abs(snoozeMin - opt.mins) <= 10;
+                        return (
+                            <button
+                                key={opt.mins}
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setSnoozeForCamera(camera.id, opt.mins);
+                                }}
+                                className={`h-8 cursor-pointer rounded-lg text-[11.5px] font-semibold transition active:scale-95 ${
+                                    active
+                                        ? opt.mins === 0
+                                            ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                                            : "bg-[var(--status-warn-bg)] text-[var(--status-warn)] ring-1 ring-[var(--status-warn)]/45"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                                }`}
+                            >
+                                {opt.label}
+                            </button>
+                        );
+                    })}
+                </div>
             </div>
 
             {/* Night Vision IR */}
@@ -208,13 +298,14 @@ export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; on
                             key={opt.id}
                             type="button"
                             disabled={cmdMut.isPending}
-                            onClick={() =>
+                            onClick={() => {
+                                hapticTap("light");
                                 cmdMut.mutate({
                                     command_name: "camera.set_ir_mode",
                                     input: { mode: opt.id },
                                     label: `Night Vision ${opt.label}`,
-                                })
-                            }
+                                });
+                            }}
                             className={`h-8 cursor-pointer rounded-lg text-[12px] font-semibold transition ${
                                 irMode === opt.id
                                     ? "bg-[var(--accent)] text-[var(--accent-fg)]"
@@ -245,13 +336,14 @@ export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; on
                             key={opt.id}
                             type="button"
                             disabled={cmdMut.isPending}
-                            onClick={() =>
+                            onClick={() => {
+                                hapticTap("light");
                                 cmdMut.mutate({
                                     command_name: "camera.set_hdr",
                                     input: { mode: opt.id },
                                     label: `HDR ${opt.label}`,
-                                })
-                            }
+                                });
+                            }}
                             className={`h-8 cursor-pointer rounded-lg text-[12px] font-semibold transition ${
                                 hdrMode === opt.id
                                     ? "bg-[var(--accent)] text-[var(--accent-fg)]"
@@ -269,14 +361,15 @@ export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; on
                 <button
                     type="button"
                     disabled={cmdMut.isPending}
-                    onClick={() =>
+                    onClick={() => {
+                        hapticTap("light");
                         cmdMut.mutate({
                             command_name: "camera.set_status_led",
                             input: { enabled: !statusLed },
                             label: `Status LED ${!statusLed ? "On" : "Off"}`,
-                        })
-                    }
-                    className={`flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold transition ${
+                        });
+                    }}
+                    className={`flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold transition active:scale-95 ${
                         statusLed
                             ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
@@ -288,14 +381,15 @@ export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; on
                 <button
                     type="button"
                     disabled={cmdMut.isPending}
-                    onClick={() =>
+                    onClick={() => {
+                        hapticTap("medium");
                         cmdMut.mutate({
                             command_name: "camera.set_privacy",
                             input: { enabled: !privacyMode },
                             label: `Privacy Mode ${!privacyMode ? "Enabled" : "Disabled"}`,
-                        })
-                    }
-                    className={`flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold transition ${
+                        });
+                    }}
+                    className={`flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold transition active:scale-95 ${
                         privacyMode
                             ? "border-[var(--status-warn)]/60 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
@@ -340,46 +434,93 @@ export function CameraHardwareDrawer({ camera, onClose }: { camera: Resource; on
                 </div>
             )}
 
-            {/* Snooze Alerts */}
-            <div className="space-y-1.5 border-t border-[var(--border-subtle)]/70 pt-3">
-                <div className="flex items-center justify-between text-[11.5px]">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                        <BellOff className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        Snooze Push &amp; Spotlight
-                    </span>
-                    {snoozeMin > 0 && (
-                        <span className="font-mono text-[11px] font-semibold text-[var(--status-warn)]">
-                            {snoozeMin}m left
-                        </span>
-                    )}
+            <div className="flex items-center justify-end border-t border-[var(--border-subtle)]/70 pt-2.5">
+                <Link
+                    to="/resources/$resourceId"
+                    params={{ resourceId: camera.id }}
+                    onClick={onClose}
+                    className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Full Device Settings</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                </Link>
+            </div>
+        </div>
+    );
+
+    if (mode === "popover") {
+        return (
+            <div className="sentinel-elevated-panel absolute top-3 right-3 z-40 w-[min(92vw,340px)] space-y-3.5 rounded-2xl p-4 text-[var(--text-primary)]">
+                <div className="flex items-center justify-between gap-2">
+                    <div>
+                        <div className="text-[13.5px] font-semibold">Camera Controls</div>
+                        <div className="text-[11px] text-[var(--text-muted)]">{camera.name}</div>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close camera controls"
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                        <X className="h-3.5 w-3.5" />
+                    </button>
                 </div>
-                <div className="grid grid-cols-4 gap-1 rounded-xl bg-[var(--bg-canvas)]/75 p-1">
-                    {(
-                        [
-                            { mins: 0, label: "Off" },
-                            { mins: 30, label: "30m" },
-                            { mins: 60, label: "1h" },
-                            { mins: 240, label: "4h" },
-                        ] as const
-                    ).map((opt) => {
-                        const active = opt.mins === 0 ? snoozeMin === 0 : false;
-                        return (
-                            <button
-                                key={opt.mins}
-                                type="button"
-                                onClick={() => setSnoozeForCamera(camera.id, opt.mins)}
-                                className={`h-8 cursor-pointer rounded-lg text-[11.5px] font-semibold transition ${
-                                    active
-                                        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
-                                        : "text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
-                                }`}
-                            >
-                                {opt.label}
-                            </button>
-                        );
-                    })}
+                {controlsBody}
+            </div>
+        );
+    }
+
+    const sheetContent = (
+        <div
+            className="fixed inset-0 z-[85]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Camera controls for ${camera.name}`}
+        >
+            <div
+                ref={swipe.overlayRef}
+                className="sentinel-backdrop-in fixed inset-0 bg-black/55"
+                onClick={swipe.dismissAnimated}
+                aria-hidden="true"
+            />
+            <div
+                ref={swipe.sheetRef}
+                className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 mx-auto flex max-h-[85dvh] w-full max-w-[480px] flex-col rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))]"
+            >
+                <div
+                    ref={swipe.handleRef}
+                    style={{ touchAction: "none" }}
+                    className="shrink-0 cursor-grab select-none"
+                >
+                    <div className="flex justify-center pt-2.5 pb-1" aria-hidden="true">
+                        <span className="h-1.5 w-10 rounded-full bg-[var(--border-strong)]" />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 px-5 py-2.5">
+                        <div className="min-w-0">
+                            <div className="truncate text-[15.5px] font-semibold text-[var(--text-primary)]">
+                                {camera.name}
+                            </div>
+                            <div className="text-[11.5px] text-[var(--text-muted)]">
+                                Alerts, Night Vision &amp; Privacy
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={swipe.dismissAnimated}
+                            aria-label="Close camera controls"
+                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--text-muted)] active:scale-95"
+                        >
+                            <X className="h-4.5 w-4.5" />
+                        </button>
+                    </div>
+                </div>
+                <div ref={swipe.bodyRef} className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-6">
+                    {controlsBody}
                 </div>
             </div>
         </div>
     );
+
+    if (typeof document === "undefined") return sheetContent;
+    return createPortal(sheetContent, document.body);
 }

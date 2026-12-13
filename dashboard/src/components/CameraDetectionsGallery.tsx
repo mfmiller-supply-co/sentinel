@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
-import { Bell, Car, Film, Package, PawPrint, Play, RefreshCw, User } from "lucide-react";
+import { Bell, Car, Download, Film, Loader2, Package, PawPrint, Play, RefreshCw, User } from "lucide-react";
 import { api, type CameraTimelineEvent, type Resource } from "../api/client";
+import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
+import { toast } from "../store/toastStore";
 
 type ClipKind = "person" | "package" | "vehicle" | "animal" | "ring" | "motion";
 type ClipFilter = "all" | "smart" | "person" | "package" | "vehicle" | "animal" | "ring";
@@ -91,6 +93,52 @@ export function CameraDetectionsGallery({
     const [filter, setFilter] = useState<ClipFilter>("smart");
     const [cameraId, setCameraId] = useState<string>("all");
     const [showCount, setShowCount] = useState<number>(12);
+    const [savingClipKey, setSavingClipKey] = useState<string | null>(null);
+
+    const handleShareGalleryClip = async (clip: GalleryClip) => {
+        const key = `${clip.camera.id}-${clip.id}`;
+        if (savingClipKey) return;
+        hapticTap("light");
+        setSavingClipKey(key);
+        try {
+            const start = Math.floor(clip.startMs - 1_500);
+            const rawEnd =
+                clip.endMs && clip.endMs > clip.startMs ? clip.endMs + 3_000 : clip.startMs + 25_000;
+            const end = Math.floor(
+                Math.min(Date.now() - 500, Math.min(start + 45_000, Math.max(start + 12_000, rawEnd))),
+            );
+            const url = `/api/v1/resources/${encodeURIComponent(clip.camera.id)}/clip?start=${start}&end=${end}`;
+            const resp = await fetch(url, { credentials: "same-origin" });
+            if (!resp.ok) throw new Error(`Clip HTTP ${resp.status}`);
+            const blob = await resp.blob();
+            const safeName = clip.camera.name
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-")
+                .replace(/^-|-$/g, "");
+            const filename = `${safeName || "camera"}-${clip.kind}-${new Date(clip.startMs).toISOString().replace(/[:.]/g, "-")}.mp4`;
+            const file = new File([blob], filename, { type: "video/mp4" });
+            const outcome = await shareNativeOrCopy({
+                title: `${clip.camera.name} · ${clip.label}`,
+                text: `Recorded ${clip.label.toLowerCase()} clip from Sentinel (${clip.camera.name})`,
+                files: [file],
+            });
+            if (outcome === "copied") {
+                const objUrl = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = objUrl;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(objUrl);
+                toast.ok(`Saved ${clip.camera.name} clip`);
+            }
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not export clip");
+        } finally {
+            setSavingClipKey(null);
+        }
+    };
 
     const windowStart = anchorNow - windowHours * 3_600 * 1000;
     const windowEnd = anchorNow;
@@ -315,60 +363,95 @@ export function CameraDetectionsGallery({
             ) : (
                 <>
                     <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-                        {visibleClips.map((clip) => (
-                            <button
-                                key={`${clip.camera.id}-${clip.id}`}
-                                type="button"
-                                onClick={() => onSelectClip(clip.camera, clip.startMs, clip.id)}
-                                className="sentinel-surface-card sentinel-cv-card group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl text-left transition hover:border-[var(--accent)]/65 active:scale-[0.98]"
-                            >
-                                <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-terminal)]">
-                                    {clip.hasThumbnail ? (
-                                        <img
-                                            src={`/api/v1/resources/${encodeURIComponent(clip.camera.id)}/events/${encodeURIComponent(clip.id)}/thumbnail`}
-                                            alt={`${clip.label} at ${clip.camera.name}`}
-                                            loading="lazy"
-                                            decoding="async"
-                                            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                                        />
-                                    ) : (
-                                        <div className="flex h-full items-center justify-center text-[var(--text-muted)]/45">
-                                            <Film className="h-5 w-5" />
-                                        </div>
-                                    )}
-
-                                    <span
-                                        style={{ backgroundColor: clip.color }}
-                                        className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-fg)] shadow-sm"
+                        {visibleClips.map((clip) => {
+                            const clipKey = `${clip.camera.id}-${clip.id}`;
+                            const isSaving = savingClipKey === clipKey;
+                            return (
+                                <div
+                                    key={clipKey}
+                                    className="sentinel-surface-card sentinel-cv-card group relative flex flex-col overflow-hidden rounded-2xl transition hover:border-[var(--accent)]/65"
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => onSelectClip(clip.camera, clip.startMs, clip.id)}
+                                        className="relative aspect-video w-full cursor-pointer overflow-hidden bg-[var(--bg-terminal)] text-left focus:outline-none active:opacity-90"
                                     >
-                                        <ClipGlyph kind={clip.kind} />
-                                        <span>{clip.label}</span>
-                                    </span>
+                                        {clip.hasThumbnail ? (
+                                            <img
+                                                src={`/api/v1/resources/${encodeURIComponent(clip.camera.id)}/events/${encodeURIComponent(clip.id)}/thumbnail`}
+                                                alt={`${clip.label} at ${clip.camera.name}`}
+                                                loading="lazy"
+                                                decoding="async"
+                                                onError={(e) => {
+                                                    const img = e.currentTarget;
+                                                    if (!img.dataset.fallbackApplied) {
+                                                        img.dataset.fallbackApplied = "1";
+                                                        img.src = `/api/v1/resources/${encodeURIComponent(clip.camera.id)}/snapshot`;
+                                                    } else {
+                                                        img.style.display = "none";
+                                                    }
+                                                }}
+                                                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                                            />
+                                        ) : (
+                                            <div className="flex h-full items-center justify-center text-[var(--text-muted)]/45">
+                                                <Film className="h-5 w-5" />
+                                            </div>
+                                        )}
 
-                                    <span className="absolute right-1.5 bottom-1.5 rounded-md border border-[var(--border-subtle)]/60 bg-[var(--bg-surface-solid)]/92 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {formatDuration(clip.startMs, clip.endMs)}
-                                    </span>
-
-                                    <span
-                                        aria-hidden="true"
-                                        className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/20 group-hover:opacity-100"
-                                    >
-                                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-md">
-                                            <Play className="h-4 w-4 translate-x-0.5 fill-current" />
+                                        <span
+                                            style={{ backgroundColor: clip.color }}
+                                            className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-fg)] shadow-sm"
+                                        >
+                                            <ClipGlyph kind={clip.kind} />
+                                            <span>{clip.label}</span>
                                         </span>
-                                    </span>
-                                </div>
 
-                                <div className="space-y-0.5 border-t border-[var(--border-subtle)]/65 bg-[var(--bg-surface)] px-2.5 py-2">
-                                    <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                        {clip.camera.name}
-                                    </div>
-                                    <div className="truncate font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
-                                        {formatRelativeClock(clip.startMs, anchorNow)}
+                                        <span className="absolute right-1.5 bottom-1.5 rounded-md border border-[var(--border-subtle)]/60 bg-[var(--bg-surface-solid)]/92 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--text-primary)]">
+                                            {formatDuration(clip.startMs, clip.endMs)}
+                                        </span>
+
+                                        <span
+                                            aria-hidden="true"
+                                            className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/20 group-hover:opacity-100"
+                                        >
+                                            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-md">
+                                                <Play className="h-4 w-4 translate-x-0.5 fill-current" />
+                                            </span>
+                                        </span>
+                                    </button>
+
+                                    <div className="flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/65 bg-[var(--bg-surface)] px-2.5 py-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => onSelectClip(clip.camera, clip.startMs, clip.id)}
+                                            className="min-w-0 flex-1 cursor-pointer space-y-0.5 text-left"
+                                        >
+                                            <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                                {clip.camera.name}
+                                            </div>
+                                            <div className="truncate font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                                {formatRelativeClock(clip.startMs, anchorNow)}
+                                            </div>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={savingClipKey !== null}
+                                            onClick={() => void handleShareGalleryClip(clip)}
+                                            aria-label={`Save or share ${clip.label} clip from ${clip.camera.name}`}
+                                            title="Save or share MP4 clip"
+                                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--accent)] active:scale-95 disabled:opacity-45"
+                                        >
+                                            {isSaving ? (
+                                                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                                            ) : (
+                                                <Download className="h-3.5 w-3.5" />
+                                            )}
+                                        </button>
                                     </div>
                                 </div>
-                            </button>
-                        ))}
+                            );
+                        })}
                     </div>
 
                     {filteredClips.length > showCount && (

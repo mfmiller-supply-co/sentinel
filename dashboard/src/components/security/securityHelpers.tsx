@@ -5,6 +5,7 @@ import { formatLcdSummary } from "../DoorbellMessageSheet";
 export const LIVE_GRID_PREF_KEY = "sentinel.cameras.live_grid.v1";
 
 export const WINDOW_OPTIONS = [
+    { label: "15m", hours: 0.25 },
     { label: "1h", hours: 1 },
     { label: "6h", hours: 6 },
     { label: "24h", hours: 24 },

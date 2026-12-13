@@ -141,8 +141,8 @@ pub(crate) async fn get_resource_snapshot_at(
 
     // UniFi Protect's `/cameras/{id}/snapshot?ts=...` ignores historical timestamps and returns
     // the live image. Extract a true historical frame from recorded footage (reusing cached MP4s
-    // when available) and cache the decoded JPEG in 2-second buckets for instant scrubbing.
-    let bucket_ts = (q.ts / 2_000) * 2_000;
+    // when available) and cache the decoded JPEG in 5-second buckets for instant scrubbing.
+    let bucket_ts = (q.ts / 5_000) * 5_000;
     let app = state.app.clone();
     let clip_cache_c = clip_cache.clone();
     let actor_c = actor.clone();

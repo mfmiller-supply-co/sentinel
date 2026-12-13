@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 import { KeyboardSensor, PointerSensor } from "@dnd-kit/react";
 import { useSortable } from "@dnd-kit/react/sortable";
-import { Link } from "@tanstack/react-router";
 import {
     ArrowLeftRight,
     BellOff,
@@ -60,6 +59,7 @@ export function SortableCameraTile({
     onOpen,
     onOpenAtTimestamp,
     onOpenMessages,
+    onOpenControls,
     onToggleLens,
 }: {
     cam: Resource;
@@ -74,6 +74,7 @@ export function SortableCameraTile({
     onOpen: (mode: "live" | "timeline") => void;
     onOpenAtTimestamp: (tsMs: number) => void;
     onOpenMessages: () => void;
+    onOpenControls: () => void;
     onToggleLens: () => void;
 }) {
     const { ref, handleRef, isDragging } = useSortable({
@@ -204,10 +205,18 @@ export function SortableCameraTile({
                             </button>
                         )}
                         {snoozeRemainingMin !== undefined && snoozeRemainingMin > 0 && (
-                            <span className="sentinel-canvas-hud inline-flex items-center gap-1 rounded-full px-2 py-1 font-mono text-[10.5px] font-semibold text-[var(--status-warn)]">
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenControls();
+                                }}
+                                title="Adjust or resume camera alerts"
+                                className="sentinel-canvas-hud inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 font-mono text-[10.5px] font-semibold text-[var(--status-warn)] active:scale-95"
+                            >
                                 <BellOff className="h-3 w-3" />
                                 {snoozeRemainingMin}m
-                            </span>
+                            </button>
                         )}
                     </div>
                 )}
@@ -326,14 +335,22 @@ export function SortableCameraTile({
                                 <span>Timeline</span>
                             </button>
                         )}
-                        <Link
-                            to="/resources/$resourceId"
-                            params={{ resourceId: cam.id }}
-                            aria-label={`${cam.name} settings`}
-                            className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenControls();
+                            }}
+                            aria-label={`${cam.name} controls`}
+                            title="Alerts, Night Vision & Privacy"
+                            className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border transition-colors active:scale-95 ${
+                                (snoozeRemainingMin ?? 0) > 0
+                                    ? "border-[var(--status-warn)]/50 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            }`}
                         >
                             <SlidersHorizontal className="h-3.5 w-3.5" />
-                        </Link>
+                        </button>
                     </div>
                 )}
             </div>

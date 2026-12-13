@@ -7,6 +7,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
     ArrowUpDown,
     Bell,
+    BellOff,
     Bookmark,
     Camera,
     Check,
@@ -26,13 +27,14 @@ import { api } from "../api/client";
 import { useSession } from "../auth/useSession";
 import { CameraAiSearchBar } from "../components/CameraAiSearchBar";
 import { CameraDetectionsGallery } from "../components/CameraDetectionsGallery";
-import { useCameraSnoozeMap } from "../components/CameraQuickControls";
+import { CameraHardwareDrawer, useCameraSnoozeMap } from "../components/CameraQuickControls";
 import { DoorbellMessageSheet, resourceSupportsMessages } from "../components/DoorbellMessageSheet";
 import { MultiCamSyncModal } from "../components/MultiCamSyncModal";
 import { cameraSnapshotUrl, type CameraLens } from "../components/SmoothCameraSnapshot";
 import { CameraWallSkeleton } from "../components/StateScreens";
 import { Badge, EmptyState, SegmentedControl } from "../components/ui";
 import { CameraFullscreenPlayer } from "../components/security/CameraFullscreenPlayer";
+import { RecentDetectionsStrip } from "../components/security/RecentDetectionsStrip";
 import {
     CAMERA_DND_SENSORS,
     CAMERA_DROP_ANIMATION,
@@ -96,6 +98,8 @@ export function SecurityPage() {
         supportsMessages: boolean;
     } | null>(null);
     const [syncOpen, setSyncOpen] = useState(false);
+    const [snoozeBarOpen, setSnoozeBarOpen] = useState(false);
+    const [controlsCamId, setControlsCamId] = useState<string | null>(null);
     const [liveGrid, setLiveGrid] = useState<boolean>(() => {
         try {
             return localStorage.getItem(LIVE_GRID_PREF_KEY) === "1";
@@ -117,7 +121,7 @@ export function SecurityPage() {
     };
 
     const qc = useQueryClient();
-    const { getSnoozeRemainingMin } = useCameraSnoozeMap();
+    const { getSnoozeRemainingMin, setSnoozeForCameras } = useCameraSnoozeMap();
     const { data: resources = [], isLoading: resourcesLoading } = useQuery({
         queryKey: ["resources"],
         queryFn: api.listResources,
@@ -526,6 +530,29 @@ export function SecurityPage() {
                         );
                     })}
 
+                    {cameras.length > 0 &&
+                        (() => {
+                            const snoozedCount = cameras.filter(
+                                (c) => getSnoozeRemainingMin(c.id) > 0,
+                            ).length;
+                            return (
+                                <button
+                                    type="button"
+                                    onClick={() => setSnoozeBarOpen((v) => !v)}
+                                    className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
+                                        snoozedCount > 0 || snoozeBarOpen
+                                            ? "border-[var(--status-warn)]/60 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <BellOff className="h-3.5 w-3.5 shrink-0" />
+                                    <span>
+                                        {snoozedCount > 0 ? `Snoozed (${snoozedCount})` : "Snooze All"}
+                                    </span>
+                                </button>
+                            );
+                        })()}
+
                     {activeView === "live" && cameras.length > 1 && (
                         <button
                             type="button"
@@ -564,6 +591,45 @@ export function SecurityPage() {
                 </div>
             )}
 
+            {/* Quick Whole-Home Camera Alert Snooze Strip ("Kids in Yard" / "Guests Over") */}
+            {snoozeBarOpen && cameras.length > 0 && (
+                <div className="sentinel-surface-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
+                    <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        <BellOff className="h-4 w-4 text-[var(--status-warn)]" />
+                        <span>Snooze all {cameras.length} cameras</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                            [
+                                { mins: 30, label: "30m" },
+                                { mins: 60, label: "1h" },
+                                { mins: 180, label: "3h" },
+                                { mins: 0, label: "Resume All" },
+                            ] as const
+                        ).map((opt) => (
+                            <button
+                                key={opt.mins}
+                                type="button"
+                                onClick={() => {
+                                    setSnoozeForCameras(
+                                        cameras.map((c) => c.id),
+                                        opt.mins,
+                                    );
+                                    setSnoozeBarOpen(false);
+                                }}
+                                className={`h-8 cursor-pointer rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
+                                    opt.mins === 0
+                                        ? "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                                        : "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                }`}
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
             {/* Collapsible AI Camera Semantic Timeline Search & Live Vision Analysis */}
             {aiSearchOpen && cameras.length > 0 && (
                 <CameraAiSearchBar
@@ -597,6 +663,26 @@ export function SecurityPage() {
                     />
                 ) : (
                     <>
+                        {!reorderMode && (
+                            <RecentDetectionsStrip
+                                cameras={cameras}
+                                onSelectClip={(cam, tsMs, eventId) =>
+                                    setExpandedCam({
+                                        id: cam.id,
+                                        name: cam.name,
+                                        mode: "timeline",
+                                        lens: "main",
+                                        initialTimestampMs: tsMs,
+                                        initialEventId: eventId,
+                                        hasPackageCamera: resourceHasPackageCamera(cam),
+                                        supportsMessages:
+                                            canUseDoorbellMessages && resourceSupportsMessages(cam),
+                                    })
+                                }
+                                onOpenAllClips={() => setActiveView("clips")}
+                            />
+                        )}
+
                         <DragDropProvider
                             sensors={CAMERA_DND_SENSORS}
                             onDragStart={() => {
@@ -666,6 +752,7 @@ export function SecurityPage() {
                                                     tab: "screen",
                                                 })
                                             }
+                                            onOpenControls={() => setControlsCamId(cam.id)}
                                             onToggleLens={() =>
                                                 setLensByCam((prev) => ({
                                                     ...prev,
@@ -1012,6 +1099,14 @@ export function SecurityPage() {
                     doorbells={doorbells}
                     initialTargetId={messageSheet.targetId}
                     initialTab={messageSheet.tab}
+                />
+            )}
+
+            {controlsCamId && camById.get(controlsCamId) && (
+                <CameraHardwareDrawer
+                    camera={camById.get(controlsCamId)!}
+                    mode="sheet"
+                    onClose={() => setControlsCamId(null)}
                 />
             )}
         </div>
