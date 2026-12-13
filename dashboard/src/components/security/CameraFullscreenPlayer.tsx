@@ -7,7 +7,6 @@ import {
     Camera,
     ChevronLeft,
     ChevronRight,
-    Clock,
     Download,
     History,
     MessageSquare,
@@ -377,9 +376,34 @@ export function CameraFullscreenPlayer({
     const handleScrubEnd = useCallback(
         (ts: number) => {
             setIsScrubbing(false);
+            const toleranceMs = Math.max(20_000, Math.round((windowEnd - windowStart) * 0.02));
+            let matched: CameraTimelineEvent | null = null;
+            let bestDist = toleranceMs;
+            for (const ev of timelineEvents) {
+                const end = ev.end_ms ?? ev.start_ms + 15_000;
+                const dist =
+                    ts >= ev.start_ms && ts <= end
+                        ? 0
+                        : Math.min(Math.abs(ts - ev.start_ms), Math.abs(ts - end));
+                if (dist <= bestDist) {
+                    bestDist = dist;
+                    matched = ev;
+                    if (dist === 0) break;
+                }
+            }
+            if (matched) {
+                const app = eventAppearance(matched);
+                playAroundTimestamp(
+                    matched.start_ms,
+                    `${app.label} • ${formatClock(matched.start_ms)}`,
+                    matched.id,
+                    matched.end_ms,
+                );
+                return;
+            }
             playAroundTimestamp(ts);
         },
-        [playAroundTimestamp],
+        [playAroundTimestamp, timelineEvents, windowEnd, windowStart],
     );
 
     const filteredTimelineEvents = useMemo(() => {
@@ -787,59 +811,46 @@ export function CameraFullscreenPlayer({
                                     </div>
                                 )}
                             </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--text-muted)]">
-                                {mode === "live" ? (
-                                    <>
-                                        <span
-                                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                                streamReady
-                                                    ? "bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]"
-                                                    : "animate-pulse bg-[var(--accent)]"
-                                            }`}
-                                        />
-                                        <span className="truncate">
-                                            {streamReady
-                                                ? transport === "h264"
-                                                    ? activeLens === "package"
-                                                        ? "Live · Package"
-                                                        : "Live · H.264"
-                                                    : quality === "hd"
-                                                      ? "Live HD"
-                                                      : "Live"
-                                                : "Connecting…"}
+                            {mode === "live" && (
+                                <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--text-muted)]">
+                                    <span
+                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                            streamReady
+                                                ? "bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]"
+                                                : "animate-pulse bg-[var(--accent)]"
+                                        }`}
+                                    />
+                                    <span className="truncate">
+                                        {streamReady
+                                            ? transport === "h264"
+                                                ? activeLens === "package"
+                                                    ? "Live · Package"
+                                                    : "Live · H.264"
+                                                : quality === "hd"
+                                                  ? "Live HD"
+                                                  : "Live"
+                                            : "Connecting…"}
+                                    </span>
+                                    {streamReady && telemetry && transport === "h264" && (
+                                        <span className="hidden shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] sm:inline">
+                                            · {(telemetry.latencyMs / 1000).toFixed(1)}s
+                                            {telemetry.fps > 0 ? ` · ${telemetry.fps}fps` : ""}
+                                            {telemetry.kbps > 0
+                                                ? ` · ${
+                                                      telemetry.kbps >= 1000
+                                                          ? `${(telemetry.kbps / 1000).toFixed(1)}M`
+                                                          : `${telemetry.kbps}k`
+                                                  }`
+                                                : ""}
                                         </span>
-                                        {streamReady && telemetry && transport === "h264" && (
-                                            <span className="hidden shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] sm:inline">
-                                                · {(telemetry.latencyMs / 1000).toFixed(1)}s
-                                                {telemetry.fps > 0 ? ` · ${telemetry.fps}fps` : ""}
-                                                {telemetry.kbps > 0
-                                                    ? ` · ${
-                                                          telemetry.kbps >= 1000
-                                                              ? `${(telemetry.kbps / 1000).toFixed(1)}M`
-                                                              : `${telemetry.kbps}k`
-                                                      }`
-                                                    : ""}
-                                            </span>
-                                        )}
-                                        {zoom > 1 && (
-                                            <span className="shrink-0 font-mono font-semibold text-[var(--accent)]">
-                                                · {zoom.toFixed(1)}×
-                                            </span>
-                                        )}
-                                    </>
-                                ) : (
-                                    <>
-                                        <Clock className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                                        <span className="truncate font-mono text-[var(--text-secondary)]">
-                                            {isScrubbing
-                                                ? formatClock(scrubTs)
-                                                : effectiveClip
-                                                  ? effectiveClip.label
-                                                  : formatClock(displayScrubTs)}
+                                    )}
+                                    {zoom > 1 && (
+                                        <span className="shrink-0 font-mono font-semibold text-[var(--accent)]">
+                                            · {zoom.toFixed(1)}×
                                         </span>
-                                    </>
-                                )}
-                            </div>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     </div>
 
@@ -1019,9 +1030,11 @@ export function CameraFullscreenPlayer({
                             }}
                             className="h-full w-full object-contain"
                         />
-                        <div className="sentinel-canvas-hud pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-3.5 py-1 font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
-                            {formatClock(scrubTs)}
-                        </div>
+                        {isScrubbing && (
+                            <div className="sentinel-canvas-hud pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-3.5 py-1 font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)]">
+                                {formatClock(scrubTs)}
+                            </div>
+                        )}
                         {!isScrubbing && (
                             <div className="absolute inset-x-3 bottom-3 flex flex-col items-center gap-2">
                                 {clipError && (

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Film, Filter, Play, Radio } from "lucide-react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { Film, Play } from "lucide-react";
 import type { CameraTimelineEvent } from "../../api/client";
 import { hapticTap } from "../../pwa/nativeCapabilities";
 import {
@@ -22,6 +22,9 @@ const FILTER_OPTIONS: ReadonlyArray<{ id: TimelineFilter; label: string }> = [
     { id: "animal", label: "Animal" },
     { id: "ring", label: "Ring" },
 ];
+
+const BLAME_SLICE_COUNT = 28;
+const VERNIER_TICK_COUNT = 28;
 
 interface CameraTimelineScrubberProps {
     cameraId: string;
@@ -46,78 +49,26 @@ interface CameraTimelineScrubberProps {
     onPlayEvent: (ts: number, label: string, eventId: string, explicitEnd?: number | null) => void;
 }
 
-/** Computes vertical track height, major tick interval, minor subdivisions, and blame slice size. */
-function getVerticalScaleConfig(windowHours: number): {
-    totalHeightPx: number;
-    tickIntervalMs: number;
-    minorSubdivisions: number;
-    blameSliceMs: number;
-} {
-    if (windowHours <= 0.25) {
-        return {
-            totalHeightPx: 760,
-            tickIntervalMs: 2 * 60_000,
-            minorSubdivisions: 4,
-            blameSliceMs: 60_000,
-        };
-    }
-    if (windowHours <= 1) {
-        return {
-            totalHeightPx: 1020,
-            tickIntervalMs: 10 * 60_000,
-            minorSubdivisions: 5,
-            blameSliceMs: 5 * 60_000,
-        };
-    }
-    if (windowHours <= 6) {
-        return {
-            totalHeightPx: 1320,
-            tickIntervalMs: 30 * 60_000,
-            minorSubdivisions: 6,
-            blameSliceMs: 15 * 60_000,
-        };
-    }
-    if (windowHours <= 24) {
-        return {
-            totalHeightPx: 1860,
-            tickIntervalMs: 2 * 3_600_000,
-            minorSubdivisions: 4,
-            blameSliceMs: 3_600_000,
-        };
-    }
-    return {
-        totalHeightPx: 2340,
-        tickIntervalMs: 6 * 3_600_000,
-        minorSubdivisions: 6,
-        blameSliceMs: 3 * 3_600_000,
-    };
-}
-
-function formatTickParts(ms: number, windowHours: number): { main: string; suffix: string } {
+function formatRailAnchor(ms: number, windowHours: number): string {
     const d = new Date(ms);
     if (windowHours > 24) {
-        const day = d.toLocaleString([], { weekday: "short" });
-        const hr = d.toLocaleTimeString([], { hour: "numeric" }).replace(/\s+/g, "");
-        return { main: day, suffix: hr };
+        return d.toLocaleString([], { weekday: "short" });
     }
     const raw = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    const match = raw.match(/^([\d:]+)\s*([AP]M)?$/i);
-    if (match) {
-        return { main: match[1] ?? raw, suffix: (match[2] ?? "").toUpperCase() };
-    }
-    return { main: raw, suffix: "" };
+    return raw.replace(/\s*[AP]M$/i, "");
 }
 
-function formatTickerReadout(ms: number): { hm: string; sec: string } {
+function formatTickerParts(ms: number): { hm: string; sec: string; meridiem: string } {
     const d = new Date(ms);
-    let h = d.getHours() % 12;
+    const hours24 = d.getHours();
+    let h = hours24 % 12;
     if (h === 0) h = 12;
     const m = String(d.getMinutes()).padStart(2, "0");
     const s = String(d.getSeconds()).padStart(2, "0");
-    return { hm: `${h}:${m}`, sec: s };
+    return { hm: `${h}:${m}`, sec: s, meridiem: hours24 >= 12 ? "PM" : "AM" };
 }
 
-function formatQuietDuration(durationMs: number): string {
+function formatQuietGap(durationMs: number): string {
     const mins = Math.round(durationMs / 60_000);
     if (mins < 60) return `${mins}m quiet`;
     const h = Math.floor(mins / 60);
@@ -151,7 +102,6 @@ export function CameraTimelineScrubber({
     effectiveClipEventId,
     onSelectWindowHours,
     onChangeTimelineFilter,
-    onJumpDetection,
     onJumpLive,
     onScrubStart,
     onScrubMove,
@@ -167,24 +117,52 @@ export function CameraTimelineScrubber({
     } | null>(null);
     const trackRef = useRef<HTMLDivElement>(null);
 
-    const pointerToTimestamp = useCallback(
+    // ── Full-height Interactive Right-Edge Blame & Vernier Rail ────────────────
+    const railRef = useRef<HTMLDivElement>(null);
+    const lastRailHapticSliceRef = useRef<number | null>(null);
+
+    const spanMs = Math.max(1, windowEnd - windowStart);
+
+    const pointerXToTimestamp = useCallback(
         (clientX: number): number => {
             const rect = trackRef.current?.getBoundingClientRect();
             if (!rect || rect.width <= 0) return scrubTs;
             const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-            return Math.floor(windowStart + ratio * (windowEnd - windowStart));
+            return Math.floor(windowStart + ratio * spanMs);
         },
-        [scrubTs, windowEnd, windowStart],
+        [scrubTs, spanMs, windowStart],
     );
 
-    const scrubRatio = Math.min(
-        1,
-        Math.max(0, (scrubTs - windowStart) / Math.max(1, windowEnd - windowStart)),
+    // Top of rail (0%) = windowEnd (NOW); bottom of rail (100%) = windowStart
+    const pointerYToTimestamp = useCallback(
+        (clientY: number): number => {
+            const rect = railRef.current?.getBoundingClientRect();
+            if (!rect || rect.height <= 0) return scrubTs;
+            const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+            return Math.floor(windowEnd - ratio * spanMs);
+        },
+        [scrubTs, spanMs, windowEnd],
     );
+
+    const tsToFromNowPct = useCallback(
+        (ts: number): number => {
+            const clamped = Math.min(windowEnd, Math.max(windowStart, ts));
+            return ((windowEnd - clamped) / spanMs) * 100;
+        },
+        [spanMs, windowEnd, windowStart],
+    );
+
+    const scrubRatio = Math.min(1, Math.max(0, (scrubTs - windowStart) / spanMs));
+    const playheadFromNowPct = tsToFromNowPct(scrubTs);
+
+    const activeEvent = useMemo(() => {
+        if (!effectiveClipEventId) return null;
+        return filteredTimelineEvents.find((ev) => ev.id === effectiveClipEventId) ?? null;
+    }, [effectiveClipEventId, filteredTimelineEvents]);
 
     const scrubbingMatchEvent = useMemo(() => {
         if (!isScrubbing || filteredTimelineEvents.length === 0) return null;
-        const toleranceMs = Math.max(20_000, Math.round((windowEnd - windowStart) * 0.015));
+        const toleranceMs = Math.max(20_000, Math.round(spanMs * 0.02));
         let best: CameraTimelineEvent | null = null;
         let bestDist = toleranceMs;
         for (const ev of filteredTimelineEvents) {
@@ -200,590 +178,321 @@ export function CameraTimelineScrubber({
             }
         }
         return best;
-    }, [filteredTimelineEvents, isScrubbing, scrubTs, windowEnd, windowStart]);
+    }, [filteredTimelineEvents, isScrubbing, scrubTs, spanMs]);
 
-    // ── IDE Blame History Gutter + Machined Vernier Precision Ticker ──────────
-    const verticalScrollRef = useRef<HTMLDivElement | null>(null);
-    const verticalScrollEndTimerRef = useRef<number | null>(null);
-    const verticalScrubActiveRef = useRef(false);
-    const programmaticScrollUntilRef = useRef(0);
-    const lastTickHapticBucketRef = useRef<number | null>(null);
-
-    const { totalHeightPx, tickIntervalMs, minorSubdivisions, blameSliceMs } = useMemo(
-        () => getVerticalScaleConfig(windowHours),
-        [windowHours],
-    );
-    const spanMs = Math.max(1, windowEnd - windowStart);
-
-    // Top (y = 0) is Now (`windowEnd`); bottom (y = totalHeightPx) is `windowStart`
-    const tsToVerticalY = useCallback(
-        (ts: number): number => {
-            const clamped = Math.min(windowEnd, Math.max(windowStart, ts));
-            const fromNowRatio = (windowEnd - clamped) / spanMs;
-            return fromNowRatio * totalHeightPx;
-        },
-        [spanMs, totalHeightPx, windowEnd, windowStart],
-    );
-
-    const verticalYToTs = useCallback(
-        (y: number): number => {
-            const ratio = Math.min(1, Math.max(0, y / Math.max(1, totalHeightPx)));
-            return Math.floor(windowEnd - ratio * spanMs);
-        },
-        [spanMs, totalHeightPx, windowEnd],
-    );
-
-    // Sync vertical scroll position cleanly to `scrubTs` when jumping to a clip or detection
-    useEffect(() => {
-        if (orientation !== "vertical" || verticalScrubActiveRef.current) return;
-        const el = verticalScrollRef.current;
-        if (!el) return;
-        const targetTop = tsToVerticalY(scrubTs);
-        if (Math.abs(el.scrollTop - targetTop) < 3) return;
-        programmaticScrollUntilRef.current = Date.now() + 260;
-        el.scrollTop = targetTop;
-    }, [orientation, scrubTs, tsToVerticalY]);
-
-    useEffect(() => {
-        return () => {
-            if (verticalScrollEndTimerRef.current !== null) {
-                window.clearTimeout(verticalScrollEndTimerRef.current);
-            }
-        };
-    }, []);
-
-    const handleVerticalScroll = useCallback(() => {
-        if (Date.now() < programmaticScrollUntilRef.current) return;
-        const el = verticalScrollRef.current;
-        if (!el) return;
-        const nextTs = verticalYToTs(el.scrollTop);
-
-        const minorStepMs = tickIntervalMs / minorSubdivisions;
-        const tickBucket = Math.floor(nextTs / minorStepMs);
-        if (lastTickHapticBucketRef.current !== null && lastTickHapticBucketRef.current !== tickBucket) {
-            hapticTap("light");
-        }
-        lastTickHapticBucketRef.current = tickBucket;
-
-        if (!verticalScrubActiveRef.current) {
-            verticalScrubActiveRef.current = true;
-            onScrubStart(nextTs);
-        } else {
-            onScrubMove(nextTs);
-        }
-
-        if (verticalScrollEndTimerRef.current !== null) {
-            window.clearTimeout(verticalScrollEndTimerRef.current);
-        }
-        verticalScrollEndTimerRef.current = window.setTimeout(() => {
-            verticalScrollEndTimerRef.current = null;
-            verticalScrubActiveRef.current = false;
-            lastTickHapticBucketRef.current = null;
-            const settledY = verticalScrollRef.current?.scrollTop ?? el.scrollTop;
-            onScrubEnd(verticalYToTs(settledY));
-        }, 280);
-    }, [minorSubdivisions, onScrubEnd, onScrubMove, onScrubStart, tickIntervalMs, verticalYToTs]);
-
-    // IDE Blame History Slices: age-graded recency heat + activity count per slice
+    // 28 IDE Blame History Slices covering the full 0%..100% height with age-graded heat
     const blameSlices = useMemo(() => {
+        const sliceMs = spanMs / BLAME_SLICE_COUNT;
         const slices: Array<{
-            key: string;
-            topPx: number;
-            heightPx: number;
-            ageRatio: number; // 0 = newest (NOW), 1 = oldest
-            hasActivity: boolean;
+            idx: number;
+            ageRatio: number;
+            activityCount: number;
             dominantColor: string | null;
-            isAltBand: boolean;
         }> = [];
-        const alignedEnd = Math.ceil(windowEnd / blameSliceMs) * blameSliceMs;
-        let idx = 0;
-        for (let tEnd = alignedEnd; tEnd > windowStart; tEnd -= blameSliceMs) {
-            const clampedEnd = Math.min(windowEnd, tEnd);
-            const clampedStart = Math.max(windowStart, tEnd - blameSliceMs);
-            if (clampedEnd <= clampedStart) continue;
-            const topPx = tsToVerticalY(clampedEnd);
-            const botPx = tsToVerticalY(clampedStart);
-            const heightPx = Math.max(2, botPx - topPx);
-            const midTs = (clampedEnd + clampedStart) / 2;
-            const ageRatio = Math.min(1, Math.max(0, (windowEnd - midTs) / spanMs));
-
+        for (let i = 0; i < BLAME_SLICE_COUNT; i += 1) {
+            const sliceEnd = windowEnd - i * sliceMs;
+            const sliceStart = sliceEnd - sliceMs;
+            let activityCount = 0;
             let dominantColor: string | null = null;
-            let count = 0;
             for (const ev of filteredTimelineEvents) {
                 const evEnd = ev.end_ms ?? ev.start_ms + 15_000;
-                if (ev.start_ms <= clampedEnd && evEnd >= clampedStart) {
-                    count += 1;
-                    if (!dominantColor) {
-                        dominantColor = eventAppearance(ev).color;
-                    }
+                if (ev.start_ms <= sliceEnd && evEnd >= sliceStart) {
+                    activityCount += 1;
+                    if (!dominantColor) dominantColor = eventAppearance(ev).color;
                 }
             }
             slices.push({
-                key: `bs-${tEnd}`,
-                topPx,
-                heightPx,
-                ageRatio,
-                hasActivity: count > 0,
+                idx: i,
+                ageRatio: i / Math.max(1, BLAME_SLICE_COUNT - 1),
+                activityCount,
                 dominantColor,
-                isAltBand: idx % 2 === 1,
             });
-            idx += 1;
-            if (slices.length > 160) break;
         }
         return slices;
-    }, [blameSliceMs, filteredTimelineEvents, spanMs, tsToVerticalY, windowEnd, windowStart]);
+    }, [filteredTimelineEvents, spanMs, windowEnd]);
 
-    // Precision 3-tier Vernier graduation ticks along the right edge (major, mid, micro)
-    const { majorTicks, subTicks } = useMemo(() => {
-        const majors: Array<{ ts: number; y: number; main: string; suffix: string }> = [];
-        const subs: Array<{ key: string; y: number; isMid: boolean }> = [];
-        const minorStepMs = tickIntervalMs / minorSubdivisions;
-        const halfStepIdx = Math.floor(minorSubdivisions / 2);
-        const firstMinor = Math.floor(windowEnd / minorStepMs) * minorStepMs;
-
-        for (let t = firstMinor; t >= windowStart; t -= minorStepMs) {
-            const y = tsToVerticalY(t);
-            const remFromMajor = ((t % tickIntervalMs) + tickIntervalMs) % tickIntervalMs;
-            const isMajor = remFromMajor < 1_000 || tickIntervalMs - remFromMajor < 1_000;
-            if (isMajor) {
-                if (y >= 26) {
-                    const parts = formatTickParts(t, windowHours);
-                    majors.push({ ts: t, y, main: parts.main, suffix: parts.suffix });
-                }
-            } else if (y >= 10 && y <= totalHeightPx - 4) {
-                const stepIndex = Math.round(remFromMajor / minorStepMs);
-                subs.push({ key: `t-${t}`, y, isMid: minorSubdivisions >= 4 && stepIndex === halfStepIdx });
-            }
-            if (majors.length > 80 || subs.length > 480) break;
+    // Clean round-clock anchors along the right rail (e.g. 5:00, 4:00, 3:00, 2:00, 1:00 — never colliding with NOW)
+    const railAnchors = useMemo(() => {
+        const stepMs =
+            windowHours <= 0.25
+                ? 5 * 60_000
+                : windowHours <= 1
+                  ? 15 * 60_000
+                  : windowHours <= 6
+                    ? 90 * 60_000
+                    : windowHours <= 24
+                      ? 6 * 3_600_000
+                      : 24 * 3_600_000;
+        const firstAnchor = Math.floor(windowEnd / stepMs) * stepMs;
+        const anchors: Array<{ key: string; topPct: number; label: string }> = [];
+        for (let t = firstAnchor; t >= windowStart; t -= stepMs) {
+            const topPct = tsToFromNowPct(t);
+            if (topPct < 10 || topPct > 96) continue;
+            anchors.push({
+                key: `anc-${t}`,
+                topPct,
+                label: formatRailAnchor(t, windowHours),
+            });
+            if (anchors.length >= 6) break;
         }
-        return { majorTicks: majors, subTicks: subs };
-    }, [
-        minorSubdivisions,
-        tickIntervalMs,
-        totalHeightPx,
-        tsToVerticalY,
-        windowEnd,
-        windowHours,
-        windowStart,
-    ]);
+        return anchors;
+    }, [tsToFromNowPct, windowEnd, windowHours, windowStart]);
 
-    // Position borderless detection rows cleanly along the center feed with anti-overlap spacing
-    const positionedVerticalEvents = useMemo(() => {
-        const MIN_ROW_GAP_PX = 66;
-        const result: Array<{
-            ev: CameraTimelineEvent;
-            spineTopPx: number;
-            spineHeightPx: number;
-            rowTopPx: number;
-        }> = [];
-        let lastRowBottom = -Infinity;
-        for (const ev of filteredTimelineEvents.slice(0, 60)) {
+    // Exact proportional detection markers overlaid on the right-edge IDE blame bar
+    const railEventMarks = useMemo(() => {
+        return filteredTimelineEvents.slice(0, 80).map((ev) => {
             const endMs = ev.end_ms ?? ev.start_ms + 15_000;
-            const topY = tsToVerticalY(Math.min(windowEnd, endMs));
-            const botY = tsToVerticalY(Math.max(windowStart, ev.start_ms));
-            const spineTopPx = Math.min(topY, botY);
-            const spineHeightPx = Math.max(10, Math.abs(botY - topY));
-            const idealRowTop = Math.max(8, spineTopPx - 22);
-            const rowTopPx = Math.max(idealRowTop, lastRowBottom);
-            lastRowBottom = rowTopPx + MIN_ROW_GAP_PX;
-            result.push({ ev, spineTopPx, spineHeightPx, rowTopPx });
-        }
-        return result;
-    }, [filteredTimelineEvents, tsToVerticalY, windowEnd, windowStart]);
+            const topPct = tsToFromNowPct(Math.min(windowEnd, endMs));
+            const botPct = tsToFromNowPct(Math.max(windowStart, ev.start_ms));
+            const heightPct = Math.max(1.1, Math.abs(botPct - topPct));
+            return {
+                ev,
+                topPct: Math.min(topPct, botPct),
+                heightPct,
+                color: eventAppearance(ev).color,
+            };
+        });
+    }, [filteredTimelineEvents, tsToFromNowPct, windowEnd, windowStart]);
 
-    // Quiet-period blame annotations between widely spaced events (keeps quiet stretches purposeful)
-    const quietGapLabels = useMemo(() => {
-        if (positionedVerticalEvents.length === 0) return [];
-        const labels: Array<{ key: string; y: number; text: string }> = [];
-        const MIN_GAP_PX = 108;
-        const MIN_GAP_MS = Math.max(10 * 60_000, Math.round(spanMs * 0.08));
+    // Dense chronological feed items: borderless event rows + compact inline quiet-gap dividers
+    const feedItems = useMemo(() => {
+        const items: Array<
+            { kind: "event"; ev: CameraTimelineEvent } | { kind: "quiet"; key: string; label: string }
+        > = [];
+        const events = filteredTimelineEvents.slice(0, 80);
+        const minQuietMs = Math.max(10 * 60_000, Math.round(spanMs * 0.06));
 
-        for (let i = 0; i < positionedVerticalEvents.length - 1; i += 1) {
-            const upper = positionedVerticalEvents[i];
-            const lower = positionedVerticalEvents[i + 1];
-            if (!upper || !lower) continue;
-            const upperBottom = upper.rowTopPx + 62;
-            const gapPx = lower.rowTopPx - upperBottom;
-            const gapMs = upper.ev.start_ms - (lower.ev.end_ms ?? lower.ev.start_ms);
-            if (gapPx >= MIN_GAP_PX && gapMs >= MIN_GAP_MS) {
-                labels.push({
-                    key: `q-${upper.ev.id}-${lower.ev.id}`,
-                    y: upperBottom + gapPx / 2,
-                    text: formatQuietDuration(gapMs),
-                });
+        for (let i = 0; i < events.length; i += 1) {
+            const ev = events[i];
+            if (!ev) continue;
+            if (i === 0) {
+                const sinceNowMs = windowEnd - (ev.end_ms ?? ev.start_ms);
+                if (sinceNowMs >= minQuietMs) {
+                    items.push({
+                        kind: "quiet",
+                        key: `q-now-${ev.id}`,
+                        label: `${formatQuietGap(sinceNowMs)} since last event`,
+                    });
+                }
+            }
+            items.push({ kind: "event", ev });
+            const nextEv = events[i + 1];
+            if (nextEv) {
+                const gapMs = ev.start_ms - (nextEv.end_ms ?? nextEv.start_ms);
+                if (gapMs >= minQuietMs) {
+                    items.push({
+                        kind: "quiet",
+                        key: `q-${ev.id}-${nextEv.id}`,
+                        label: formatQuietGap(gapMs),
+                    });
+                }
             }
         }
-        return labels;
-    }, [positionedVerticalEvents, spanMs]);
+        return items;
+    }, [filteredTimelineEvents, spanMs, windowEnd]);
 
     const currentWindowLabel =
         WINDOW_OPTIONS.find((w) => w.hours === windowHours)?.label ?? `${windowHours}h`;
     const currentFilterLabel = FILTER_OPTIONS.find((f) => f.id === timelineFilter)?.label ?? "All";
     const showReturnLive = Boolean(onJumpLive) && windowEnd - scrubTs > 20_000;
-    const tickerReadout = formatTickerReadout(scrubTs);
+    const ticker = formatTickerParts(scrubTs);
+    const activeEventLabel = isScrubbing
+        ? scrubbingMatchEvent
+            ? eventAppearance(scrubbingMatchEvent).label
+            : "Scrubbing"
+        : activeEvent
+          ? eventAppearance(activeEvent).label
+          : null;
 
     return (
         <div
-            className={`relative flex flex-col border-t border-[var(--border-subtle)]/55 bg-[var(--bg-canvas)] ${
+            className={`relative flex flex-col bg-[var(--bg-canvas)] ${
                 orientation === "vertical" ? "min-h-0 flex-1" : "shrink-0"
             }`}
         >
+            {/* Single Razor-Clean 36px Seamless Ticker Strip (authoritative clock + bare text controls) */}
+            <div className="relative flex h-9 shrink-0 items-center justify-between gap-2 border-y border-[var(--border-subtle)]/55 bg-[var(--bg-surface-solid)] px-3">
+                <div className="flex min-w-0 items-center gap-2">
+                    <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            isScrubbing
+                                ? "bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
+                                : "bg-[var(--accent)]"
+                        }`}
+                    />
+                    <div className="flex items-baseline font-mono tabular-nums">
+                        <span className="text-[12px] font-bold tracking-tight text-[var(--text-primary)]">
+                            {ticker.hm}
+                        </span>
+                        <span className="text-[11px] font-bold text-[var(--accent)]">:{ticker.sec}</span>
+                        <span className="ml-1 text-[9.5px] font-medium text-[var(--text-muted)]">
+                            {ticker.meridiem}
+                        </span>
+                    </div>
+                    {activeEventLabel && (
+                        <span className="truncate text-[11px] font-medium text-[var(--text-muted)]">
+                            · {activeEventLabel}
+                        </span>
+                    )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-3">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            setOpenMenu((m) => (m === "range" ? null : "range"));
+                        }}
+                        aria-expanded={openMenu === "range"}
+                        aria-label="Change timeline range"
+                        className="inline-flex cursor-pointer items-center gap-0.5 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                    >
+                        <span>{currentWindowLabel}</span>
+                        <span aria-hidden="true" className="text-[9px] text-[var(--text-muted)]">
+                            ▾
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            setOpenMenu((m) => (m === "filter" ? null : "filter"));
+                        }}
+                        aria-expanded={openMenu === "filter"}
+                        aria-label="Filter timeline detections"
+                        className={`inline-flex cursor-pointer items-center gap-0.5 text-[11.5px] font-semibold transition ${
+                            timelineFilter === "all"
+                                ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                : "text-[var(--accent)]"
+                        }`}
+                    >
+                        <span>{currentFilterLabel}</span>
+                        <span aria-hidden="true" className="text-[9px] opacity-70">
+                            ▾
+                        </span>
+                    </button>
+
+                    {showReturnLive && onJumpLive && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                hapticTap("light");
+                                onJumpLive();
+                            }}
+                            aria-label="Jump to Live view"
+                            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[var(--status-ok)] transition hover:brightness-110"
+                        >
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
+                            <span>Live</span>
+                        </button>
+                    )}
+                </div>
+
+                {/* Clean Inline Popover for Range or Filter */}
+                {openMenu && (
+                    <>
+                        <button
+                            type="button"
+                            aria-label="Close timeline menu"
+                            onClick={() => setOpenMenu(null)}
+                            className="fixed inset-0 z-30 cursor-default bg-transparent"
+                        />
+                        {openMenu === "range" ? (
+                            <div className="absolute top-full right-3 z-50 mt-1 flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-xl">
+                                {WINDOW_OPTIONS.map((w) => (
+                                    <button
+                                        key={w.hours}
+                                        type="button"
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            setOpenMenu(null);
+                                            onSelectWindowHours(w.hours);
+                                        }}
+                                        className={`h-7 cursor-pointer rounded-lg px-2.5 font-mono text-[11px] font-semibold transition ${
+                                            windowHours === w.hours
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {w.label}
+                                    </button>
+                                ))}
+                            </div>
+                        ) : (
+                            <div className="absolute top-full right-3 z-50 mt-1 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 shadow-xl">
+                                {FILTER_OPTIONS.map((opt) => {
+                                    const active = timelineFilter === opt.id;
+                                    return (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                setOpenMenu(null);
+                                                onChangeTimelineFilter(opt.id);
+                                            }}
+                                            className={`h-7 cursor-pointer rounded-lg px-2.5 text-[11px] font-semibold transition ${
+                                                active
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </>
+                )}
+            </div>
+
             {timelineError ? (
                 <div className="m-3 rounded-xl border border-[var(--status-warn)]/30 bg-[var(--status-warn-bg)] px-3 py-2 text-[12.5px] text-[var(--status-warn)]">
                     {(timelineError as Error).message}
                 </div>
             ) : orientation === "vertical" ? (
-                /* ── Edge-to-Edge IDE Blame Gutter + High-End Machined Precision Ticker ── */
+                /* ── Zero-Void Edge-to-Edge Blame Stream + Full-Height Interactive Ticker Rail ── */
                 <div
                     data-timeline-orientation="vertical"
-                    className="relative min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg-canvas)]"
+                    className="relative flex min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg-canvas)]"
                 >
-                    {/* Minimal Floating Top-Left Range & Filter Chips */}
-                    <div className="absolute top-2.5 left-3.5 z-40 flex items-center gap-1.5">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                hapticTap("light");
-                                setOpenMenu((m) => (m === "range" ? null : "range"));
-                            }}
-                            aria-expanded={openMenu === "range"}
-                            aria-label="Change timeline range"
-                            className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-strong)]/80 bg-[var(--bg-surface-solid)] px-2 font-mono text-[10.5px] font-semibold text-[var(--text-primary)] shadow-md transition hover:border-[var(--accent)]/60 active:scale-95"
-                        >
-                            <span>{currentWindowLabel}</span>
-                            <span aria-hidden="true" className="text-[9px] text-[var(--text-muted)]">
-                                ▾
-                            </span>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => {
-                                hapticTap("light");
-                                setOpenMenu((m) => (m === "filter" ? null : "filter"));
-                            }}
-                            aria-expanded={openMenu === "filter"}
-                            aria-label="Filter timeline detections"
-                            className={`inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[10.5px] font-semibold shadow-md transition active:scale-95 ${
-                                timelineFilter === "all"
-                                    ? "border-[var(--border-strong)]/80 bg-[var(--bg-surface-solid)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                    : "border-[var(--accent)]/70 bg-[var(--accent)] text-[var(--accent-fg)]"
-                            }`}
-                        >
-                            <Filter className="h-2.5 w-2.5" />
-                            <span>{currentFilterLabel}</span>
-                        </button>
-                    </div>
-
-                    {/* Floating Popover for Range or Filter */}
-                    {openMenu && (
-                        <>
-                            <button
-                                type="button"
-                                aria-label="Close timeline menu"
-                                onClick={() => setOpenMenu(null)}
-                                className="fixed inset-0 z-30 cursor-default bg-transparent"
-                            />
-                            {openMenu === "range" ? (
-                                <div className="absolute top-10 left-3.5 z-50 flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-xl">
-                                    {WINDOW_OPTIONS.map((w) => (
-                                        <button
-                                            key={w.hours}
-                                            type="button"
-                                            onClick={() => {
-                                                hapticTap("light");
-                                                setOpenMenu(null);
-                                                onSelectWindowHours(w.hours);
-                                            }}
-                                            className={`h-7 cursor-pointer rounded-lg px-2.5 font-mono text-[11px] font-semibold transition ${
-                                                windowHours === w.hours
-                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                                            }`}
-                                        >
-                                            {w.label}
-                                        </button>
-                                    ))}
-                                </div>
-                            ) : (
-                                <div className="absolute top-10 left-3.5 z-50 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 shadow-xl">
-                                    {FILTER_OPTIONS.map((opt) => {
-                                        const active = timelineFilter === opt.id;
-                                        return (
-                                            <button
-                                                key={opt.id}
-                                                type="button"
-                                                onClick={() => {
-                                                    hapticTap("light");
-                                                    setOpenMenu(null);
-                                                    onChangeTimelineFilter(opt.id);
-                                                }}
-                                                className={`h-7 cursor-pointer rounded-lg px-2.5 text-[11px] font-semibold transition ${
-                                                    active
-                                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                                                }`}
-                                            >
-                                                {opt.label}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            )}
-                        </>
-                    )}
-
-                    {/* Floating Bottom-Right Thumb Cluster (Return Live + Vertical Event Stepper) */}
-                    <div className="absolute right-[86px] bottom-[max(0.875rem,env(safe-area-inset-bottom,0px))] z-40 flex items-center gap-1.5">
-                        {showReturnLive && onJumpLive && (
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    hapticTap("light");
-                                    onJumpLive();
-                                }}
-                                aria-label="Jump to Live view"
-                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface-solid)] px-3 text-[11px] font-semibold text-[var(--text-primary)] shadow-lg transition hover:border-[var(--status-ok)]/60 active:scale-95"
-                            >
-                                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]" />
-                                <span>Live</span>
-                            </button>
-                        )}
-                        <div className="flex items-center overflow-hidden rounded-full border border-[var(--border-strong)]/80 bg-[var(--bg-surface-solid)] shadow-lg">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    hapticTap("light");
-                                    onJumpDetection(1);
-                                }}
-                                disabled={filteredTimelineEvents.length === 0}
-                                title="Newer detection"
-                                aria-label="Next detection"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                            >
-                                <ChevronUp className="h-4 w-4" />
-                            </button>
-                            <span className="h-3.5 w-[1px] bg-[var(--border-subtle)]" />
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    hapticTap("light");
-                                    onJumpDetection(-1);
-                                }}
-                                disabled={filteredTimelineEvents.length === 0}
-                                title="Older detection"
-                                aria-label="Previous detection"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                            >
-                                <ChevronDown className="h-4 w-4" />
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* Fixed Right Ticker Strip Subtle Architectural Backdrop */}
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-0 right-0 bottom-0 z-10 w-[76px] border-l border-[var(--border-subtle)]/30 bg-[var(--bg-surface-solid)]/35"
-                    />
-
-                    {/* Fixed Left Blame-Bar Playhead Notch */}
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-[28%] left-0 z-30 h-[3px] w-[7px] -translate-y-1/2 rounded-r-full bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
-                    />
-
-                    {/* Background Precision Playhead Laser (z-10 so it passes cleanly behind event thumbnails!) */}
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-[28%] right-[76px] left-[7px] z-10 h-[1px] -translate-y-1/2 bg-[var(--accent)]/55"
-                    />
-
-                    {/* Flush Right-Edge Machined Digital Ticker Readout (Braun / Leica precision dial feel) */}
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-[28%] right-0 z-30 flex -translate-y-1/2 items-center"
-                    >
-                        <span className="h-1.5 w-1.5 -mr-[3px] rotate-45 bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" />
-                        <div className="flex h-[24px] w-[74px] items-baseline justify-end gap-0.5 rounded-l-[4px] border-y border-l border-[var(--accent)]/85 bg-[var(--bg-elevated)] pr-2 pl-2 font-mono tabular-nums shadow-lg">
-                            <span className="text-[11px] font-bold tracking-tight text-[var(--text-primary)]">
-                                {tickerReadout.hm}
-                            </span>
-                            <span className="text-[9.5px] font-bold text-[var(--accent)]">
-                                :{tickerReadout.sec}
-                            </span>
-                        </div>
-                    </div>
-
-                    {/* Subtle Top & Bottom Scroll Edge Fades */}
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 top-0 z-20 h-6 bg-gradient-to-b from-[var(--bg-canvas)] to-transparent"
-                    />
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-8 bg-gradient-to-t from-[var(--bg-canvas)] to-transparent"
-                    />
-
-                    <div
-                        ref={verticalScrollRef}
-                        onScroll={handleVerticalScroll}
-                        role="slider"
-                        tabIndex={0}
-                        aria-orientation="vertical"
-                        aria-label="Scroll vertical camera timeline"
-                        aria-valuemin={windowStart}
-                        aria-valuemax={windowEnd}
-                        aria-valuenow={scrubTs}
-                        className="no-scrollbar h-full w-full overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom,0px)]"
-                    >
-                        {/* Top 28% spacer so "NOW" aligns cleanly to the ticker playhead */}
-                        <div className="h-[28%]" aria-hidden="true" />
-
-                        <div
-                            className="relative w-full"
-                            style={{ height: `${totalHeightPx}px` }}
-                            onClick={(e) => {
-                                // Only jump on background/ticker clicks (ignore clicks inside event buttons)
-                                if ((e.target as HTMLElement).closest("button")) return;
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                const relY = e.clientY - rect.top;
-                                const targetTs = verticalYToTs(relY);
-                                hapticTap("light");
-                                onScrubEnd(targetTs);
-                            }}
-                        >
-                            {/* IDE Blame History Gutter (Left Screen Edge: age-graded recency heat slices) */}
-                            {blameSlices.map((slice) => {
-                                const recencyStrength = Math.round((1 - slice.ageRatio) * 34 + 8);
-                                const barBg = slice.hasActivity
-                                    ? `color-mix(in srgb, ${slice.dominantColor ?? "var(--accent)"} 42%, var(--bg-subtle))`
-                                    : `color-mix(in srgb, var(--status-info) ${recencyStrength}%, var(--bg-subtle))`;
-                                return (
-                                    <div
-                                        key={slice.key}
-                                        aria-hidden="true"
-                                        style={{
-                                            top: `${slice.topPx}px`,
-                                            height: `${Math.max(1, slice.heightPx - 1)}px`,
-                                        }}
-                                        className="pointer-events-none absolute inset-x-0"
-                                    >
-                                        {/* Left-edge IDE Blame Bar Segment */}
-                                        <span
-                                            style={{ backgroundColor: barBg }}
-                                            className="absolute inset-y-0 left-0 w-[6px] rounded-r-[1.5px]"
-                                        />
-                                        {/* Whisper-subtle alternating blame-hunk horizontal tint across center */}
-                                        {slice.isAltBand && (
-                                            <span className="absolute inset-y-0 right-[76px] left-[6px] bg-[var(--bg-surface-solid)]/25" />
-                                        )}
-                                    </div>
-                                );
-                            })}
-
-                            {/* Continuous Thin Recording Wire inside the Right Ticker Strip */}
-                            <div
-                                aria-hidden="true"
-                                style={{
-                                    backgroundColor:
-                                        "color-mix(in srgb, var(--status-info) 30%, var(--border-subtle))",
-                                }}
-                                className="pointer-events-none absolute top-0 right-[15px] bottom-0 z-10 w-[2.5px] rounded-full"
-                            />
-
-                            {/* Clean "NOW" Live Anchor at y=0 on Right Ticker */}
-                            <div className="pointer-events-none absolute top-0 right-0 z-20 flex -translate-y-1/2 items-center">
-                                <span className="pr-[22px] font-mono text-[9px] font-bold uppercase tracking-widest text-[var(--status-ok)]">
-                                    Now
-                                </span>
-                                <span className="absolute right-[13px] h-[7px] w-[7px] rounded-full bg-[var(--status-ok)] shadow-[0_0_8px_var(--status-ok)]" />
+                    {/* Left/Main Pane: Dense, Zero-Void Chronological Blame-Stream of Detections */}
+                    <div className="no-scrollbar min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
+                        {timelineLoading && feedItems.length === 0 ? (
+                            <div className="px-4 py-8 font-mono text-[11.5px] text-[var(--text-muted)]">
+                                Loading recorded timeline…
                             </div>
-
-                            {/* 3-Tier Machined Vernier Sub-Ticks (Micro + Mid) Flush Right */}
-                            {subTicks.map((st) => (
-                                <span
-                                    key={st.key}
-                                    aria-hidden="true"
-                                    style={{ top: `${st.y}px` }}
-                                    className={`pointer-events-none absolute right-0 z-10 h-[1px] ${
-                                        st.isMid
-                                            ? "w-[9px] bg-[var(--border-strong)]/80"
-                                            : "w-[5px] bg-[var(--border-strong)]/45"
-                                    }`}
-                                />
-                            ))}
-
-                            {/* Major Clock Ticks + Right-Aligned Tabular Mono Stamps + Hairline Rules */}
-                            {majorTicks.map((tick) => (
-                                <div
-                                    key={tick.ts}
-                                    style={{ top: `${tick.y}px` }}
-                                    className="pointer-events-none absolute inset-x-0 z-10 flex -translate-y-1/2 items-center"
-                                >
-                                    <span className="ml-[6px] h-[1px] flex-1 bg-[var(--border-subtle)]/25" />
-                                    <span className="flex w-[76px] shrink-0 items-baseline justify-end gap-0.5 pr-[20px] font-mono tabular-nums">
-                                        <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-                                            {tick.main}
-                                        </span>
-                                        {tick.suffix && (
-                                            <span className="text-[8px] font-medium text-[var(--text-muted)]/75">
-                                                {tick.suffix}
+                        ) : feedItems.length === 0 ? (
+                            <div className="px-4 py-8 text-[12.5px] text-[var(--text-muted)]">
+                                No {timelineFilter === "all" ? "" : `${timelineFilter} `}detections in{" "}
+                                {currentWindowLabel}. Slide along the right blame rail to scrub any moment.
+                            </div>
+                        ) : (
+                            feedItems.map((item) => {
+                                if (item.kind === "quiet") {
+                                    return (
+                                        <div
+                                            key={item.key}
+                                            className="flex h-7 items-center gap-2.5 border-b border-[var(--border-subtle)]/20 bg-[var(--bg-surface-solid)]/25 px-3"
+                                        >
+                                            <span className="h-[1px] w-3 bg-[var(--border-strong)]/60" />
+                                            <span className="font-mono text-[9.5px] tracking-wider uppercase text-[var(--text-muted)]/70">
+                                                {item.label}
                                             </span>
-                                        )}
-                                    </span>
-                                    <span className="absolute right-0 h-[1px] w-[13px] bg-[var(--text-muted)]/85" />
-                                </div>
-                            ))}
+                                            <span className="h-[1px] flex-1 bg-[var(--border-subtle)]/25" />
+                                        </div>
+                                    );
+                                }
 
-                            {/* Quiet-Period Blame Hunk Micro-Annotations */}
-                            {quietGapLabels.map((gap) => (
-                                <div
-                                    key={gap.key}
-                                    aria-hidden="true"
-                                    style={{ top: `${gap.y}px` }}
-                                    className="pointer-events-none absolute left-4 z-10 flex -translate-y-1/2 items-center gap-2"
-                                >
-                                    <span className="h-[1px] w-3 bg-[var(--border-subtle)]/50" />
-                                    <span className="font-mono text-[9.5px] tracking-wider uppercase text-[var(--text-muted)]/55">
-                                        {gap.text}
-                                    </span>
-                                </div>
-                            ))}
-
-                            {/* Vivid Semantic Blame Segments on BOTH Left Blame Gutter & Right Ticker Wire */}
-                            {positionedVerticalEvents.map(({ ev, spineTopPx, spineHeightPx }) => {
-                                const app = eventAppearance(ev);
-                                return (
-                                    <div key={`marks-${ev.id}`} aria-hidden="true">
-                                        <span
-                                            style={{
-                                                top: `${spineTopPx}px`,
-                                                height: `${spineHeightPx}px`,
-                                                backgroundColor: app.color,
-                                            }}
-                                            className="pointer-events-none absolute left-0 z-20 w-[6px] rounded-r-[2px]"
-                                        />
-                                        <span
-                                            style={{
-                                                top: `${spineTopPx}px`,
-                                                height: `${spineHeightPx}px`,
-                                                backgroundColor: app.color,
-                                            }}
-                                            className="pointer-events-none absolute right-[14.5px] z-20 w-[3.5px] rounded-full"
-                                        />
-                                    </div>
-                                );
-                            })}
-
-                            {/* Sleek Borderless Edge-to-Edge Event Rows (flush between Left Blame Gutter & Right Ticker) */}
-                            {positionedVerticalEvents.map(({ ev, rowTopPx }) => {
+                                const { ev } = item;
                                 const app = eventAppearance(ev);
                                 const isActive = effectiveClipEventId === ev.id;
                                 return (
                                     <button
                                         key={ev.id}
                                         type="button"
-                                        style={{ top: `${rowTopPx}px` }}
                                         onClick={() => {
                                             hapticTap("light");
                                             onPlayEvent(
@@ -793,22 +502,26 @@ export function CameraTimelineScrubber({
                                                 ev.end_ms,
                                             );
                                         }}
-                                        className={`absolute right-[76px] left-[6px] z-20 flex h-[62px] cursor-pointer items-center gap-3 border-b border-[var(--border-subtle)]/25 pr-2.5 pl-2.5 text-left transition active:scale-[0.99] ${
+                                        className={`relative flex w-full cursor-pointer items-center gap-3 border-b border-[var(--border-subtle)]/25 py-2 pr-3 pl-3.5 text-left transition active:scale-[0.99] ${
                                             isActive
                                                 ? "bg-[var(--bg-surface-solid)]"
-                                                : "bg-[var(--bg-canvas)]/95 hover:bg-[var(--bg-surface-solid)]/75"
+                                                : "bg-transparent hover:bg-[var(--bg-surface-solid)]/55"
                                         }`}
                                     >
-                                        {/* Crisp Active Blame-Hunk Indicator Hairline */}
-                                        {isActive && (
-                                            <span
-                                                aria-hidden="true"
-                                                className="absolute inset-y-0 left-0 w-[2px] bg-[var(--accent)]"
-                                            />
-                                        )}
+                                        {/* Flush-left IDE Blame Semantic Bar */}
+                                        <span
+                                            aria-hidden="true"
+                                            style={{
+                                                backgroundColor: isActive ? "var(--accent)" : app.color,
+                                                opacity: isActive ? 1 : 0.72,
+                                            }}
+                                            className={`absolute inset-y-0 left-0 transition-all ${
+                                                isActive ? "w-[3.5px]" : "w-[2.5px]"
+                                            }`}
+                                        />
 
-                                        {/* Clean Borderless 16:9 Event Thumbnail */}
-                                        <div className="relative h-[46px] w-[82px] shrink-0 overflow-hidden rounded-[6px] bg-[var(--bg-terminal)] ring-1 ring-inset ring-white/10">
+                                        {/* Crisp 16:9 Thumbnail */}
+                                        <div className="relative h-[50px] w-[88px] shrink-0 overflow-hidden rounded-[5px] bg-[var(--bg-terminal)] ring-1 ring-inset ring-white/10">
                                             {ev.has_thumbnail ? (
                                                 <img
                                                     src={`/api/v1/resources/${encodeURIComponent(cameraId)}/events/${encodeURIComponent(ev.id)}/thumbnail`}
@@ -827,7 +540,7 @@ export function CameraTimelineScrubber({
                                                     className="h-full w-full object-cover"
                                                 />
                                             ) : (
-                                                <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]/45">
+                                                <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]/40">
                                                     <Film className="h-4 w-4" />
                                                 </div>
                                             )}
@@ -842,31 +555,25 @@ export function CameraTimelineScrubber({
                                             </span>
                                         </div>
 
-                                        {/* High-Craft Precision Metadata Column */}
+                                        {/* Crisp 2-Line Typography */}
                                         <div className="min-w-0 flex-1">
                                             <div className="flex items-center justify-between gap-2">
                                                 <div className="flex min-w-0 items-center gap-1.5">
-                                                    <span
-                                                        className={`truncate text-[13px] font-semibold tracking-tight ${
-                                                            isActive
-                                                                ? "text-[var(--text-primary)]"
-                                                                : "text-[var(--text-primary)]/90"
-                                                        }`}
-                                                    >
+                                                    <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
                                                         {app.label}
                                                     </span>
                                                     {isActive && (
                                                         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
                                                     )}
                                                 </div>
-                                                <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-[var(--text-muted)]/80">
+                                                <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                                                     {formatRelativeAgo(ev.start_ms, windowEnd)}
                                                 </span>
                                             </div>
-                                            <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
                                                 <span>{formatClock(ev.start_ms)}</span>
                                                 {typeof ev.score === "number" && ev.score > 0 && (
-                                                    <span className="text-[9.5px] text-[var(--text-muted)]/60">
+                                                    <span className="text-[10px] text-[var(--text-muted)]/70">
                                                         · {Math.round(ev.score)}%
                                                     </span>
                                                 )}
@@ -874,24 +581,186 @@ export function CameraTimelineScrubber({
                                         </div>
                                     </button>
                                 );
+                            })
+                        )}
+                        {feedItems.length > 0 && (
+                            <div className="px-3.5 pt-3 pb-2 font-mono text-[9.5px] tracking-wide uppercase text-[var(--text-muted)]/55">
+                                {filteredTimelineEvents.length}{" "}
+                                {filteredTimelineEvents.length === 1 ? "event" : "events"} in{" "}
+                                {currentWindowLabel} · Drag right rail to scrub anywhere
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Right Edge (flush right): Full-Height Interactive IDE Blame Heat Bar + Vernier Ticker */}
+                    <div
+                        ref={railRef}
+                        role="slider"
+                        tabIndex={0}
+                        aria-orientation="vertical"
+                        aria-label="Scroll vertical camera timeline"
+                        aria-valuemin={windowStart}
+                        aria-valuemax={windowEnd}
+                        aria-valuenow={scrubTs}
+                        onPointerDown={(e) => {
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            const ts = pointerYToTimestamp(e.clientY);
+                            lastRailHapticSliceRef.current = Math.floor(
+                                ((windowEnd - ts) / spanMs) * BLAME_SLICE_COUNT,
+                            );
+                            hapticTap("light");
+                            onScrubStart(ts);
+                        }}
+                        onPointerMove={(e) => {
+                            if (!isScrubbing) return;
+                            const ts = pointerYToTimestamp(e.clientY);
+                            const slice = Math.floor(((windowEnd - ts) / spanMs) * BLAME_SLICE_COUNT);
+                            if (lastRailHapticSliceRef.current !== slice) {
+                                lastRailHapticSliceRef.current = slice;
+                                hapticTap("light");
+                            }
+                            onScrubMove(ts);
+                        }}
+                        onPointerUp={(e) => {
+                            if (!isScrubbing) return;
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                            lastRailHapticSliceRef.current = null;
+                            const ts = pointerYToTimestamp(e.clientY);
+                            onScrubEnd(ts);
+                        }}
+                        onPointerCancel={() => {
+                            if (!isScrubbing) return;
+                            lastRailHapticSliceRef.current = null;
+                            onScrubEnd(scrubTs);
+                        }}
+                        className="relative w-[68px] shrink-0 cursor-ns-resize border-l border-[var(--border-subtle)]/45 bg-[var(--bg-surface-solid)]/60 touch-none select-none"
+                    >
+                        {/* 28 Age-Graded IDE Blame Heat Slices (Full-Height Top-to-Bottom Overview Bar) */}
+                        <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-[7px] flex w-[9px] flex-col gap-[1.5px]"
+                        >
+                            {blameSlices.map((s) => {
+                                const recency = Math.round((1 - s.ageRatio) * 32 + 9);
+                                const bg =
+                                    s.activityCount > 0
+                                        ? `color-mix(in srgb, ${s.dominantColor ?? "var(--accent)"} 45%, var(--bg-subtle))`
+                                        : `color-mix(in srgb, var(--status-info) ${recency}%, var(--bg-subtle))`;
+                                return (
+                                    <span
+                                        key={s.idx}
+                                        style={{ backgroundColor: bg }}
+                                        className="min-h-0 flex-1 rounded-[1px]"
+                                    />
+                                );
                             })}
+                        </div>
 
-                            {timelineLoading && filteredTimelineEvents.length === 0 && (
-                                <div className="pointer-events-none absolute top-14 right-[88px] left-5 text-[12px] text-[var(--text-muted)]">
-                                    Loading recorded events…
-                                </div>
-                            )}
+                        {/* Vivid Semantic Detection Bars Overlaid Precisely on the IDE Blame Column */}
+                        <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-[7px] w-[9px]"
+                        >
+                            {railEventMarks.map((m) => (
+                                <span
+                                    key={`rm-${m.ev.id}`}
+                                    style={{
+                                        top: `${m.topPct}%`,
+                                        height: `${m.heightPct}%`,
+                                        backgroundColor: m.color,
+                                    }}
+                                    className="absolute inset-x-0 rounded-[1.5px] shadow-sm"
+                                />
+                            ))}
+                        </div>
 
-                            {!timelineLoading && filteredTimelineEvents.length === 0 && (
-                                <div className="pointer-events-none absolute top-14 right-[88px] left-5 text-[12px] text-[var(--text-muted)]">
-                                    No {timelineFilter === "all" ? "" : `${timelineFilter} `}detections in{" "}
-                                    {currentWindowLabel} — scroll along the ticker to scrub.
+                        {/* Top "NOW" Cap on the Right Rail */}
+                        <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2 right-[12px] left-[20px] flex items-center justify-end gap-1"
+                        >
+                            <span className="font-mono text-[8.5px] font-bold tracking-wider uppercase text-[var(--status-ok)]">
+                                Now
+                            </span>
+                        </div>
+
+                        {/* Clean Evenly Spaced Clock Anchors Along the Right Rail */}
+                        <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2 right-[12px] bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-[18px]"
+                        >
+                            {railAnchors.map((anc) => (
+                                <span
+                                    key={anc.key}
+                                    style={{ top: `${anc.topPct}%` }}
+                                    className="absolute right-0 -translate-y-1/2 font-mono text-[9.5px] font-medium tabular-nums text-[var(--text-muted)]"
+                                >
+                                    {anc.label}
+                                </span>
+                            ))}
+                        </div>
+
+                        {/* 3-Tier Machined Vernier Ticks Flush Against the Right Screen Edge */}
+                        <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2 right-0 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] w-[11px]"
+                        >
+                            {Array.from({ length: VERNIER_TICK_COUNT + 1 }).map((_, idx) => {
+                                const pct = (idx / VERNIER_TICK_COUNT) * 100;
+                                const isMajor = idx % 7 === 0;
+                                const isMid = !isMajor && idx % 7 === 3;
+                                return (
+                                    <span
+                                        key={`vt-${idx}`}
+                                        style={{ top: `${pct}%` }}
+                                        className={`absolute right-0 h-[1px] -translate-y-1/2 ${
+                                            isMajor
+                                                ? "w-[10px] bg-[var(--text-muted)]/80"
+                                                : isMid
+                                                  ? "w-[6.5px] bg-[var(--border-strong)]/80"
+                                                  : "w-[4px] bg-[var(--border-strong)]/45"
+                                        }`}
+                                    />
+                                );
+                            })}
+                        </div>
+
+                        {/* Machined Playhead Indicator Gliding Smoothly Along the Full Rail */}
+                        <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2 right-0 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-0"
+                        >
+                            <div
+                                style={{ top: `${playheadFromNowPct}%` }}
+                                className="absolute inset-x-0 z-20 flex -translate-y-1/2 items-center"
+                            >
+                                <span className="h-2 w-2 -ml-1 rotate-45 bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" />
+                                <span className="h-[2px] flex-1 bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" />
+                            </div>
+
+                            {/* Magnified Scrub Loupe Floating Cleanly Left of Thumb While Dragging */}
+                            {isScrubbing && (
+                                <div
+                                    style={{
+                                        top: `${Math.min(92, Math.max(8, playheadFromNowPct))}%`,
+                                    }}
+                                    className="absolute right-[74px] z-40 flex -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--accent)]/85 bg-[var(--bg-elevated)] px-2.5 py-1.5 shadow-2xl"
+                                >
+                                    <div className="font-mono text-[12px] font-bold tabular-nums text-[var(--text-primary)]">
+                                        {ticker.hm}
+                                        <span className="text-[var(--accent)]">:{ticker.sec}</span>
+                                        <span className="ml-1 text-[10px] font-medium text-[var(--text-muted)]">
+                                            {ticker.meridiem}
+                                        </span>
+                                    </div>
+                                    {scrubbingMatchEvent && (
+                                        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                                            {eventAppearance(scrubbingMatchEvent).label}
+                                        </span>
+                                    )}
                                 </div>
                             )}
                         </div>
-
-                        {/* Bottom 72% spacer so `windowStart` scrolls cleanly to the 28% ticker */}
-                        <div className="h-[72%]" aria-hidden="true" />
                     </div>
                 </div>
             ) : (
@@ -900,38 +769,6 @@ export function CameraTimelineScrubber({
                     data-timeline-orientation="horizontal"
                     className="space-y-2.5 overflow-y-auto px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
                 >
-                    <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                            {WINDOW_OPTIONS.map((w) => (
-                                <button
-                                    key={w.hours}
-                                    type="button"
-                                    onClick={() => {
-                                        hapticTap("light");
-                                        onSelectWindowHours(w.hours);
-                                    }}
-                                    className={`h-6.5 cursor-pointer rounded-md px-2 font-mono text-[11px] font-semibold transition ${
-                                        windowHours === w.hours
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    {w.label}
-                                </button>
-                            ))}
-                        </div>
-                        {onJumpLive && (
-                            <button
-                                type="button"
-                                onClick={onJumpLive}
-                                className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)]"
-                            >
-                                <Radio className="h-3 w-3 text-[var(--status-ok)]" />
-                                Live
-                            </button>
-                        )}
-                    </div>
-
                     <div className="space-y-1">
                         <div
                             role="slider"
@@ -943,16 +780,16 @@ export function CameraTimelineScrubber({
                             onPointerDown={(e) => {
                                 e.currentTarget.setPointerCapture(e.pointerId);
                                 setHoveredTimelineEvent(null);
-                                onScrubStart(pointerToTimestamp(e.clientX));
+                                onScrubStart(pointerXToTimestamp(e.clientX));
                             }}
                             onPointerMove={(e) => {
                                 if (!isScrubbing) return;
-                                onScrubMove(pointerToTimestamp(e.clientX));
+                                onScrubMove(pointerXToTimestamp(e.clientX));
                             }}
                             onPointerUp={(e) => {
                                 if (!isScrubbing) return;
                                 e.currentTarget.releasePointerCapture(e.pointerId);
-                                onScrubEnd(pointerToTimestamp(e.clientX));
+                                onScrubEnd(pointerXToTimestamp(e.clientX));
                             }}
                             onPointerLeave={() => setHoveredTimelineEvent(null)}
                             className="relative flex h-12 cursor-ew-resize items-center touch-none select-none"
@@ -1010,21 +847,12 @@ export function CameraTimelineScrubber({
                                 {filteredTimelineEvents.map((ev) => {
                                     const leftPct = Math.max(
                                         0,
-                                        Math.min(
-                                            99.5,
-                                            ((ev.start_ms - windowStart) /
-                                                Math.max(1, windowEnd - windowStart)) *
-                                                100,
-                                        ),
+                                        Math.min(99.5, ((ev.start_ms - windowStart) / spanMs) * 100),
                                     );
                                     const endMs = ev.end_ms ?? ev.start_ms + 15_000;
                                     const widthPct = Math.max(
                                         0.8,
-                                        Math.min(
-                                            100 - leftPct,
-                                            ((endMs - ev.start_ms) / Math.max(1, windowEnd - windowStart)) *
-                                                100,
-                                        ),
+                                        Math.min(100 - leftPct, ((endMs - ev.start_ms) / spanMs) * 100),
                                     );
                                     const app = eventAppearance(ev);
                                     return (
