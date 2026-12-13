@@ -474,7 +474,7 @@ pub fn build_router_with_guest_info(
                 let Ok(resources) = warm_app.list_resources(&sys_actor).await else {
                     continue;
                 };
-                for r in resources
+                let cameras: Vec<_> = resources
                     .into_iter()
                     .filter(|r| {
                         r.health == ResourceHealth::Healthy
@@ -484,8 +484,9 @@ pub fn build_router_with_guest_info(
                                     .iter()
                                     .any(|c| c.kind == CapabilityKind::Streamable))
                     })
-                    .take(6)
-                {
+                    .take(12)
+                    .collect();
+                for (idx, r) in cameras.into_iter().enumerate() {
                     if !warm_hub.has_live_channel(r.id, false).await {
                         let app_c = warm_app.clone();
                         let actor_c = sys_actor.clone();
@@ -523,6 +524,24 @@ pub fn build_router_with_guest_info(
                             }
                         });
                     }
+                    // Gently pre-warm main (& package) JPEG snapshots in RAM so opening /security
+                    // or Home serves cached posters in <1ms without cold NVR stampedes.
+                    let snap_app = warm_app.clone();
+                    let snap_actor = sys_actor.clone();
+                    let cam_id = r.id;
+                    tokio::spawn(async move {
+                        if idx > 0 {
+                            tokio::time::sleep(Duration::from_millis((idx as u64) * 120)).await;
+                        }
+                        let _ = snap_app
+                            .fetch_resource_snapshot_lens(&snap_actor, cam_id, false)
+                            .await;
+                        if has_pkg {
+                            let _ = snap_app
+                                .fetch_resource_snapshot_lens(&snap_actor, cam_id, true)
+                                .await;
+                        }
+                    });
                 }
             }
         });

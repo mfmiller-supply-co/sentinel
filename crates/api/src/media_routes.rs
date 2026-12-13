@@ -369,11 +369,11 @@ pub(crate) async fn post_cameras_warm(
                     .unwrap_or(false);
                 is_camera && !is_battery
             })
-            .take(6)
+            .take(12)
             .map(|r| r.id)
             .collect()
     } else {
-        requested.into_iter().take(6).collect()
+        requested.into_iter().take(12).collect()
     };
 
     let warming = target_ids.len();

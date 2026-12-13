@@ -55,6 +55,7 @@ export function SmoothCameraSnapshot({
     }, [loaded, errorRetries]);
 
     useEffect(() => {
+        if (paused) return;
         const onVisible = () => {
             if (document.visibilityState === "visible") {
                 setMountTs(Date.now());
@@ -62,22 +63,28 @@ export function SmoothCameraSnapshot({
         };
         document.addEventListener("visibilitychange", onVisible);
         return () => document.removeEventListener("visibilitychange", onVisible);
-    }, []);
+    }, [paused]);
 
     useEffect(() => {
         if (paused) return;
         let cancelled = false;
+        let inFlight = false;
         const sep = baseUrl.includes("?") ? "&" : "?";
         const loadNext = () => {
-            if (document.visibilityState === "hidden") return;
+            if (document.visibilityState === "hidden" || inFlight) return;
+            inFlight = true;
             const nextUrl = `${baseUrl}${sep}t=${Date.now()}`;
             const img = new Image();
             img.decoding = "async";
             img.onload = () => {
+                inFlight = false;
                 if (!cancelled) {
                     setLatest({ base: baseUrl, src: nextUrl });
                     setLoadedBase(baseUrl);
                 }
+            };
+            img.onerror = () => {
+                inFlight = false;
             };
             img.src = nextUrl;
         };

@@ -1183,7 +1183,7 @@ impl IntegrationProvider for UniFiProtectProvider {
             if age < Duration::from_secs(4) {
                 return Ok(cached.bytes.clone());
             }
-            if age < Duration::from_secs(60) {
+            if age < Duration::from_secs(300) {
                 let bytes = cached.bytes.clone();
                 let should_spawn = {
                     let mut inflight = self.pool.snapshot_inflight.lock().await;
@@ -1299,7 +1299,7 @@ impl IntegrationProvider for UniFiProtectProvider {
             if age < Duration::from_secs(4) {
                 return Ok(cached.bytes.clone());
             }
-            if age < Duration::from_secs(60) {
+            if age < Duration::from_secs(300) {
                 let bytes = cached.bytes.clone();
                 let should_spawn = {
                     let mut inflight = self.pool.snapshot_inflight.lock().await;

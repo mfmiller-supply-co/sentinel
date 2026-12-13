@@ -42,6 +42,10 @@ impl ProtectClient {
             let http = reqwest::Client::builder()
                 .default_headers(headers)
                 .cookie_store(true)
+                .tcp_nodelay(true)
+                .pool_idle_timeout(Duration::from_secs(60))
+                .pool_max_idle_per_host(8)
+                .connect_timeout(Duration::from_secs(4))
                 .danger_accept_invalid_certs(config.accept_invalid_certs)
                 .timeout(timeout)
                 .build()
@@ -110,6 +114,10 @@ impl ProtectClient {
 
         let http = reqwest::Client::builder()
             .default_headers(headers)
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .connect_timeout(Duration::from_secs(4))
             .danger_accept_invalid_certs(config.accept_invalid_certs)
             .timeout(timeout)
             .build()
@@ -369,47 +377,21 @@ impl ProtectClient {
     }
 
     pub async fn fetch_camera_snapshot(&self, camera_id: &str) -> IntegrationResult<Vec<u8>> {
-        let primary_url = match self.mode {
+        // Use Protect's live rolling snapshot (without `force=true`), which serves in ~20-60ms
+        // instead of forcing a synchronous 1-3.5s on-demand NVR JPEG encode per camera tile.
+        let url = match self.mode {
             ProtectAuthMode::ApiKey => self.v1_url(&format!("cameras/{camera_id}/snapshot")),
             ProtectAuthMode::LocalSession => {
-                // Request a live frame with a tight 3.5s deadline; if the NVR or Wi-Fi
-                // camera is briefly busy, immediately fall back to Protect's instant
-                // cached snapshot endpoint so UI tiles never stall for 10s or 502.
-                self.local_api_url(&format!(
-                    "cameras/{camera_id}/snapshot?w=960&h=540&force=true"
-                ))
+                self.local_api_url(&format!("cameras/{camera_id}/snapshot?w=960&h=540"))
             }
         };
-        let primary_res = self
+        let resp = self
             .http
-            .get(&primary_url)
-            .timeout(Duration::from_millis(3500))
+            .get(&url)
+            .timeout(Duration::from_secs(4))
             .send()
-            .await;
-
-        let need_fallback = match &primary_res {
-            Ok(resp) => {
-                let s = resp.status();
-                self.mode == ProtectAuthMode::LocalSession
-                    && !s.is_success()
-                    && s != reqwest::StatusCode::UNAUTHORIZED
-                    && s != reqwest::StatusCode::FORBIDDEN
-            }
-            Err(_) => self.mode == ProtectAuthMode::LocalSession,
-        };
-
-        let resp = if need_fallback {
-            let fallback_url =
-                self.local_api_url(&format!("cameras/{camera_id}/snapshot?w=960&h=540"));
-            self.http
-                .get(fallback_url)
-                .timeout(Duration::from_secs(4))
-                .send()
-                .await
-                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?
-        } else {
-            primary_res.map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?
-        };
+            .await
+            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -438,44 +420,21 @@ impl ProtectClient {
         &self,
         camera_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
-        let primary_url = match self.mode {
+        let url = match self.mode {
             ProtectAuthMode::ApiKey => {
                 self.v1_url(&format!("cameras/{camera_id}/package-snapshot"))
             }
-            ProtectAuthMode::LocalSession => self.local_api_url(&format!(
-                "cameras/{camera_id}/package-snapshot?w=800&h=600&force=true"
-            )),
-        };
-        let primary_res = self
-            .http
-            .get(&primary_url)
-            .timeout(Duration::from_millis(3500))
-            .send()
-            .await;
-
-        let need_fallback = match &primary_res {
-            Ok(resp) => {
-                let s = resp.status();
-                self.mode == ProtectAuthMode::LocalSession
-                    && !s.is_success()
-                    && s != reqwest::StatusCode::UNAUTHORIZED
-                    && s != reqwest::StatusCode::FORBIDDEN
+            ProtectAuthMode::LocalSession => {
+                self.local_api_url(&format!("cameras/{camera_id}/package-snapshot?w=640&h=480"))
             }
-            Err(_) => self.mode == ProtectAuthMode::LocalSession,
         };
-
-        let resp = if need_fallback {
-            let fallback_url =
-                self.local_api_url(&format!("cameras/{camera_id}/package-snapshot?w=800&h=600"));
-            self.http
-                .get(fallback_url)
-                .timeout(Duration::from_secs(4))
-                .send()
-                .await
-                .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?
-        } else {
-            primary_res.map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?
-        };
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .map_err(|e| IntegrationError::ConnectionFailed(e.to_string()))?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
