@@ -88,9 +88,30 @@ SHA_URL="${TARBALL_URL}.sha256"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if ! curl -fsSL --connect-timeout 8 --max-time 20 "$MANIFEST_URL" -o "$TMP_DIR/latest.json"; then
-    echo "Could not fetch update manifest from ${MANIFEST_URL}" >&2
-    exit 1
+ETAG_FILE="${STATE_DIR}/latest.etag"
+if [[ "$FORCE" != "true" && "$CHECK_ONLY" != "true" && -f "$ETAG_FILE" && -f "${STATE_DIR}/installed.sha" ]]; then
+    HTTP_CODE="$(curl -sSL --connect-timeout 8 --max-time 15 \
+        -H "Cache-Control: no-cache" \
+        --etag-compare "$ETAG_FILE" \
+        --etag-save "$TMP_DIR/latest.etag" \
+        -o "$TMP_DIR/latest.json" \
+        -w '%{http_code}' \
+        "$MANIFEST_URL" || echo "000")"
+    if [[ "$HTTP_CODE" == "304" ]]; then
+        exit 0
+    fi
+    if [[ "$HTTP_CODE" != "200" ]]; then
+        echo "Could not fetch update manifest from ${MANIFEST_URL} (HTTP ${HTTP_CODE})" >&2
+        exit 1
+    fi
+else
+    if ! curl -fsSL --connect-timeout 8 --max-time 20 \
+        -H "Cache-Control: no-cache" \
+        --etag-save "$TMP_DIR/latest.etag" \
+        "$MANIFEST_URL" -o "$TMP_DIR/latest.json"; then
+        echo "Could not fetch update manifest from ${MANIFEST_URL}" >&2
+        exit 1
+    fi
 fi
 
 read_json_field() {
@@ -135,6 +156,9 @@ if [[ "$CHECK_ONLY" == "true" ]]; then
 fi
 
 if [[ "$FORCE" != "true" && -n "$INSTALLED_SHA" && "$INSTALLED_SHA" == "$LATEST_SHA" ]]; then
+    if [[ -s "$TMP_DIR/latest.etag" ]]; then
+        cp -f "$TMP_DIR/latest.etag" "$ETAG_FILE"
+    fi
     echo "Sentinel is already up to date (${LATEST_SHORT})."
     exit 0
 fi
@@ -169,11 +193,11 @@ restart_service() {
 }
 
 wait_for_health() {
-    for _ in $(seq 1 30); do
+    for _ in $(seq 1 40); do
         if curl -fsS --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; then
             return 0
         fi
-        sleep 0.5
+        sleep 0.25
     done
     return 1
 }
@@ -198,4 +222,7 @@ fi
 
 printf '%s\n' "$LATEST_SHA" > "${STATE_DIR}/installed.sha"
 printf '%s\n' "$LATEST_BUILT_AT" > "${STATE_DIR}/installed.built_at"
+if [[ -s "$TMP_DIR/latest.etag" ]]; then
+    cp -f "$TMP_DIR/latest.etag" "$ETAG_FILE"
+fi
 echo "==> Sentinel updated successfully to ${LATEST_SHORT} and passed health check!"

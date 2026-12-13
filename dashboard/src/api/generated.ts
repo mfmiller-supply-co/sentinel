@@ -1250,6 +1250,8 @@ export interface components {
         /** @enum {string} */
         FailurePolicy: "stop" | "continue";
         HealthResponse: {
+            build_sha?: string | null;
+            build_time?: string | null;
             status: string;
             /** Format: date-time */
             timestamp: string;
@@ -1698,6 +1700,7 @@ export interface components {
         /** @description Versioned bidirectional WebSocket protocol: Sentinel Runtime -> Client. */
         WsServerMessage: {
             actor_label: string;
+            build_sha?: string | null;
             /** Format: int64 */
             current_sequence: number;
             /** Format: int32 */

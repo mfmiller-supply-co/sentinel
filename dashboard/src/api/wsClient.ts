@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { notifyServerBuildSha } from "../pwa/usePwa";
 import type {
     CommandExecution,
     DevicePresenceWsMessage,
@@ -336,6 +337,7 @@ export class SentinelWsClient {
         switch (msg.type) {
             case "hello":
                 this.updateStatus({ sequence: Math.max(this.status.sequence, msg.current_sequence) });
+                notifyServerBuildSha((msg as { build_sha?: string | null }).build_sha);
                 break;
             case "pong":
                 this.updateStatus({ lastPongMs: Math.max(0, Date.now() - msg.ts) });

@@ -233,6 +233,8 @@ pub enum WsServerMessage {
     Hello {
         protocol_version: u32,
         server_version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build_sha: Option<String>,
         current_sequence: u64,
         actor_label: String,
         timestamp: DateTime<Utc>,

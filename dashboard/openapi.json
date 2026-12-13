@@ -2905,6 +2905,18 @@
           "timestamp"
         ],
         "properties": {
+          "build_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "build_time": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "status": {
             "type": "string"
           },
@@ -4578,6 +4590,12 @@
             "properties": {
               "actor_label": {
                 "type": "string"
+              },
+              "build_sha": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "current_sequence": {
                 "type": "integer",

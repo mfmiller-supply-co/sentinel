@@ -164,6 +164,10 @@ impl IntoResponse for ApiError {
 pub struct HealthResponse {
     pub status: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_time: Option<String>,
     pub timestamp: DateTime<Utc>,
 }
 

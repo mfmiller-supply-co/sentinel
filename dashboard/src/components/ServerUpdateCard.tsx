@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, CheckCircle2, Copy, DownloadCloud, RefreshCw, Terminal } from "lucide-react";
 import { api } from "../api/client";
+import { applyPwaUpdate } from "../pwa/usePwa";
 import { toast } from "../store/toastStore";
 import { Badge, Button, Section } from "./ui";
 
@@ -52,7 +53,7 @@ export function ServerUpdateCard() {
                         if (resp.ok) {
                             window.clearInterval(poll);
                             await queryClient.invalidateQueries({ queryKey: ["system-update-status"] });
-                            window.location.reload();
+                            applyPwaUpdate();
                         }
                     } catch {
                         // still restarting

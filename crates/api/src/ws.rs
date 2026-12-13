@@ -79,6 +79,10 @@ pub async fn handle_ws_session(
         WsServerMessage::Hello {
             protocol_version: 1,
             server_version: env!("CARGO_PKG_VERSION").to_string(),
+            build_sha: option_env!("SENTINEL_BUILD_SHA")
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "dev")
+                .map(ToOwned::to_owned),
             current_sequence: app.runtime().current_sequence(),
             actor_label: actor.label.clone(),
             timestamp: Utc::now(),

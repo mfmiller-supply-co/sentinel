@@ -62,13 +62,14 @@ pub(crate) async fn serve_embedded_dashboard(headers: HeaderMap, uri: Uri) -> Re
         );
         let cache_control = if candidate.starts_with("assets/") {
             "public, max-age=31536000, immutable"
-        } else if candidate == "sw.js" {
+        } else if candidate == "sw.js" || candidate == "index.html" {
             "no-cache, no-store, must-revalidate"
         } else {
             "no-cache"
         };
 
         if candidate != "sw.js"
+            && candidate != "index.html"
             && headers
                 .get(header::IF_NONE_MATCH)
                 .and_then(|v| v.to_str().ok())
@@ -121,7 +122,7 @@ pub(crate) async fn serve_embedded_dashboard(headers: HeaderMap, uri: Uri) -> Re
         return (
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-cache"),
+                (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
             ],
             index.data.into_owned(),
         )

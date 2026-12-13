@@ -27,19 +27,41 @@ use crate::{
     SESSION_COOKIE, ToggleIntegrationRequest, authenticate, extract_client_ip, extract_cookie, ws,
 };
 
+fn current_build_sha() -> Option<String> {
+    option_env!("SENTINEL_BUILD_SHA")
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "dev")
+        .map(ToOwned::to_owned)
+}
+
+fn current_build_time() -> Option<String> {
+    option_env!("SENTINEL_BUILD_TIME")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 #[utoipa::path(get, path = "/api/v1/health", responses((status = 200, body = HealthResponse)))]
-pub(crate) async fn get_health() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        timestamp: Utc::now(),
-    })
+pub(crate) async fn get_health() -> impl IntoResponse {
+    (
+        [(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        )],
+        Json(HealthResponse {
+            status: "ok".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            build_sha: current_build_sha(),
+            build_time: current_build_time(),
+            timestamp: Utc::now(),
+        }),
+    )
 }
 
 #[utoipa::path(get, path = "/api/v1/ready", responses((status = 200, body = HealthResponse)))]
 pub(crate) async fn get_ready(
     State(state): State<ApiState>,
-) -> Result<Json<HealthResponse>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let _ = state
         .app
         .store()
@@ -54,11 +76,19 @@ pub(crate) async fn get_ready(
                 CorrelationId::new().to_string(),
             )
         })?;
-    Ok(Json(HealthResponse {
-        status: "ready".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        timestamp: Utc::now(),
-    }))
+    Ok((
+        [(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        )],
+        Json(HealthResponse {
+            status: "ready".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            build_sha: current_build_sha(),
+            build_time: current_build_time(),
+            timestamp: Utc::now(),
+        }),
+    ))
 }
 
 pub(crate) async fn get_openapi(

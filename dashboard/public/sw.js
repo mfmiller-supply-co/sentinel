@@ -1,10 +1,12 @@
-const CACHE_NAME = "sentinel-shell-v199";
-const RUNTIME_ASSET_CACHE = "sentinel-assets-v121";
+const SW_BUILD_ID = "dev";
+const CACHE_NAME = "sentinel-shell-dev";
+const RUNTIME_ASSET_CACHE = "sentinel-assets-dev";
 const OFFLINE_MANUALS_CACHE = "sentinel-offline-manuals-v1";
 const MAP_TILE_CACHE = "sentinel-map-tiles-v1";
 const RADAR_TILE_CACHE = "sentinel-radar-tiles-v1";
 const TWIN_ASSET_CACHE = "sentinel-twin-assets-v1";
 let lastPrunedTwinReleaseId = null;
+const NAV_NETWORK_TIMEOUT_MS = 1800;
 const RADAR_TILE_FRESH_MS = 150_000;
 const MAP_TILE_MAX_ENTRIES = 450;
 const RADAR_TILE_MAX_ENTRIES = 320;
@@ -489,52 +491,68 @@ self.addEventListener("fetch", (event) => {
     }
 
     // 1. HTML document navigations:
-    // - Manual reloads (Cmd+R / location.reload / recovery) go network-first so a fresh deploy
-    //   NEVER serves a stale cached index.html referencing deleted hashed JS chunks.
-    // - Cold launches / PWA Home Screen opens stay 0ms cache-first AND silently revalidate `/`
-    //   via ETag in the background so the cache stays current across deploys.
-    // - Bypass cache when completing Zero Trust edge authentication (e.g. Cloudflare Access).
+    // Network-first with a short offline race timeout (1.8s) so opening the iOS/macOS PWA
+    // after a deploy ALWAYS loads the fresh index.html immediately (zero hard refresh needed!),
+    // while offline or sluggish cellular connections still fall back smoothly to the cached shell.
+    // Bypass cache when completing Zero Trust edge authentication (e.g. Cloudflare Access).
     if (req.mode === "navigate") {
         if (url.searchParams.has("cf_auth") || url.pathname.startsWith("/cdn-cgi/")) {
             return;
         }
         const wantsFreshShell =
-            req.cache === "reload" || req.cache === "no-cache" || url.searchParams.has("_refresh");
+            req.cache === "reload" ||
+            req.cache === "no-cache" ||
+            url.searchParams.has("_refresh") ||
+            url.searchParams.has("_v");
         event.respondWith(
             caches.open(CACHE_NAME).then(async (cache) => {
                 const cachedShell = await cache.match("/");
                 const fetchFreshShell = async () => {
-                    const resp = await fetch(new Request("/", { cache: "no-cache" }));
+                    const resp = await fetch(new Request("/", { cache: "no-store" }));
                     if (resp.ok && (resp.headers.get("content-type") || "").includes("text/html")) {
                         await cache.put("/", resp.clone());
                     }
                     return resp;
                 };
 
-                if (cachedShell && !wantsFreshShell) {
-                    // Silent background ETag check (304 when unchanged; updates shell & checks SW when deployed)
-                    void fetchFreshShell()
-                        .then((resp) => {
-                            if (resp.ok) {
-                                void self.registration?.update?.().catch(() => undefined);
-                            }
-                        })
-                        .catch(() => undefined);
-                    return cachedShell;
-                }
-
-                try {
-                    return await fetchFreshShell();
-                } catch {
+                const fallbackResponse = async () => {
                     if (cachedShell) return cachedShell;
                     const offlinePage = await caches.match("/offline.html");
                     return (
                         offlinePage ||
-                        new Response("Sentinel is offline.", {
+                        new Response(`Sentinel is offline (${SW_BUILD_ID}).`, {
                             status: 503,
                             headers: { "Content-Type": "text/plain; charset=utf-8" },
                         })
                     );
+                };
+
+                if (wantsFreshShell || !cachedShell) {
+                    try {
+                        return await fetchFreshShell();
+                    } catch {
+                        return fallbackResponse();
+                    }
+                }
+
+                // Network-first with fast timeout race against cached shell
+                let timerId = null;
+                try {
+                    const networkPromise = fetchFreshShell();
+                    // Keep the cache warm even if the timeout wins the race
+                    void networkPromise.catch(() => undefined);
+                    const timeoutPromise = new Promise((resolve) => {
+                        timerId = setTimeout(() => resolve(null), NAV_NETWORK_TIMEOUT_MS);
+                    });
+                    const winner = await Promise.race([networkPromise, timeoutPromise]);
+                    if (timerId !== null) clearTimeout(timerId);
+                    if (winner && winner.ok) {
+                        return winner;
+                    }
+                    return cachedShell;
+                } catch {
+                    if (timerId !== null) clearTimeout(timerId);
+                    return fallbackResponse();
                 }
             }),
         );

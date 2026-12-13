@@ -9,10 +9,10 @@ set -euo pipefail
 # What it installs:
 #   - ~/.local/bin/sentinel-update
 #   - ~/.config/systemd/user/sentinel-update.service
-#   - ~/.config/systemd/user/sentinel-update.timer (checks every 3 minutes)
+#   - ~/.config/systemd/user/sentinel-update.timer (checks every 60s via fast ETag 304)
 
 REPO="${SENTINEL_REPO:-mfmiller-supply-co/sentinel}"
-INTERVAL="${SENTINEL_UPDATE_INTERVAL:-3min}"
+INTERVAL="${SENTINEL_UPDATE_INTERVAL:-60s}"
 BIN_DIR="${HOME}/.local/bin"
 UNIT_DIR="${HOME}/.config/systemd/user"
 
@@ -40,9 +40,9 @@ cat > "${UNIT_DIR}/sentinel-update.timer" <<EOF
 Description=Check for Sentinel updates every ${INTERVAL}
 
 [Timer]
-OnBootSec=45s
+OnBootSec=30s
 OnUnitActiveSec=${INTERVAL}
-RandomizedDelaySec=20s
+RandomizedDelaySec=10s
 Persistent=true
 
 [Install]
