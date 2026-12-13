@@ -9,6 +9,7 @@ export interface MobileExperiencePrefs {
     voiceReadbackEnabled: boolean;
     dockPaths: string[];
     dockVersion?: number;
+    primaryThermostatId?: string | null;
 }
 
 export interface DockCandidate {
@@ -44,6 +45,7 @@ const DEFAULT_PREFS: MobileExperiencePrefs = {
     voiceReadbackEnabled: false,
     dockPaths: [...DEFAULT_DOCK_PATHS],
     dockVersion: CURRENT_DOCK_VERSION,
+    primaryThermostatId: null,
 };
 
 function isExactLegacyDefaultDock(paths: string[]): boolean {
@@ -86,6 +88,10 @@ function readStoredPrefs(): MobileExperiencePrefs {
             voiceReadbackEnabled: Boolean(parsed.voiceReadbackEnabled),
             dockPaths: sanitizeDockPaths(parsed.dockPaths, parsed.dockVersion),
             dockVersion: CURRENT_DOCK_VERSION,
+            primaryThermostatId:
+                typeof parsed.primaryThermostatId === "string" && parsed.primaryThermostatId.length > 0
+                    ? parsed.primaryThermostatId
+                    : null,
         };
     } catch {
         return DEFAULT_PREFS;
@@ -144,7 +150,45 @@ export function hydrateMobilePrefsFromServer(raw: unknown): void {
         ...(Array.isArray(rec.dockPaths)
             ? { dockPaths: rec.dockPaths, dockVersion: rec.dockVersion ?? 1 }
             : {}),
+        ...(typeof rec.primaryThermostatId === "string" || rec.primaryThermostatId === null
+            ? { primaryThermostatId: rec.primaryThermostatId }
+            : {}),
     });
+}
+
+/**
+ * Picks which thermostat to feature on the Home screen:
+ * 1. Explicit user-selected `preferredId` (if still present).
+ * 2. Smart default preferring "main / first / 1st / living / primary" zones over downstairs/basement.
+ * 3. First thermostat in list.
+ */
+export function pickPrimaryThermostat<T extends { id: string; name: string }>(
+    thermostats: readonly T[],
+    preferredId?: string | null,
+): T | null {
+    if (thermostats.length === 0) return null;
+    if (preferredId) {
+        const exact = thermostats.find((t) => t.id === preferredId);
+        if (exact) return exact;
+    }
+    const score = (name: string): number => {
+        const lower = name.toLowerCase();
+        if (/\b(main|primary|living|first|1st)\b/.test(lower)) return 3;
+        if (/\b(downstairs|basement|lower|garage|guest|attic)\b/.test(lower)) return 0;
+        return 1;
+    };
+    let best = thermostats[0] ?? null;
+    let bestScore = best ? score(best.name) : -1;
+    for (let i = 1; i < thermostats.length; i++) {
+        const candidate = thermostats[i];
+        if (!candidate) continue;
+        const s = score(candidate.name);
+        if (s > bestScore) {
+            best = candidate;
+            bestScore = s;
+        }
+    }
+    return best;
 }
 
 function subscribe(listener: () => void): () => void {

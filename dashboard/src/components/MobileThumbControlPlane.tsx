@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
 import { recordTouchTapStart, shouldSuppressTouchClick, trackTouchTapMove } from "../lib/touchScrollGuard";
+import { pickPrimaryThermostat, updateMobilePrefs, useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import {
@@ -274,6 +275,7 @@ export function MobileThumbControlPlane({
 }) {
     const navigate = useNavigate();
     const qc = useQueryClient();
+    const mobilePrefs = useMobilePrefs();
     const [activeSheet, setActiveSheet] = useState<QuickSheetKind>(null);
     const [editingLightId, setEditingLightId] = useState<string | null>(null);
     const [showAllLights, setShowAllLights] = useState(false);
@@ -357,8 +359,21 @@ export function MobileThumbControlPlane({
         () => resources.filter((r) => r.kind === "camera" || r.kind === "doorbell"),
         [resources],
     );
-    const thermostats = useMemo(() => resources.filter((r) => r.kind === "thermostat"), [resources]);
-    const primaryThermostat = thermostats[0] ?? null;
+    const thermostats = useMemo(
+        () => resources.filter((r) => r.kind === "thermostat").sort((a, b) => a.name.localeCompare(b.name)),
+        [resources],
+    );
+    const primaryThermostat = useMemo(
+        () => pickPrimaryThermostat(thermostats, mobilePrefs.primaryThermostatId),
+        [thermostats, mobilePrefs.primaryThermostatId],
+    );
+    const selectPrimaryThermostat = (thermostatId: string) => {
+        hapticTap("light");
+        const updated = updateMobilePrefs({ primaryThermostatId: thermostatId });
+        void api
+            .putPreference("mobile_experience", updated as unknown as Record<string, unknown>)
+            .catch(() => {});
+    };
     const primaryThermState = primaryThermostat ? asState(primaryThermostat) : {};
     const currentTemp =
         asNum(primaryThermState.current_temp_f) ??
@@ -605,52 +620,82 @@ export function MobileThumbControlPlane({
             {(primaryThermostat || primaryHatch) && (
                 <div className="space-y-2">
                     {primaryThermostat && (
-                        <div className="sentinel-surface-card flex min-h-[62px] items-center justify-between gap-2 rounded-2xl px-3 py-2">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    hapticTap("light");
-                                    setActiveSheet("climate");
-                                }}
-                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
-                            >
-                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                    <Thermometer className="h-4.5 w-4.5" />
-                                </span>
-                                <span className="min-w-0">
-                                    <span className="flex items-baseline gap-1.5">
-                                        <span className="font-mono text-[16px] font-bold tabular-nums text-[var(--text-primary)]">
-                                            {currentTemp !== null ? `${Math.round(currentTemp)}°` : "—"}
-                                        </span>
-                                        {targetTemp !== null && (
-                                            <span className="font-mono text-[11.5px] tabular-nums text-[var(--accent)]">
-                                                → {Math.round(targetTemp)}°
-                                            </span>
-                                        )}
-                                    </span>
-                                    <span className="block truncate text-[11px] capitalize text-[var(--text-muted)]">
-                                        {primaryThermostat.name} · {hvacMode}
-                                    </span>
-                                </span>
-                            </button>
+                        <div className="sentinel-surface-card rounded-2xl px-3 py-2">
+                            {thermostats.length > 1 && (
+                                <div
+                                    role="tablist"
+                                    aria-label="Choose Home thermostat"
+                                    className="no-scrollbar mb-2 flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)]/65 pb-2"
+                                >
+                                    {thermostats.map((th) => {
+                                        const active = th.id === primaryThermostat.id;
+                                        return (
+                                            <button
+                                                key={th.id}
+                                                type="button"
+                                                role="tab"
+                                                aria-selected={active}
+                                                onClick={() => selectPrimaryThermostat(th.id)}
+                                                className={`inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full border px-2.5 text-[11px] font-semibold whitespace-nowrap transition active:scale-95 ${
+                                                    active
+                                                        ? "border-[var(--accent)]/55 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 text-[var(--text-muted)]"
+                                                }`}
+                                            >
+                                                {th.name}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
 
-                            <div className="flex shrink-0 items-center gap-1.5">
+                            <div className="flex min-h-[46px] items-center justify-between gap-2">
                                 <button
                                     type="button"
-                                    aria-label="Decrease target temperature"
-                                    onClick={() => stepThermostat(-1)}
-                                    className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--status-info)] transition active:scale-90"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setActiveSheet("climate");
+                                    }}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                                 >
-                                    <Minus className="h-4 w-4" />
+                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                        <Thermometer className="h-4.5 w-4.5" />
+                                    </span>
+                                    <span className="min-w-0">
+                                        <span className="flex items-baseline gap-1.5">
+                                            <span className="font-mono text-[16px] font-bold tabular-nums text-[var(--text-primary)]">
+                                                {currentTemp !== null ? `${Math.round(currentTemp)}°` : "—"}
+                                            </span>
+                                            {targetTemp !== null && (
+                                                <span className="font-mono text-[11.5px] tabular-nums text-[var(--accent)]">
+                                                    → {Math.round(targetTemp)}°
+                                                </span>
+                                            )}
+                                        </span>
+                                        <span className="block truncate text-[11px] capitalize text-[var(--text-muted)]">
+                                            {primaryThermostat.name} · {hvacMode}
+                                        </span>
+                                    </span>
                                 </button>
-                                <button
-                                    type="button"
-                                    aria-label="Increase target temperature"
-                                    onClick={() => stepThermostat(1)}
-                                    className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--status-warn)] transition active:scale-90"
-                                >
-                                    <Plus className="h-4 w-4" />
-                                </button>
+
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        aria-label="Decrease target temperature"
+                                        onClick={() => stepThermostat(-1)}
+                                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--status-info)] transition active:scale-90"
+                                    >
+                                        <Minus className="h-4 w-4" />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label="Increase target temperature"
+                                        onClick={() => stepThermostat(1)}
+                                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--status-warn)] transition active:scale-90"
+                                    >
+                                        <Plus className="h-4 w-4" />
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     )}

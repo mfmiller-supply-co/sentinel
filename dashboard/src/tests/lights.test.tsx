@@ -12,6 +12,7 @@ import {
     rgbToHsv,
 } from "../components/LightControls";
 import { MobileThumbControlPlane } from "../components/MobileThumbControlPlane";
+import { pickPrimaryThermostat, updateMobilePrefs } from "../pwa/mobilePreferences";
 import { IosSwitch } from "../components/ui";
 import { extractSmartLightState } from "../components/house/twinDevices";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
@@ -512,6 +513,68 @@ describe("LightControls color & optimistic state robustness", () => {
             execSpy.mockRestore();
             scenesSpy.mockRestore();
             vi.useRealTimers();
+        }
+    });
+
+    it("prefers Main Floor thermostat over Downstairs by default and lets users switch & persist the Home thermostat", () => {
+        const putPrefSpy = vi.spyOn(api, "putPreference").mockResolvedValue({
+            key: "mobile_experience",
+            value: {},
+        });
+        const scenesSpy = vi.spyOn(api, "listUnifiedScenes").mockResolvedValue([]);
+        updateMobilePrefs({ primaryThermostatId: null });
+
+        try {
+            const downstairs = makeResource({
+                id: "th-downstairs",
+                kind: "thermostat",
+                external_id: "thermostat:downstairs",
+                name: "Downstairs",
+                state: { current_temp_f: 65, target_temp_f: 66, hvac_mode: "heat" },
+            });
+            const mainFloor = makeResource({
+                id: "th-main",
+                kind: "thermostat",
+                external_id: "thermostat:main",
+                name: "Main Floor",
+                state: { current_temp_f: 70, target_temp_f: 71, hvac_mode: "auto" },
+            });
+
+            // Smart default selects Main Floor even when Downstairs sorts first alphabetically
+            expect(pickPrimaryThermostat([downstairs, mainFloor], null)?.id).toBe("th-main");
+            expect(pickPrimaryThermostat([downstairs, mainFloor], "th-downstairs")?.id).toBe("th-downstairs");
+
+            const qc = new QueryClient({
+                defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+            });
+            qc.setQueryData(["resources"], [downstairs, mainFloor]);
+            qc.setQueryData(["unified-scenes"], []);
+
+            render(
+                <QueryClientProvider client={qc}>
+                    <MobileThumbControlPlane workspaceName="Home" onRunWholeHomeScene={vi.fn()} />
+                </QueryClientProvider>,
+            );
+
+            // Inline zone switcher renders both thermostats, with Main Floor active initially
+            const mainTab = screen.getByRole("tab", { name: "Main Floor" });
+            const downTab = screen.getByRole("tab", { name: "Downstairs" });
+            expect(mainTab.getAttribute("aria-selected")).toBe("true");
+            expect(downTab.getAttribute("aria-selected")).toBe("false");
+            expect(screen.getByText(/Main Floor · auto/i)).toBeTruthy();
+
+            // Tapping Downstairs switches immediately and persists preference
+            fireEvent.click(downTab);
+            expect(downTab.getAttribute("aria-selected")).toBe("true");
+            expect(screen.getByText(/Downstairs · heat/i)).toBeTruthy();
+            expect(putPrefSpy).toHaveBeenCalledWith(
+                "mobile_experience",
+                expect.objectContaining({ primaryThermostatId: "th-downstairs" }),
+            );
+        } finally {
+            updateMobilePrefs({ primaryThermostatId: null });
+            putPrefSpy.mockRestore();
+            scenesSpy.mockRestore();
         }
     });
 });

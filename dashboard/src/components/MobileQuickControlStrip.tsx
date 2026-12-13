@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { api, sentinelQueries, type Resource } from "../api/client";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+import { pickPrimaryThermostat, updateMobilePrefs, useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { applyOptimisticLightCommand, getLightBadgeContrastInk, resolveLightRgb } from "./LightControls";
@@ -90,6 +91,7 @@ export function MobileQuickControlStrip({
 } = {}) {
     const navigate = useNavigate();
     const qc = useQueryClient();
+    const mobilePrefs = useMobilePrefs();
     const [internalSheet, setInternalSheet] = useState<QuickSheetKind>(null);
     const [adjustingLightId, setAdjustingLightId] = useState<string | null>(null);
     const sheet = controlledSheet !== undefined ? controlledSheet : internalSheet;
@@ -169,7 +171,10 @@ export function MobileQuickControlStrip({
             ),
         [lights],
     );
-    const thermostats = useMemo(() => resources.filter((r) => r.kind === "thermostat"), [resources]);
+    const thermostats = useMemo(
+        () => resources.filter((r) => r.kind === "thermostat").sort((a, b) => a.name.localeCompare(b.name)),
+        [resources],
+    );
     const cameras = useMemo(
         () => resources.filter((r) => r.kind === "camera" || r.kind === "doorbell"),
         [resources],
@@ -187,7 +192,18 @@ export function MobileQuickControlStrip({
         [resources],
     );
 
-    const primaryThermostat = thermostats[0] ?? null;
+    const primaryThermostat = useMemo(
+        () => pickPrimaryThermostat(thermostats, mobilePrefs.primaryThermostatId),
+        [thermostats, mobilePrefs.primaryThermostatId],
+    );
+    const setPrimaryThermostat = (thermostat: Resource) => {
+        hapticTap("light");
+        const updated = updateMobilePrefs({ primaryThermostatId: thermostat.id });
+        void api
+            .putPreference("mobile_experience", updated as unknown as Record<string, unknown>)
+            .catch(() => {});
+        toast.ok(`${thermostat.name} pinned to Home`);
+    };
     const primaryThermostatState = stateOf(primaryThermostat);
     const currentTemp = primaryThermostat
         ? (asNum(primaryThermostatState.current_temp_f) ??
@@ -667,15 +683,35 @@ export function MobileQuickControlStrip({
                                             70;
                                         const mode = asStr(st.hvac_mode) ?? asStr(st.mode) ?? "auto";
                                         const roundedTgt = Math.round(tgt);
+                                        const isHomePinned = primaryThermostat?.id === th.id;
                                         return (
                                             <div
                                                 key={th.id}
-                                                className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-4"
+                                                className={`space-y-3 rounded-2xl border bg-[var(--bg-canvas)]/75 p-4 ${
+                                                    isHomePinned && thermostats.length > 1
+                                                        ? "border-[var(--accent)]/45"
+                                                        : "border-[var(--border-subtle)]"
+                                                }`}
                                             >
-                                                <div className="flex items-center justify-between">
-                                                    <div>
-                                                        <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                                                            {th.name}
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="min-w-0">
+                                                        <div className="flex items-center gap-2">
+                                                            <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                                                                {th.name}
+                                                            </span>
+                                                            {thermostats.length > 1 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setPrimaryThermostat(th)}
+                                                                    className={`inline-flex h-6 shrink-0 cursor-pointer items-center rounded-full border px-2 text-[10.5px] font-semibold transition active:scale-95 ${
+                                                                        isHomePinned
+                                                                            ? "border-[var(--accent)]/55 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                                            : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                                    }`}
+                                                                >
+                                                                    {isHomePinned ? "On Home" : "Pin to Home"}
+                                                                </button>
+                                                            )}
                                                         </div>
                                                         <div className="text-[11.5px] text-[var(--text-muted)]">
                                                             Current{" "}
@@ -683,7 +719,7 @@ export function MobileQuickControlStrip({
                                                             Mode {mode}
                                                         </div>
                                                     </div>
-                                                    <div className="font-mono text-[26px] font-bold tabular-nums text-[var(--accent)]">
+                                                    <div className="shrink-0 font-mono text-[26px] font-bold tabular-nums text-[var(--accent)]">
                                                         {roundedTgt}°
                                                     </div>
                                                 </div>
