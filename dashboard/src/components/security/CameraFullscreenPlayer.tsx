@@ -7,8 +7,8 @@ import {
     Camera,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
     Download,
-    History,
     MessageSquare,
     MoreHorizontal,
     Package,
@@ -28,12 +28,19 @@ import {
     ZoomOut,
 } from "lucide-react";
 import { api, type CameraTimelineEvent, type Resource } from "../../api/client";
-import { hapticTap, shareNativeOrCopy } from "../../pwa/nativeCapabilities";
+import {
+    getTactileTickAudioEnabled,
+    hapticTap,
+    playTactileTick,
+    setTactileTickAudioEnabled,
+    shareNativeOrCopy,
+} from "../../pwa/nativeCapabilities";
 import { toast } from "../../store/toastStore";
 import { useUiStore } from "../../store/uiStore";
 import { CameraBookmarkModal } from "../CameraBookmarkModal";
 import { CameraHardwareDrawer } from "../CameraQuickControls";
 import { LiveCameraPlayer, type LiveStreamTelemetry, type LiveTransportMode } from "../LiveCameraPlayer";
+import { HapticTapButton } from "../shellPrimitives";
 import { SmoothCameraSnapshot, cameraSnapshotUrl, type CameraLens } from "../SmoothCameraSnapshot";
 import { CameraTimelineScrubber, TIMELINE_ORIENTATION_PREF_KEY } from "./CameraTimelineScrubber";
 import { InPlayerIntercomBar } from "./InPlayerIntercomBar";
@@ -142,6 +149,9 @@ export function CameraFullscreenPlayer({
     const [clipTime, setClipTime] = useState(0);
     const [clipDuration, setClipDuration] = useState(0);
     const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
+    const [tactileAudioOn, setTactileAudioOn] = useState(() => getTactileTickAudioEnabled());
+    const [liveDrawerPullY, setLiveDrawerPullY] = useState(0);
+    const liveHandleSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
     const [timelineOrientation, setTimelineOrientation] = useState<"vertical" | "horizontal">(() => {
         if (typeof window === "undefined") return "vertical";
         try {
@@ -235,6 +245,19 @@ export function CameraFullscreenPlayer({
                     } else {
                         // Swipe left = newer/next detection, swipe right = older/previous detection
                         jumpDetectionRef.current(dx < 0 ? 1 : -1);
+                    }
+                } else if (dt < 550 && Math.abs(dy) > 52 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+                    // Drawer-style vertical swipe on video: swipe UP for Timeline, swipe DOWN for Live
+                    if (mode === "live" && dy < -52 && supportsTimeline) {
+                        hapticTap("medium");
+                        playTactileTick("detent");
+                        setAnchorNow(Date.now());
+                        setMode("timeline");
+                    } else if (mode === "timeline" && dy > 52) {
+                        hapticTap("medium");
+                        playTactileTick("detent");
+                        setStreamReady(false);
+                        setMode("live");
                     }
                 }
             }
@@ -890,41 +913,28 @@ export function CameraFullscreenPlayer({
                             </div>
                         )}
 
-                        {/* Live / Timeline Segmented Switcher */}
-                        <div className="flex shrink-0 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] p-0.5">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setStreamReady(false);
-                                    setMode("live");
-                                }}
-                                className={`flex min-h-[28px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-colors sm:min-h-[30px] sm:px-3 sm:text-[12px] ${
-                                    mode === "live"
-                                        ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <Radio className="h-3 w-3" />
-                                <span>Live</span>
-                            </button>
-                            {supportsTimeline && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setAnchorNow(Date.now());
-                                        setMode("timeline");
-                                    }}
-                                    className={`flex min-h-[28px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-colors sm:min-h-[30px] sm:px-3 sm:text-[12px] ${
-                                        mode === "timeline"
-                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        {/* Calm Mode Status Indicator (Live ↔ Timeline switched via drawer swipe or handle) */}
+                        {mode === "live" ? (
+                            <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)] px-2.5 font-mono text-[10.5px] font-semibold tracking-wider uppercase text-[var(--text-secondary)]">
+                                <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                        streamReady
+                                            ? "bg-[var(--status-ok)] shadow-[0_0_6px_var(--status-ok)]"
+                                            : "animate-pulse bg-[var(--accent)]"
                                     }`}
-                                >
-                                    <History className="h-3 w-3" />
-                                    <span>Timeline</span>
-                                </button>
-                            )}
-                        </div>
+                                />
+                                <span>Live</span>
+                            </span>
+                        ) : (
+                            <HapticTapButton
+                                onClick={() => setToolsSheetOpen(true)}
+                                ariaLabel="Timeline and camera tools"
+                                title="More tools"
+                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                <MoreHorizontal className="h-4 w-4" />
+                            </HapticTapButton>
+                        )}
                     </div>
                 </div>
             </div>
@@ -1498,18 +1508,6 @@ export function CameraFullscreenPlayer({
                                                 className={`h-3.5 w-3.5 ${savingClip ? "animate-pulse text-[var(--accent)]" : ""}`}
                                             />
                                         </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                hapticTap("light");
-                                                setToolsSheetOpen(true);
-                                            }}
-                                            aria-label="Timeline and camera tools"
-                                            title="More tools"
-                                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition hover:bg-white/25 active:scale-95"
-                                        >
-                                            <MoreHorizontal className="h-4 w-4" />
-                                        </button>
                                     </div>
                                 </div>
 
@@ -1551,21 +1549,7 @@ export function CameraFullscreenPlayer({
                                     </div>
                                 </div>
                             </>
-                        ) : (
-                            <button
-                                type="button"
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    hapticTap("light");
-                                    setToolsSheetOpen(true);
-                                }}
-                                aria-label="Timeline and camera tools"
-                                title="More tools"
-                                className="absolute top-2.5 right-2.5 z-30 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white/90 transition hover:bg-black/85 active:scale-95"
-                            >
-                                <MoreHorizontal className="h-4 w-4" />
-                            </button>
-                        )}
+                        ) : null}
                     </>
                 )}
             </div>
@@ -1575,10 +1559,77 @@ export function CameraFullscreenPlayer({
                 <InPlayerIntercomBar cameraId={cam.id} cameraName={cam.name} />
             )}
 
-            {/* Clean Thumb-Reachable Bottom Action Dock in Live Mode */}
+            {/* Swipe-Up Timeline Drawer Handle + Clean Thumb-Reachable Action Dock in Live Mode */}
             {mode === "live" && (
-                <div className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] sm:px-5">
-                    <div className="mx-auto flex max-w-xl items-center justify-around gap-1.5">
+                <div
+                    style={
+                        liveDrawerPullY < 0
+                            ? { transform: `translateY(${liveDrawerPullY}px)`, transition: "none" }
+                            : {
+                                  transform: "translateY(0px)",
+                                  transition: "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
+                              }
+                    }
+                    className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] pb-[max(0.625rem,env(safe-area-inset-bottom,0px))]"
+                >
+                    {supportsTimeline && (
+                        <div
+                            onTouchStart={(e) => {
+                                if (e.touches.length !== 1) return;
+                                const t = e.touches[0];
+                                if (t) liveHandleSwipeRef.current = { startX: t.clientX, startY: t.clientY };
+                            }}
+                            onTouchMove={(e) => {
+                                const sw = liveHandleSwipeRef.current;
+                                if (!sw || e.touches.length !== 1) return;
+                                const t = e.touches[0];
+                                if (!t) return;
+                                const dy = t.clientY - sw.startY;
+                                if (dy < 0) {
+                                    setLiveDrawerPullY(Math.max(-56, Math.round(dy * 0.65)));
+                                } else {
+                                    setLiveDrawerPullY(0);
+                                }
+                            }}
+                            onTouchEnd={() => {
+                                const pulled = liveDrawerPullY;
+                                liveHandleSwipeRef.current = null;
+                                setLiveDrawerPullY(0);
+                                if (pulled <= -24) {
+                                    hapticTap("medium");
+                                    playTactileTick("detent");
+                                    setAnchorNow(Date.now());
+                                    setMode("timeline");
+                                }
+                            }}
+                            onTouchCancel={() => {
+                                liveHandleSwipeRef.current = null;
+                                setLiveDrawerPullY(0);
+                            }}
+                            className="border-b border-[var(--border-subtle)]/40"
+                        >
+                            <HapticTapButton
+                                onClick={() => {
+                                    playTactileTick("detent");
+                                    setAnchorNow(Date.now());
+                                    setMode("timeline");
+                                }}
+                                ariaLabel="Open Timeline"
+                                className="flex w-full cursor-pointer flex-col items-center gap-1 pt-2 pb-1.5 transition hover:bg-[var(--bg-subtle)]/40"
+                            >
+                                <span
+                                    aria-hidden="true"
+                                    className="h-[3.5px] w-9 rounded-full bg-[var(--border-strong)]/85"
+                                />
+                                <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold tracking-wider uppercase text-[var(--text-muted)]">
+                                    <ChevronUp className="h-3 w-3 text-[var(--accent)]" />
+                                    <span>Timeline</span>
+                                </span>
+                            </HapticTapButton>
+                        </div>
+                    )}
+
+                    <div className="mx-auto flex max-w-xl items-center justify-around gap-1.5 px-3 pt-2 sm:px-5">
                         {transport === "h264" && (
                             <button
                                 type="button"
@@ -1898,6 +1949,36 @@ export function CameraFullscreenPlayer({
                                     </div>
                                 </div>
                             </button>
+
+                            <HapticTapButton
+                                onClick={() => {
+                                    const next = !tactileAudioOn;
+                                    setTactileAudioOn(next);
+                                    setTactileTickAudioEnabled(next);
+                                    if (next) {
+                                        playTactileTick("detent");
+                                    }
+                                }}
+                                className={`flex cursor-pointer items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left transition active:scale-[0.98] ${
+                                    tactileAudioOn
+                                        ? "border-[var(--accent)]/50 bg-[var(--accent-soft)]/50"
+                                        : "border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/65"
+                                }`}
+                            >
+                                <Volume2
+                                    className={`h-4 w-4 shrink-0 ${
+                                        tactileAudioOn ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+                                    }`}
+                                />
+                                <div className="min-w-0">
+                                    <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                        Tactile Tick Clicks
+                                    </div>
+                                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                                        {tactileAudioOn ? "Mechanical audio on" : "Silent"}
+                                    </div>
+                                </div>
+                            </HapticTapButton>
 
                             {cameraResource && (
                                 <button

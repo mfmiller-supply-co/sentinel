@@ -163,6 +163,27 @@ export function hapticTap(styleOrMs: HapticStyle | number = "light"): void {
     if (!getMobilePrefs().hapticsEnabled) return;
     if (typeof navigator === "undefined") return;
 
+    // 0. Native iOS WKWebView bridge hook (fires real UIImpactFeedbackGenerator / UISelectionFeedbackGenerator)
+    if (typeof window !== "undefined") {
+        const webkitBridge = (
+            window as Window & {
+                webkit?: {
+                    messageHandlers?: {
+                        sentinelHaptic?: { postMessage?: (payload: string) => void };
+                    };
+                };
+            }
+        ).webkit?.messageHandlers?.sentinelHaptic;
+        if (typeof webkitBridge?.postMessage === "function") {
+            try {
+                webkitBridge.postMessage(typeof styleOrMs === "number" ? "light" : styleOrMs);
+                return;
+            } catch {
+                // fall through to browser haptics
+            }
+        }
+    }
+
     // 1. Android / Chrome Vibration API
     if (typeof navigator.vibrate === "function") {
         try {
@@ -200,6 +221,91 @@ export function hapticTap(styleOrMs: HapticStyle | number = "light"): void {
         window.setTimeout(() => {
             fireIosTapticPulse();
         }, 65);
+    }
+}
+
+// ── Synthesized Sub-Millisecond Tactile Detent Audio (Web Audio API) ──────────
+// Opt-in mechanical watch-crown / Leica detent click for iOS PWAs where Apple restricts
+// continuous per-tick Taptic Engine pulses during drag gestures.
+
+export const TACTILE_TICK_AUDIO_PREF_KEY = "sentinel.cameras.tactile_tick_audio.v1";
+
+let tactileAudioCtx: AudioContext | null = null;
+let lastTactileTickTs = 0;
+
+export function getTactileTickAudioEnabled(): boolean {
+    if (typeof window === "undefined") return false;
+    try {
+        return window.localStorage.getItem(TACTILE_TICK_AUDIO_PREF_KEY) === "1";
+    } catch {
+        return false;
+    }
+}
+
+export function setTactileTickAudioEnabled(enabled: boolean): void {
+    if (typeof window === "undefined") return;
+    try {
+        window.localStorage.setItem(TACTILE_TICK_AUDIO_PREF_KEY, enabled ? "1" : "0");
+    } catch {
+        // ignore storage quota errors
+    }
+}
+
+function getOrCreateTactileAudioCtx(): AudioContext | null {
+    if (typeof window === "undefined") return null;
+    const AudioCtx =
+        window.AudioContext ||
+        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!tactileAudioCtx) {
+        try {
+            tactileAudioCtx = new AudioCtx();
+        } catch {
+            return null;
+        }
+    }
+    if (tactileAudioCtx.state === "suspended") {
+        void tactileAudioCtx.resume().catch(() => undefined);
+    }
+    return tactileAudioCtx;
+}
+
+/** Plays a whisper-quiet 3ms machined mechanical click (minor tick vs deeper event detent). */
+export function playTactileTick(kind: "tick" | "detent" = "tick"): void {
+    if (!getTactileTickAudioEnabled()) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - lastTactileTickTs < 26) return;
+    lastTactileTickTs = now;
+
+    const ctx = getOrCreateTactileAudioCtx();
+    if (!ctx) return;
+
+    try {
+        const t0 = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const filter = ctx.createBiquadFilter();
+
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(kind === "detent" ? 1_250 : 2_100, t0);
+        filter.Q.setValueAtTime(kind === "detent" ? 2.4 : 3.2, t0);
+
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(kind === "detent" ? 520 : 880, t0);
+        osc.frequency.exponentialRampToValueAtTime(kind === "detent" ? 130 : 240, t0 + 0.008);
+
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(kind === "detent" ? 0.14 : 0.075, t0 + 0.0012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + (kind === "detent" ? 0.014 : 0.009));
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(t0);
+        osc.stop(t0 + 0.018);
+    } catch {
+        // ignore audio context restrictions
     }
 }
 

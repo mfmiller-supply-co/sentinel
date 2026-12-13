@@ -1,4 +1,11 @@
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, SVGProps } from "react";
+import {
+    useRef,
+    type CSSProperties,
+    type PointerEvent as ReactPointerEvent,
+    type ReactNode,
+    type SVGProps,
+} from "react";
+import { getScrollOffsetSum, wasRecentlyScrolling } from "../lib/touchScrollGuard";
 import { useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap, isLikelyIosTouchDevice, type HapticStyle } from "../pwa/nativeCapabilities";
 
@@ -37,6 +44,7 @@ export function HapticTapButton({
     dataTestId,
     title,
     hapticStyle = "light",
+    scrollSafe = false,
     children,
 }: {
     onClick: () => void;
@@ -54,10 +62,19 @@ export function HapticTapButton({
     dataTestId?: string;
     title?: string;
     hapticStyle?: HapticStyle;
+    /** Guards against firing taps while scrolling inside vertical lists on iOS. */
+    scrollSafe?: boolean;
     children: ReactNode;
 }) {
     const mobilePrefs = useMobilePrefs();
     const useNativeIosSwitch = mobilePrefs.hapticsEnabled && isLikelyIosTouchDevice() && !disabled;
+    const touchRef = useRef<{
+        startX: number;
+        startY: number;
+        startScroll: number;
+        startedAfterScroll: boolean;
+        moved: boolean;
+    } | null>(null);
 
     if (useNativeIosSwitch) {
         return (
@@ -70,11 +87,34 @@ export function HapticTapButton({
                 aria-haspopup={ariaHaspopup}
                 data-testid={dataTestId}
                 title={title}
-                style={style}
-                onPointerDown={onPointerDown}
-                onPointerMove={onPointerMove}
+                style={scrollSafe ? { touchAction: "pan-y", ...style } : style}
+                onPointerDown={(e) => {
+                    if (scrollSafe) {
+                        touchRef.current = {
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            startScroll: getScrollOffsetSum(e.currentTarget),
+                            startedAfterScroll: wasRecentlyScrolling(180),
+                            moved: false,
+                        };
+                    }
+                    onPointerDown?.(e);
+                }}
+                onPointerMove={(e) => {
+                    if (scrollSafe && touchRef.current) {
+                        const dx = Math.abs(e.clientX - touchRef.current.startX);
+                        const dy = Math.abs(e.clientY - touchRef.current.startY);
+                        if (dx > 8 || dy > 8) {
+                            touchRef.current.moved = true;
+                        }
+                    }
+                    onPointerMove?.(e);
+                }}
                 onPointerUp={onPointerUp}
-                onPointerCancel={onPointerCancel}
+                onPointerCancel={(e) => {
+                    touchRef.current = null;
+                    onPointerCancel?.(e);
+                }}
                 onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
@@ -90,7 +130,21 @@ export function HapticTapButton({
                     ref={(el) => {
                         if (el) el.setAttribute("switch", "");
                     }}
-                    onChange={() => {
+                    onChange={(e) => {
+                        if (scrollSafe) {
+                            const t = touchRef.current;
+                            touchRef.current = null;
+                            if (t) {
+                                const scrollDelta = Math.abs(
+                                    getScrollOffsetSum(e.currentTarget) - t.startScroll,
+                                );
+                                if (t.startedAfterScroll || t.moved || scrollDelta >= 2) {
+                                    return;
+                                }
+                            } else if (wasRecentlyScrolling(160)) {
+                                return;
+                            }
+                        }
                         onClick();
                     }}
                     style={{
@@ -103,6 +157,7 @@ export function HapticTapButton({
                         opacity: 0.001,
                         appearance: "auto",
                         cursor: "pointer",
+                        touchAction: scrollSafe ? "pan-y" : undefined,
                         WebkitTapHighlightColor: "transparent",
                         zIndex: 1,
                     }}

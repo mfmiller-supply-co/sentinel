@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Film, Play } from "lucide-react";
 import type { CameraTimelineEvent } from "../../api/client";
-import { hapticTap } from "../../pwa/nativeCapabilities";
+import { hapticTap, playTactileTick } from "../../pwa/nativeCapabilities";
+import { HapticTapButton } from "../shellPrimitives";
 import {
     EventIcon,
     WINDOW_OPTIONS,
@@ -119,7 +120,65 @@ export function CameraTimelineScrubber({
 
     // ── Full-height Interactive Right-Edge Blame & Vernier Rail ────────────────
     const railRef = useRef<HTMLDivElement>(null);
+    const feedScrollRef = useRef<HTMLDivElement>(null);
+    const eventRowRefs = useRef<Map<string, HTMLElement>>(new Map());
     const lastRailHapticSliceRef = useRef<number | null>(null);
+    const lastDetentEventIdRef = useRef<string | null>(null);
+
+    // ── Swipe-Down Drawer Gesture (Dismiss Timeline → Live) ───────────────────
+    const [drawerDragY, setDrawerDragY] = useState(0);
+    const drawerSwipeRef = useRef<{ startX: number; startY: number; fromFeed: boolean } | null>(null);
+
+    const handleDrawerTouchStart = useCallback(
+        (e: React.TouchEvent<HTMLDivElement>, fromFeed: boolean) => {
+            if (!onJumpLive || e.touches.length !== 1) return;
+            if (fromFeed && (feedScrollRef.current?.scrollTop ?? 0) > 2) return;
+            const t = e.touches[0];
+            if (!t) return;
+            drawerSwipeRef.current = { startX: t.clientX, startY: t.clientY, fromFeed };
+        },
+        [onJumpLive],
+    );
+
+    const handleDrawerTouchMove = useCallback(
+        (e: React.TouchEvent<HTMLDivElement>) => {
+            const sw = drawerSwipeRef.current;
+            if (!sw || e.touches.length !== 1) return;
+            const t = e.touches[0];
+            if (!t) return;
+            const dy = t.clientY - sw.startY;
+            const dx = Math.abs(t.clientX - sw.startX);
+            if (dy <= 0 || dx > Math.abs(dy) * 1.1) {
+                if (drawerDragY !== 0) setDrawerDragY(0);
+                if (sw.fromFeed && dy < -8) {
+                    drawerSwipeRef.current = null;
+                }
+                return;
+            }
+            if (sw.fromFeed && (feedScrollRef.current?.scrollTop ?? 0) > 2) {
+                drawerSwipeRef.current = null;
+                setDrawerDragY(0);
+                return;
+            }
+            // Dampened elastic follow up to 96px downward
+            setDrawerDragY(Math.min(96, Math.round(dy * 0.65)));
+        },
+        [drawerDragY],
+    );
+
+    const handleDrawerTouchEnd = useCallback(() => {
+        const sw = drawerSwipeRef.current;
+        drawerSwipeRef.current = null;
+        if (!sw) return;
+        const threshold = sw.fromFeed ? 46 : 30;
+        const pulled = drawerDragY;
+        setDrawerDragY(0);
+        if (pulled >= threshold && onJumpLive) {
+            hapticTap("medium");
+            playTactileTick("detent");
+            onJumpLive();
+        }
+    }, [drawerDragY, onJumpLive]);
 
     const spanMs = Math.max(1, windowEnd - windowStart);
 
@@ -133,15 +192,37 @@ export function CameraTimelineScrubber({
         [scrubTs, spanMs, windowStart],
     );
 
-    // Top of rail (0%) = windowEnd (NOW); bottom of rail (100%) = windowStart
-    const pointerYToTimestamp = useCallback(
-        (clientY: number): number => {
+    // Top of rail (0%) = windowEnd (NOW); bottom of rail (100%) = windowStart.
+    // Applies subtle magnetic detent pull when thumb passes over a detection block.
+    const pointerYToScrubTarget = useCallback(
+        (clientY: number): { ts: number; detentEvent: CameraTimelineEvent | null } => {
             const rect = railRef.current?.getBoundingClientRect();
-            if (!rect || rect.height <= 0) return scrubTs;
+            if (!rect || rect.height <= 0) return { ts: scrubTs, detentEvent: null };
             const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
-            return Math.floor(windowEnd - ratio * spanMs);
+            const rawTs = Math.floor(windowEnd - ratio * spanMs);
+
+            // Magnetic pull zone (~1.8% of rail height) catches cleanly onto detections
+            const pullMs = Math.max(15_000, Math.round(spanMs * 0.018));
+            let matched: CameraTimelineEvent | null = null;
+            let bestDist = pullMs;
+            for (const ev of filteredTimelineEvents) {
+                const evEnd = ev.end_ms ?? ev.start_ms + 15_000;
+                const dist =
+                    rawTs >= ev.start_ms && rawTs <= evEnd
+                        ? 0
+                        : Math.min(Math.abs(rawTs - ev.start_ms), Math.abs(rawTs - evEnd));
+                if (dist <= bestDist) {
+                    bestDist = dist;
+                    matched = ev;
+                    if (dist === 0) break;
+                }
+            }
+            if (matched) {
+                return { ts: matched.start_ms, detentEvent: matched };
+            }
+            return { ts: rawTs, detentEvent: null };
         },
-        [scrubTs, spanMs, windowEnd],
+        [filteredTimelineEvents, scrubTs, spanMs, windowEnd],
     );
 
     const tsToFromNowPct = useCallback(
@@ -179,6 +260,15 @@ export function CameraTimelineScrubber({
         }
         return best;
     }, [filteredTimelineEvents, isScrubbing, scrubTs, spanMs]);
+
+    // Auto-scroll the left blame-stream smoothly to keep the magnetically hovered detection in view
+    useEffect(() => {
+        if (!isScrubbing || !scrubbingMatchEvent) return;
+        const row = eventRowRefs.current.get(scrubbingMatchEvent.id);
+        if (row && typeof row.scrollIntoView === "function") {
+            row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+    }, [isScrubbing, scrubbingMatchEvent]);
 
     // 28 IDE Blame History Slices covering the full 0%..100% height with age-graded heat
     const blameSlices = useMemo(() => {
@@ -306,87 +396,96 @@ export function CameraTimelineScrubber({
 
     return (
         <div
+            style={
+                drawerDragY > 0
+                    ? { transform: `translateY(${drawerDragY}px)`, transition: "none" }
+                    : {
+                          transform: "translateY(0px)",
+                          transition: "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
+                      }
+            }
             className={`relative flex flex-col bg-[var(--bg-canvas)] ${
                 orientation === "vertical" ? "min-h-0 flex-1" : "shrink-0"
             }`}
         >
-            {/* Single Razor-Clean 36px Seamless Ticker Strip (authoritative clock + bare text controls) */}
-            <div className="relative flex h-9 shrink-0 items-center justify-between gap-2 border-y border-[var(--border-subtle)]/55 bg-[var(--bg-surface-solid)] px-3">
-                <div className="flex min-w-0 items-center gap-2">
-                    <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            isScrubbing
-                                ? "bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
-                                : "bg-[var(--accent)]"
-                        }`}
-                    />
-                    <div className="flex items-baseline font-mono tabular-nums">
-                        <span className="text-[12px] font-bold tracking-tight text-[var(--text-primary)]">
-                            {ticker.hm}
-                        </span>
-                        <span className="text-[11px] font-bold text-[var(--accent)]">:{ticker.sec}</span>
-                        <span className="ml-1 text-[9.5px] font-medium text-[var(--text-muted)]">
-                            {ticker.meridiem}
-                        </span>
+            {/* Seamless Drawer Grabber + Authoritative Ticker Strip (swipe down for Live) */}
+            <div
+                onTouchStart={(e) => handleDrawerTouchStart(e, false)}
+                onTouchMove={handleDrawerTouchMove}
+                onTouchEnd={handleDrawerTouchEnd}
+                onTouchCancel={handleDrawerTouchEnd}
+                className="relative shrink-0 border-y border-[var(--border-subtle)]/55 bg-[var(--bg-surface-solid)] px-3 pt-1.5 pb-1.5"
+            >
+                {onJumpLive && (
+                    <div aria-hidden="true" className="mb-1 flex justify-center">
+                        <span className="h-[3.5px] w-9 rounded-full bg-[var(--border-strong)]/80" />
                     </div>
-                    {activeEventLabel && (
-                        <span className="truncate text-[11px] font-medium text-[var(--text-muted)]">
-                            · {activeEventLabel}
-                        </span>
-                    )}
-                </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                        <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                isScrubbing
+                                    ? "bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]"
+                                    : "bg-[var(--accent)]"
+                            }`}
+                        />
+                        <div className="flex items-baseline font-mono tabular-nums">
+                            <span className="text-[12px] font-bold tracking-tight text-[var(--text-primary)]">
+                                {ticker.hm}
+                            </span>
+                            <span className="text-[11px] font-bold text-[var(--accent)]">:{ticker.sec}</span>
+                            <span className="ml-1 text-[9.5px] font-medium text-[var(--text-muted)]">
+                                {ticker.meridiem}
+                            </span>
+                        </div>
+                        {activeEventLabel && (
+                            <span className="truncate text-[11px] font-medium text-[var(--text-muted)]">
+                                · {activeEventLabel}
+                            </span>
+                        )}
+                    </div>
 
-                <div className="flex shrink-0 items-center gap-3">
-                    <button
-                        type="button"
-                        onClick={() => {
-                            hapticTap("light");
-                            setOpenMenu((m) => (m === "range" ? null : "range"));
-                        }}
-                        aria-expanded={openMenu === "range"}
-                        aria-label="Change timeline range"
-                        className="inline-flex cursor-pointer items-center gap-0.5 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-                    >
-                        <span>{currentWindowLabel}</span>
-                        <span aria-hidden="true" className="text-[9px] text-[var(--text-muted)]">
-                            ▾
-                        </span>
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => {
-                            hapticTap("light");
-                            setOpenMenu((m) => (m === "filter" ? null : "filter"));
-                        }}
-                        aria-expanded={openMenu === "filter"}
-                        aria-label="Filter timeline detections"
-                        className={`inline-flex cursor-pointer items-center gap-0.5 text-[11.5px] font-semibold transition ${
-                            timelineFilter === "all"
-                                ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                : "text-[var(--accent)]"
-                        }`}
-                    >
-                        <span>{currentFilterLabel}</span>
-                        <span aria-hidden="true" className="text-[9px] opacity-70">
-                            ▾
-                        </span>
-                    </button>
-
-                    {showReturnLive && onJumpLive && (
-                        <button
-                            type="button"
-                            onClick={() => {
-                                hapticTap("light");
-                                onJumpLive();
-                            }}
-                            aria-label="Jump to Live view"
-                            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[var(--status-ok)] transition hover:brightness-110"
+                    <div className="flex shrink-0 items-center gap-3">
+                        <HapticTapButton
+                            onClick={() => setOpenMenu((m) => (m === "range" ? null : "range"))}
+                            ariaExpanded={openMenu === "range"}
+                            ariaLabel="Change timeline range"
+                            className="inline-flex cursor-pointer items-center gap-0.5 font-mono text-[11px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                         >
-                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
-                            <span>Live</span>
-                        </button>
-                    )}
+                            <span>{currentWindowLabel}</span>
+                            <span aria-hidden="true" className="text-[9px] text-[var(--text-muted)]">
+                                ▾
+                            </span>
+                        </HapticTapButton>
+
+                        <HapticTapButton
+                            onClick={() => setOpenMenu((m) => (m === "filter" ? null : "filter"))}
+                            ariaExpanded={openMenu === "filter"}
+                            ariaLabel="Filter timeline detections"
+                            className={`inline-flex cursor-pointer items-center gap-0.5 text-[11.5px] font-semibold transition ${
+                                timelineFilter === "all"
+                                    ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    : "text-[var(--accent)]"
+                            }`}
+                        >
+                            <span>{currentFilterLabel}</span>
+                            <span aria-hidden="true" className="text-[9px] opacity-70">
+                                ▾
+                            </span>
+                        </HapticTapButton>
+
+                        {showReturnLive && onJumpLive && (
+                            <HapticTapButton
+                                onClick={onJumpLive}
+                                ariaLabel="Jump to Live view"
+                                className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[var(--status-ok)] transition hover:brightness-110"
+                            >
+                                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
+                                <span>Live</span>
+                            </HapticTapButton>
+                        )}
+                    </div>
                 </div>
 
                 {/* Clean Inline Popover for Range or Filter */}
@@ -401,22 +500,20 @@ export function CameraTimelineScrubber({
                         {openMenu === "range" ? (
                             <div className="absolute top-full right-3 z-50 mt-1 flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-xl">
                                 {WINDOW_OPTIONS.map((w) => (
-                                    <button
+                                    <HapticTapButton
                                         key={w.hours}
-                                        type="button"
                                         onClick={() => {
-                                            hapticTap("light");
                                             setOpenMenu(null);
                                             onSelectWindowHours(w.hours);
                                         }}
-                                        className={`h-7 cursor-pointer rounded-lg px-2.5 font-mono text-[11px] font-semibold transition ${
+                                        className={`inline-flex h-7 cursor-pointer items-center justify-center rounded-lg px-2.5 font-mono text-[11px] font-semibold transition ${
                                             windowHours === w.hours
                                                 ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                                         }`}
                                     >
                                         {w.label}
-                                    </button>
+                                    </HapticTapButton>
                                 ))}
                             </div>
                         ) : (
@@ -424,22 +521,20 @@ export function CameraTimelineScrubber({
                                 {FILTER_OPTIONS.map((opt) => {
                                     const active = timelineFilter === opt.id;
                                     return (
-                                        <button
+                                        <HapticTapButton
                                             key={opt.id}
-                                            type="button"
                                             onClick={() => {
-                                                hapticTap("light");
                                                 setOpenMenu(null);
                                                 onChangeTimelineFilter(opt.id);
                                             }}
-                                            className={`h-7 cursor-pointer rounded-lg px-2.5 text-[11px] font-semibold transition ${
+                                            className={`inline-flex h-7 cursor-pointer items-center justify-center rounded-lg px-2.5 text-[11px] font-semibold transition ${
                                                 active
                                                     ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                                                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                                             }`}
                                         >
                                             {opt.label}
-                                        </button>
+                                        </HapticTapButton>
                                     );
                                 })}
                             </div>
@@ -459,7 +554,14 @@ export function CameraTimelineScrubber({
                     className="relative flex min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg-canvas)]"
                 >
                     {/* Left/Main Pane: Dense, Zero-Void Chronological Blame-Stream of Detections */}
-                    <div className="no-scrollbar min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
+                    <div
+                        ref={feedScrollRef}
+                        onTouchStart={(e) => handleDrawerTouchStart(e, true)}
+                        onTouchMove={handleDrawerTouchMove}
+                        onTouchEnd={handleDrawerTouchEnd}
+                        onTouchCancel={handleDrawerTouchEnd}
+                        className="no-scrollbar min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+                    >
                         {timelineLoading && feedItems.length === 0 ? (
                             <div className="px-4 py-8 font-mono text-[11.5px] text-[var(--text-muted)]">
                                 Loading recorded timeline…
@@ -489,97 +591,112 @@ export function CameraTimelineScrubber({
                                 const { ev } = item;
                                 const app = eventAppearance(ev);
                                 const isActive = effectiveClipEventId === ev.id;
+                                const isScrubHovered = isScrubbing && scrubbingMatchEvent?.id === ev.id;
+                                const highlighted = isActive || isScrubHovered;
                                 return (
-                                    <button
+                                    <div
                                         key={ev.id}
-                                        type="button"
-                                        onClick={() => {
-                                            hapticTap("light");
-                                            onPlayEvent(
-                                                ev.start_ms,
-                                                `${app.label} • ${formatClock(ev.start_ms)}`,
-                                                ev.id,
-                                                ev.end_ms,
-                                            );
+                                        ref={(node) => {
+                                            if (node) {
+                                                eventRowRefs.current.set(ev.id, node);
+                                            } else {
+                                                eventRowRefs.current.delete(ev.id);
+                                            }
                                         }}
-                                        className={`relative flex w-full cursor-pointer items-center gap-3 border-b border-[var(--border-subtle)]/25 py-2 pr-3 pl-3.5 text-left transition active:scale-[0.99] ${
-                                            isActive
-                                                ? "bg-[var(--bg-surface-solid)]"
-                                                : "bg-transparent hover:bg-[var(--bg-surface-solid)]/55"
-                                        }`}
                                     >
-                                        {/* Flush-left IDE Blame Semantic Bar */}
-                                        <span
-                                            aria-hidden="true"
-                                            style={{
-                                                backgroundColor: isActive ? "var(--accent)" : app.color,
-                                                opacity: isActive ? 1 : 0.72,
+                                        <HapticTapButton
+                                            scrollSafe
+                                            hapticStyle="light"
+                                            onClick={() => {
+                                                playTactileTick("detent");
+                                                onPlayEvent(
+                                                    ev.start_ms,
+                                                    `${app.label} • ${formatClock(ev.start_ms)}`,
+                                                    ev.id,
+                                                    ev.end_ms,
+                                                );
                                             }}
-                                            className={`absolute inset-y-0 left-0 transition-all ${
-                                                isActive ? "w-[3.5px]" : "w-[2.5px]"
+                                            className={`relative flex w-full cursor-pointer items-center gap-3 border-b border-[var(--border-subtle)]/25 py-2 pr-3 pl-3.5 text-left transition active:scale-[0.99] ${
+                                                highlighted
+                                                    ? "bg-[var(--bg-surface-solid)]"
+                                                    : "bg-transparent hover:bg-[var(--bg-surface-solid)]/55"
                                             }`}
-                                        />
-
-                                        {/* Crisp 16:9 Thumbnail */}
-                                        <div className="relative h-[50px] w-[88px] shrink-0 overflow-hidden rounded-[5px] bg-[var(--bg-terminal)] ring-1 ring-inset ring-white/10">
-                                            {ev.has_thumbnail ? (
-                                                <img
-                                                    src={`/api/v1/resources/${encodeURIComponent(cameraId)}/events/${encodeURIComponent(ev.id)}/thumbnail`}
-                                                    alt={`${app.label} at ${formatClock(ev.start_ms)}`}
-                                                    loading="lazy"
-                                                    decoding="async"
-                                                    onError={(e) => {
-                                                        const img = e.currentTarget;
-                                                        if (!img.dataset.fallbackApplied) {
-                                                            img.dataset.fallbackApplied = "1";
-                                                            img.src = `/api/v1/resources/${encodeURIComponent(cameraId)}/snapshot`;
-                                                        } else {
-                                                            img.style.display = "none";
-                                                        }
-                                                    }}
-                                                    className="h-full w-full object-cover"
-                                                />
-                                            ) : (
-                                                <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]/40">
-                                                    <Film className="h-4 w-4" />
-                                                </div>
-                                            )}
+                                        >
+                                            {/* Flush-left IDE Blame Semantic Bar */}
                                             <span
-                                                style={{ backgroundColor: app.color }}
-                                                className="absolute top-1 left-1 inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--accent-fg)] shadow-sm"
-                                            >
-                                                <EventIcon kind={app.icon} />
-                                            </span>
-                                            <span className="absolute right-1 bottom-0.5 rounded bg-black/75 px-1 font-mono text-[9px] font-semibold text-white">
-                                                {formatDuration(ev.start_ms, ev.end_ms)}
-                                            </span>
-                                        </div>
+                                                aria-hidden="true"
+                                                style={{
+                                                    backgroundColor: highlighted
+                                                        ? "var(--accent)"
+                                                        : app.color,
+                                                    opacity: highlighted ? 1 : 0.72,
+                                                }}
+                                                className={`absolute inset-y-0 left-0 transition-all ${
+                                                    highlighted ? "w-[4px]" : "w-[2.5px]"
+                                                }`}
+                                            />
 
-                                        {/* Crisp 2-Line Typography */}
-                                        <div className="min-w-0 flex-1">
-                                            <div className="flex items-center justify-between gap-2">
-                                                <div className="flex min-w-0 items-center gap-1.5">
-                                                    <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
-                                                        {app.label}
-                                                    </span>
-                                                    {isActive && (
-                                                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
-                                                    )}
-                                                </div>
-                                                <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                                                    {formatRelativeAgo(ev.start_ms, windowEnd)}
+                                            {/* Crisp 16:9 Thumbnail */}
+                                            <div className="relative h-[50px] w-[88px] shrink-0 overflow-hidden rounded-[5px] bg-[var(--bg-terminal)] ring-1 ring-inset ring-white/10">
+                                                {ev.has_thumbnail ? (
+                                                    <img
+                                                        src={`/api/v1/resources/${encodeURIComponent(cameraId)}/events/${encodeURIComponent(ev.id)}/thumbnail`}
+                                                        alt={`${app.label} at ${formatClock(ev.start_ms)}`}
+                                                        loading="lazy"
+                                                        decoding="async"
+                                                        onError={(e) => {
+                                                            const img = e.currentTarget;
+                                                            if (!img.dataset.fallbackApplied) {
+                                                                img.dataset.fallbackApplied = "1";
+                                                                img.src = `/api/v1/resources/${encodeURIComponent(cameraId)}/snapshot`;
+                                                            } else {
+                                                                img.style.display = "none";
+                                                            }
+                                                        }}
+                                                        className="h-full w-full object-cover"
+                                                    />
+                                                ) : (
+                                                    <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]/40">
+                                                        <Film className="h-4 w-4" />
+                                                    </div>
+                                                )}
+                                                <span
+                                                    style={{ backgroundColor: app.color }}
+                                                    className="absolute top-1 left-1 inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--accent-fg)] shadow-sm"
+                                                >
+                                                    <EventIcon kind={app.icon} />
+                                                </span>
+                                                <span className="absolute right-1 bottom-0.5 rounded bg-black/75 px-1 font-mono text-[9px] font-semibold text-white">
+                                                    {formatDuration(ev.start_ms, ev.end_ms)}
                                                 </span>
                                             </div>
-                                            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                                                <span>{formatClock(ev.start_ms)}</span>
-                                                {typeof ev.score === "number" && ev.score > 0 && (
-                                                    <span className="text-[10px] text-[var(--text-muted)]/70">
-                                                        · {Math.round(ev.score)}%
+
+                                            {/* Crisp 2-Line Typography */}
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex min-w-0 items-center gap-1.5">
+                                                        <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+                                                            {app.label}
+                                                        </span>
+                                                        {highlighted && (
+                                                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                                                        )}
+                                                    </div>
+                                                    <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                                        {formatRelativeAgo(ev.start_ms, windowEnd)}
                                                     </span>
-                                                )}
+                                                </div>
+                                                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                                                    <span>{formatClock(ev.start_ms)}</span>
+                                                    {typeof ev.score === "number" && ev.score > 0 && (
+                                                        <span className="text-[10px] text-[var(--text-muted)]/70">
+                                                            · {Math.round(ev.score)}%
+                                                        </span>
+                                                    )}
+                                                </div>
                                             </div>
-                                        </div>
-                                    </button>
+                                        </HapticTapButton>
+                                    </div>
                                 );
                             })
                         )}
@@ -604,20 +721,30 @@ export function CameraTimelineScrubber({
                         aria-valuenow={scrubTs}
                         onPointerDown={(e) => {
                             e.currentTarget.setPointerCapture(e.pointerId);
-                            const ts = pointerYToTimestamp(e.clientY);
+                            const { ts, detentEvent } = pointerYToScrubTarget(e.clientY);
                             lastRailHapticSliceRef.current = Math.floor(
                                 ((windowEnd - ts) / spanMs) * BLAME_SLICE_COUNT,
                             );
-                            hapticTap("light");
+                            lastDetentEventIdRef.current = detentEvent?.id ?? null;
+                            hapticTap(detentEvent ? "medium" : "light");
+                            playTactileTick(detentEvent ? "detent" : "tick");
                             onScrubStart(ts);
                         }}
                         onPointerMove={(e) => {
                             if (!isScrubbing) return;
-                            const ts = pointerYToTimestamp(e.clientY);
-                            const slice = Math.floor(((windowEnd - ts) / spanMs) * BLAME_SLICE_COUNT);
-                            if (lastRailHapticSliceRef.current !== slice) {
-                                lastRailHapticSliceRef.current = slice;
-                                hapticTap("light");
+                            const { ts, detentEvent } = pointerYToScrubTarget(e.clientY);
+                            if (detentEvent && lastDetentEventIdRef.current !== detentEvent.id) {
+                                lastDetentEventIdRef.current = detentEvent.id;
+                                hapticTap("medium");
+                                playTactileTick("detent");
+                            } else if (!detentEvent) {
+                                lastDetentEventIdRef.current = null;
+                                const slice = Math.floor(((windowEnd - ts) / spanMs) * BLAME_SLICE_COUNT);
+                                if (lastRailHapticSliceRef.current !== slice) {
+                                    lastRailHapticSliceRef.current = slice;
+                                    hapticTap("light");
+                                    playTactileTick("tick");
+                                }
                             }
                             onScrubMove(ts);
                         }}
@@ -625,12 +752,16 @@ export function CameraTimelineScrubber({
                             if (!isScrubbing) return;
                             e.currentTarget.releasePointerCapture(e.pointerId);
                             lastRailHapticSliceRef.current = null;
-                            const ts = pointerYToTimestamp(e.clientY);
+                            lastDetentEventIdRef.current = null;
+                            const { ts, detentEvent } = pointerYToScrubTarget(e.clientY);
+                            hapticTap(detentEvent ? "medium" : "light");
+                            playTactileTick(detentEvent ? "detent" : "tick");
                             onScrubEnd(ts);
                         }}
                         onPointerCancel={() => {
                             if (!isScrubbing) return;
                             lastRailHapticSliceRef.current = null;
+                            lastDetentEventIdRef.current = null;
                             onScrubEnd(scrubTs);
                         }}
                         className="relative w-[68px] shrink-0 cursor-ns-resize border-l border-[var(--border-subtle)]/45 bg-[var(--bg-surface-solid)]/60 touch-none select-none"
@@ -661,17 +792,25 @@ export function CameraTimelineScrubber({
                             aria-hidden="true"
                             className="pointer-events-none absolute top-2 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-[7px] w-[9px]"
                         >
-                            {railEventMarks.map((m) => (
-                                <span
-                                    key={`rm-${m.ev.id}`}
-                                    style={{
-                                        top: `${m.topPct}%`,
-                                        height: `${m.heightPct}%`,
-                                        backgroundColor: m.color,
-                                    }}
-                                    className="absolute inset-x-0 rounded-[1.5px] shadow-sm"
-                                />
-                            ))}
+                            {railEventMarks.map((m) => {
+                                const isDetent =
+                                    (isScrubbing && scrubbingMatchEvent?.id === m.ev.id) ||
+                                    effectiveClipEventId === m.ev.id;
+                                return (
+                                    <span
+                                        key={`rm-${m.ev.id}`}
+                                        style={{
+                                            top: `${m.topPct}%`,
+                                            height: `${m.heightPct}%`,
+                                            backgroundColor: m.color,
+                                            transform: isDetent ? "scaleX(1.35)" : undefined,
+                                        }}
+                                        className={`absolute inset-x-0 rounded-[1.5px] transition-transform duration-100 ${
+                                            isDetent ? "shadow-[0_0_8px_currentColor]" : "shadow-sm"
+                                        }`}
+                                    />
+                                );
+                            })}
                         </div>
 
                         {/* Top "NOW" Cap on the Right Rail */}
@@ -700,25 +839,38 @@ export function CameraTimelineScrubber({
                             ))}
                         </div>
 
-                        {/* 3-Tier Machined Vernier Ticks Flush Against the Right Screen Edge */}
+                        {/* 3-Tier Machined Vernier Ticks with Digital-Crown Gaussian Wave Under Thumb */}
                         <div
                             aria-hidden="true"
-                            className="pointer-events-none absolute top-2 right-0 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] w-[11px]"
+                            className="pointer-events-none absolute top-2 right-0 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] w-[18px]"
                         >
                             {Array.from({ length: VERNIER_TICK_COUNT + 1 }).map((_, idx) => {
                                 const pct = (idx / VERNIER_TICK_COUNT) * 100;
                                 const isMajor = idx % 7 === 0;
                                 const isMid = !isMajor && idx % 7 === 3;
+                                const baseW = isMajor ? 10 : isMid ? 6.5 : 4;
+                                const dist = Math.abs(pct - playheadFromNowPct);
+                                // Smooth Apple Watch Digital Crown wave elongation while dragging
+                                const waveBoost = isScrubbing
+                                    ? Math.max(0, 8 * Math.exp(-(dist * dist) / 28))
+                                    : 0;
+                                const widthPx = +(baseW + waveBoost).toFixed(1);
+                                const isNearThumb = isScrubbing && dist < 5.5;
                                 return (
                                     <span
                                         key={`vt-${idx}`}
-                                        style={{ top: `${pct}%` }}
-                                        className={`absolute right-0 h-[1px] -translate-y-1/2 ${
-                                            isMajor
-                                                ? "w-[10px] bg-[var(--text-muted)]/80"
-                                                : isMid
-                                                  ? "w-[6.5px] bg-[var(--border-strong)]/80"
-                                                  : "w-[4px] bg-[var(--border-strong)]/45"
+                                        style={{
+                                            top: `${pct}%`,
+                                            width: `${widthPx}px`,
+                                        }}
+                                        className={`absolute right-0 h-[1px] -translate-y-1/2 transition-[width,background-color] duration-75 ${
+                                            isNearThumb
+                                                ? "bg-[var(--accent)]"
+                                                : isMajor
+                                                  ? "bg-[var(--text-muted)]/80"
+                                                  : isMid
+                                                    ? "bg-[var(--border-strong)]/80"
+                                                    : "bg-[var(--border-strong)]/45"
                                         }`}
                                     />
                                 );
@@ -734,30 +886,46 @@ export function CameraTimelineScrubber({
                                 style={{ top: `${playheadFromNowPct}%` }}
                                 className="absolute inset-x-0 z-20 flex -translate-y-1/2 items-center"
                             >
-                                <span className="h-2 w-2 -ml-1 rotate-45 bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" />
+                                <span
+                                    className={`-ml-1 rotate-45 bg-[var(--accent)] shadow-[0_0_8px_var(--accent)] transition-transform duration-100 ${
+                                        isScrubbing ? "h-2.5 w-2.5 scale-110" : "h-2 w-2"
+                                    }`}
+                                />
                                 <span className="h-[2px] flex-1 bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" />
                             </div>
 
-                            {/* Magnified Scrub Loupe Floating Cleanly Left of Thumb While Dragging */}
+                            {/* Magnified Tactile Scrub Loupe with Live Event Thumbnail Floating Left of Thumb */}
                             {isScrubbing && (
                                 <div
                                     style={{
-                                        top: `${Math.min(92, Math.max(8, playheadFromNowPct))}%`,
+                                        top: `${Math.min(90, Math.max(10, playheadFromNowPct))}%`,
                                     }}
-                                    className="absolute right-[74px] z-40 flex -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--accent)]/85 bg-[var(--bg-elevated)] px-2.5 py-1.5 shadow-2xl"
+                                    className="absolute right-[74px] z-40 flex -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-xl border border-[var(--accent)]/85 bg-[var(--bg-elevated)] p-1.5 pr-2.5 shadow-2xl"
                                 >
-                                    <div className="font-mono text-[12px] font-bold tabular-nums text-[var(--text-primary)]">
-                                        {ticker.hm}
-                                        <span className="text-[var(--accent)]">:{ticker.sec}</span>
-                                        <span className="ml-1 text-[10px] font-medium text-[var(--text-muted)]">
-                                            {ticker.meridiem}
-                                        </span>
-                                    </div>
-                                    {scrubbingMatchEvent && (
-                                        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-                                            {eventAppearance(scrubbingMatchEvent).label}
-                                        </span>
+                                    {scrubbingMatchEvent?.has_thumbnail && (
+                                        <img
+                                            src={`/api/v1/resources/${encodeURIComponent(cameraId)}/events/${encodeURIComponent(scrubbingMatchEvent.id)}/thumbnail`}
+                                            alt=""
+                                            onError={(e) => {
+                                                e.currentTarget.style.display = "none";
+                                            }}
+                                            className="h-8 w-14 shrink-0 rounded-[4px] bg-[var(--bg-terminal)] object-cover"
+                                        />
                                     )}
+                                    <div className="flex flex-col">
+                                        <div className="font-mono text-[12px] font-bold leading-tight tabular-nums text-[var(--text-primary)]">
+                                            {ticker.hm}
+                                            <span className="text-[var(--accent)]">:{ticker.sec}</span>
+                                            <span className="ml-1 text-[10px] font-medium text-[var(--text-muted)]">
+                                                {ticker.meridiem}
+                                            </span>
+                                        </div>
+                                        {scrubbingMatchEvent && (
+                                            <span className="mt-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                                                {eventAppearance(scrubbingMatchEvent).label}
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
                             )}
                         </div>
